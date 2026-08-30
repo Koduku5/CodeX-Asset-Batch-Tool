@@ -10,6 +10,7 @@ import {
 } from './constants.mjs';
 import { GalleryServiceError, fail } from './errors.mjs';
 import { listSafeFiles } from './persistence.mjs';
+import { validFileIdentity } from './publication-identity.mjs';
 import {
   isObject,
   makeGalleryBlobPath,
@@ -256,6 +257,10 @@ const normalizeStoredIndex = (raw) => {
     || !isObject(raw.currentByGroup)
     || !isObject(raw.outputByGroup)
     || !isObject(raw.legacyUnsyncedOutputByGroup)
+    || !isObject(raw.outputIdentityByGroup)
+    || !isObject(raw.unownedOutputByGroup)
+    || !isObject(raw.sourceIdentityByImageId)
+    || !Array.isArray(raw.unownedSourceImageIds)
     || !validSnapshotShape(raw.fileSnapshot)) return null;
   const receipts = raw.receipts.map(normalizeIndexReceipt);
   if (new Set(receipts.map((receipt) => receipt.imageId)).size !== receipts.length) return null;
@@ -270,6 +275,8 @@ const normalizeStoredIndex = (raw) => {
   const currentByGroup = {};
   const outputByGroup = {};
   const legacyUnsyncedOutputByGroup = {};
+  const outputIdentityByGroup = {};
+  const unownedOutputByGroup = {};
   for (const [assetKey, groupId] of Object.entries(raw.primaryGroupByAsset)) {
     if (!IMAGE_GROUP_ID_PATTERN.test(groupId)
       || groupId !== makePrimaryImageGroupId(assetKey)
@@ -286,9 +293,19 @@ const normalizeStoredIndex = (raw) => {
       return null;
     }
     outputByGroup[groupId] = outputPath;
+    const ownedIdentity = raw.outputIdentityByGroup[groupId];
+    const unownedCurrent = raw.unownedOutputByGroup[groupId];
+    if (ownedIdentity !== undefined && unownedCurrent !== undefined) return null;
+    if (ownedIdentity !== undefined) {
+      if (!validFileIdentity(ownedIdentity)) return null;
+      outputIdentityByGroup[groupId] = ownedIdentity;
+    } else if (unownedCurrent !== undefined) {
+      if (unownedCurrent !== imageId) return null;
+      unownedOutputByGroup[groupId] = unownedCurrent;
+    }
     const legacyCurrent = raw.legacyUnsyncedOutputByGroup[groupId];
     if (legacyCurrent !== undefined) {
-      if (legacyCurrent !== imageId || receipt.source.path === outputPath) return null;
+      if (legacyCurrent !== imageId || unownedCurrent !== imageId) return null;
       legacyUnsyncedOutputByGroup[groupId] = legacyCurrent;
     }
   }
@@ -312,7 +329,10 @@ const normalizeStoredIndex = (raw) => {
     || Object.keys(currentByGroup).length !== Object.keys(raw.currentByGroup).length
     || Object.keys(outputByGroup).length !== Object.keys(raw.outputByGroup).length
     || Object.keys(legacyUnsyncedOutputByGroup).length
-      !== Object.keys(raw.legacyUnsyncedOutputByGroup).length) return null;
+      !== Object.keys(raw.legacyUnsyncedOutputByGroup).length
+    || Object.keys(outputIdentityByGroup).length !== Object.keys(raw.outputIdentityByGroup).length
+    || Object.keys(unownedOutputByGroup).length
+      !== Object.keys(raw.unownedOutputByGroup).length) return null;
   const approvedImageIds = raw.approvedImageIds.filter((id) => (
     typeof id === 'string' && IMAGE_ID_PATTERN.test(id) && byId.has(id)
   ));
@@ -322,6 +342,20 @@ const normalizeStoredIndex = (raw) => {
   ));
   if (restoredHistoryImageIds.length !== (raw.restoredHistoryImageIds ?? []).length
     || new Set(restoredHistoryImageIds).size !== restoredHistoryImageIds.length) return null;
+  const sourceIdentityByImageId = {};
+  for (const [imageId, identity] of Object.entries(raw.sourceIdentityByImageId)) {
+    if (!byId.has(imageId) || !validFileIdentity(identity)) return null;
+    sourceIdentityByImageId[imageId] = identity;
+  }
+  const unownedSourceImageIds = raw.unownedSourceImageIds.filter((imageId) => (
+    typeof imageId === 'string'
+      && byId.has(imageId)
+      && !Object.hasOwn(sourceIdentityByImageId, imageId)
+  ));
+  if (unownedSourceImageIds.length !== raw.unownedSourceImageIds.length
+    || new Set(unownedSourceImageIds).size !== unownedSourceImageIds.length
+    || Object.keys(sourceIdentityByImageId).length + unownedSourceImageIds.length
+      !== receipts.length) return null;
   return Object.freeze({
     version: INDEX_VERSION,
     rebuiltAt: raw.rebuiltAt,
@@ -330,6 +364,10 @@ const normalizeStoredIndex = (raw) => {
     currentByGroup,
     outputByGroup,
     legacyUnsyncedOutputByGroup,
+    outputIdentityByGroup,
+    unownedOutputByGroup,
+    sourceIdentityByImageId,
+    unownedSourceImageIds,
     approvedImageIds,
     restoredHistoryImageIds,
     receipts: Object.freeze(receipts),

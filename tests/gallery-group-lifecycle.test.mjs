@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -20,6 +20,10 @@ const ASSET_ID = 'CHAR-001-EP1';
 const ASSET_NAME = '赵婉';
 const ASSET_KEY = `characters:${ASSET_ID}`;
 const PRIMARY_PATH = `输出/资产图/角色/${ASSET_ID}_${ASSET_NAME}.png`;
+const SECOND_ASSET_ID = 'CHAR-002-EP1';
+const SECOND_ASSET_NAME = '沈砚';
+const SECOND_ASSET_KEY = `characters:${SECOND_ASSET_ID}`;
+const SECOND_PRIMARY_PATH = `输出/资产图/角色/${SECOND_ASSET_ID}_${SECOND_ASSET_NAME}.png`;
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const imageId = (seed) => `img-${createHash('sha256').update(seed).digest('hex')}`;
@@ -147,6 +151,72 @@ const registerPrimaryRevision = async (fixture, parentImageId, seed, createdAt) 
   return { childImageId, registered };
 };
 
+const registerSecondPrimary = async (fixture) => {
+  const rootImageId = imageId('second-primary-root');
+  await writePng(fixture.root, SECOND_PRIMARY_PATH, PRIMARY_PNG);
+  const root = await fixture.service.registerReceipt({
+    projectId: PROJECT_ID,
+    receipt: {
+      version: 1,
+      imageId: rootImageId,
+      assetKey: SECOND_ASSET_KEY,
+      assetId: SECOND_ASSET_ID,
+      assetName: SECOND_ASSET_NAME,
+      assetType: 'characters',
+      parentImageId: null,
+      backend: 'builtin',
+      status: 'current',
+      outputPath: SECOND_PRIMARY_PATH,
+      usedPrompt: '第二资产主图提示词',
+      promptSource: 'exact',
+      revisionInstruction: '',
+      inputFingerprint: sha256(Buffer.from(rootImageId)),
+      file: {
+        sha256: sha256(PRIMARY_PNG),
+        size: PRIMARY_PNG.length,
+        width: 1,
+        height: 1
+      },
+      createdAt: '2026-08-30T02:00:30.000Z'
+    }
+  });
+  const revisionImageId = imageId('second-primary-revision');
+  const revisionPath = `输出/资产图/返修/角色/${SECOND_ASSET_ID}/${revisionImageId}.png`;
+  await writePng(fixture.root, revisionPath, DERIVED_PNG);
+  await fixture.service.registerReceipt({
+    projectId: PROJECT_ID,
+    receipt: {
+      version: 1,
+      imageId: revisionImageId,
+      assetKey: SECOND_ASSET_KEY,
+      assetId: SECOND_ASSET_ID,
+      assetName: SECOND_ASSET_NAME,
+      assetType: 'characters',
+      parentImageId: rootImageId,
+      backend: 'builtin',
+      status: 'pending_review',
+      outputPath: revisionPath,
+      usedPrompt: '第二资产返修提示词',
+      promptSource: 'exact',
+      revisionInstruction: '修正第二资产主图',
+      inputFingerprint: sha256(Buffer.from(revisionImageId)),
+      sourceFile: {
+        path: SECOND_PRIMARY_PATH,
+        sha256: sha256(PRIMARY_PNG),
+        size: PRIMARY_PNG.length
+      },
+      file: {
+        sha256: sha256(DERIVED_PNG),
+        size: DERIVED_PNG.length,
+        width: 1,
+        height: 1
+      },
+      createdAt: '2026-08-30T02:01:30.000Z'
+    }
+  });
+  return { rootImageId, revisionImageId, groupId: root.groupId };
+};
+
 test('derived current delete and restore preserve group identity without replaying auto-current', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
@@ -211,12 +281,26 @@ test('primary current and history deletion keep the stable output and restore as
     imageId: revision.childImageId,
     operationId: '1'.repeat(32)
   });
+  const publishedCurrent = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'current.json'
+  ), 'utf8'));
+  assert.equal(
+    typeof publishedCurrent.outputIdentityByGroup[revision.registered.groupId]?.inoExact,
+    'string'
+  );
 
   const deletedCurrent = await fixture.service.deleteImages({
     projectId: PROJECT_ID,
     imageId: revision.childImageId,
     scope: 'branch'
   });
+  const persistedTrash = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'trash-state.v1.json'
+  ), 'utf8')).entries.find((entry) => entry.deletionId === deletedCurrent.deletionId);
+  assert.equal(
+    typeof persistedTrash.outputOwnershipByGroup[revision.registered.groupId]?.identity?.inoExact,
+    'string'
+  );
   let primary = (await fixture.service.listImageGroups({
     projectId: PROJECT_ID,
     assetId: ASSET_ID
@@ -311,6 +395,96 @@ test('derived branch deletion and asset-wide deletion round-trip every original 
   assert.deepEqual(await readFile(fixture.primaryAbsolute), stableOutput);
 });
 
+test('restoring one asset preserves every unrelated output ownership token and current', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const firstImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets.find((asset) => asset.assetId === ASSET_ID).currentImageId;
+  const second = await registerSecondPrimary(fixture);
+  const before = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'current.json'
+  ), 'utf8'));
+  const secondIdentity = before.outputIdentityByGroup[second.groupId];
+  const secondCurrentImageId = before.currentByGroup[second.groupId];
+  assert.equal(typeof secondIdentity?.inoExact, 'string');
+
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: firstImageId,
+    scope: 'asset'
+  });
+  await fixture.service.restoreTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  });
+
+  const after = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'current.json'
+  ), 'utf8'));
+  assert.deepEqual(after.outputIdentityByGroup[second.groupId], secondIdentity);
+  assert.equal(after.unownedOutputByGroup[second.groupId], undefined);
+  assert.equal(after.currentByGroup[second.groupId], secondCurrentImageId);
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: second.revisionImageId,
+    operationId: 'c'.repeat(32)
+  });
+  const secondOutput = join(fixture.root, ...SECOND_PRIMARY_PATH.split('/'));
+  assert.deepEqual(await readFile(secondOutput), DERIVED_PNG);
+});
+
+test('stored index reload accepts owned, unowned, and missing primary delivery states', async (t) => {
+  const cacheOnly = (fixture) => fixture.createService({
+    loadReceipts: async () => {
+      throw new Error('stored index was rejected');
+    }
+  });
+
+  await t.test('owned', async (context) => {
+    const fixture = await makeProject();
+    context.after(() => rm(fixture.root, { recursive: true, force: true }));
+    const expected = await fixture.service.list({ projectId: PROJECT_ID });
+    const loaded = await cacheOnly(fixture).list({ projectId: PROJECT_ID });
+    assert.equal(loaded.assets[0].currentImageId, expected.assets[0].currentImageId);
+  });
+
+  await t.test('missing', async (context) => {
+    const fixture = await makeProject();
+    context.after(() => rm(fixture.root, { recursive: true, force: true }));
+    const expected = await fixture.service.list({ projectId: PROJECT_ID });
+    await rm(fixture.primaryAbsolute);
+    await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+    const loaded = await cacheOnly(fixture).list({ projectId: PROJECT_ID });
+    assert.equal(loaded.assets[0].currentImageId, expected.assets[0].currentImageId);
+  });
+
+  await t.test('unowned', async (context) => {
+    const fixture = await makeProject();
+    context.after(() => rm(fixture.root, { recursive: true, force: true }));
+    const primaryImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+      .assets[0].currentImageId;
+    await rm(fixture.primaryAbsolute);
+    await writeFile(fixture.primaryAbsolute, DERIVED_PNG);
+    const deleted = await fixture.service.deleteImages({
+      projectId: PROJECT_ID,
+      imageId: primaryImageId,
+      scope: 'asset'
+    });
+    await fixture.service.restoreTrash({
+      projectId: PROJECT_ID,
+      deletionId: deleted.deletionId
+    });
+    const currentState = JSON.parse(await readFile(join(
+      fixture.root, '.ka', 'state', 'gallery', 'current.json'
+    ), 'utf8'));
+    const groupId = currentState.primaryGroupByAsset[ASSET_KEY];
+    assert.equal(currentState.unownedOutputByGroup[groupId], primaryImageId);
+    assert.equal(currentState.legacyUnsyncedOutputByGroup[groupId], primaryImageId);
+    const loaded = await cacheOnly(fixture).list({ projectId: PROJECT_ID });
+    assert.equal(loaded.assets[0].currentImageId, primaryImageId);
+  });
+});
+
 test('restart recovers a delete crash between trash, group state, and stable output publication', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
@@ -364,9 +538,11 @@ test('delete crash replay is safe at receipt-blob, group-state, output, and clea
     'after_lifecycle_output_candidate_reserve_unjournaled',
     'after_lifecycle_output_candidate_write_unjournaled',
     'after_lifecycle_output_candidate_sync',
-    'after_lifecycle_output_backup_namespace_unjournaled',
+    'after_lifecycle_output_backup_namespace_install_before_target_identity_capture',
+    'after_lifecycle_output_backup_target_identity_journaled',
     'after_lifecycle_output_detach',
-    'after_lifecycle_output_namespace_unjournaled',
+    'after_lifecycle_output_namespace_install_before_target_identity_capture',
+    'after_lifecycle_output_target_identity_journaled',
     'after_lifecycle_output_namespace',
     'after_lifecycle_output_candidate_retire',
     'after_lifecycle_output_hash',
@@ -458,7 +634,7 @@ test('ordinary backup namespace failure retracts and resets its journal for rest
   });
   const failing = fixture.createService({
     lifecycleFault: async (stage) => {
-      if (stage === 'after_lifecycle_output_backup_namespace_unjournaled') {
+      if (stage === 'after_lifecycle_output_backup_target_identity_journaled') {
         throw new Error('ordinary-backup-publication-failure');
       }
     }
@@ -468,6 +644,11 @@ test('ordinary backup namespace failure retracts and resets its journal for rest
     imageId: revision.childImageId,
     scope: 'branch'
   }), /ordinary-backup-publication-failure/u);
+  const recoverableJournal = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  ), 'utf8'));
+  assert.equal(recoverableJournal.output.phase, 'prepared');
+  assert.equal(recoverableJournal.output.retraction, null);
 
   const restarted = fixture.createService();
   const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
@@ -490,7 +671,7 @@ test('restart resets backup journal after a crash between retract and phase rese
   });
   const crashing = fixture.createService({
     lifecycleFault: async (stage) => {
-      if (stage === 'after_lifecycle_output_backup_namespace_unjournaled') {
+      if (stage === 'after_lifecycle_output_backup_target_identity_journaled') {
         throw new Error('ordinary-backup-trigger-retract');
       }
       if (stage === 'after_lifecycle_output_backup_retract_before_reset') {
@@ -509,6 +690,428 @@ test('restart resets backup journal after a crash between retract and phase rese
   const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
   assert.equal(gallery.assets[0].currentImageId, originalImageId);
   assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+});
+
+test('backup retraction replays both journaled restore crash windows', async (t) => {
+  for (const crashStage of [
+    'after_lifecycle_output_retract_restore_journal',
+    'after_lifecycle_output_retract_restore'
+  ]) {
+    await t.test(crashStage, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+        .assets[0].currentImageId;
+      const revision = await registerPrimaryRevision(
+        fixture,
+        originalImageId,
+        `backup-restore-${crashStage}`,
+        '2026-08-30T02:01:00.000Z'
+      );
+      await fixture.service.setCurrent({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        operationId: crashStage.endsWith('journal') ? '8'.repeat(32) : '9'.repeat(32)
+      });
+      const crashing = fixture.createService({
+        lifecycleFault: async (stage) => {
+          if (stage === 'after_lifecycle_output_backup_target_identity_journaled') {
+            throw new Error('ordinary:backup-restore-trigger');
+          }
+          if (stage !== crashStage) return;
+          const error = new Error(`crash:${crashStage}`);
+          error.simulateProcessCrash = true;
+          throw error;
+        }
+      });
+      await assert.rejects(crashing.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        scope: 'branch'
+      }), new RegExp(`crash:${crashStage}`, 'u'));
+
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      assert.equal(journal.output.retraction.kind, 'backup');
+      assert.equal(journal.output.retraction.phase, 'restoring');
+      assert.equal(journal.output.retraction.restorePath, PRIMARY_PATH);
+
+      const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+      assert.equal(gallery.assets[0].currentImageId, originalImageId);
+      assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+    });
+  }
+});
+
+test('backup retraction preserves a recreated public namespace and converges as unowned', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'backup-retract-public-recreated', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: 'a'.repeat(32)
+  });
+  let retractPath;
+  let externalIdentity;
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage === 'after_lifecycle_output_backup_target_identity_journaled') {
+        throw new Error('ordinary:backup-retract-public-recreated');
+      }
+      if (stage !== 'after_lifecycle_output_retract_restore_journal') return;
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      retractPath = join(fixture.root, ...journal.output.retraction.retractPath.split('/'));
+      await writeFile(fixture.primaryAbsolute, PRIMARY_PNG);
+      externalIdentity = await lstat(fixture.primaryAbsolute);
+      const error = new Error('crash:backup-retract-public-recreated');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /crash:backup-retract-public-recreated/u);
+
+  const restarted = fixture.createService();
+  const recovered = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(recovered.assets[0].currentImageId, originalImageId);
+  const retained = await lstat(fixture.primaryAbsolute);
+  assert.equal(retained.dev, externalIdentity.dev);
+  assert.equal(retained.ino, externalIdentity.ino);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  await assert.rejects(access(retractPath), { code: 'ENOENT' });
+  const currentState = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'current.json'
+  ), 'utf8'));
+  const groupId = currentState.primaryGroupByAsset[ASSET_KEY];
+  assert.equal(currentState.outputIdentityByGroup[groupId], undefined);
+  assert.equal(currentState.unownedOutputByGroup[groupId], originalImageId);
+});
+
+test('restored external backup abandons publication and converges after restart', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'external-backup-abandon', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '6'.repeat(32)
+  });
+  let backupPath;
+  const external = Buffer.from('external lifecycle backup');
+  const failing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_lifecycle_output_backup_target_identity_journaled') return;
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      backupPath = join(fixture.root, ...journal.output.backupPath.split('/'));
+      await rm(backupPath);
+      await writeFile(backupPath, external);
+      throw new Error('ordinary:external-backup-abandon');
+    }
+  });
+  await assert.rejects(failing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /external-backup-abandon/u);
+
+  const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  assert.deepEqual(await readFile(backupPath), external);
+  await assert.rejects(access(join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  )), { code: 'ENOENT' });
+});
+
+test('lifecycle output retraction replays every deterministic journal phase', async (t) => {
+  for (const crashStage of [
+    'after_lifecycle_output_retract_journal',
+    'after_lifecycle_output_retract_acquire_move_unjournaled',
+    'after_lifecycle_output_retract_move',
+    'after_lifecycle_output_retract_delete'
+  ]) {
+    await t.test(crashStage, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+        .assets[0].currentImageId;
+      const revision = await registerPrimaryRevision(
+        fixture,
+        originalImageId,
+        `output-retract-${crashStage}`,
+        '2026-08-30T02:01:00.000Z'
+      );
+      await fixture.service.setCurrent({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        operationId: crashStage.endsWith('journal')
+          ? 'a'.repeat(32)
+          : crashStage.endsWith('move') ? 'b'.repeat(32) : 'c'.repeat(32)
+      });
+      const crashing = fixture.createService({
+        lifecycleFault: async (stage) => {
+          if (stage === 'after_lifecycle_output_target_identity_journaled') {
+            throw new Error('trigger:output-retraction');
+          }
+          if (stage !== crashStage) return;
+          const error = new Error(`crash:${crashStage}`);
+          error.simulateProcessCrash = true;
+          throw error;
+        }
+      });
+      await assert.rejects(crashing.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        scope: 'branch'
+      }), new RegExp(`crash:${crashStage}`, 'u'));
+
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      assert.equal(journal.output.retraction.kind, 'output');
+      assert.equal(
+        journal.output.retraction.phase,
+        crashStage === 'after_lifecycle_output_retract_journal'
+          ? 'prepared'
+          : crashStage === 'after_lifecycle_output_retract_acquire_move_unjournaled'
+            ? 'acquiring'
+            : 'moved'
+      );
+      assert.deepEqual(journal.output.retraction.identity, journal.output.publishedIdentity);
+      assert.equal(
+        journal.output.retraction.movedIdentity === null,
+        ['after_lifecycle_output_retract_journal',
+          'after_lifecycle_output_retract_acquire_move_unjournaled'].includes(crashStage)
+      );
+      assert.match(journal.output.retraction.retractPath, /\.gallery-lifecycle\.retract$/u);
+      const retractAbsolute = join(
+        fixture.root, ...journal.output.retraction.retractPath.split('/')
+      );
+      if ([
+        'after_lifecycle_output_retract_acquire_move_unjournaled',
+        'after_lifecycle_output_retract_move'
+      ].includes(crashStage)) {
+        await access(retractAbsolute);
+      } else {
+        await assert.rejects(access(retractAbsolute), { code: 'ENOENT' });
+      }
+
+      const restarted = fixture.createService();
+      const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+      assert.equal(gallery.assets[0].currentImageId, originalImageId);
+      assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+      const names = await readdir(dirname(fixture.primaryAbsolute));
+      assert.equal(names.some((name) => name.endsWith('.gallery-lifecycle.retract')), false);
+    });
+  }
+});
+
+test('retraction restores a private replacement publicly and converges after restart', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'retract-private-replacement', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '7'.repeat(32)
+  });
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage === 'after_lifecycle_output_target_identity_journaled') {
+        throw new Error('trigger:retract-private-replacement');
+      }
+      if (stage !== 'after_lifecycle_output_retract_acquire_move_unjournaled') return;
+      const error = new Error('crash:retract-private-acquire');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /crash:retract-private-acquire/u);
+
+  const journalPath = join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  );
+  const journal = JSON.parse(await readFile(journalPath, 'utf8'));
+  assert.equal(journal.output.retraction.phase, 'acquiring');
+  const retractAbsolute = join(
+    fixture.root, ...journal.output.retraction.retractPath.split('/')
+  );
+  const external = Buffer.from('external private retract replacement');
+  await rm(retractAbsolute);
+  await writeFile(retractAbsolute, external);
+
+  const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), external);
+  await assert.rejects(access(retractAbsolute), { code: 'ENOENT' });
+  await assert.rejects(access(journalPath), { code: 'ENOENT' });
+});
+
+test('retraction replay accepts Windows tunneled birthtime for the exact moved file', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'retract-tunneled-birthtime', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '8'.repeat(32)
+  });
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage === 'after_lifecycle_output_target_identity_journaled') {
+        throw new Error('trigger:retract-tunneled-birthtime');
+      }
+      if (stage !== 'after_lifecycle_output_retract_move') return;
+      const error = new Error('crash:retract-tunneled-birthtime');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /crash:retract-tunneled-birthtime/u);
+
+  const journalPath = join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  );
+  const journal = JSON.parse(await readFile(journalPath, 'utf8'));
+  journal.output.retraction.identity.birthtimeMs += 1;
+  await writeFile(journalPath, `${JSON.stringify(journal)}\n`, 'utf8');
+
+  const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+});
+
+test('lifecycle retraction consumes nested owned-remove crash namespaces', async (t) => {
+  for (const crashStage of [
+    'after_owned_remove_acquire_move',
+    'after_owned_remove_delete_move'
+  ]) {
+    await t.test(crashStage, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+        .assets[0].currentImageId;
+      const revision = await registerPrimaryRevision(
+        fixture,
+        originalImageId,
+        `nested-retract-${crashStage}`,
+        '2026-08-30T02:01:00.000Z'
+      );
+      await fixture.service.setCurrent({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        operationId: crashStage.includes('acquire') ? 'e'.repeat(32) : 'f'.repeat(32)
+      });
+      let retracting = false;
+      const crashing = fixture.createService({
+        lifecycleFault: async (stage) => {
+          if (stage === 'after_lifecycle_output_target_identity_journaled') {
+            throw new Error('trigger:nested-output-retraction');
+          }
+          if (stage === 'after_lifecycle_output_retract_journal') {
+            retracting = true;
+            return;
+          }
+          if (!retracting || stage !== crashStage) return;
+          const error = new Error(`crash:nested-${crashStage}`);
+          error.simulateProcessCrash = true;
+          throw error;
+        }
+      });
+      await assert.rejects(crashing.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        scope: 'branch'
+      }), new RegExp(`crash:nested-${crashStage}`, 'u'));
+
+      const restarted = fixture.createService();
+      const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+      assert.equal(gallery.assets[0].currentImageId, originalImageId);
+      assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+      const names = await readdir(dirname(fixture.primaryAbsolute));
+      assert.equal(names.some((name) => name.includes('.gallery-owned-')), false);
+      assert.equal(names.some((name) => name.endsWith('.gallery-lifecycle.retract')), false);
+    });
+  }
+});
+
+test('lifecycle retraction preserves a known external target and converges on restart', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'output-retract-external', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: 'd'.repeat(32)
+  });
+  let replacementInstalled = false;
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage === 'after_lifecycle_output_target_identity_journaled') {
+        throw new Error('trigger:external-output-retraction');
+      }
+      if (stage === 'before_lifecycle_output_retract_move' && !replacementInstalled) {
+        replacementInstalled = true;
+        await rm(fixture.primaryAbsolute);
+        await writeFile(fixture.primaryAbsolute, DERIVED_PNG);
+      }
+    }
+  });
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /trigger:external-output-retraction/u);
+
+  const journal = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  ), 'utf8'));
+  assert.equal(journal.output.phase, 'abandoning');
+  assert.equal(journal.output.retraction, null);
+
+  const restarted = fixture.createService();
+  const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), DERIVED_PNG);
+  const names = await readdir(dirname(fixture.primaryAbsolute));
+  assert.equal(names.some((name) => name.endsWith('.gallery-lifecycle.retract')), false);
 });
 
 test('restart completes asset restore after trash commit without changing derived purpose', async (t) => {
@@ -663,6 +1266,91 @@ test('restore fails closed when trash group, purpose, or source lineage disagree
   assert.equal((await restarted.list({ projectId: PROJECT_ID })).assets[0].currentImageId,
     primaryImageId);
   assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+});
+
+test('restore rejects relationally inconsistent trash current and output ownership state', async (t) => {
+  const cases = [
+    {
+      name: 'same-group previous current disagrees with wasCurrent',
+      mutate: ({ entry, groupId, originalImageId }) => {
+        entry.previousCurrentByGroup[groupId] = originalImageId;
+      }
+    },
+    {
+      name: 'asset-level previous current disagrees with the primary group current',
+      mutate: ({ entry, originalImageId }) => {
+        entry.previousCurrentImageId = originalImageId;
+      }
+    },
+    {
+      name: 'entry asset identity disagrees with every version',
+      mutate: ({ entry }) => {
+        entry.assetKey = SECOND_ASSET_KEY;
+      }
+    },
+    {
+      name: 'derived group is presented as a primary delivery output',
+      derived: true,
+      mutate: ({ entry, derivedGroupId }) => {
+        entry.outputByGroup[derivedGroupId] = PRIMARY_PATH;
+      }
+    },
+    {
+      name: 'output owner image disagrees with deletion-time current',
+      mutate: ({ entry, groupId, originalImageId }) => {
+        entry.outputOwnershipByGroup[groupId].imageId = originalImageId;
+      }
+    }
+  ];
+  for (const candidate of cases) {
+    await t.test(candidate.name, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+        .assets[0].currentImageId;
+      const revision = await registerPrimaryRevision(
+        fixture,
+        originalImageId,
+        `trash-relations-${candidate.name}`,
+        '2026-08-30T02:01:00.000Z'
+      );
+      await fixture.service.setCurrent({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        operationId: createHash('sha256').update(candidate.name).digest('hex').slice(0, 32)
+      });
+      const derived = candidate.derived
+        ? await registerDerived(
+          fixture,
+          revision.childImageId,
+          `trash-relations-derived-${candidate.name}`,
+          'derivation',
+          '2026-08-30T02:02:00.000Z'
+        )
+        : null;
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        scope: 'asset'
+      });
+      const trashPath = join(fixture.root, '.ka', 'state', 'gallery', 'trash-state.v1.json');
+      const state = JSON.parse(await readFile(trashPath, 'utf8'));
+      const entry = state.entries.find((item) => item.deletionId === deleted.deletionId);
+      candidate.mutate({
+        entry,
+        groupId: revision.registered.groupId,
+        originalImageId,
+        derivedGroupId: derived?.registered.groupId ?? null
+      });
+      await writeJson(trashPath, state);
+
+      await assert.rejects(fixture.createService().restoreTrash({
+        projectId: PROJECT_ID,
+        deletionId: deleted.deletionId
+      }), (error) => ['GALLERY_TRASH_STATE_INVALID', 'GALLERY_TRASH_IDENTITY_CONFLICT']
+        .includes(error?.code));
+    });
+  }
 });
 
 test('concurrent duplicate delete serializes to one trash fact and restart keeps restored derived history', async (t) => {
@@ -823,13 +1511,22 @@ test('recovery leaves externally replaced owned-remove namespaces untouched', as
       await rm(privatePath);
       await writeFile(privatePath, external);
 
-      await assert.rejects(
-        fixture.createService().list({ projectId: PROJECT_ID, refresh: true }),
-        { code: 'GALLERY_DELETE_OUTPUT_CONFLICT' }
-      );
-      assert.deepEqual(await readFile(privatePath), external);
-      if (targetRemains) assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
-      else await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
+      if (stage === 'after_owned_remove_anchor_create') {
+        assert.deepEqual(
+          (await fixture.createService().list({ projectId: PROJECT_ID, refresh: true })).assets,
+          []
+        );
+        assert.deepEqual(await readFile(privatePath), external);
+        assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+      } else {
+        await assert.rejects(
+          fixture.createService().list({ projectId: PROJECT_ID, refresh: true }),
+          { code: 'GALLERY_DELETE_OUTPUT_CONFLICT' }
+        );
+        assert.deepEqual(await readFile(privatePath), external);
+        if (targetRemains) assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+        else await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
+      }
     });
   }
 });
@@ -864,14 +1561,23 @@ test('same-process owned-remove mismatches stay in their private namespace', asy
         }
       });
 
-      await assert.rejects(
-        failing.deleteImages({
+      if (stage === 'after_owned_remove_quarantine_identity') {
+        const deleted = await failing.deleteImages({
           projectId: PROJECT_ID, imageId: currentImageId, scope: 'asset'
-        }),
-        (error) => ['GALLERY_DELETE_OUTPUT_CONFLICT', 'INVALID_GALLERY_IMAGE'].includes(error?.code)
-      );
-      assert.deepEqual(await readFile(privatePath), external);
-      await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
+        });
+        assert.equal(deleted.deletedCount, 1);
+        assert.deepEqual(await readFile(privatePath), external);
+        await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
+      } else {
+        await assert.rejects(
+          failing.deleteImages({
+            projectId: PROJECT_ID, imageId: currentImageId, scope: 'asset'
+          }),
+          (error) => ['GALLERY_DELETE_OUTPUT_CONFLICT', 'INVALID_GALLERY_IMAGE'].includes(error?.code)
+        );
+        assert.deepEqual(await readFile(privatePath), external);
+        await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
+      }
     });
   }
 });
@@ -906,8 +1612,284 @@ test('owned output quarantine acquisition never overwrites a concurrent destinat
   assert.deepEqual(await readFile(quarantinePath), external);
 });
 
+test('owned removal preserves a stable-output replacement created after anchor capture', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const gallery = await fixture.service.list({ projectId: PROJECT_ID });
+  const currentImageId = gallery.assets[0].currentImageId;
+  const external = Buffer.from('external stable output after anchor capture');
+  let acquisitionPath;
+  const deleting = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_owned_remove_anchor_create') return;
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      const ownership = Object.values(journal.outputOwnershipByGroup)[0];
+      const token = createHash('sha256')
+        .update(JSON.stringify(ownership.identity)).digest('hex').slice(0, 24);
+      acquisitionPath = join(
+        dirname(fixture.primaryAbsolute), `.${token}.gallery-owned-acquire`
+      );
+      await rm(fixture.primaryAbsolute);
+      await writeFile(fixture.primaryAbsolute, external);
+    }
+  });
+
+  await deleting.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: currentImageId,
+    scope: 'asset'
+  });
+
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), external);
+  await assert.rejects(access(acquisitionPath), { code: 'ENOENT' });
+  assert.deepEqual(
+    (await fixture.createService().list({ projectId: PROJECT_ID, refresh: true })).assets,
+    []
+  );
+});
+
+test('owned removal restores a stable-output replacement acquired at the move boundary', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const gallery = await fixture.service.list({ projectId: PROJECT_ID });
+  const currentImageId = gallery.assets[0].currentImageId;
+  const external = Buffer.from('external stable output at acquisition boundary');
+  let acquisitionPath;
+  const deleting = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'before_owned_remove_acquire_namespace') return;
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      const ownership = Object.values(journal.outputOwnershipByGroup)[0];
+      const token = createHash('sha256')
+        .update(JSON.stringify(ownership.identity)).digest('hex').slice(0, 24);
+      acquisitionPath = join(
+        dirname(fixture.primaryAbsolute), `.${token}.gallery-owned-acquire`
+      );
+      await rm(fixture.primaryAbsolute);
+      await writeFile(fixture.primaryAbsolute, external);
+    }
+  });
+
+  await deleting.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: currentImageId,
+    scope: 'asset'
+  });
+
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), external);
+  await assert.rejects(access(acquisitionPath), { code: 'ENOENT' });
+  assert.deepEqual(
+    (await fixture.createService().list({ projectId: PROJECT_ID, refresh: true })).assets,
+    []
+  );
+});
+
+test('exact acquisition rejects a public replacement before private restore phases', async (t) => {
+  for (const crashStage of [
+    'before_owned_remove_acquire_restore',
+    'after_owned_remove_acquire_restore'
+  ]) {
+    await t.test(crashStage, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const gallery = await fixture.service.list({ projectId: PROJECT_ID });
+      const currentImageId = gallery.assets[0].currentImageId;
+      const external = Buffer.from(`external stable output for ${crashStage}`);
+      let reachedRestore = false;
+      const deleting = fixture.createService({
+        lifecycleFault: async (stage) => {
+          if (stage === 'before_owned_remove_acquire_namespace') {
+            await rm(fixture.primaryAbsolute);
+            await writeFile(fixture.primaryAbsolute, external);
+          }
+          if (stage === crashStage) reachedRestore = true;
+        }
+      });
+      await deleting.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: currentImageId,
+        scope: 'asset'
+      });
+
+      assert.equal(reachedRestore, false);
+      const restarted = fixture.createService();
+      assert.deepEqual(
+        (await restarted.list({ projectId: PROJECT_ID, refresh: true })).assets,
+        []
+      );
+      assert.deepEqual(await readFile(fixture.primaryAbsolute), external);
+      const outputNames = await readdir(dirname(fixture.primaryAbsolute));
+      assert.equal(outputNames.some((name) => name.includes('.gallery-owned-')), false);
+    });
+  }
+});
+
+test('owned removal never moves an external source replaced at exact acquisition', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const currentImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const external = Buffer.from('external source at the owned-remove namespace boundary');
+  let crossedMoveBoundary = false;
+  const deleting = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage === 'before_owned_remove_acquire_namespace') {
+        await rm(fixture.primaryAbsolute);
+        await writeFile(fixture.primaryAbsolute, external);
+      }
+      if (stage === 'after_owned_remove_acquire_move_unjournaled') crossedMoveBoundary = true;
+    }
+  });
+  await deleting.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: currentImageId,
+    scope: 'asset'
+  });
+
+  assert.equal(crossedMoveBoundary, false);
+  const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.deepEqual(gallery.assets, []);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), external);
+  const outputNames = await readdir(dirname(fixture.primaryAbsolute));
+  assert.equal(outputNames.some((name) => name.includes('.gallery-owned-')), false);
+});
+
+test('owned removal leaves a pre-acquisition external source public across restart', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const currentImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const movedExternal = Buffer.from('external output moved by owned removal');
+  let acquisitionPath;
+  let crossedMoveBoundary = false;
+  const deleting = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage === 'before_owned_remove_acquire_namespace') {
+        const journal = JSON.parse(await readFile(join(
+          fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+        ), 'utf8'));
+        const ownership = Object.values(journal.outputOwnershipByGroup)[0];
+        const token = createHash('sha256')
+          .update(JSON.stringify(ownership.identity)).digest('hex').slice(0, 24);
+        acquisitionPath = join(
+          dirname(fixture.primaryAbsolute), `.${token}.gallery-owned-acquire`
+        );
+        await rm(fixture.primaryAbsolute);
+        await writeFile(fixture.primaryAbsolute, movedExternal);
+      }
+      if (stage === 'after_owned_remove_acquire_move') crossedMoveBoundary = true;
+    }
+  });
+  await deleting.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: currentImageId,
+    scope: 'asset'
+  });
+
+  assert.equal(crossedMoveBoundary, false);
+  assert.deepEqual(
+    (await fixture.createService().list({ projectId: PROJECT_ID, refresh: true })).assets,
+    []
+  );
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), movedExternal);
+  await assert.rejects(access(acquisitionPath), { code: 'ENOENT' });
+});
+
+test('owned removal has no private restore phase for a rejected external source', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const currentImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const movedExternal = Buffer.from('external output awaiting exact restore');
+  let acquisitionPath;
+  let reachedRestore = false;
+  const deleting = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage === 'before_owned_remove_acquire_namespace') {
+        const journal = JSON.parse(await readFile(join(
+          fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+        ), 'utf8'));
+        const ownership = Object.values(journal.outputOwnershipByGroup)[0];
+        const token = createHash('sha256')
+          .update(JSON.stringify(ownership.identity)).digest('hex').slice(0, 24);
+        acquisitionPath = join(
+          dirname(fixture.primaryAbsolute), `.${token}.gallery-owned-acquire`
+        );
+        await rm(fixture.primaryAbsolute);
+        await writeFile(fixture.primaryAbsolute, movedExternal);
+      }
+      if (stage === 'before_owned_remove_acquire_restore') reachedRestore = true;
+    }
+  });
+
+  await deleting.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: currentImageId,
+    scope: 'asset'
+  });
+  assert.equal(reachedRestore, false);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), movedExternal);
+  await assert.rejects(access(acquisitionPath), { code: 'ENOENT' });
+});
+
+test('owned removal replay accepts Windows tunneled birthtime for its exact acquisition', {
+  skip: process.platform !== 'win32'
+}, async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const currentImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  let acquisitionPath;
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage === 'before_owned_remove_acquire_move') {
+        const journal = JSON.parse(await readFile(join(
+          fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+        ), 'utf8'));
+        const ownership = Object.values(journal.outputOwnershipByGroup)[0];
+        const token = createHash('sha256')
+          .update(JSON.stringify(ownership.identity)).digest('hex').slice(0, 24);
+        acquisitionPath = join(
+          dirname(fixture.primaryAbsolute), `.${token}.gallery-owned-acquire`
+        );
+        await writeFile(acquisitionPath, 'Windows name-tunneling seed');
+        await rm(acquisitionPath);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      if (stage !== 'after_owned_remove_acquire_move') return;
+      const error = new Error('crash:owned-remove-tunneled-birthtime');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: currentImageId,
+    scope: 'asset'
+  }), /crash:owned-remove-tunneled-birthtime/u);
+
+  const journalPath = join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  );
+  const journal = JSON.parse(await readFile(journalPath, 'utf8'));
+  assert.equal(journal.ownedRemoval.phase, 'moved');
+  assert.notEqual(
+    journal.ownedRemoval.acquireIdentity.birthtimeMs,
+    journal.ownedRemoval.acquiredIdentity.birthtimeMs
+  );
+
+  const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.deepEqual(gallery.assets, []);
+  await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
+});
+
 test('logical delete preserves an overwritten or invalid delivery source it no longer owns', async (t) => {
   for (const [label, replacement] of [
+    ['same-png', DERIVED_PNG],
     ['different-png', PRIMARY_PNG],
     ['invalid-png', Buffer.from('external replacement')]
   ]) {
@@ -940,6 +1922,7 @@ test('logical delete preserves an overwritten or invalid delivery source it no l
 
 test('logical delete preserves a different-byte or invalid stable-output replacement', async (t) => {
   for (const [label, replacement] of [
+    ['same-png', PRIMARY_PNG],
     ['different-png', DERIVED_PNG],
     ['invalid-png', Buffer.from('external output replacement')]
   ]) {
@@ -988,6 +1971,161 @@ test('restart does not reimport an unowned delivery retained by an active trash 
   assert.deepEqual(gallery.assets, []);
   assert.equal((await restarted.listTrash({ projectId: PROJECT_ID })).entries.length, 1);
   assert.deepEqual(await readFile(fixture.primaryAbsolute), DERIVED_PNG);
+  const externalDigest = sha256(DERIVED_PNG);
+  await assert.rejects(access(join(
+    fixture.root,
+    '.ka', 'state', 'gallery', 'blobs', externalDigest.slice(0, 2), `${externalDigest}.png`
+  )), { code: 'ENOENT' });
+});
+
+test('asset restore preserves a different valid external delivery and journals it as unowned', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: PROJECT_ID });
+  const primaryImageId = before.assets[0].currentImageId;
+  const primaryGroup = (await fixture.service.listImageGroups({
+    projectId: PROJECT_ID,
+    assetId: ASSET_ID
+  })).groups.find((group) => group.groupType === 'primary');
+  await rm(fixture.primaryAbsolute);
+  await writeFile(fixture.primaryAbsolute, DERIVED_PNG);
+  const externalIdentity = await lstat(fixture.primaryAbsolute);
+
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: primaryImageId,
+    scope: 'asset'
+  });
+  await fixture.service.restoreTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  });
+
+  const restarted = fixture.createService();
+  const restored = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(restored.assets[0].currentImageId, primaryImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), DERIVED_PNG);
+  const retainedIdentity = await lstat(fixture.primaryAbsolute);
+  assert.equal(retainedIdentity.dev, externalIdentity.dev);
+  assert.equal(retainedIdentity.ino, externalIdentity.ino);
+  const currentState = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'current.json'
+  ), 'utf8'));
+  assert.equal(currentState.unownedOutputByGroup[primaryGroup.groupId], primaryImageId);
+  assert.equal(currentState.outputIdentityByGroup[primaryGroup.groupId], undefined);
+});
+
+test('asset restore preserves an invalid external delivery across restart', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const gallery = await fixture.service.list({ projectId: PROJECT_ID });
+  const primaryImageId = gallery.assets[0].currentImageId;
+  const primaryGroup = (await fixture.service.listImageGroups({
+    projectId: PROJECT_ID,
+    assetId: ASSET_ID
+  })).groups.find((group) => group.groupType === 'primary');
+  const external = Buffer.from('invalid external stable delivery');
+  await rm(fixture.primaryAbsolute);
+  await writeFile(fixture.primaryAbsolute, external);
+  const externalIdentity = await lstat(fixture.primaryAbsolute);
+
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID, imageId: primaryImageId, scope: 'asset'
+  });
+  await fixture.service.restoreTrash({
+    projectId: PROJECT_ID, deletionId: deleted.deletionId
+  });
+
+  const restarted = fixture.createService();
+  assert.equal(
+    (await restarted.list({ projectId: PROJECT_ID, refresh: true })).assets[0].currentImageId,
+    primaryImageId
+  );
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), external);
+  const retainedIdentity = await lstat(fixture.primaryAbsolute);
+  assert.equal(retainedIdentity.dev, externalIdentity.dev);
+  assert.equal(retainedIdentity.ino, externalIdentity.ino);
+  const currentState = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'current.json'
+  ), 'utf8'));
+  assert.equal(currentState.unownedOutputByGroup[primaryGroup.groupId], primaryImageId);
+  assert.equal(currentState.outputIdentityByGroup[primaryGroup.groupId], undefined);
+});
+
+test('asset restore republishes a missing delivery and persists its exact ownership', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const gallery = await fixture.service.list({ projectId: PROJECT_ID });
+  const primaryImageId = gallery.assets[0].currentImageId;
+  const primaryGroup = (await fixture.service.listImageGroups({
+    projectId: PROJECT_ID,
+    assetId: ASSET_ID
+  })).groups.find((group) => group.groupType === 'primary');
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID, imageId: primaryImageId, scope: 'asset'
+  });
+  await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
+
+  await fixture.service.restoreTrash({
+    projectId: PROJECT_ID, deletionId: deleted.deletionId
+  });
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  const currentState = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'current.json'
+  ), 'utf8'));
+  assert.equal(typeof currentState.outputIdentityByGroup[primaryGroup.groupId].inoExact, 'string');
+  assert.equal(currentState.unownedOutputByGroup[primaryGroup.groupId], undefined);
+
+  const restarted = fixture.createService();
+  assert.equal(
+    (await restarted.list({ projectId: PROJECT_ID, refresh: true })).assets[0].currentImageId,
+    primaryImageId
+  );
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+});
+
+test('restore crash preserves an external delivery marker and converges on restart', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const primaryImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const primaryGroup = (await fixture.service.listImageGroups({
+    projectId: PROJECT_ID,
+    assetId: ASSET_ID
+  })).groups.find((group) => group.groupType === 'primary');
+  await rm(fixture.primaryAbsolute);
+  await writeFile(fixture.primaryAbsolute, DERIVED_PNG);
+  const externalIdentity = await lstat(fixture.primaryAbsolute);
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID, imageId: primaryImageId, scope: 'asset'
+  });
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_restore_trash_persist') return;
+      const error = new Error('crash:restore-external-delivery');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.restoreTrash({
+    projectId: PROJECT_ID, deletionId: deleted.deletionId
+  }), /crash:restore-external-delivery/u);
+
+  const restarted = fixture.createService();
+  assert.equal(
+    (await restarted.list({ projectId: PROJECT_ID, refresh: true })).assets[0].currentImageId,
+    primaryImageId
+  );
+  const retainedIdentity = await lstat(fixture.primaryAbsolute);
+  assert.equal(retainedIdentity.dev, externalIdentity.dev);
+  assert.equal(retainedIdentity.ino, externalIdentity.ino);
+  const currentState = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'current.json'
+  ), 'utf8'));
+  assert.equal(currentState.unownedOutputByGroup[primaryGroup.groupId], primaryImageId);
+  await assert.rejects(access(join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  )), { code: 'ENOENT' });
 });
 
 test('trash delivery suppression ends at purge and does not hide a different asset identity', async (t) => {
@@ -1089,6 +2227,137 @@ test('primary current rollback preserves an unowned stable output while completi
   }
 });
 
+test('delete recovery republishes a missing primary fallback and persists ownership', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'missing-current-fallback', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '1'.repeat(32)
+  });
+  await rm(fixture.primaryAbsolute);
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_group_persist') return;
+      const error = new Error('crash:missing-primary-fallback');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /crash:missing-primary-fallback/u);
+
+  const restarted = fixture.createService();
+  const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  const currentState = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'current.json'
+  ), 'utf8'));
+  const groupId = currentState.primaryGroupByAsset[ASSET_KEY];
+  assert.equal(typeof currentState.outputIdentityByGroup[groupId].inoExact, 'string');
+  assert.equal(currentState.unownedOutputByGroup[groupId], undefined);
+});
+
+test('delete output handoff crash retains publication ownership for restart and next current', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'delete-output-handoff', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '2'.repeat(32)
+  });
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_lifecycle_output_result_before_delivery_persist') return;
+      const error = new Error('crash:delete-output-handoff');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /crash:delete-output-handoff/u);
+
+  const restarted = fixture.createService();
+  const recovered = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(recovered.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  const next = await registerPrimaryRevision(
+    { ...fixture, service: restarted },
+    originalImageId,
+    'delete-output-handoff-next',
+    '2026-08-30T02:02:00.000Z'
+  );
+  await restarted.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: next.childImageId,
+    operationId: '3'.repeat(32)
+  });
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), DERIVED_PNG);
+});
+
+test('restore output handoff crash replays the terminal publication before next current', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'restore-output-handoff', '2026-08-30T02:01:00.000Z'
+  );
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: originalImageId,
+    scope: 'asset'
+  });
+  await assert.rejects(access(fixture.primaryAbsolute), { code: 'ENOENT' });
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_lifecycle_output_result_before_delivery_persist') return;
+      const error = new Error('crash:restore-output-handoff');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+
+  await assert.rejects(crashing.restoreTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  }), /crash:restore-output-handoff/u);
+  const journal = JSON.parse(await readFile(join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  ), 'utf8'));
+  assert.equal(journal.output.phase, 'cleaned');
+  assert.deepEqual(journal.restore.outputIdentityByGroup, {});
+
+  const restarted = fixture.createService();
+  const recovered = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(recovered.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  await restarted.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '4'.repeat(32)
+  });
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), DERIVED_PNG);
+});
+
 test('registration replay recovers blob, immutable receipt, and derived group publication windows', async (t) => {
   for (const stage of ['after_blob_install', 'after_receipt_store', 'after_group_store']) {
     await t.test(stage, async (context) => {
@@ -1171,12 +2440,18 @@ test('recovery never removes a same-bytes stable output replacement it does not 
   }), /crash:before-owned-output-remove/u);
   await rm(fixture.primaryAbsolute);
   await writeFile(fixture.primaryAbsolute, PRIMARY_PNG);
+  const externalIdentity = await lstat(fixture.primaryAbsolute);
 
   const restarted = fixture.createService();
-  await assert.rejects(restarted.list({ projectId: PROJECT_ID, refresh: true }), {
-    code: 'GALLERY_DELETE_OUTPUT_CONFLICT'
-  });
+  const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.deepEqual(gallery.assets, []);
   assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  const retainedIdentity = await lstat(fixture.primaryAbsolute);
+  assert.equal(retainedIdentity.dev, externalIdentity.dev);
+  assert.equal(retainedIdentity.ino, externalIdentity.ino);
+  await assert.rejects(access(join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  )), { code: 'ENOENT' });
 });
 
 test('failed lifecycle output rollback preserves a same-bytes replacement from another writer', async (t) => {
@@ -1208,7 +2483,7 @@ test('failed lifecycle output rollback preserves a same-bytes replacement from a
   assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
 });
 
-test('candidate recovery rejects a same-bytes replacement with a different file identity', async (t) => {
+test('candidate recovery preserves a same-bytes replacement and retries a fresh path', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
@@ -1221,6 +2496,7 @@ test('candidate recovery rejects a same-bytes replacement with a different file 
     imageId: revision.childImageId,
     operationId: 'a'.repeat(32)
   });
+  let replacedCandidate;
   const crashing = fixture.createService({
     lifecycleFault: async (stage) => {
       if (stage !== 'after_lifecycle_output_candidate_sync') return;
@@ -1228,10 +2504,10 @@ test('candidate recovery rejects a same-bytes replacement with a different file 
         fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
       );
       const journal = JSON.parse(await readFile(journalPath, 'utf8'));
-      const candidatePath = join(fixture.root, ...journal.output.candidatePath.split('/'));
-      const bytes = await readFile(candidatePath);
-      await rm(candidatePath);
-      await writeFile(candidatePath, bytes);
+      replacedCandidate = join(fixture.root, ...journal.output.candidatePath.split('/'));
+      const bytes = await readFile(replacedCandidate);
+      await rm(replacedCandidate);
+      await writeFile(replacedCandidate, bytes);
       const error = new Error('crash:candidate-owner-replaced');
       error.simulateProcessCrash = true;
       throw error;
@@ -1243,9 +2519,59 @@ test('candidate recovery rejects a same-bytes replacement with a different file 
     scope: 'branch'
   }), /candidate-owner-replaced/u);
 
-  await assert.rejects(fixture.createService().list({ projectId: PROJECT_ID }), {
-    code: 'GALLERY_DELETE_OUTPUT_CONFLICT'
+  const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  assert.deepEqual(await readFile(replacedCandidate), PRIMARY_PNG);
+  await assert.rejects(access(join(
+    fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+  )), { code: 'ENOENT' });
+});
+
+test('candidate restart checks the full journaled identity before truncating', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'candidate-full-identity', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: 'b'.repeat(32)
   });
+  const foreignBytes = Buffer.from('external-writer-mutated-candidate');
+  let candidatePath;
+  let foreignIdentity;
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_lifecycle_output_candidate_reserve_journaled') return;
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      candidatePath = join(fixture.root, ...journal.output.candidatePath.split('/'));
+      await writeFile(candidatePath, foreignBytes);
+      foreignIdentity = await lstat(candidatePath);
+      const error = new Error('crash:candidate-full-identity');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /crash:candidate-full-identity/u);
+
+  const restarted = fixture.createService();
+  const recovered = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(recovered.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(candidatePath), foreignBytes);
+  const retained = await lstat(candidatePath);
+  assert.equal(retained.dev, foreignIdentity.dev);
+  assert.equal(retained.ino, foreignIdentity.ino);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
 });
 
 test('candidate recovery never adopts an external replacement from the unjournaled reserve window', async (t) => {
@@ -1336,7 +2662,64 @@ test('missing retired output replays a journaled fresh-candidate reset reserve',
   assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
 });
 
-test('copy publication recovery rejects a same-bytes target without candidate provenance', async (t) => {
+test('candidate reset preserves a same-token replacement and journals a fresh path', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'candidate-reset-token-replacement', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '1'.repeat(32)
+  });
+  const retiring = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_lifecycle_output_candidate_retire') return;
+      const error = new Error('crash:candidate-retired-for-token-replacement');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(retiring.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  }), /candidate-retired-for-token-replacement/u);
+  await rm(fixture.primaryAbsolute, { force: true });
+
+  let collidedCandidate;
+  let retainedToken;
+  const resetting = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'after_lifecycle_output_candidate_reset_reserve_unjournaled') return;
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      collidedCandidate = join(fixture.root, ...journal.output.candidatePath.split('/'));
+      retainedToken = journal.output.candidateReservationToken;
+      await rm(collidedCandidate);
+      await writeFile(collidedCandidate, retainedToken);
+      const error = new Error('crash:candidate-reset-token-replaced');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(
+    resetting.list({ projectId: PROJECT_ID, refresh: true }),
+    /candidate-reset-token-replaced/u
+  );
+
+  const restarted = fixture.createService();
+  const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  assert.equal(await readFile(collidedCandidate, 'utf8'), retainedToken);
+});
+
+test('publication recovery preserves a same-bytes external target and converges deletion', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
@@ -1351,7 +2734,7 @@ test('copy publication recovery rejects a same-bytes target without candidate pr
   });
   const crashing = fixture.createService({
     lifecycleFault: async (stage) => {
-      if (stage !== 'after_lifecycle_output_namespace_unjournaled') return;
+      if (stage !== 'after_lifecycle_output_target_identity_journaled') return;
       const journal = JSON.parse(await readFile(join(
         fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
       ), 'utf8'));
@@ -1373,10 +2756,68 @@ test('copy publication recovery rejects a same-bytes target without candidate pr
     || /copy-target-owner-replaced/u.test(error?.cause?.message));
 
   const restarted = fixture.createService();
-  await assert.rejects(restarted.list({ projectId: PROJECT_ID, refresh: true }), {
-    code: 'GALLERY_DELETE_OUTPUT_CONFLICT'
-  });
+  const recovered = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(recovered.assets[0].currentImageId, originalImageId);
   assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+});
+
+test('installed and retired publication recovery preserve an external output as unowned', async (t) => {
+  for (const crashStage of [
+    'after_lifecycle_output_namespace',
+    'after_lifecycle_output_candidate_retire'
+  ]) {
+    await t.test(crashStage, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+        .assets[0].currentImageId;
+      const revision = await registerPrimaryRevision(
+        fixture,
+        originalImageId,
+        `external-${crashStage}`,
+        '2026-08-30T02:01:00.000Z'
+      );
+      await fixture.service.setCurrent({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        operationId: createHash('sha256').update(crashStage).digest('hex').slice(0, 32)
+      });
+      let externalIdentity;
+      const crashing = fixture.createService({
+        lifecycleFault: async (stage) => {
+          if (stage !== crashStage) return;
+          const bytes = await readFile(fixture.primaryAbsolute);
+          await rm(fixture.primaryAbsolute);
+          await writeFile(fixture.primaryAbsolute, bytes);
+          externalIdentity = await lstat(fixture.primaryAbsolute);
+          const error = new Error(`crash:external-${crashStage}`);
+          error.simulateProcessCrash = true;
+          throw error;
+        }
+      });
+      await assert.rejects(crashing.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        scope: 'branch'
+      }), new RegExp(`crash:external-${crashStage}`, 'u'));
+
+      const restarted = fixture.createService();
+      const recovered = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+      assert.equal(recovered.assets[0].currentImageId, originalImageId);
+      const retained = await lstat(fixture.primaryAbsolute);
+      assert.equal(retained.dev, externalIdentity.dev);
+      assert.equal(retained.ino, externalIdentity.ino);
+      const currentState = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'current.json'
+      ), 'utf8'));
+      const groupId = currentState.primaryGroupByAsset[ASSET_KEY];
+      assert.equal(currentState.outputIdentityByGroup[groupId], undefined);
+      assert.equal(currentState.unownedOutputByGroup[groupId], originalImageId);
+      await assert.rejects(access(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      )), { code: 'ENOENT' });
+    });
+  }
 });
 
 test('lifecycle publication never overwrites a concurrent stable-output destination', async (t) => {
@@ -1444,7 +2885,7 @@ test('lifecycle detachment never overwrites a concurrent backup destination', as
   assert.deepEqual(await readFile(backupPath), external);
 });
 
-test('lifecycle detachment never moves a concurrently replaced stable-output source', async (t) => {
+test('lifecycle detachment preserves a replaced stable-output source and converges deletion', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
@@ -1466,20 +2907,19 @@ test('lifecycle detachment never moves a concurrently replaced stable-output sou
     }
   });
 
-  await assert.rejects(failing.deleteImages({
+  await failing.deleteImages({
     projectId: PROJECT_ID,
     imageId: revision.childImageId,
     scope: 'branch'
-  }), (error) => ['GALLERY_DELETE_OUTPUT_CONFLICT', 'GALLERY_IMAGE_CHANGED'].includes(error?.code));
+  });
   assert.deepEqual(await readFile(fixture.primaryAbsolute), external);
   const restarted = fixture.createService();
-  await assert.rejects(restarted.list({ projectId: PROJECT_ID, refresh: true }), {
-    code: 'GALLERY_DELETE_OUTPUT_CONFLICT'
-  });
+  const recovered = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(recovered.assets[0].currentImageId, originalImageId);
   assert.deepEqual(await readFile(fixture.primaryAbsolute), external);
 });
 
-test('copy publication never moves a concurrently replaced candidate source', async (t) => {
+test('publication restores the previous output and preserves a replaced candidate source', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
@@ -1493,9 +2933,11 @@ test('copy publication never moves a concurrently replaced candidate source', as
     operationId: '5'.repeat(32)
   });
   let candidatePath;
+  let replacedCandidate = false;
   const failing = fixture.createService({
     lifecycleFault: async (stage) => {
-      if (stage !== 'before_lifecycle_output_namespace_move') return;
+      if (stage !== 'before_lifecycle_output_namespace_move' || replacedCandidate) return;
+      replacedCandidate = true;
       const journal = JSON.parse(await readFile(join(
         fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
       ), 'utf8'));
@@ -1505,18 +2947,92 @@ test('copy publication never moves a concurrently replaced candidate source', as
     }
   });
 
-  await assert.rejects(failing.deleteImages({
+  await failing.deleteImages({
     projectId: PROJECT_ID,
     imageId: revision.childImageId,
     scope: 'branch'
-  }), (error) => ['GALLERY_DELETE_OUTPUT_CONFLICT', 'GALLERY_IMAGE_CHANGED'].includes(error?.code));
+  });
   assert.deepEqual(await readFile(candidatePath), DERIVED_PNG);
   const restarted = fixture.createService();
-  await assert.rejects(
-    restarted.list({ projectId: PROJECT_ID, refresh: true }),
-    (error) => ['GALLERY_DELETE_OUTPUT_CONFLICT', 'GALLERY_IMAGE_CHANGED'].includes(error?.code)
-  );
+  const recovered = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(recovered.assets[0].currentImageId, originalImageId);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
   assert.deepEqual(await readFile(candidatePath), DERIVED_PNG);
+});
+
+test('lifecycle backup exact install never moves a source replaced after identity capture', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'backup-exact-source-revision', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '6'.repeat(32)
+  });
+  const replacement = await readFile(fixture.primaryAbsolute);
+  let replaced = false;
+  const deleting = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'before_lifecycle_output_backup_exact_install' || replaced) return;
+      replaced = true;
+      await rm(fixture.primaryAbsolute);
+      await writeFile(fixture.primaryAbsolute, replacement);
+    }
+  });
+
+  await deleting.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  });
+
+  assert.equal(replaced, true);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), replacement);
+  const recovered = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(recovered.assets[0].currentImageId, originalImageId);
+});
+
+test('lifecycle candidate exact install preserves a same-byte replacement and retries fresh', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+    .assets[0].currentImageId;
+  const revision = await registerPrimaryRevision(
+    fixture, originalImageId, 'candidate-exact-source-revision', '2026-08-30T02:01:00.000Z'
+  );
+  await fixture.service.setCurrent({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    operationId: '7'.repeat(32)
+  });
+  let replacedCandidate = null;
+  const deleting = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'before_lifecycle_output_candidate_exact_install' || replacedCandidate) return;
+      const journal = JSON.parse(await readFile(join(
+        fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json'
+      ), 'utf8'));
+      replacedCandidate = join(fixture.root, ...journal.output.candidatePath.split('/'));
+      await rm(replacedCandidate);
+      await writeFile(replacedCandidate, PRIMARY_PNG);
+    }
+  });
+
+  await deleting.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: revision.childImageId,
+    scope: 'branch'
+  });
+
+  assert.ok(replacedCandidate);
+  assert.deepEqual(await readFile(replacedCandidate), PRIMARY_PNG);
+  assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+  const recovered = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(recovered.assets[0].currentImageId, originalImageId);
 });
 
 test('an active lifecycle publication excludes receipt and current writers across services', async (t) => {

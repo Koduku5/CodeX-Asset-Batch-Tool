@@ -4,6 +4,7 @@ import {
   buildAndStoreIndex,
   loadReceipts,
   prepareGalleryStorage,
+  preserveCurrentState,
   readStoredReceipt,
   readCurrentState,
   storeImmutableReceipt,
@@ -132,18 +133,6 @@ export function createGalleryService({
         const context = {
           id, projectRoot, rootIdentity, paths, lifecycle, derivedOrderByImageId, index: stored
         };
-        const receipts = lifecyclePublication
-          ? await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint })
-          : null;
-        await completeLifecycleRecovery({
-          context,
-          receipts,
-          publication: lifecyclePublication,
-          checkpoint,
-          replaceOutputMirrorFromBlob,
-          removeOutputMirrorIfOwned,
-          removeOwnedPng
-        });
         return context;
       }
     }
@@ -161,7 +150,9 @@ export function createGalleryService({
     const historical = lifecyclePublication
       ? []
       : await scanHistoricalImagesImpl(projectRoot, {
-        beforeWrite: checkpoint, trashEntries: lifecycle.trash.entries
+        beforeWrite: checkpoint,
+        trashEntries: lifecycle.trash.entries,
+        suppressedOutputPaths: outputMainPaths
       });
     await checkpoint();
     const coveredGenerationSources = generationCoverage(receipts);
@@ -186,7 +177,7 @@ export function createGalleryService({
       }
     );
     await checkpoint();
-    const context = {
+    let context = {
       id, projectRoot, rootIdentity, paths, lifecycle, derivedOrderByImageId, index
     };
     await completeLifecycleRecovery({
@@ -196,7 +187,13 @@ export function createGalleryService({
       checkpoint,
       replaceOutputMirrorFromBlob,
       removeOutputMirrorIfOwned,
-      removeOwnedPng
+      removeOwnedPng,
+      persistDeliveryState: async (deliveryState) => {
+        const nowIso = normalizeClock(clock);
+        context = await rebuildAndCache(context, receipts, nowIso, {
+          currentState: preserveCurrentState(context.index, nowIso, deliveryState)
+        });
+      }
     });
     return context;
   };

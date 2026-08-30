@@ -1,3 +1,86 @@
+export const mergeRestoreDeliveryState = ({
+  currentState,
+  outputIdentityByGroup = {},
+  unownedOutputByGroup = {}
+}) => {
+  const mergedOutputIdentityByGroup = { ...(currentState?.outputIdentityByGroup ?? {}) };
+  const mergedUnownedOutputByGroup = { ...(currentState?.unownedOutputByGroup ?? {}) };
+  const legacyUnsyncedOutputByGroup = {
+    ...(currentState?.legacyUnsyncedOutputByGroup ?? {})
+  };
+  for (const [groupId, identity] of Object.entries(
+    outputIdentityByGroup
+  )) {
+    mergedOutputIdentityByGroup[groupId] = identity;
+    delete mergedUnownedOutputByGroup[groupId];
+    delete legacyUnsyncedOutputByGroup[groupId];
+  }
+  for (const [groupId, imageId] of Object.entries(
+    unownedOutputByGroup
+  )) {
+    mergedUnownedOutputByGroup[groupId] = imageId;
+    delete mergedOutputIdentityByGroup[groupId];
+    legacyUnsyncedOutputByGroup[groupId] = imageId;
+  }
+  return {
+    outputIdentityByGroup: mergedOutputIdentityByGroup,
+    unownedOutputByGroup: mergedUnownedOutputByGroup,
+    legacyUnsyncedOutputByGroup
+  };
+};
+
+export const planTrashRestoreState = async ({
+  entry,
+  receipts,
+  currentIndex,
+  classifyDelivery,
+  context
+}) => {
+  const plannedPrior = entry.previousCurrentImageId
+    ? receipts.get(entry.previousCurrentImageId)
+    : null;
+  const previousCurrentImageId = plannedPrior
+    && !currentIndex.currentByAsset[plannedPrior.assetKey]
+    ? plannedPrior.imageId
+    : null;
+  const previousCurrentByGroup = Object.fromEntries(Object.entries(
+    entry.previousCurrentByGroup
+  ).map(([groupId, imageId]) => [
+    groupId,
+    currentIndex.currentByGroup[groupId] ? null : imageId
+  ]));
+  const restoredHistoryImageIds = entry.versions
+    .filter((version) => version.purpose !== 'primary'
+      && previousCurrentByGroup[version.groupId] !== version.imageId)
+    .map((version) => version.imageId);
+  const outputIdentityByGroup = {};
+  const unownedOutputByGroup = {};
+  for (const [groupId, imageId] of Object.entries(previousCurrentByGroup)) {
+    const receipt = imageId ? receipts.get(imageId) : null;
+    const outputPath = entry.outputByGroup[groupId];
+    if (!receipt || receipt.outputPurpose !== 'primary' || !outputPath) continue;
+    const delivery = await classifyDelivery(
+      context,
+      outputPath,
+      receipt.source,
+      entry.outputOwnershipByGroup[groupId]?.identity ?? null
+    );
+    if (delivery.disposition === 'owned') outputIdentityByGroup[groupId] = delivery.identity;
+    else if (delivery.disposition === 'unowned') unownedOutputByGroup[groupId] = imageId;
+  }
+  return Object.freeze({
+    previousCurrentImageId,
+    previousCurrentByGroup,
+    restoredHistoryImageIds,
+    outputIdentityByGroup,
+    unownedOutputByGroup,
+    unownedSourceImageIds: [...new Set([
+      ...(currentIndex.unownedSourceImageIds ?? []),
+      ...entry.imageIds
+    ])].sort()
+  });
+};
+
 export const applyRestorePublicationState = ({
   currentState,
   publication,
@@ -18,10 +101,24 @@ export const applyRestorePublicationState = ({
   for (const imageId of publication.restore.restoredHistoryImageIds) {
     restoredHistoryImageIds.add(imageId);
   }
+  const deliveryState = mergeRestoreDeliveryState({
+    currentState,
+    outputIdentityByGroup: publication.restore.outputIdentityByGroup,
+    unownedOutputByGroup: publication.restore.unownedOutputByGroup
+  });
+  const sourceIdentityByImageId = { ...(currentState?.sourceIdentityByImageId ?? {}) };
+  const unownedSourceImageIds = new Set(currentState?.unownedSourceImageIds ?? []);
+  for (const imageId of publication.restore.unownedSourceImageIds ?? []) {
+    delete sourceIdentityByImageId[imageId];
+    unownedSourceImageIds.add(imageId);
+  }
   return {
     ...(currentState ?? {}),
     currentByGroup,
     currentByAsset,
+    ...deliveryState,
+    sourceIdentityByImageId,
+    unownedSourceImageIds: [...unownedSourceImageIds],
     restoredHistoryImageIds: [...restoredHistoryImageIds]
   };
 };

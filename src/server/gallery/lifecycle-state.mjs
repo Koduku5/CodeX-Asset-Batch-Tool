@@ -195,6 +195,111 @@ export const normalizeTrashState = (value) => {
   });
 };
 
+export const assertTrashRestoreRelationships = ({ entry, receipts, groupIdForReceipt }) => {
+  const versionsByGroup = new Map();
+  for (const version of entry.versions) {
+    if (version.assetKey !== entry.assetKey) {
+      fail('GALLERY_TRASH_IDENTITY_CONFLICT', '图库回收站资产身份与版本清单不一致', {
+        status: 409
+      });
+    }
+    const groupVersions = versionsByGroup.get(version.groupId) ?? [];
+    groupVersions.push(version);
+    versionsByGroup.set(version.groupId, groupVersions);
+  }
+  if (Object.keys(entry.previousCurrentByGroup).length !== versionsByGroup.size
+    || [...versionsByGroup.keys()].some((groupId) => (
+      !Object.hasOwn(entry.previousCurrentByGroup, groupId)
+    ))) {
+    fail('GALLERY_TRASH_IDENTITY_CONFLICT', '图库回收站 current 组清单与版本组不一致', {
+      status: 409
+    });
+  }
+  for (const [groupId, groupVersions] of versionsByGroup) {
+    const purposes = new Set(groupVersions.map((version) => version.purpose));
+    const deletedCurrents = groupVersions.filter((version) => version.wasCurrent);
+    const previousCurrent = entry.previousCurrentByGroup[groupId];
+    if (purposes.size !== 1 || deletedCurrents.length > 1
+      || (deletedCurrents.length === 1 && previousCurrent !== deletedCurrents[0].imageId)
+      || (deletedCurrents.length === 0 && previousCurrent !== null
+        && entry.imageIds.includes(previousCurrent))) {
+      fail('GALLERY_TRASH_IDENTITY_CONFLICT', '图库回收站删除前 current 与版本身份不一致', {
+        status: 409
+      });
+    }
+  }
+  const primaryGroups = [...versionsByGroup].filter(([, versions]) => (
+    versions[0].purpose === 'primary'
+  ));
+  if (primaryGroups.length > 1) {
+    fail('GALLERY_TRASH_IDENTITY_CONFLICT', '图库回收站包含多个主图组', { status: 409 });
+  }
+  if (primaryGroups.length === 1) {
+    const [primaryGroupId, primaryVersions] = primaryGroups[0];
+    if (entry.previousCurrentImageId !== entry.previousCurrentByGroup[primaryGroupId]) {
+      fail('GALLERY_TRASH_IDENTITY_CONFLICT', '图库回收站资产 current 与主图组 current 不一致', {
+        status: 409
+      });
+    }
+    const deletedPrimaryCurrent = primaryVersions.find((version) => version.wasCurrent);
+    if (deletedPrimaryCurrent && entry.previousCurrentImageId !== deletedPrimaryCurrent.imageId) {
+      fail('GALLERY_TRASH_IDENTITY_CONFLICT', '图库回收站主图 current 与删除版本不一致', {
+        status: 409
+      });
+    }
+  }
+  const primaryGroupIds = new Set(primaryGroups.map(([groupId]) => groupId));
+  if (Object.keys(entry.outputByGroup).length !== primaryGroupIds.size
+    || Object.keys(entry.outputByGroup).some((groupId) => !primaryGroupIds.has(groupId))) {
+    fail('GALLERY_TRASH_IDENTITY_CONFLICT', '图库回收站稳定输出与主图组不一致', {
+      status: 409
+    });
+  }
+  for (const [groupId, ownership] of Object.entries(entry.outputOwnershipByGroup)) {
+    const deletedCurrent = versionsByGroup.get(groupId)?.find((version) => version.wasCurrent);
+    if (!Object.hasOwn(entry.outputByGroup, groupId)
+      || !deletedCurrent
+      || ownership.imageId !== deletedCurrent.imageId
+      || entry.previousCurrentByGroup[groupId] !== ownership.imageId) {
+      fail('GALLERY_TRASH_IDENTITY_CONFLICT', '图库回收站输出所有权与删除前 current 不一致', {
+        status: 409
+      });
+    }
+  }
+  const purposeByGroup = new Map(entry.versions.map((version) => [
+    version.groupId, version.purpose
+  ]));
+  const matchesAsset = (receipt) => receipt
+    && receipt.assetKey === entry.assetKey
+    && receipt.assetId === entry.assetId
+    && receipt.assetName === entry.assetName
+    && receipt.assetType === entry.assetType;
+  for (const version of entry.versions) {
+    if (!matchesAsset(receipts.get(version.imageId))) {
+      fail('GALLERY_TRASH_IDENTITY_CONFLICT', '回收站版本不属于原视觉资产', { status: 409 });
+    }
+  }
+  for (const [groupId, imageId] of Object.entries(entry.previousCurrentByGroup)) {
+    if (imageId === null) continue;
+    const receipt = receipts.get(imageId);
+    if (!matchesAsset(receipt)
+      || groupIdForReceipt(receipt) !== groupId
+      || (receipt.outputPurpose ?? 'primary') !== purposeByGroup.get(groupId)) {
+      fail('GALLERY_TRASH_IDENTITY_CONFLICT', '回收站组 current 与原组或用途不一致', {
+        status: 409
+      });
+    }
+  }
+  if (entry.previousCurrentImageId !== null) {
+    const receipt = receipts.get(entry.previousCurrentImageId);
+    if (!matchesAsset(receipt) || (receipt.outputPurpose ?? 'primary') !== 'primary') {
+      fail('GALLERY_TRASH_IDENTITY_CONFLICT', '回收站资产 current 与原主图身份不一致', {
+        status: 409
+      });
+    }
+  }
+};
+
 export const loadGalleryLifecycleState = async (projectRoot, paths) => {
   const [bindings, trash] = await Promise.all([
     readSafeJson(projectRoot, paths.bindings, { optional: true }),

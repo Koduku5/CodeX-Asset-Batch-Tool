@@ -15,16 +15,72 @@ const validSnapshot = (value) => value && typeof value === 'object' && !Array.is
   && Number.isInteger(value.width) && value.width > 0
   && Number.isInteger(value.height) && value.height > 0;
 
+const validRetraction = (value) => value && typeof value === 'object' && !Array.isArray(value)
+  && ['output', 'backup'].includes(value.kind)
+  && ['prepared', 'acquiring', 'moved', 'restoring', 'deleted', 'restored'].includes(value.phase)
+  && typeof value.targetPath === 'string' && value.targetPath.length > 0
+  && typeof value.retractPath === 'string' && value.retractPath.length > 0
+  && typeof value.sourcePath === 'string' && value.sourcePath.length > 0
+  && ['delete', 'restore'].includes(value.disposition)
+  && ['prepared', 'detached', 'abandoning'].includes(value.completionPhase)
+  && typeof value.releaseCandidate === 'boolean'
+  && validFileIdentity(value.identity)
+  && (value.acquireIdentity === null || validFileIdentity(value.acquireIdentity))
+  && (value.movedIdentity === null || validFileIdentity(value.movedIdentity))
+  && (value.restoredIdentity === null || validFileIdentity(value.restoredIdentity))
+  && (value.restorePath === null
+    || (typeof value.restorePath === 'string' && value.restorePath.length > 0))
+  && (value.phase === 'prepared'
+    ? value.acquireIdentity === null
+      && value.movedIdentity === null
+      && value.restoredIdentity === null
+      && value.restorePath === null
+    : value.phase === 'acquiring'
+      ? validFileIdentity(value.acquireIdentity)
+        && value.movedIdentity === null
+        && value.restoredIdentity === null
+        && value.restorePath === null
+      : value.phase === 'restoring'
+        ? validFileIdentity(value.acquireIdentity)
+          && validFileIdentity(value.movedIdentity)
+          && value.restoredIdentity === null
+          && typeof value.restorePath === 'string'
+      : value.phase === 'restored'
+        ? validFileIdentity(value.acquireIdentity)
+          && validFileIdentity(value.movedIdentity)
+          && validFileIdentity(value.restoredIdentity)
+          && typeof value.restorePath === 'string'
+        : validFileIdentity(value.acquireIdentity)
+          && validFileIdentity(value.movedIdentity)
+          && value.restoredIdentity === null
+          && value.restorePath === null);
+
+const validOwnedRemoval = (value) => value && typeof value === 'object' && !Array.isArray(value)
+  && ['acquiring', 'moved', 'restored'].includes(value.phase)
+  && typeof value.targetPath === 'string' && value.targetPath.length > 0
+  && typeof value.acquisitionPath === 'string' && value.acquisitionPath.length > 0
+  && validSnapshot(value.expectedSnapshot)
+  && validFileIdentity(value.expectedIdentity)
+  && validFileIdentity(value.acquireIdentity)
+  && (value.acquiredIdentity === null || validFileIdentity(value.acquiredIdentity))
+  && (value.restoredIdentity === null || validFileIdentity(value.restoredIdentity))
+  && (value.phase === 'acquiring'
+    ? value.acquiredIdentity === null && value.restoredIdentity === null
+    : value.phase === 'moved'
+      ? validFileIdentity(value.acquiredIdentity) && value.restoredIdentity === null
+      : validFileIdentity(value.acquiredIdentity) && validFileIdentity(value.restoredIdentity));
+
 const normalizeOutputPublication = (value) => {
   if (value === null || value === undefined) return null;
   const previous = value.previous ?? null;
+  const retraction = value.retraction ?? null;
   const previousValid = previous === null || (
     previous && typeof previous === 'object' && !Array.isArray(previous)
     && validSnapshot(previous.snapshot) && validFileIdentity(previous.identity)
   );
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || value.kind !== 'replace'
-    || !['copy', 'link'].includes(value.publicationMode)
+    || !['copy', 'link', 'move'].includes(value.publicationMode)
     || ![
       'preparing',
       'resetting',
@@ -34,6 +90,7 @@ const normalizeOutputPublication = (value) => {
       'backup_installing',
       'backup_installed',
       'detached',
+      'abandoning',
       'installing',
       'installed',
       'retired',
@@ -55,6 +112,17 @@ const normalizeOutputPublication = (value) => {
     || !validSnapshot(value.next.snapshot)
     || (value.backupIdentity !== null && !validFileIdentity(value.backupIdentity))
     || (value.publishedIdentity !== null && !validFileIdentity(value.publishedIdentity))
+    || (retraction !== null && !validRetraction(retraction))
+    || (retraction?.kind === 'backup' && (
+      value.phase !== 'backup_installing'
+      || retraction.targetPath !== value.backupPath
+      || value.backupIdentity === null
+    ))
+    || (retraction?.kind === 'output' && (
+      value.phase !== 'installing'
+      || retraction.targetPath !== value.targetPath
+      || value.publishedIdentity === null
+    ))
     || (value.phase === 'preparing'
       && (value.candidateIdentity !== null
         || value.backupIdentity !== null
@@ -63,7 +131,8 @@ const normalizeOutputPublication = (value) => {
       && (value.candidateIdentity !== null
         || value.candidateReservationToken === null
         || value.publishedIdentity !== null))
-    || (!['preparing', 'resetting'].includes(value.phase) && value.candidateIdentity === null)
+    || (!['preparing', 'resetting', 'abandoning'].includes(value.phase)
+      && value.candidateIdentity === null)
     || (value.phase === 'writing'
       && (value.backupIdentity !== null || value.publishedIdentity !== null))
     || (value.phase === 'rewriting' && value.publishedIdentity !== null)
@@ -71,12 +140,18 @@ const normalizeOutputPublication = (value) => {
       && previous !== null && value.backupIdentity === null)
     || (value.phase === 'prepared'
       && (value.backupIdentity !== null || value.publishedIdentity !== null))
-    || (['backup_installing', 'backup_installed'].includes(value.phase)
+    || (value.phase === 'backup_installing'
+      && (previous === null || value.publishedIdentity !== null
+        || (value.backupIdentity === null && value.publicationMode !== 'move')))
+    || (value.phase === 'backup_installed'
       && (previous === null || value.backupIdentity === null || value.publishedIdentity !== null))
     || (['detached', 'installing', 'installed', 'retired', 'published', 'cleaned'].includes(value.phase)
       && previous !== null && value.backupIdentity === null)
     || (value.phase === 'detached' && value.publishedIdentity !== null)
-    || (['installing', 'installed', 'retired', 'published', 'cleaned'].includes(value.phase)
+    || (value.phase === 'abandoning' && value.publishedIdentity !== null)
+    || (value.phase === 'installing'
+      && value.publishedIdentity === null && value.publicationMode !== 'move')
+    || (['installed', 'retired', 'published', 'cleaned'].includes(value.phase)
       && value.publishedIdentity === null)) {
     fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期输出 publication 无效', {
       status: 409
@@ -108,7 +183,28 @@ const normalizeOutputPublication = (value) => {
       : Object.freeze({ ...value.backupIdentity }),
     publishedIdentity: value.publishedIdentity === null
       ? null
-      : Object.freeze({ ...value.publishedIdentity })
+      : Object.freeze({ ...value.publishedIdentity }),
+    retraction: retraction === null ? null : Object.freeze({
+      kind: retraction.kind,
+      phase: retraction.phase,
+      targetPath: retraction.targetPath,
+      retractPath: retraction.retractPath,
+      sourcePath: retraction.sourcePath,
+      disposition: retraction.disposition,
+      completionPhase: retraction.completionPhase,
+      releaseCandidate: retraction.releaseCandidate,
+      identity: Object.freeze({ ...retraction.identity }),
+      acquireIdentity: retraction.acquireIdentity === null
+        ? null
+        : Object.freeze({ ...retraction.acquireIdentity }),
+      movedIdentity: retraction.movedIdentity === null
+        ? null
+        : Object.freeze({ ...retraction.movedIdentity }),
+      restoredIdentity: retraction.restoredIdentity === null
+        ? null
+        : Object.freeze({ ...retraction.restoredIdentity }),
+      restorePath: retraction.restorePath
+    })
   });
 };
 
@@ -123,6 +219,10 @@ const normalizeJournal = (value) => {
   }
   const outputOwnershipByGroup = value.outputOwnershipByGroup ?? {};
   const restore = value.restore ?? null;
+  const ownedRemoval = value.ownedRemoval ?? null;
+  const restoreOutputIdentities = restore?.outputIdentityByGroup ?? {};
+  const restoreUnownedOutputs = restore?.unownedOutputByGroup ?? {};
+  const restoreUnownedSources = restore?.unownedSourceImageIds ?? [];
   if (!outputOwnershipByGroup || typeof outputOwnershipByGroup !== 'object'
     || Array.isArray(outputOwnershipByGroup)
     || Object.entries(outputOwnershipByGroup).some(([groupId, ownership]) => (
@@ -133,7 +233,8 @@ const normalizeJournal = (value) => {
     ))) {
     fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库生命周期输出所有权无效', { status: 409 });
   }
-  if ((value.operation === 'restore') !== (restore !== null)
+  if ((ownedRemoval !== null && !validOwnedRemoval(ownedRemoval))
+    || (value.operation === 'restore') !== (restore !== null)
     || (restore !== null && (
       !restore || typeof restore !== 'object' || Array.isArray(restore)
       || (restore.previousCurrentImageId !== null
@@ -143,6 +244,20 @@ const normalizeJournal = (value) => {
       || Array.isArray(restore.previousCurrentByGroup)
       || !Array.isArray(restore.restoredHistoryImageIds)
       || restore.restoredHistoryImageIds.some((imageId) => !IMAGE_ID_PATTERN.test(imageId ?? ''))
+      || !restoreOutputIdentities || typeof restoreOutputIdentities !== 'object'
+      || Array.isArray(restoreOutputIdentities)
+      || Object.entries(restoreOutputIdentities).some(([groupId, identity]) => (
+        !IMAGE_GROUP_ID_PATTERN.test(groupId) || !validFileIdentity(identity)
+      ))
+      || !restoreUnownedOutputs || typeof restoreUnownedOutputs !== 'object'
+      || Array.isArray(restoreUnownedOutputs)
+      || Object.entries(restoreUnownedOutputs).some(([groupId, imageId]) => (
+        !IMAGE_GROUP_ID_PATTERN.test(groupId) || !IMAGE_ID_PATTERN.test(imageId ?? '')
+        || Object.hasOwn(restoreOutputIdentities, groupId)
+      ))
+      || !Array.isArray(restoreUnownedSources)
+      || restoreUnownedSources.some((imageId) => !IMAGE_ID_PATTERN.test(imageId ?? ''))
+      || new Set(restoreUnownedSources).size !== restoreUnownedSources.length
       || Object.entries(restore.previousCurrentByGroup).some(([groupId, imageId]) => (
         !IMAGE_GROUP_ID_PATTERN.test(groupId)
         || (imageId !== null && !IMAGE_ID_PATTERN.test(imageId ?? ''))
@@ -159,7 +274,24 @@ const normalizeJournal = (value) => {
     restore: restore === null ? null : Object.freeze({
       previousCurrentImageId: restore.previousCurrentImageId,
       previousCurrentByGroup: Object.freeze({ ...restore.previousCurrentByGroup }),
-      restoredHistoryImageIds: Object.freeze([...restore.restoredHistoryImageIds])
+      restoredHistoryImageIds: Object.freeze([...restore.restoredHistoryImageIds]),
+      outputIdentityByGroup: Object.freeze({ ...restoreOutputIdentities }),
+      unownedOutputByGroup: Object.freeze({ ...restoreUnownedOutputs }),
+      unownedSourceImageIds: Object.freeze([...restoreUnownedSources])
+    }),
+    ownedRemoval: ownedRemoval === null ? null : Object.freeze({
+      phase: ownedRemoval.phase,
+      targetPath: ownedRemoval.targetPath,
+      acquisitionPath: ownedRemoval.acquisitionPath,
+      expectedSnapshot: Object.freeze({ ...ownedRemoval.expectedSnapshot }),
+      expectedIdentity: Object.freeze({ ...ownedRemoval.expectedIdentity }),
+      acquireIdentity: Object.freeze({ ...ownedRemoval.acquireIdentity }),
+      acquiredIdentity: ownedRemoval.acquiredIdentity === null
+        ? null
+        : Object.freeze({ ...ownedRemoval.acquiredIdentity }),
+      restoredIdentity: ownedRemoval.restoredIdentity === null
+        ? null
+        : Object.freeze({ ...ownedRemoval.restoredIdentity })
     }),
     output: normalizeOutputPublication(value.output)
   });
@@ -230,6 +362,49 @@ export const updateLifecycleOutputPublication = async (
     });
   }
   const next = normalizeJournal({ ...journal, output });
+  await writeJsonAtomic(projectRoot, paths.lifecyclePublication, next, { beforeWrite });
+  return next;
+};
+
+export const updateLifecycleOwnedRemoval = async (
+  projectRoot,
+  paths,
+  deletionId,
+  ownedRemoval,
+  { beforeWrite = null } = {}
+) => {
+  const journal = await readLifecyclePublication(projectRoot, paths);
+  if (!journal || journal.deletionId !== deletionId) {
+    fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库文件删除子事务所有权不一致', {
+      status: 409
+    });
+  }
+  const next = normalizeJournal({ ...journal, ownedRemoval });
+  await writeJsonAtomic(projectRoot, paths.lifecyclePublication, next, { beforeWrite });
+  return next;
+};
+
+export const updateLifecycleRestoreDelivery = async (
+  projectRoot,
+  paths,
+  deletionId,
+  { outputIdentityByGroup, unownedOutputByGroup },
+  { beforeWrite = null } = {}
+) => {
+  const journal = await readLifecyclePublication(projectRoot, paths);
+  if (!journal || journal.deletionId !== deletionId || journal.operation !== 'restore') {
+    fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '图库恢复 delivery 状态所有权不一致', {
+      status: 409
+    });
+  }
+  const next = normalizeJournal({
+    ...journal,
+    restore: {
+      ...journal.restore,
+      outputIdentityByGroup,
+      unownedOutputByGroup
+    }
+  });
   await writeJsonAtomic(projectRoot, paths.lifecyclePublication, next, { beforeWrite });
   return next;
 };

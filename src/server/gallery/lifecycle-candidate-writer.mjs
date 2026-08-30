@@ -1,9 +1,9 @@
-import { lstat, open, readFile, writeFile } from 'node:fs/promises';
+import { lstat, open, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { fail } from './errors.mjs';
 import { syncGalleryDirectory } from './persistence.mjs';
-import { fileIdentity, sameFileObject } from './publication-identity.mjs';
+import { fileIdentity, sameFileIdentity, sameFileObject } from './publication-identity.mjs';
 
 export const createLifecycleCandidateWriter = ({
   context,
@@ -14,6 +14,12 @@ export const createLifecycleCandidateWriter = ({
   captureOwnedPng,
   lifecycleFault
 }) => {
+  const isUnownedCandidate = (error) => [
+    'GALLERY_IMAGE_CHANGED',
+    'INVALID_GALLERY_IMAGE',
+    'GALLERY_IMAGE_NOT_FOUND',
+    'GALLERY_PATH_MISSING'
+  ].includes(error?.code);
   const reserveCandidate = async (phase) => {
     const state = getState();
     const reservationToken = state.candidateReservationToken;
@@ -21,20 +27,20 @@ export const createLifecycleCandidateWriter = ({
     try {
       if (reservationToken) {
         try {
-          await writeFile(candidate.absolute, reservationToken, { flag: 'wx' });
-          await syncGalleryDirectory(dirname(candidate.absolute));
+          handle = await open(candidate.absolute, 'wx');
         } catch (error) {
           if (error?.code !== 'EEXIST') throw error;
+          return false;
         }
-        handle = await open(candidate.absolute, 'r+');
-        const before = await handle.stat();
-        const pathInfo = await lstat(candidate.absolute);
-        const retainedToken = await handle.readFile('utf8');
-        const after = await handle.stat();
+        await handle.writeFile(reservationToken);
+        await handle.sync();
+        await syncGalleryDirectory(dirname(candidate.absolute));
+        const before = await handle.stat({ bigint: true });
+        const pathInfo = await lstat(candidate.absolute, { bigint: true });
+        const after = await handle.stat({ bigint: true });
         if (!before.isFile() || !pathInfo.isFile() || pathInfo.isSymbolicLink()
           || !sameFileObject(fileIdentity(before), fileIdentity(pathInfo))
-          || !sameFileObject(fileIdentity(before), fileIdentity(after))
-          || retainedToken !== reservationToken) {
+          || !sameFileObject(fileIdentity(before), fileIdentity(after))) {
           fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选保留令牌不属于当前 publication', {
             status: 409
           });
@@ -49,7 +55,7 @@ export const createLifecycleCandidateWriter = ({
           });
         }
       }
-      const identity = fileIdentity(await handle.stat());
+      const identity = fileIdentity(await handle.stat({ bigint: true }));
       await lifecycleFault(state.phase === 'resetting'
         ? 'after_lifecycle_output_candidate_reset_reserve_unjournaled'
         : 'after_lifecycle_output_candidate_reserve_unjournaled');
@@ -57,8 +63,11 @@ export const createLifecycleCandidateWriter = ({
         ...state,
         phase,
         candidateIdentity: identity,
+        candidateReservationToken: null,
         publishedIdentity: null
       });
+      await lifecycleFault('after_lifecycle_output_candidate_reserve_journaled');
+      return true;
     } finally {
       await handle?.close().catch(() => {});
     }
@@ -69,30 +78,35 @@ export const createLifecycleCandidateWriter = ({
     let handle;
     try {
       handle = await open(candidate.absolute, 'r+');
-      const before = fileIdentity(await handle.stat());
-      if (!sameFileObject(before, state.candidateIdentity)) {
-        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选写入身份不再属于当前 publication', {
-          status: 409
-        });
+      const before = fileIdentity(await handle.stat({ bigint: true }));
+      if (!sameFileIdentity(before, state.candidateIdentity)) {
+        return false;
       }
       await handle.truncate(0);
       await handle.writeFile(await readFile(blobAbsolute));
       await handle.sync();
-      const after = fileIdentity(await handle.stat());
+      const after = fileIdentity(await handle.stat({ bigint: true }));
       if (!sameFileObject(before, after)) {
-        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选写入期间身份发生变化', { status: 409 });
+        return false;
       }
     } finally {
       await handle?.close().catch(() => {});
     }
     await syncGalleryDirectory(dirname(candidate.absolute));
-    const prepared = await captureOwnedPng(context, candidate.relative, state.next.snapshot);
+    let prepared;
+    try {
+      prepared = await captureOwnedPng(context, candidate.relative, state.next.snapshot);
+    } catch (error) {
+      if (isUnownedCandidate(error)) return false;
+      throw error;
+    }
     if (!sameFileObject(prepared.identity, state.candidateIdentity)) {
-      fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选同步后身份发生变化', { status: 409 });
+      return false;
     }
     await lifecycleFault('after_lifecycle_output_candidate_write_unjournaled');
     await persistState({ ...state, phase: nextPhase, candidateIdentity: prepared.identity });
     await lifecycleFault('after_lifecycle_output_candidate_sync');
+    return true;
   };
 
   return Object.freeze({ reserveCandidate, finishCandidateWrite });

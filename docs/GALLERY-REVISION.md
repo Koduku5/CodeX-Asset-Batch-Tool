@@ -30,6 +30,8 @@
 
 删除/恢复通过排他 lifecycle publication 记录串行提交 trash、组 current/index、source cleanup 与稳定输出；进程退出后按 trash 提交点前滚或回滚，receipt/blob 仍不可变。回收状态与恢复日志同时保存待删除 source/稳定输出的完整文件身份 token；恢复只删除或替换仍与该 token 一致的文件，同字节但由其他写入者替换的文件也会失败关闭。稳定输出替换复用 shared exclusive publication，在分离旧输出、安装候选、验证 PNG 与回滚的每一步核对精确身份。所有 Gallery 读写入口还共享 `.mutation.lock` 的跨进程短租约，防止 register、set-current 与 lifecycle writer 基于彼此的过期索引交错提交。
 
+shared exclusive publication 只负责独占创建与验证 namespace，不自行生成随机业务回滚文件；Windows 的可恢复 Gallery 发布先把 blob 独占复制到私有 candidate 并持久化精确身份，再用无覆盖 move 安装该 candidate，不把直接复制 final target 当作可恢复所有权。Gallery lifecycle journal 负责记录确定性的 retract path、公开 target identity、被移动文件 identity，以及 `prepared`、`acquiring`、`moved`、`deleted`、`restored` 阶段。target→retract、精确删除和无覆盖还原的每个窗口都可在重启时按 journal 重放。若 retract 原子夺取到的是并发写入者文件，系统将其无覆盖还原并把 output publication 降级为只清理仍可证明属于本事务的 candidate/backup；逻辑删除继续收敛，外部 delivery 原样保留。candidate reset 遇到未登记的既有路径时不凭公开 reservation token 认领文件，而是保留未知路径并持久化新的 candidate path、token 与独占创建所得文件身份。
+
 每份 v2 receipt 都绑定 `.ka/state/gallery/blobs/<sha256前两位>/<sha256>.png`。blob 在 receipt 发布前由来源文件独立复制、同步并校验，不与正式输出建立硬链接；receipt 后续只引用这个不可变副本。`outputPath` 仅记录交付来源，交付文件被覆盖、移动或删除不会改变图库版本。旧 v1 receipt 在原输出仍可验证时会懒迁移；缺失或损坏的版本保留在谱系中并显示完整性诊断，不会级联隐藏后代。
 
 返修由 Codex 内置 ImageGen 执行，即使源版本来自 Infinite Canvas API 或历史导入。选择源图时得到的 SHA-256、字节数和项目根身份会随请求进入队列，并在队列原子提交、领取和完成前复核；同路径文件或项目根在窗口内变化时会拒绝旧请求。执行器只得到当前任务的单张 `sourceImage`、合成后的 `effectivePrompt`、目标路径和一次性 worker receipt；成功回执必须记录实际 Prompt，失败也必须经固定脚本回写。

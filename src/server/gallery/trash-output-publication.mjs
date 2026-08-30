@@ -1,6 +1,17 @@
+const applyDeliveryResult = (state, groupId, currentImageId, publication) => {
+  delete state.outputIdentityByGroup[groupId];
+  delete state.unownedOutputByGroup[groupId];
+  delete state.legacyUnsyncedOutputByGroup[groupId];
+  if (publication?.disposition === 'published') {
+    state.outputIdentityByGroup[groupId] = publication.identity;
+  } else if (publication?.disposition === 'unowned') {
+    state.unownedOutputByGroup[groupId] = currentImageId;
+    state.legacyUnsyncedOutputByGroup[groupId] = currentImageId;
+  }
+};
+
 export const publishDeletedAssetOutputs = async ({
   context,
-  selected,
   rawReceipts,
   outputByGroup,
   outputOwnershipByGroup,
@@ -8,36 +19,44 @@ export const publishDeletedAssetOutputs = async ({
   replaceOutputMirrorFromBlob,
   removeOutputMirrorIfOwned
 }) => {
-  const nextCurrentId = context.index.currentByAsset[selected.assetKey] ?? null;
-  const nextCurrent = nextCurrentId
-    ? context.index.receipts.find((receipt) => receipt.imageId === nextCurrentId)
-    : null;
-  const nextOutputOwnership = nextCurrent
-    ? outputOwnershipByGroup[nextCurrent.groupId]
-    : null;
-  if (nextCurrent && (nextCurrent.outputPurpose ?? 'primary') === 'primary'
-    && nextOutputOwnership
-    && context.index.legacyUnsyncedOutputByGroup?.[nextCurrent.groupId]
-      !== nextCurrent.imageId) {
-    await replaceOutputMirrorFromBlob(
-      context,
-      nextCurrent,
-      [{
-        snapshot: rawReceipts.get(nextOutputOwnership.imageId)?.source,
-        identity: nextOutputOwnership.identity
-      }],
-      context.index.outputByGroup[nextCurrent.groupId],
-      { deletionId, groupId: nextCurrent.groupId }
-    );
-    return;
-  }
+  const deliveryState = {
+    outputIdentityByGroup: { ...(context.index.outputIdentityByGroup ?? {}) },
+    unownedOutputByGroup: { ...(context.index.unownedOutputByGroup ?? {}) },
+    legacyUnsyncedOutputByGroup: {
+      ...(context.index.legacyUnsyncedOutputByGroup ?? {})
+    }
+  };
   for (const [groupId, outputPath] of Object.entries(outputByGroup)) {
-    if (context.index.currentByGroup[groupId]) continue;
-    const ownership = outputOwnershipByGroup[groupId];
-    if (!ownership) continue;
-    await removeOutputMirrorIfOwned(context, outputPath, [{
-      snapshot: rawReceipts.get(ownership.imageId)?.source,
-      identity: ownership.identity
-    }]);
+    const currentImageId = context.index.currentByGroup[groupId] ?? null;
+    const currentReceipt = currentImageId
+      ? context.index.receipts.find((receipt) => receipt.imageId === currentImageId)
+      : null;
+    const ownership = outputOwnershipByGroup[groupId] ?? null;
+    if (!currentReceipt) {
+      delete deliveryState.outputIdentityByGroup[groupId];
+      delete deliveryState.unownedOutputByGroup[groupId];
+      delete deliveryState.legacyUnsyncedOutputByGroup[groupId];
+      if (!ownership) continue;
+      await removeOutputMirrorIfOwned(context, outputPath, [{
+        snapshot: rawReceipts.get(ownership.imageId)?.source,
+        identity: ownership.identity
+      }]);
+      continue;
+    }
+    if ((currentReceipt.outputPurpose ?? 'primary') !== 'primary') continue;
+    if (!ownership && (deliveryState.outputIdentityByGroup[groupId]
+      || deliveryState.unownedOutputByGroup[groupId] === currentImageId)) continue;
+    const publication = await replaceOutputMirrorFromBlob(
+      context,
+      currentReceipt,
+      ownership ? [{
+        snapshot: rawReceipts.get(ownership.imageId)?.source,
+        identity: ownership.identity
+      }] : [],
+      outputPath,
+      { deletionId, groupId }
+    );
+    applyDeliveryResult(deliveryState, groupId, currentImageId, publication);
   }
+  return deliveryState;
 };

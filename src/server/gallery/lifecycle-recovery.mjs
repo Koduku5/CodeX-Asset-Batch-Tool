@@ -16,7 +16,10 @@ export const cleanupDeletedSources = async ({
       await removeOwnedPng(context, receipt.source.path, receipt.source, version.sourceIdentity);
       await checkpoint();
     } catch (error) {
-      if (!['GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) throw error;
+      if (![
+        'ENOENT', 'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
+        'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'
+      ].includes(error?.code)) throw error;
     }
   }
 };
@@ -30,12 +33,19 @@ const repairLifecycleOutputs = async ({
   publication
 }) => {
   const { index, lifecycle } = context;
+  const deliveryState = {
+    outputIdentityByGroup: { ...(index.outputIdentityByGroup ?? {}) },
+    unownedOutputByGroup: { ...(index.unownedOutputByGroup ?? {}) },
+    legacyUnsyncedOutputByGroup: { ...(index.legacyUnsyncedOutputByGroup ?? {}) }
+  };
+  const entry = lifecycle.trash.entries.find((item) => (
+    item.deletionId === publication.deletionId
+  ));
   for (const [assetKey, groupId] of Object.entries(index.primaryGroupByAsset)) {
     const currentImageId = index.currentByGroup[groupId];
     const currentReceipt = index.receipts.find((receipt) => receipt.imageId === currentImageId);
     const outputPath = index.outputByGroup[groupId];
-    if (!currentReceipt || !outputPath
-      || index.legacyUnsyncedOutputByGroup?.[groupId] === currentImageId) continue;
+    if (!currentReceipt || !outputPath) continue;
     const replaceableSnapshots = [];
     for (const entry of lifecycle.trash.entries) {
       const ownership = publication?.outputOwnershipByGroup[groupId]
@@ -48,14 +58,28 @@ const repairLifecycleOutputs = async ({
         });
       }
     }
-    if (replaceableSnapshots.length === 0 && publication?.operation !== 'restore') continue;
-    await replaceOutputMirrorFromBlob(
+    const affected = Boolean(entry?.outputByGroup?.[groupId]
+      || publication.restore?.previousCurrentByGroup?.[groupId]);
+    if (!affected || deliveryState.outputIdentityByGroup[groupId]) continue;
+    if (deliveryState.unownedOutputByGroup[groupId] === currentImageId
+      && replaceableSnapshots.length === 0
+      && publication.output?.groupId !== groupId) continue;
+    const result = await replaceOutputMirrorFromBlob(
       context,
       currentReceipt,
       replaceableSnapshots,
       outputPath,
       { deletionId: publication.deletionId, groupId }
     );
+    delete deliveryState.outputIdentityByGroup[groupId];
+    delete deliveryState.unownedOutputByGroup[groupId];
+    delete deliveryState.legacyUnsyncedOutputByGroup[groupId];
+    if (result.disposition === 'published') {
+      deliveryState.outputIdentityByGroup[groupId] = result.identity;
+    } else if (result.disposition === 'unowned') {
+      deliveryState.unownedOutputByGroup[groupId] = currentImageId;
+      deliveryState.legacyUnsyncedOutputByGroup[groupId] = currentImageId;
+    }
     await checkpoint();
   }
   const livePrimaryGroups = new Set(Object.values(index.primaryGroupByAsset));
@@ -73,6 +97,7 @@ const repairLifecycleOutputs = async ({
       await checkpoint();
     }
   }
+  return deliveryState;
 };
 
 export const completeLifecycleRecovery = async ({
@@ -82,10 +107,20 @@ export const completeLifecycleRecovery = async ({
   checkpoint,
   replaceOutputMirrorFromBlob,
   removeOutputMirrorIfOwned,
-  removeOwnedPng
+  removeOwnedPng,
+  persistDeliveryState = null
 }) => {
   if (!publication) return;
-  await repairLifecycleOutputs({
+  if (publication.ownedRemoval) {
+    await removeOwnedPng(
+      context,
+      publication.ownedRemoval.targetPath,
+      publication.ownedRemoval.expectedSnapshot,
+      publication.ownedRemoval.expectedIdentity
+    );
+    await checkpoint();
+  }
+  const deliveryState = await repairLifecycleOutputs({
     context,
     receipts,
     checkpoint,
@@ -93,6 +128,7 @@ export const completeLifecycleRecovery = async ({
     removeOutputMirrorIfOwned,
     publication
   });
+  if (persistDeliveryState) await persistDeliveryState(deliveryState);
   if (publication.operation === 'delete') {
     await cleanupDeletedSources({
       context,

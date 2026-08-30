@@ -60,7 +60,7 @@ Prompt Studio 的单条条件模块调试仍依赖宿主注入的 `promptStudioC
 本轮新增或收口的结构边界：
 
 - Markdown 剧本成为正式输入类型：服务端导入、来源清单、Python 拆集、工作台文件选择和项目命名统一接受 `.md`，并保留 `.txt`/`.docx` 兼容。
-- Node 与 Python 的独占发布、原子替换和目录同步集中到共享协议。Windows 独占发布不再通过硬链接制造后续 `rename` 的 `EPERM` 风险，而使用独占复制；瞬态 `EACCES`/`EBUSY`/`EPERM` 使用有界退避。
+- Node 与 Python 的独占发布、原子替换和目录同步集中到共享协议。Windows 不再通过硬链接制造后续 `rename` 的 `EPERM` 风险：普通发布使用独占复制；需要崩溃恢复的 Gallery 发布先独占复制并登记私有 candidate，再用有界退避的无覆盖 move 安装该精确文件对象。瞬态 `EACCES`/`EBUSY`/`EPERM` 使用有界退避。
 - 软件工作区的目录提交统一使用 `software-workspace/rename-retry.mjs`；项目创建、删除、元数据提交和运行时物化不再各自维护重命名重试。
 - Node 测试由 `tools/run-node-tests.mjs` 统一发现和隔离临时目录；模块发现会忽略 Git 中已记录但工作树已删除的路径，避免把真实删除误报成语法失败。
 - `check_environment.ps1` 通过哈希表 splat 绑定 `node.ps1` 的 `ProjectRoot`，修复数组 splat 把 `-ProjectRoot` 作为 Node 运行参数透传的问题。

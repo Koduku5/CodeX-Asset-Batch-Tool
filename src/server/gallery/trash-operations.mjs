@@ -3,16 +3,28 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { fail } from './errors.mjs';
-import { preserveCurrentState } from './gallery-index.mjs';
+import { preserveCurrentState, readCurrentState } from './gallery-index.mjs';
 import { GALLERY_DELETION_ID_PATTERN } from './identity-contracts.mjs';
-import { writeBindingState, writeTrashState, projectGalleryReceipts } from './lifecycle-state.mjs';
+import {
+  assertTrashRestoreRelationships,
+  writeBindingState,
+  writeTrashState,
+  projectGalleryReceipts
+} from './lifecycle-state.mjs';
 import {
   beginLifecyclePublication,
-  completeLifecyclePublication
+  completeLifecyclePublication,
+  updateLifecycleRestoreDelivery
 } from './lifecycle-publication.mjs';
+import { acknowledgeLifecycleOutputPublication } from './lifecycle-output-publication.mjs';
 import { cleanupDeletedSources } from './lifecycle-recovery.mjs';
+import {
+  mergeRestoreDeliveryState,
+  planTrashRestoreState
+} from './lifecycle-restore-state.mjs';
 import { assertSafePath, projectPath } from './path-safety.mjs';
 import { trashEntryDto } from './trash-dto.mjs';
+import { createTrashDeliveryInspector } from './trash-delivery-state.mjs';
 import { publishDeletedAssetOutputs } from './trash-output-publication.mjs';
 import {
   assertImageId,
@@ -72,6 +84,10 @@ export const createGalleryTrashOperations = ({
   readStoredReceipt,
   lifecycleFault
 }) => {
+  const { captureDurableOwnership, classifyDelivery } = createTrashDeliveryInspector({
+    captureOwnedPng
+  });
+
   const deleteImages = async ({ projectId, imageId, scope = 'branch' } = {}) => {
     const id = assertProjectId(projectId);
     const selectedImageId = assertImageId(imageId);
@@ -84,6 +100,11 @@ export const createGalleryTrashOperations = ({
         const imageIds = deletionClosure(context.index, selectedImageId, scope);
         await assertImagesNotReferencedByActiveWork(context, imageIds);
         const rawReceipts = await loadAllRawReceipts(context);
+        const durableCurrent = await readCurrentState(context.projectRoot, context.paths);
+        const durableOutputIdentities = durableCurrent?.outputIdentityByGroup
+          ?? context.index.outputIdentityByGroup ?? {};
+        const durableSourceIdentities = durableCurrent?.sourceIdentityByImageId
+          ?? context.index.sourceIdentityByImageId ?? {};
         const removedReceipts = imageIds.map((candidate) => rawReceipts.get(candidate)).filter(Boolean);
         await lifecycleFault('after_receipt_blob_verify');
         const now = new Date(normalizeClock(clock));
@@ -94,19 +115,12 @@ export const createGalleryTrashOperations = ({
           const receipt = findReceipt(context.index, rawReceipt.imageId);
           const groupId = receipt.groupId ?? imageGroupIdForReceipt(receipt);
           const isStableOutput = context.index.outputByGroup[groupId] === rawReceipt.source.path;
-          const sourceOwnership = isStableOutput ? null : await captureOwnedPng(
+          const sourceOwnership = isStableOutput ? null : await captureDurableOwnership(
             context,
             rawReceipt.source.path,
-            rawReceipt.source
-          ).catch((error) => {
-            if ([
-              'GALLERY_IMAGE_NOT_FOUND',
-              'GALLERY_PATH_MISSING',
-              'GALLERY_IMAGE_CHANGED',
-              'INVALID_GALLERY_IMAGE'
-            ].includes(error?.code)) return null;
-            throw error;
-          });
+            rawReceipt.source,
+            durableSourceIdentities[rawReceipt.imageId]
+          );
           versionIdentities.push({
             imageId: receipt.imageId,
             versionId: receipt.imageId,
@@ -131,16 +145,12 @@ export const createGalleryTrashOperations = ({
           const currentImageId = context.index.currentByGroup[groupId];
           const currentReceipt = rawReceipts.get(currentImageId);
           if (!currentReceipt || !imageIds.includes(currentImageId)) continue;
-          const ownership = await captureOwnedPng(context, outputPath, currentReceipt.source)
-            .catch((error) => {
-              if ([
-                'GALLERY_IMAGE_NOT_FOUND',
-                'GALLERY_PATH_MISSING',
-                'GALLERY_IMAGE_CHANGED',
-                'INVALID_GALLERY_IMAGE'
-              ].includes(error?.code)) return null;
-              throw error;
-            });
+          const ownership = await captureDurableOwnership(
+            context,
+            outputPath,
+            currentReceipt.source,
+            durableOutputIdentities[groupId]
+          );
           if (!ownership) continue;
           outputOwnershipByGroup[groupId] = {
             imageId: currentImageId,
@@ -179,7 +189,7 @@ export const createGalleryTrashOperations = ({
         await lifecycleFault('after_trash_persist');
         context = await rebuildAndCache(context, rawReceipts, now.toISOString());
         await lifecycleFault('after_group_persist');
-        await publishDeletedAssetOutputs({
+        const deliveryState = await publishDeletedAssetOutputs({
           context,
           selected,
           rawReceipts,
@@ -188,6 +198,15 @@ export const createGalleryTrashOperations = ({
           deletionId,
           replaceOutputMirrorFromBlob,
           removeOutputMirrorIfOwned
+        });
+        await lifecycleFault('after_lifecycle_output_result_before_delivery_persist');
+        context = await rebuildAndCache(context, rawReceipts, now.toISOString(), {
+          currentState: preserveCurrentState(context.index, now.toISOString(), deliveryState)
+        });
+        await acknowledgeLifecycleOutputPublication({
+          context,
+          deletionId,
+          beforeWrite: () => assertRootIdentityUnchanged(context)
         });
         await lifecycleFault('after_output_publication');
         await cleanupDeletedSources({
@@ -255,7 +274,7 @@ export const createGalleryTrashOperations = ({
             } catch (error) {
               if (![
                 'ENOENT', 'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
-                'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE', 'GALLERY_DELETE_OUTPUT_CONFLICT'
+                'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'
               ].includes(error?.code)) throw error;
             }
           }
@@ -359,6 +378,9 @@ export const createGalleryTrashOperations = ({
           ...context.lifecycle,
           trash: nextTrashValue
         });
+        assertTrashRestoreRelationships({
+          entry, receipts: projected, groupIdForReceipt: imageGroupIdForReceipt
+        });
         for (const version of entry.versions) {
           const receipt = projected.get(version.imageId);
           if (!receipt
@@ -371,23 +393,21 @@ export const createGalleryTrashOperations = ({
             });
           }
         }
-        const plannedPrior = entry.previousCurrentImageId
-          ? projected.get(entry.previousCurrentImageId)
-          : null;
-        const restorePreviousCurrentImageId = plannedPrior
-          && !context.index.currentByAsset[plannedPrior.assetKey]
-          ? plannedPrior.imageId
-          : null;
-        const restorePreviousCurrentByGroup = Object.fromEntries(Object.entries(
-          entry.previousCurrentByGroup
-        ).map(([groupId, imageId]) => [
-          groupId,
-          context.index.currentByGroup[groupId] ? null : imageId
-        ]));
-        const restoreHistoryImageIds = entry.versions
-          .filter((version) => version.purpose !== 'primary'
-            && restorePreviousCurrentByGroup[version.groupId] !== version.imageId)
-          .map((version) => version.imageId);
+        const restoreState = await planTrashRestoreState({
+          entry,
+          receipts: projected,
+          currentIndex: context.index,
+          classifyDelivery,
+          context
+        });
+        const {
+          previousCurrentImageId: restorePreviousCurrentImageId,
+          previousCurrentByGroup: restorePreviousCurrentByGroup,
+          restoredHistoryImageIds: restoreHistoryImageIds,
+          outputIdentityByGroup: restoreOutputIdentityByGroup,
+          unownedOutputByGroup: restoreUnownedOutputByGroup,
+          unownedSourceImageIds: restoreUnownedSourceImageIds
+        } = restoreState;
         await beginLifecyclePublication(context.projectRoot, context.paths, {
           operation: 'restore',
           deletionId,
@@ -395,7 +415,10 @@ export const createGalleryTrashOperations = ({
           restore: {
             previousCurrentImageId: restorePreviousCurrentImageId,
             previousCurrentByGroup: restorePreviousCurrentByGroup,
-            restoredHistoryImageIds: restoreHistoryImageIds
+            restoredHistoryImageIds: restoreHistoryImageIds,
+            outputIdentityByGroup: restoreOutputIdentityByGroup,
+            unownedOutputByGroup: restoreUnownedOutputByGroup,
+            unownedSourceImageIds: restoreUnownedSourceImageIds
           }
         }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
         const trash = await writeTrashState(
@@ -424,20 +447,63 @@ export const createGalleryTrashOperations = ({
           currentState: preserveCurrentState(context.index, nowIso, {
             currentByAsset,
             currentByGroup,
-            restoredHistoryImageIds: [...restoredHistoryImageIds]
+            restoredHistoryImageIds: [...restoredHistoryImageIds],
+            ...mergeRestoreDeliveryState({
+              currentState: context.index,
+              outputIdentityByGroup: restoreOutputIdentityByGroup,
+              unownedOutputByGroup: restoreUnownedOutputByGroup
+            }),
+            sourceIdentityByImageId: Object.fromEntries(Object.entries(
+              context.index.sourceIdentityByImageId ?? {}
+            ).filter(([imageId]) => !entry.imageIds.includes(imageId))),
+            unownedSourceImageIds: restoreUnownedSourceImageIds
           })
         });
         await lifecycleFault('after_restore_group_persist');
         const priorGroupId = prior ? imageGroupIdForReceipt(prior) : null;
-        if (prior && context.index.currentByAsset[prior.assetKey] === prior.imageId) {
-          await replaceOutputMirrorFromBlob(
+        if (prior && context.index.currentByAsset[prior.assetKey] === prior.imageId
+          && !restoreOutputIdentityByGroup[priorGroupId]
+          && !restoreUnownedOutputByGroup[priorGroupId]) {
+          const publication = await replaceOutputMirrorFromBlob(
             context,
             prior,
             new Set(),
             context.index.outputByGroup[priorGroupId],
             { deletionId, groupId: priorGroupId }
           );
+          if (publication.disposition === 'published') {
+            restoreOutputIdentityByGroup[priorGroupId] = publication.identity;
+          } else if (publication.disposition === 'unowned') {
+            restoreUnownedOutputByGroup[priorGroupId] = prior.imageId;
+          }
+          await lifecycleFault('after_lifecycle_output_result_before_delivery_persist');
+          await updateLifecycleRestoreDelivery(
+            context.projectRoot,
+            context.paths,
+            deletionId,
+            {
+              outputIdentityByGroup: restoreOutputIdentityByGroup,
+              unownedOutputByGroup: restoreUnownedOutputByGroup
+            },
+            { beforeWrite: () => assertRootIdentityUnchanged(context) }
+          );
         }
+        context = await rebuildAndCache(context, rawReceipts, nowIso, {
+          currentState: preserveCurrentState(context.index, nowIso, {
+            ...mergeRestoreDeliveryState({
+              currentState: context.index,
+              outputIdentityByGroup: restoreOutputIdentityByGroup,
+              unownedOutputByGroup: restoreUnownedOutputByGroup
+            }),
+            sourceIdentityByImageId: context.index.sourceIdentityByImageId ?? {},
+            unownedSourceImageIds: context.index.unownedSourceImageIds ?? []
+          })
+        });
+        await acknowledgeLifecycleOutputPublication({
+          context,
+          deletionId,
+          beforeWrite: () => assertRootIdentityUnchanged(context)
+        });
         await lifecycleFault('after_restore_output_publication');
         await completeLifecyclePublication(
           context.projectRoot,

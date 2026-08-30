@@ -1,79 +1,75 @@
-import { lstat } from 'node:fs/promises';
-import { dirname } from 'node:path';
-
-import { updateLifecycleOutputPublication } from './lifecycle-publication.mjs';
 import { isGalleryFileMissing } from './file-errors.mjs';
-import { moveFileNoReplace } from './exclusive-move.mjs';
-import { syncGalleryDirectory } from './persistence.mjs';
-import { sameFileAcrossRename, sameFileIdentity } from './publication-identity.mjs';
+import { updateLifecycleOutputPublication } from './lifecycle-publication.mjs';
+import { beginLifecycleRetraction } from './lifecycle-publication-retraction.mjs';
 
 export const rollbackLifecycleOutputPublication = async ({
   context,
   deletionId,
-  state,
+  state: initialState,
   output,
   candidate,
   backup,
+  retractionPaths,
   error,
-  captureOwnedPng,
   removeOwnedPng,
-  assertRootIdentityUnchanged
+  persistState,
+  assertRootIdentityUnchanged,
+  lifecycleFault
 }) => {
-  let rollbackComplete = false;
-  let backupOwned = state.previous === null;
-  if (state.previous && state.backupIdentity) {
-    try {
-      const retained = await captureOwnedPng(context, backup.relative, state.previous.snapshot);
-      backupOwned = sameFileIdentity(retained.identity, state.backupIdentity);
-    } catch (ownershipError) {
-      if (!isGalleryFileMissing(ownershipError)) error.rollbackError = ownershipError;
-    }
-  }
-  if (backupOwned && state.publishedIdentity) {
-    try {
-      await removeOwnedPng(context, output.relative, state.next.snapshot, state.publishedIdentity);
-    } catch (ownershipError) {
-      if (!isGalleryFileMissing(ownershipError)) error.rollbackError = ownershipError;
-    }
-  }
+  let state = initialState;
+  let transitioned = false;
   try {
-    const targetMissing = await lstat(output.absolute).then(() => false, (candidateError) => {
-      if (candidateError?.code === 'ENOENT') return true;
-      throw candidateError;
-    });
-    if (targetMissing && state.previous && state.backupIdentity && backupOwned) {
-      await moveFileNoReplace(backup.absolute, output.absolute);
-      await syncGalleryDirectory(dirname(output.absolute));
-      const restored = await captureOwnedPng(context, output.relative, state.previous.snapshot);
-      if (!sameFileAcrossRename(state.backupIdentity, restored.identity)) {
-        const ownershipError = new Error('恢复输出不再属于当前 lifecycle publication');
-        ownershipError.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
-        error.rollbackError = ownershipError;
-      } else {
-        rollbackComplete = true;
-      }
-    } else if (targetMissing && state.previous === null) {
-      rollbackComplete = true;
-    }
-  } catch (rollbackError) {
-    error.rollbackError = rollbackError;
-  }
-  if (rollbackComplete) {
-    try {
-      await removeOwnedPng(
+    if (state.publishedIdentity) {
+      transitioned = true;
+      state = await beginLifecycleRetraction({
+        state,
+        kind: 'output',
+        targetPath: output.relative,
+        retractPath: retractionPaths.output.relative,
+        sourcePath: candidate.relative,
+        targetIdentity: state.publishedIdentity,
+        disposition: 'delete',
+        completionPhase: 'detached',
         context,
-        candidate.relative,
-        state.next.snapshot,
-        state.candidateIdentity
-      );
-    } catch (cleanupError) {
-      if (!isGalleryFileMissing(cleanupError)) {
-        error.rollbackError = cleanupError;
-        rollbackComplete = false;
+        persistState,
+        removeOwnedPng,
+        assertRootIdentityUnchanged,
+        lifecycleFault
+      });
+    }
+    if (state.phase === 'abandoning') return;
+    if (state.previous && state.backupIdentity) {
+      transitioned = true;
+      state = await beginLifecycleRetraction({
+        state,
+        kind: 'backup',
+        targetPath: backup.relative,
+        retractPath: retractionPaths.backup.relative,
+        sourcePath: output.relative,
+        targetIdentity: state.backupIdentity,
+        disposition: 'restore',
+        completionPhase: 'prepared',
+        context,
+        persistState,
+        removeOwnedPng,
+        assertRootIdentityUnchanged,
+        lifecycleFault
+      });
+    }
+    if (state.phase === 'abandoning') return;
+    if (!transitioned) return;
+    if (state.candidateIdentity) {
+      try {
+        await removeOwnedPng(
+          context,
+          candidate.relative,
+          state.next.snapshot,
+          state.candidateIdentity
+        );
+      } catch (cleanupError) {
+        if (!isGalleryFileMissing(cleanupError)) throw cleanupError;
       }
     }
-  }
-  if (rollbackComplete) {
     await updateLifecycleOutputPublication(
       context.projectRoot,
       context.paths,
@@ -81,5 +77,8 @@ export const rollbackLifecycleOutputPublication = async ({
       null,
       { beforeWrite: () => assertRootIdentityUnchanged(context) }
     );
+  } catch (rollbackError) {
+    if (rollbackError?.simulateProcessCrash === true) throw rollbackError;
+    error.rollbackError = rollbackError;
   }
 };

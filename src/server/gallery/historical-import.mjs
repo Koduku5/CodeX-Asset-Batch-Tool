@@ -91,7 +91,7 @@ const fallbackAsset = ({ type, filename, relativePath }) => {
 
 export const scanHistoricalImages = async (
   projectRoot,
-  { beforeWrite = null, trashEntries = [] } = {}
+  { beforeWrite = null, trashEntries = [], suppressedOutputPaths = new Set() } = {}
 ) => {
   const generationByPath = await loadGenerationMetadata(projectRoot);
   const candidates = [];
@@ -113,19 +113,6 @@ export const scanHistoricalImages = async (
     const sourcePath = toRelativePath(projectRoot, file.path);
     const matched = generationByPath.get(sourcePath);
     if (matched && !matched.completed) return null;
-    let verified;
-    try {
-      verified = await readVerifiedPng(projectRoot, sourcePath);
-    } catch (error) {
-      if (['INVALID_GALLERY_IMAGE', 'GALLERY_IMAGE_CHANGED'].includes(error?.code)) return null;
-      throw error;
-    }
-    const blob = await installGalleryBlob(
-      projectRoot,
-      sourcePath,
-      verified.snapshot,
-      { beforeWrite }
-    );
     const matchedAsset = matched
       && matched.assetType === assetType
       && matched.assetId
@@ -142,7 +129,20 @@ export const scanHistoricalImages = async (
       entry.assetKey === assetKey
       && Object.values(entry.outputByGroup).includes(sourcePath)
     ));
-    if (suppressedByTrash) return null;
+    if (suppressedByTrash || suppressedOutputPaths.has(sourcePath)) return null;
+    let verified;
+    try {
+      verified = await readVerifiedPng(projectRoot, sourcePath);
+    } catch (error) {
+      if (['INVALID_GALLERY_IMAGE', 'GALLERY_IMAGE_CHANGED'].includes(error?.code)) return null;
+      throw error;
+    }
+    const blob = await installGalleryBlob(
+      projectRoot,
+      sourcePath,
+      verified.snapshot,
+      { beforeWrite }
+    );
     return normalizeReceipt({
       version: 2,
       imageId: makeImportedImageId({ assetKey, sha256: verified.snapshot.sha256 }),

@@ -1,3 +1,4 @@
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import {
@@ -15,8 +16,9 @@ import {
   toIndexReceipt
 } from './index-cache.mjs';
 import { listSafeFiles, writeJsonAtomic, writeJsonImmutable } from './persistence.mjs';
+import { fileIdentity, sameFileIdentity } from './publication-identity.mjs';
 import { isObject, normalizeReceipt, receiptsEquivalent } from './receipt-contracts.mjs';
-import { ensureSafeDirectory, readSafeJson } from './path-safety.mjs';
+import { ensureSafeDirectory, projectPath, readSafeJson, readVerifiedPng } from './path-safety.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
 import {
   imageGroupIdForReceipt,
@@ -162,6 +164,28 @@ const chooseStableOutputPath = (primaryVersions, requestedOutput, currentImageId
     ?? primaryVersions.find((item) => item.imageId === currentImageId)).source.path;
 };
 
+const observeExpectedPngIdentity = async (projectRoot, outputPath, expected) => {
+  const target = projectPath(projectRoot, outputPath);
+  try {
+    const before = await lstat(target.absolute, { bigint: true });
+    await readVerifiedPng(projectRoot, target.relative, { expected });
+    const after = await lstat(target.absolute, { bigint: true });
+    const beforeIdentity = fileIdentity(before);
+    const afterIdentity = fileIdentity(after);
+    return sameFileIdentity(beforeIdentity, afterIdentity)
+      ? Object.freeze({ disposition: 'matching', identity: afterIdentity })
+      : Object.freeze({ disposition: 'occupied', identity: null });
+  } catch (error) {
+    if (['ENOENT', 'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) {
+      return Object.freeze({ disposition: 'missing', identity: null });
+    }
+    if (['GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'].includes(error?.code)) {
+      return Object.freeze({ disposition: 'occupied', identity: null });
+    }
+    throw error;
+  }
+};
+
 const annotateLineage = (receipts) => {
   const memo = new Map();
   const resolving = new Set();
@@ -280,6 +304,28 @@ export const buildAndStoreIndex = async (
   const approved = new Set((saved?.approvedImageIds ?? []).filter((id) => IMAGE_ID_PATTERN.test(id)));
   const restoredHistoryImageIds = new Set((saved?.restoredHistoryImageIds ?? [])
     .filter((id) => IMAGE_ID_PATTERN.test(id)));
+  const sourceIdentityByImageId = {};
+  const unownedSourceImageIds = new Set(saved?.unownedSourceImageIds ?? []);
+  const savedSourceIdentities = saved?.sourceIdentityByImageId ?? {};
+  const hasSourceOwnershipState = saved === null
+    || (Object.hasOwn(saved, 'sourceIdentityByImageId')
+      && Object.hasOwn(saved, 'unownedSourceImageIds'));
+  for (const receipt of indexedReceipts.values()) {
+    const observed = await observeExpectedPngIdentity(
+      projectRoot, receipt.source.path, receipt.source
+    );
+    const observedIdentity = observed.identity;
+    const savedIdentity = savedSourceIdentities[receipt.imageId] ?? null;
+    const knownUnowned = unownedSourceImageIds.has(receipt.imageId);
+    if (savedIdentity && observedIdentity && sameFileIdentity(savedIdentity, observedIdentity)) {
+      sourceIdentityByImageId[receipt.imageId] = observedIdentity;
+      unownedSourceImageIds.delete(receipt.imageId);
+    } else if (!savedIdentity && !knownUnowned && hasSourceOwnershipState && observedIdentity) {
+      sourceIdentityByImageId[receipt.imageId] = observedIdentity;
+    } else {
+      unownedSourceImageIds.add(receipt.imageId);
+    }
+  }
   const grouped = new Map();
   for (const receipt of indexedReceipts.values()) {
     if (!grouped.has(receipt.assetKey)) grouped.set(receipt.assetKey, []);
@@ -290,6 +336,8 @@ export const buildAndStoreIndex = async (
   const currentByGroup = {};
   const outputByGroup = {};
   const legacyUnsyncedOutputByGroup = {};
+  const outputIdentityByGroup = {};
+  const unownedOutputByGroup = {};
   for (const [assetKey, versions] of grouped) {
     const primaryVersions = versions.filter((item) => item.outputPurpose === 'primary');
     if (!primaryVersions.length) continue;
@@ -324,6 +372,19 @@ export const buildAndStoreIndex = async (
         && currentReceipt.source.path !== outputPath)) {
       legacyUnsyncedOutputByGroup[groupId] = currentImageId;
     }
+    const observed = await observeExpectedPngIdentity(
+      projectRoot, outputPath, currentReceipt.source
+    );
+    const observedIdentity = observed.identity;
+    const savedIdentity = saved?.outputIdentityByGroup?.[groupId] ?? null;
+    const knownGroup = saved?.primaryGroupByAsset?.[assetKey] === groupId;
+    if (savedIdentity && observedIdentity && sameFileIdentity(savedIdentity, observedIdentity)) {
+      outputIdentityByGroup[groupId] = observedIdentity;
+    } else if (!knownGroup && !saved?.unownedOutputByGroup?.[groupId] && observedIdentity) {
+      outputIdentityByGroup[groupId] = observedIdentity;
+    } else if (observed.disposition !== 'missing') {
+      unownedOutputByGroup[groupId] = currentImageId;
+    }
     const derivedByPurpose = new Map();
     for (const version of versions.filter((item) => item.outputPurpose !== 'primary')) {
       const groupVersions = derivedByPurpose.get(version.outputPurpose) ?? [];
@@ -350,6 +411,10 @@ export const buildAndStoreIndex = async (
     currentByGroup,
     outputByGroup,
     legacyUnsyncedOutputByGroup,
+    outputIdentityByGroup,
+    unownedOutputByGroup,
+    sourceIdentityByImageId,
+    unownedSourceImageIds: [...unownedSourceImageIds].filter((id) => indexedReceipts.has(id)).sort(),
     approvedImageIds: [...approved].filter((id) => indexedReceipts.has(id)).sort(),
     restoredHistoryImageIds: [...restoredHistoryImageIds]
       .filter((id) => indexedReceipts.has(id)).sort()
@@ -379,6 +444,10 @@ export const buildAndStoreIndex = async (
     currentByGroup,
     outputByGroup,
     legacyUnsyncedOutputByGroup,
+    outputIdentityByGroup,
+    unownedOutputByGroup,
+    sourceIdentityByImageId,
+    unownedSourceImageIds: currentState.unownedSourceImageIds,
     approvedImageIds: currentState.approvedImageIds,
     restoredHistoryImageIds: currentState.restoredHistoryImageIds,
     receipts: orderedReceipts,
@@ -404,6 +473,10 @@ export const makeCurrentState = (index, receipt, nowIso) => {
   const groupId = receipt.groupId ?? makePrimaryImageGroupId(receipt.assetKey);
   const legacyUnsyncedOutputByGroup = { ...index.legacyUnsyncedOutputByGroup };
   delete legacyUnsyncedOutputByGroup[groupId];
+  const outputIdentityByGroup = { ...(index.outputIdentityByGroup ?? {}) };
+  delete outputIdentityByGroup[groupId];
+  const unownedOutputByGroup = { ...(index.unownedOutputByGroup ?? {}) };
+  delete unownedOutputByGroup[groupId];
   return {
     version: 1,
     updatedAt: nowIso,
@@ -415,6 +488,10 @@ export const makeCurrentState = (index, receipt, nowIso) => {
     currentByGroup: { ...index.currentByGroup, [groupId]: receipt.imageId },
     outputByGroup: { ...index.outputByGroup },
     legacyUnsyncedOutputByGroup,
+    outputIdentityByGroup,
+    unownedOutputByGroup,
+    sourceIdentityByImageId: { ...(index.sourceIdentityByImageId ?? {}) },
+    unownedSourceImageIds: [...(index.unownedSourceImageIds ?? [])],
     approvedImageIds: [...approved].sort(),
     restoredHistoryImageIds: [...(index.restoredHistoryImageIds ?? [])]
   };
@@ -426,7 +503,12 @@ export const preserveCurrentState = (
   {
     currentByAsset = index.currentByAsset,
     currentByGroup = index.currentByGroup,
-    restoredHistoryImageIds = index.restoredHistoryImageIds ?? []
+    restoredHistoryImageIds = index.restoredHistoryImageIds ?? [],
+    outputIdentityByGroup = index.outputIdentityByGroup ?? {},
+    unownedOutputByGroup = index.unownedOutputByGroup ?? {},
+    legacyUnsyncedOutputByGroup = index.legacyUnsyncedOutputByGroup ?? {},
+    sourceIdentityByImageId = index.sourceIdentityByImageId ?? {},
+    unownedSourceImageIds = index.unownedSourceImageIds ?? []
   } = {}
 ) => ({
   version: 1,
@@ -435,7 +517,11 @@ export const preserveCurrentState = (
   primaryGroupByAsset: { ...index.primaryGroupByAsset },
   currentByGroup: { ...currentByGroup },
   outputByGroup: { ...index.outputByGroup },
-  legacyUnsyncedOutputByGroup: { ...(index.legacyUnsyncedOutputByGroup ?? {}) },
+  legacyUnsyncedOutputByGroup: { ...legacyUnsyncedOutputByGroup },
+  outputIdentityByGroup: { ...outputIdentityByGroup },
+  unownedOutputByGroup: { ...unownedOutputByGroup },
+  sourceIdentityByImageId: { ...sourceIdentityByImageId },
+  unownedSourceImageIds: [...unownedSourceImageIds],
   approvedImageIds: [...index.approvedImageIds],
   restoredHistoryImageIds: [...restoredHistoryImageIds]
 });
