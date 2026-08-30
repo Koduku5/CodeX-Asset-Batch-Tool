@@ -85,6 +85,30 @@ export const createScreenplaySchedulerCoordinator = ({
     });
   };
 
+  const applyMergeReadyState = async (projectState, snapshot) => {
+    if (snapshot?.deferred === true) return null;
+    const ready = snapshot !== null
+      && ['ready', 'waiting_noop_checkpoint'].includes(snapshot.status)
+      ? snapshot
+      : null;
+    if (projectState.mergeReady !== null && projectState.mergeReady.blockId !== ready?.blockId) {
+      await clearMergeBlockReady(
+        workspace.workspaceRoot,
+        projectState.projectId,
+        projectState.mergeReady.blockId
+      );
+      projectState.mergeReady = null;
+    }
+    if (ready !== null && projectState.mergeReady === null) {
+      projectState.mergeReady = await markMergeBlockReady(
+        workspace.workspaceRoot,
+        projectState.projectId,
+        ready.blockId
+      );
+    }
+    return ready;
+  };
+
   const syncMergeReadiness = async (projectId) => {
     const state = await readScreenplaySchedulerState(workspace.workspaceRoot);
     const projectState = state.projects.find((entry) => entry.projectId === projectId);
@@ -92,21 +116,7 @@ export const createScreenplaySchedulerCoordinator = ({
     const session = await openProjectSession(projectId);
     try {
       const snapshot = await readMergeSnapshot(session);
-      const ready = snapshot !== null && snapshot.deferred !== true
-        && ['ready', 'waiting_noop_checkpoint'].includes(snapshot.status)
-        ? snapshot
-        : null;
-      if (projectState.mergeReady !== null && projectState.mergeReady.blockId !== ready?.blockId) {
-        await clearMergeBlockReady(
-          workspace.workspaceRoot,
-          projectId,
-          projectState.mergeReady.blockId
-        );
-        projectState.mergeReady = null;
-      }
-      if (ready !== null && projectState.mergeReady === null) {
-        await markMergeBlockReady(workspace.workspaceRoot, projectId, ready.blockId);
-      }
+      await applyMergeReadyState(projectState, snapshot);
     } finally {
       await session.close();
     }
@@ -202,40 +212,7 @@ export const createScreenplaySchedulerCoordinator = ({
     }));
     const refresh = async (project, supplied = null) => {
       const snapshot = supplied ?? await readMergeSnapshot(project.session);
-      if (snapshot?.deferred === true) {
-        project.ready = null;
-        return;
-      }
-      const ready = snapshot !== null
-        && ['ready', 'waiting_noop_checkpoint'].includes(snapshot.status)
-        ? snapshot
-        : null;
-      if (ready === null) {
-        if (project.mergeReady !== null) {
-          await clearMergeBlockReady(
-            workspace.workspaceRoot,
-            project.projectId,
-            project.mergeReady.blockId
-          );
-          project.mergeReady = null;
-        }
-        project.ready = null;
-        return;
-      }
-      if (project.mergeReady !== null && project.mergeReady.blockId !== ready.blockId) {
-        await clearMergeBlockReady(
-          workspace.workspaceRoot,
-          project.projectId,
-          project.mergeReady.blockId
-        );
-        project.mergeReady = null;
-      }
-      project.mergeReady ??= await markMergeBlockReady(
-        workspace.workspaceRoot,
-        project.projectId,
-        ready.blockId
-      );
-      project.ready = ready;
+      project.ready = await applyMergeReadyState(project, snapshot);
     };
     let observedVersion = episodeChanges.version();
     for (const project of projects) await refresh(project, initialSnapshots.get(project.projectId));
