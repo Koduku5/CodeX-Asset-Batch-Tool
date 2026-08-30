@@ -233,6 +233,9 @@ export const buildAndStoreIndex = async (
   ]));
   const indexedReceipts = annotateLineage(metadata);
   const saved = suppliedCurrentState ?? await readCurrentState(projectRoot, paths);
+  const migratingStoredLegacyCurrent = suppliedCurrentState === null
+    && saved !== null
+    && !Object.hasOwn(saved, 'outputByGroup');
   const approved = new Set((saved?.approvedImageIds ?? []).filter((id) => IMAGE_ID_PATTERN.test(id)));
   const grouped = new Map();
   for (const receipt of indexedReceipts.values()) {
@@ -274,7 +277,7 @@ export const buildAndStoreIndex = async (
     outputByGroup[groupId] = outputPath;
     const currentReceipt = primaryVersions.find((item) => item.imageId === currentImageId);
     if (saved?.legacyUnsyncedOutputByGroup?.[groupId] === currentImageId
-      || (saved !== null && requestedOutput === undefined
+      || (migratingStoredLegacyCurrent && requestedOutput === undefined
         && currentReceipt.source.path !== outputPath)) {
       legacyUnsyncedOutputByGroup[groupId] = currentImageId;
     }

@@ -1426,6 +1426,62 @@ test('current selection rejects an external output replacement even when it matc
   assert.equal(pointer.currentByAsset['characters:CHAR-001-EP1'], original);
 });
 
+test('normal binding cannot turn a reviewed current version into legacy output reconciliation', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('reviewed-current-before-binding');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: revisedId, assetId: 'CHAR-001-EP1', assetName: '赵婉',
+      assetType: 'characters', parentImageId: original, backend: 'builtin',
+      status: 'pending_review', outputPath: revisionPath, usedPrompt: '绑定前已审核 current',
+      promptSource: 'exact', revisionInstruction: '保持正常 v6 状态',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:45:00.000Z'
+    }
+  });
+  await fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId,
+    operationId: operationId('reviewed-current-before-binding')
+  });
+
+  const importId = '1234567890abcdef1234567890abcdef';
+  const stagedPath = '.ka/state/gallery/import-staging/binding-after-review.png';
+  await writePng(fixture.root, stagedPath.split('/'), PNG_C);
+  await fixture.service.importExternalImage({
+    projectId: 'project-a', importId, sourceName: '正常绑定.png',
+    normalizedSourcePath: stagedPath
+  });
+  await fixture.service.bindExternalAsset({
+    projectId: 'project-a', externalAssetId: `external-${importId}`,
+    target: {
+      assetKey: 'characters:CHAR-001-EP1', assetType: 'characters',
+      assetId: 'CHAR-001-EP1', assetName: '赵婉'
+    }
+  });
+
+  const output = join(fixture.root, ...fixture.characterPath.split('/'));
+  const replacement = `${output}.replacement`;
+  await writeFile(replacement, PNG_A);
+  await unlink(output);
+  await rename(replacement, output);
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: original,
+    operationId: operationId('binding-must-not-enable-legacy-reconciliation')
+  }), 'GALLERY_CURRENT_OUTPUT_CONFLICT');
+  assert.deepEqual(await readFile(output), PNG_A);
+  const pointer = JSON.parse(await readFile(galleryPaths(fixture.root).current, 'utf8'));
+  assert.equal(pointer.currentByAsset['characters:CHAR-001-EP1'], revisedId);
+  assert.equal(pointer.legacyUnsyncedOutputByGroup[
+    before.assets[0].groupId
+  ], undefined);
+});
+
 test('current selection rolls back its owned output write when current persistence fails', async (t) => {
   const fixture = await makeProject({
     dependencies: {
