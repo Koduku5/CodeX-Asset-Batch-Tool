@@ -8,7 +8,10 @@ import {
 import { fail } from './screenplay-pipeline/contracts.mjs';
 import { extractScreenplayDocxText } from './screenplay-pipeline/docx-text-extractor.mjs';
 import { extractEpisodeCandidates } from './screenplay-pipeline/episode-candidate-extraction.mjs';
-import { readEpisodeCandidateResults } from './screenplay-pipeline/episode-candidate-store.mjs';
+import {
+  readEpisodeCandidateResult,
+  readEpisodeCandidateResults
+} from './screenplay-pipeline/episode-candidate-store.mjs';
 import { episodeOperationIdIsValid } from './screenplay-pipeline/episode-extraction-contracts.mjs';
 import {
   ensureMergeBlocks,
@@ -16,7 +19,10 @@ import {
   readMergeBlocks
 } from './screenplay-pipeline/first-merge-block-state.mjs';
 import { MergePartitionStore } from './screenplay-pipeline/first-merge-partition-store.mjs';
-import { readMergeAttemptStates } from './screenplay-pipeline/merge-block-attempt-state.mjs';
+import {
+  readMergeAttemptState,
+  readMergeAttemptStates
+} from './screenplay-pipeline/merge-block-attempt-state.mjs';
 import {
   assertPartitionChainForPlan,
   createMergeBlockRunner
@@ -39,6 +45,20 @@ import {
   startIdentityReview,
   undoIdentityReview
 } from './screenplay-pipeline/identity-review-service.mjs';
+import {
+  admitScreenplaySchedulerProject,
+  beginScreenplaySchedulerOperation,
+  clearMergeBlockReady,
+  completeScreenplaySchedulerOperation,
+  configureEpisodeTicketLimit,
+  GLOBAL_EPISODE_TICKET_LIMIT,
+  GLOBAL_MERGE_TICKET_LIMIT,
+  markMergeBlockReady,
+  recordEpisodeTicketGrant,
+  readScreenplaySchedulerState,
+  readScreenplaySchedulerStatus,
+  withScreenplaySchedulerOwner
+} from './screenplay-pipeline/scheduler-state.mjs';
 
 export { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
 
@@ -198,6 +218,240 @@ export const createScreenplayPipelineSupervisor = ({
       })
     });
   };
+  const openScheduledProject = async (projectId) => {
+    let releaseSession;
+    let resolveContext;
+    let rejectContext;
+    const holdSession = new Promise((resolve) => { releaseSession = resolve; });
+    const contextPromise = new Promise((resolve, reject) => {
+      resolveContext = resolve;
+      rejectContext = reject;
+    });
+    const execution = withFrozenProjectSource(projectId, async (context) => {
+      resolveContext(context);
+      await holdSession;
+    });
+    execution.catch(rejectContext);
+    const context = await contextPromise;
+    return Object.freeze({
+      context,
+      activeEpisodes: new Set(),
+      async close() {
+        releaseSession();
+        await execution;
+      }
+    });
+  };
+  const scheduledEpisodeOperationId = (document, episodeIndex) => (
+    `scheduler-${document.sourceFingerprint.slice(0, 16)}-episode-${episodeIndex}`
+  );
+  const readMergeSchedulingSnapshot = async (session) => {
+    const { project, document } = session.context;
+    const blocks = await readMergeBlocks(project.projectRoot, document);
+    if (blocks === null) fail('MERGE_BLOCK_NOT_FROZEN', '归并块计划尚未冻结');
+    const store = new MergePartitionStore(project.projectRoot, {
+      maybeFault: partitionMaybeFault ?? undefined
+    });
+    const chain = await store.readCommittedChain();
+    assertPartitionChainForPlan(chain, blocks, document);
+    if (chain.length === blocks.length) return null;
+    const blockIndex = chain.length;
+    const block = blocks[blockIndex];
+    if (block.members.some((episodeIndex) => session.activeEpisodes.has(episodeIndex))) {
+      return Object.freeze({ deferred: true });
+    }
+    const episodeStates = [];
+    const candidateResults = [];
+    for (const episodeIndex of block.members) {
+      const state = await readEpisodeExtractionState(project.projectRoot, episodeIndex, document);
+      if (state !== null) episodeStates.push(state);
+      const candidates = await readEpisodeCandidateResult(
+        project.projectRoot,
+        episodeIndex,
+        document
+      );
+      if (candidates !== null) candidateResults.push(candidates);
+    }
+    return mergeBlockStatus(block, {
+      episodeStates,
+      candidateResults,
+      predecessorBlockId: blockIndex === 0 ? null : blocks[blockIndex - 1].blockId,
+      predecessorPartition: blockIndex === 0 ? null : chain[blockIndex - 1],
+      attemptState: await readMergeAttemptState(project.projectRoot, block.blockId)
+    });
+  };
+  const runEpisodeSchedule = async (schedulerState, sessions, onTicketSettled = () => {}) => {
+    const projects = [];
+    for (const schedulerProject of schedulerState.projects) {
+      const session = sessions.get(schedulerProject.projectId);
+      const states = await readEpisodeExtractionStates(
+        session.context.project.projectRoot,
+        session.context.document
+      );
+      const stateByEpisode = new Map(states.map((state) => [state.episodeIndex, state]));
+      const pending = session.context.document.episodes.flatMap(({ episodeIndex }) => {
+        const state = stateByEpisode.get(episodeIndex) ?? null;
+        return state === null || ['running', 'reconciling_outcome'].includes(state.status)
+          ? [{ episodeIndex, state }]
+          : [];
+      });
+      projects.push({ ...schedulerProject, session, pending, active: 0 });
+    }
+    const active = new Set();
+    let maximumActiveEpisodes = 0;
+    const launch = (project, ticket) => {
+      project.active += 1;
+      project.session.activeEpisodes.add(ticket.episodeIndex);
+      const operationId = ticket.state?.operationId
+        ?? scheduledEpisodeOperationId(project.session.context.document, ticket.episodeIndex);
+      const promise = withEpisodeExtractionClaim(
+        project.session.context.project.projectRoot,
+        ticket.episodeIndex,
+        operationId,
+        () => extractEpisodeCandidates({
+          projectRoot: project.session.context.project.projectRoot,
+          document: project.session.context.document,
+          episodeIndex: ticket.episodeIndex,
+          operationId,
+          runCategoryTurn,
+          reconcileCategoryTurn,
+          recoverOnly: ticket.state !== null
+        })
+      ).finally(() => {
+        project.active -= 1;
+        project.session.activeEpisodes.delete(ticket.episodeIndex);
+        active.delete(promise);
+        onTicketSettled();
+      });
+      active.add(promise);
+      maximumActiveEpisodes = Math.max(maximumActiveEpisodes, active.size);
+    };
+    while (projects.some(({ pending }) => pending.length > 0) || active.size > 0) {
+      while (active.size < GLOBAL_EPISODE_TICKET_LIMIT) {
+        const eligible = projects.filter((project) => (
+          project.pending.length > 0 && project.active < project.episodeTicketLimit
+        )).sort((left, right) => (
+          left.episodeLastGrantedSequence - right.episodeLastGrantedSequence
+          || left.admissionSequence - right.admissionSequence
+          || left.projectId.localeCompare(right.projectId)
+        ));
+        const project = eligible[0];
+        if (!project) break;
+        const grant = await recordEpisodeTicketGrant(workspace.workspaceRoot, project.projectId);
+        project.episodeLastGrantedSequence = grant.sequence;
+        launch(project, project.pending.shift());
+      }
+      if (active.size > 0) await Promise.race(active);
+    }
+    return Object.freeze({ maximumActiveEpisodes });
+  };
+  const runMergeSchedule = async (
+    schedulerState,
+    sessions,
+    { episodeChanges, episodesFinished, initialStatuses }
+  ) => {
+    const projects = schedulerState.projects.map((schedulerProject) => ({
+      ...schedulerProject,
+      session: sessions.get(schedulerProject.projectId),
+      ready: null,
+      active: false
+    }));
+    const refresh = async (project, suppliedStatus = null) => {
+      const snapshot = suppliedStatus ?? await readMergeSchedulingSnapshot(project.session);
+      if (snapshot?.deferred === true) {
+        project.ready = null;
+        return;
+      }
+      const ready = snapshot !== null
+        && ['ready', 'waiting_noop_checkpoint'].includes(snapshot.status)
+        ? snapshot
+        : null;
+      if (ready === null) {
+        if (project.mergeReady !== null) {
+          await clearMergeBlockReady(
+            workspace.workspaceRoot,
+            project.projectId,
+            project.mergeReady.blockId
+          );
+          project.mergeReady = null;
+        }
+        project.ready = null;
+        return;
+      }
+      if (project.mergeReady !== null && project.mergeReady.blockId !== ready.blockId) {
+        await clearMergeBlockReady(
+          workspace.workspaceRoot,
+          project.projectId,
+          project.mergeReady.blockId
+        );
+        project.mergeReady = null;
+      }
+      project.mergeReady ??= await markMergeBlockReady(
+        workspace.workspaceRoot,
+        project.projectId,
+        ready.blockId
+      );
+      project.ready = ready;
+    };
+    let observedEpisodeVersion = episodeChanges.version();
+    for (const project of projects) await refresh(
+      project,
+      initialStatuses.get(project.projectId)
+    );
+    const active = new Set();
+    let maximumActiveMerges = 0;
+    const launch = (project) => {
+      const ready = project.ready;
+      project.active = true;
+      project.ready = null;
+      const promise = runMergeBlock({
+        projectRoot: project.session.context.project.projectRoot,
+        document: project.session.context.document,
+        blockId: ready.blockId,
+        operationId: `scheduler-${ready.runFence.runId}-${ready.blockId}`,
+        expectedPredecessor: ready.predecessor,
+        expectedRunFence: ready.runFence
+      }).then(async () => {
+        await clearMergeBlockReady(workspace.workspaceRoot, project.projectId, ready.blockId);
+        project.mergeReady = null;
+      }).finally(() => {
+        project.active = false;
+        active.delete(promise);
+      });
+      active.add(promise);
+      maximumActiveMerges = Math.max(maximumActiveMerges, active.size);
+    };
+    while (true) {
+      while (active.size < GLOBAL_MERGE_TICKET_LIMIT) {
+        const project = projects.filter((entry) => entry.ready !== null && !entry.active)
+          .sort((left, right) => (
+            left.mergeReady.readySequence - right.mergeReady.readySequence
+            || left.admissionSequence - right.admissionSequence
+            || left.projectId.localeCompare(right.projectId)
+          ))[0];
+        if (!project) break;
+        launch(project);
+      }
+      if (active.size === 0 && episodesFinished()) {
+        for (const project of projects) await refresh(project);
+        if (projects.every(({ ready }) => ready === null)) break;
+        continue;
+      }
+      if (active.size === 0) {
+        await episodeChanges.wait(observedEpisodeVersion);
+      } else {
+        await Promise.race([...active, episodeChanges.wait(observedEpisodeVersion)]);
+      }
+      const changedEpisodeVersion = episodeChanges.version();
+      if (changedEpisodeVersion > observedEpisodeVersion || episodesFinished()) {
+        observedEpisodeVersion = changedEpisodeVersion;
+        for (const project of projects.filter(({ active: isActive }) => !isActive)) {
+          await refresh(project);
+        }
+      }
+    }
+    return Object.freeze({ maximumActiveMerges });
+  };
   const merge = async ({
     projectId, blockId = 'block-001', operationId, expectedPredecessor, expectedRunFence
   } = {}) => withFrozenProjectSource(projectId, async ({ project, document }) => {
@@ -244,6 +498,81 @@ export const createScreenplayPipelineSupervisor = ({
         project,
         document: persisted.document,
         status: persisted.status
+      });
+    },
+
+    async configureEpisodeTickets({ projectId, limit, operationId } = {}) {
+      const project = await workspace.getProject(projectId);
+      const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
+      if (persisted.document.phase !== 'frozen') {
+        fail('SCREENPLAY_SOURCE_NOT_FROZEN', '配置 episode ticket 前必须启动并冻结剧本来源');
+      }
+      return configureEpisodeTicketLimit(workspace.workspaceRoot, { projectId, limit, operationId });
+    },
+
+    async getSchedulerStatus() {
+      return readScreenplaySchedulerStatus(workspace.workspaceRoot);
+    },
+
+    async runScheduler({ operationId } = {}) {
+      return withScreenplaySchedulerOwner(workspace.workspaceRoot, operationId, async () => {
+        const schedulerOperation = await beginScreenplaySchedulerOperation(
+          workspace.workspaceRoot,
+          operationId
+        );
+        if (schedulerOperation.replayed) return schedulerOperation.result;
+        const schedulerState = await readScreenplaySchedulerState(workspace.workspaceRoot);
+        const sessions = new Map();
+        try {
+          for (const project of schedulerState.projects) {
+            sessions.set(project.projectId, await openScheduledProject(project.projectId));
+          }
+          let episodeVersion = 0;
+          const episodeWaiters = new Set();
+          const episodeChanges = Object.freeze({
+            version: () => episodeVersion,
+            signal() {
+              episodeVersion += 1;
+              for (const resolve of episodeWaiters) resolve();
+              episodeWaiters.clear();
+            },
+            wait(afterVersion) {
+              if (episodeVersion > afterVersion) return Promise.resolve();
+              return new Promise((resolve) => { episodeWaiters.add(resolve); });
+            }
+          });
+          const initialStatuses = new Map();
+          for (const [projectId, session] of sessions) {
+            initialStatuses.set(projectId, await readMergeSchedulingSnapshot(session));
+          }
+          let episodeFinished = false;
+          const episodePromise = runEpisodeSchedule(
+            schedulerState,
+            sessions,
+            () => episodeChanges.signal()
+          ).finally(() => {
+            episodeFinished = true;
+            episodeChanges.signal();
+          });
+          const mergePromise = runMergeSchedule(schedulerState, sessions, {
+            episodeChanges,
+            episodesFinished: () => episodeFinished,
+            initialStatuses
+          });
+          const [episode, mergeResult] = await Promise.all([episodePromise, mergePromise]);
+          const result = Object.freeze({
+            operationId,
+            maximumActiveEpisodes: episode.maximumActiveEpisodes,
+            maximumActiveMerges: mergeResult.maximumActiveMerges
+          });
+          return completeScreenplaySchedulerOperation(
+            workspace.workspaceRoot,
+            operationId,
+            result
+          );
+        } finally {
+          await Promise.all([...sessions.values()].map((session) => session.close()));
+        }
       });
     },
 
@@ -350,7 +679,10 @@ export const createScreenplayPipelineSupervisor = ({
     },
 
     async start({ projectId } = {}) {
-      return withFrozenProjectSource(projectId, readPublicStatus);
+      return withFrozenProjectSource(projectId, async (context) => {
+        await admitScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
+        return readPublicStatus(context);
+      });
     }
   });
 };

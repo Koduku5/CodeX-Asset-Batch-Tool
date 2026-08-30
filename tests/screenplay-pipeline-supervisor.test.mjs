@@ -112,6 +112,403 @@ const createFixture = async (context, {
   return { root, engineRoot, softwareRoot, workspace, supervisor };
 };
 
+test('episode ticket limits default to three and persist the inclusive 1..12 project bounds', async (context) => {
+  const fixture = await createFixture(context);
+  const projects = [];
+  for (const [displayName, limit] of [['调度默认并发', null], ['调度最小并发', 1], ['调度最大并发', 12]]) {
+    const created = await fixture.supervisor.createProject({
+      displayName,
+      screenplay: { filename: 'one-episode.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+    });
+    await fixture.supervisor.start({ projectId: created.projectId });
+    if (limit !== null) {
+      await fixture.supervisor.configureEpisodeTickets({
+        projectId: created.projectId,
+        limit,
+        operationId: `configure-${limit}`
+      });
+    }
+    projects.push([created.projectId, limit ?? 3]);
+  }
+
+  const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+  const status = await restarted.getSchedulerStatus();
+
+  assert.deepEqual(
+    status.projects.map(({ projectId, episodeTicketLimit }) => [projectId, episodeTicketLimit]),
+    projects
+  );
+  await assert.rejects(fixture.supervisor.configureEpisodeTickets({
+    projectId: projects[0][0], limit: 0, operationId: 'configure-zero'
+  }), { code: 'INVALID_EPISODE_TICKET_LIMIT' });
+  await assert.rejects(fixture.supervisor.configureEpisodeTickets({
+    projectId: projects[0][0], limit: 13, operationId: 'configure-thirteen'
+  }), { code: 'INVALID_EPISODE_TICKET_LIMIT' });
+});
+
+test('the global episode pool caps a 12-ticket by five-turn soak without losing durable outcomes', async (context) => {
+  let releaseFirstWave;
+  const firstWave = new Promise((resolve) => { releaseFirstWave = resolve; });
+  const startedEpisodes = new Set();
+  const activeEpisodes = new Set();
+  const activeCategories = new Map();
+  let maximumActiveEpisodes = 0;
+  let notificationCount = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      notificationCount += 1;
+      startedEpisodes.add(invocation.episodeIndex);
+      activeEpisodes.add(invocation.episodeIndex);
+      activeCategories.set(
+        invocation.episodeIndex,
+        (activeCategories.get(invocation.episodeIndex) ?? 0) + 1
+      );
+      maximumActiveEpisodes = Math.max(maximumActiveEpisodes, activeEpisodes.size);
+      if (startedEpisodes.size === 12) releaseFirstWave();
+      await firstWave;
+      const remaining = activeCategories.get(invocation.episodeIndex) - 1;
+      activeCategories.set(invocation.episodeIndex, remaining);
+      if (remaining === 0) activeEpisodes.delete(invocation.episodeIndex);
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '十二乘五受控浸泡',
+    screenplay: { filename: 'fifteen-episodes.txt', buffer: Buffer.from(screenplayEpisodes(15)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.configureEpisodeTickets({
+    projectId: created.projectId, limit: 12, operationId: 'configure-soak-twelve'
+  });
+
+  const scheduled = await fixture.supervisor.runScheduler({ operationId: 'run-soak-twelve' });
+  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+
+  assert.equal(scheduled.maximumActiveEpisodes, 12);
+  assert.equal(maximumActiveEpisodes, 12);
+  assert.equal(notificationCount, 75);
+  assert.equal(status.episodeExtractions.length, 15);
+  assert.ok(status.episodeExtractions.every(({ status: episodeStatus }) => episodeStatus === 'succeeded'));
+  assert.equal(status.episodeExtractions.flatMap(({ checkpoints }) => checkpoints).length, 75);
+});
+
+test('the merge pool runs four projects and returns a completed project behind older ready peers', async (context) => {
+  const projectByFingerprint = new Map();
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => ({
+      output: {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: []
+      },
+      toolCalls: []
+    })
+  });
+  const projects = [];
+  for (let index = 1; index <= 5; index += 1) {
+    const created = await fixture.supervisor.createProject({
+      displayName: `归并公平项目${index}`,
+      screenplay: {
+        filename: `project-${index}.txt`,
+        buffer: Buffer.from(`${screenplayEpisodes(7)}\n项目标识${index}`)
+      }
+    });
+    const started = await fixture.supervisor.start({ projectId: created.projectId });
+    projectByFingerprint.set(started.sourceFingerprint, created.projectId);
+    projects.push(created.projectId);
+    for (let episodeIndex = 1; episodeIndex <= 7; episodeIndex += 1) {
+      await fixture.supervisor.extractEpisode({
+        projectId: created.projectId,
+        episodeIndex,
+        operationId: `prepare-${index}-${episodeIndex}`
+      });
+    }
+  }
+  let releaseFirstWave;
+  const firstWave = new Promise((resolve) => { releaseFirstWave = resolve; });
+  const activeProjects = new Set();
+  const callOrder = [];
+  let maximumActiveMerges = 0;
+  const scheduler = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runMergeTurn: async (invocation) => {
+      const projectId = projectByFingerprint.get(invocation.sourceFingerprint);
+      assert.ok(projectId);
+      assert.equal(activeProjects.has(projectId), false, 'one project entered two active merges');
+      activeProjects.add(projectId);
+      callOrder.push({ projectId, blockId: invocation.blockId });
+      maximumActiveMerges = Math.max(maximumActiveMerges, activeProjects.size);
+      if (activeProjects.size === 4) releaseFirstWave();
+      await firstWave;
+      activeProjects.delete(projectId);
+      return { operations: [] };
+    }
+  });
+
+  const result = await scheduler.runScheduler({ operationId: 'run-five-project-merges' });
+
+  assert.equal(result.maximumActiveMerges, 4);
+  assert.equal(maximumActiveMerges, 4);
+  assert.equal(callOrder.length, 10);
+  assert.deepEqual(new Set(callOrder.slice(0, 5).map(({ projectId }) => projectId)), new Set(projects));
+  assert.ok(callOrder.slice(0, 5).every(({ blockId }) => blockId === 'block-001'));
+  assert.ok(callOrder.slice(5).every(({ blockId }) => blockId === 'block-002'));
+});
+
+test('a ready merge uses its independent pool while a successor episode ticket is still active', async (context) => {
+  let releaseEpisode;
+  let reportEpisodeStarted;
+  let reportMergeStarted;
+  const episodeRelease = new Promise((resolve) => { releaseEpisode = resolve; });
+  const episodeStarted = new Promise((resolve) => { reportEpisodeStarted = resolve; });
+  const mergeStarted = new Promise((resolve) => { reportMergeStarted = resolve; });
+  const mergedBlocks = [];
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      if (invocation.episodeIndex === 7) {
+        reportEpisodeStarted();
+        await episodeRelease;
+      }
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async (invocation) => {
+      mergedBlocks.push(invocation.blockId);
+      reportMergeStarted();
+      return { operations: [] };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '提取归并独立容量池',
+    screenplay: { filename: 'seven-episodes.txt', buffer: Buffer.from(screenplayEpisodes(7)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  for (let episodeIndex = 1; episodeIndex <= 6; episodeIndex += 1) {
+    await fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex,
+      operationId: `prepare-overlap-${episodeIndex}`
+    });
+  }
+
+  const scheduling = fixture.supervisor.runScheduler({ operationId: 'run-overlapping-pools' });
+  await episodeStarted;
+  const overlapped = await Promise.race([
+    mergeStarted.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 250))
+  ]);
+  releaseEpisode();
+  const result = await scheduling;
+
+  assert.equal(overlapped, true);
+  assert.equal(result.maximumActiveEpisodes, 1);
+  assert.equal(result.maximumActiveMerges, 1);
+  assert.deepEqual(mergedBlocks, ['block-001', 'block-002']);
+});
+
+test('episode grants advance ready projects fairly before a large project may borrow spare capacity', async (context) => {
+  let releaseFirstWave;
+  const firstWaveRelease = new Promise((resolve) => { releaseFirstWave = resolve; });
+  const projectByFingerprint = new Map();
+  const firstWaveTickets = new Set();
+  let firstWaveSnapshot = null;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const projectId = projectByFingerprint.get(invocation.sourceFingerprint);
+      const ticket = `${projectId}:${invocation.episodeIndex}`;
+      firstWaveTickets.add(ticket);
+      if (firstWaveTickets.size === 12 && firstWaveSnapshot === null) {
+        firstWaveSnapshot = new Set(firstWaveTickets);
+        releaseFirstWave();
+      }
+      await firstWaveRelease;
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+  const large = await fixture.supervisor.createProject({
+    displayName: 'episode公平大项目',
+    screenplay: { filename: 'large.txt', buffer: Buffer.from(screenplayEpisodes(20)) }
+  });
+  const largeStatus = await fixture.supervisor.start({ projectId: large.projectId });
+  projectByFingerprint.set(largeStatus.sourceFingerprint, large.projectId);
+  await fixture.supervisor.configureEpisodeTickets({
+    projectId: large.projectId, limit: 12, operationId: 'configure-large-twelve'
+  });
+  const small = await fixture.supervisor.createProject({
+    displayName: 'episode公平小项目',
+    screenplay: { filename: 'small.txt', buffer: Buffer.from(screenplayEpisodes(2)) }
+  });
+  const smallStatus = await fixture.supervisor.start({ projectId: small.projectId });
+  projectByFingerprint.set(smallStatus.sourceFingerprint, small.projectId);
+
+  const result = await fixture.supervisor.runScheduler({ operationId: 'run-fair-episode-projects' });
+
+  assert.equal(result.maximumActiveEpisodes, 12);
+  assert.ok(firstWaveSnapshot.has(`${small.projectId}:1`));
+  assert.ok(firstWaveSnapshot.has(`${small.projectId}:2`));
+  const schedulerStatus = await fixture.supervisor.getSchedulerStatus();
+  assert.equal(
+    schedulerStatus.projects.find(({ projectId }) => projectId === small.projectId).episodeTicketLimit,
+    3
+  );
+});
+
+test('scheduler operation replay survives restart and conflicts with a differently bound operation', async (context) => {
+  let categoryCalls = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      categoryCalls += 1;
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: 'scheduler operation重放',
+    screenplay: { filename: 'one.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  const completed = await fixture.supervisor.runScheduler({ operationId: 'scheduler-replay' });
+  const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+  const replayed = await restarted.runScheduler({ operationId: 'scheduler-replay' });
+
+  assert.deepEqual(replayed, completed);
+  assert.equal(categoryCalls, 5);
+  await restarted.configureEpisodeTickets({
+    projectId: created.projectId, limit: 1, operationId: 'shared-scheduler-operation'
+  });
+  await assert.rejects(
+    restarted.runScheduler({ operationId: 'shared-scheduler-operation' }),
+    { code: 'SCREENPLAY_SCHEDULER_OPERATION_CONFLICT' }
+  );
+});
+
+test('concurrent scheduler instances never duplicate an episode claim', async (context) => {
+  let releaseTurns;
+  let reportTurnStarted;
+  const turnsRelease = new Promise((resolve) => { releaseTurns = resolve; });
+  const turnStarted = new Promise((resolve) => { reportTurnStarted = resolve; });
+  let categoryCalls = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      categoryCalls += 1;
+      reportTurnStarted();
+      await turnsRelease;
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '并发scheduler单一claim',
+    screenplay: { filename: 'one.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const peer = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runCategoryTurn: async () => { throw new Error('peer must not enter Agent'); },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+
+  const owner = fixture.supervisor.runScheduler({ operationId: 'scheduler-owner' });
+  await turnStarted;
+  await assert.rejects(
+    peer.runScheduler({ operationId: 'scheduler-peer' }),
+    { code: 'SCREENPLAY_SCHEDULER_BUSY' }
+  );
+  releaseTurns();
+  await owner;
+
+  assert.equal(categoryCalls, 5);
+  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  assert.equal(status.episodeExtractions.length, 1);
+  assert.equal(status.episodeExtractions[0].checkpoints.length, 5);
+});
+
+test('a failed scheduler run releases global capacity and resumes its operation after restart', async (context) => {
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => ({
+      output: {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: []
+      },
+      toolCalls: []
+    })
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: 'scheduler异常释放容量',
+    screenplay: { filename: 'one.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId, episodeIndex: 1, operationId: 'prepare-blocked-merge'
+  });
+  const failing = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runMergeTurn: async () => { throw new Error('controlled merge failure'); }
+  });
+
+  await assert.rejects(
+    failing.runScheduler({ operationId: 'scheduler-resume-after-failure' }),
+    { code: 'MERGE_BLOCK_BLOCKED' }
+  );
+  const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+  const resumed = await restarted.runScheduler({ operationId: 'scheduler-resume-after-failure' });
+
+  assert.deepEqual(resumed, {
+    operationId: 'scheduler-resume-after-failure',
+    maximumActiveEpisodes: 0,
+    maximumActiveMerges: 0
+  });
+  assert.deepEqual(
+    await restarted.runScheduler({ operationId: 'scheduler-resume-after-failure' }),
+    resumed
+  );
+});
+
 test('run start preserves the public block-001 contract for internal episodes 1-6', async (context) => {
   const fixture = await createFixture(context);
   assert.equal(typeof fixture.supervisor.merge, 'function');

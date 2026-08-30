@@ -1,7 +1,7 @@
 import { fail } from './contracts.mjs';
-import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
+import { readEpisodeCandidateResult } from './episode-candidate-store.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
-import { readEpisodeExtractionStates } from './episode-extraction-state.mjs';
+import { readEpisodeExtractionState } from './episode-extraction-state.mjs';
 import {
   assertAgentMergeInvocationIntact,
   createAgentMergeInvocation,
@@ -48,15 +48,21 @@ const committedBlockStatus = (block, partition, predecessorBlockId) => mergeBloc
 
 export const createMergeBlockRunner = ({ runMergeTurn = null, partitionMaybeFault = null } = {}) => (
   async ({ projectRoot, document, blockId, operationId, expectedPredecessor, expectedRunFence }) => {
-    const [blocks, episodeStates, candidateResults] = await Promise.all([
-      readMergeBlocks(projectRoot, document),
-      readEpisodeExtractionStates(projectRoot, document),
-      readEpisodeCandidateResults(projectRoot, document)
-    ]);
+    const blocks = await readMergeBlocks(projectRoot, document);
     if (blocks === null) fail('MERGE_BLOCK_NOT_FROZEN', '归并块计划尚未冻结');
     const blockIndex = blocks.findIndex((item) => item.blockId === blockId);
     if (blockIndex < 0) fail('MERGE_BLOCK_NOT_FOUND', '归并块不属于当前冻结计划');
     const block = blocks[blockIndex];
+    const episodeStates = [];
+    const candidateResults = [];
+    const requiredEpisodeIndexes = blocks.slice(0, blockIndex + 1)
+      .flatMap(({ members }) => members);
+    for (const episodeIndex of requiredEpisodeIndexes) {
+      const state = await readEpisodeExtractionState(projectRoot, episodeIndex, document);
+      if (state !== null) episodeStates.push(state);
+      const candidates = await readEpisodeCandidateResult(projectRoot, episodeIndex, document);
+      if (candidates !== null) candidateResults.push(candidates);
+    }
     const predecessorBlockId = blockIndex === 0 ? null : blocks[blockIndex - 1].blockId;
     return withProjectMergeClaim(projectRoot, {
       blockId,

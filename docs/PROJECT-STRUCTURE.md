@@ -15,6 +15,17 @@
 
 ## 运行时项目存储所有权
 
+跨项目剧本调度状态属于软件 workspace，而不属于任一项目：
+
+```text
+<softwareRoot>/workspace/state/screenplay-scheduler/
+├─ scheduler.v1.json
+├─ .mutation.lock.json
+└─ .owner.lock.json
+```
+
+`scheduler.v1.json` 只保存项目 admission/config、公平 grant 游标、当前 merge ready 序号和 operation journal。episode/merge readiness 仍由各项目的持久 journal、固定归并块、attempt、partition chain 和 run fence 重建；不得把该文件扩展成第二套业务队列。episode pool 与 merge pool 分别使用独立的 12/4 容量，merge 不占 episode ticket。
+
 项目内部信封使用 v1，剧本 Cache 使用 layout v4；组合后的项目目录固定为：
 
 ```text
