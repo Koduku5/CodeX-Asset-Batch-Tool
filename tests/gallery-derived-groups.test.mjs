@@ -406,7 +406,11 @@ test('derived revision advances only its own durable group and rejects a crossed
   assert.deepEqual(detail.historyVersions.map((version) => version.imageId), [childImageId]);
   assert.equal(detail.historyVersions[0].reviewStatus, 'history');
   await assert.rejects(
-    fixture.service.setCurrent({ projectId: PROJECT_ID, imageId: revisedImageId }),
+    fixture.service.setCurrent({
+      projectId: PROJECT_ID,
+      imageId: revisedImageId,
+      operationId: 'e'.repeat(32)
+    }),
     { code: 'GALLERY_PURPOSE_NOT_CURRENT' }
   );
 
@@ -452,9 +456,13 @@ test('concurrent derived publications converge on one current and immutable same
     { id: imageId('concurrent-derived-a'), at: '2026-08-30T03:00:00.000Z' },
     { id: imageId('concurrent-derived-b'), at: '2026-08-30T01:00:00.000Z' }
   ];
+  await Promise.all(revisions.map(({ id }) => writePng(
+    fixture.root,
+    `输出/资产图/返修/角色/${ASSET_ID}/${id}.png`,
+    DERIVED_PNG
+  )));
   await Promise.all(revisions.map(async ({ id, at }) => {
     const outputPath = `输出/资产图/返修/角色/${ASSET_ID}/${id}.png`;
-    await writePng(fixture.root, outputPath, DERIVED_PNG);
     const request = {
       projectId: PROJECT_ID,
       receipt: derivedReceipt({

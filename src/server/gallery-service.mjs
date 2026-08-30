@@ -28,7 +28,8 @@ import {
   assertProjectId,
   findReceipt,
   generationCoverage,
-  imageGroupIdForReceipt, makePrimaryImageGroupId,
+  imageGroupIdForReceipt,
+  makePrimaryImageGroupId,
   normalizeClock,
   reviewStatus,
   sourceCoverageKey
@@ -38,10 +39,6 @@ import { createGalleryMutationGuard } from './gallery/mutation-guards.mjs';
 import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
 import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
 import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
-import {
-  imageGroupIdForReceipt,
-  makePrimaryImageGroupId
-} from './gallery/service-contracts.mjs';
 import { recoverCurrentVersionPublication } from './gallery/current-version-publication.mjs';
 import { createGalleryCurrentOperations } from './gallery/service-current-operations.mjs';
 import { readDerivedGroupOrder } from './gallery/derived-group-order.mjs';
