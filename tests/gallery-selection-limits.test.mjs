@@ -52,7 +52,7 @@ test('gallery adapter submits every selected image beyond the old fifty-item cap
         ok: true,
         async json() {
           return { ok: true, data: derivation ? {
-            version: 1,
+            version: 2,
             projectId: 'project-a',
             batchId: `rev-batch-${'a'.repeat(32)}`,
             status: 'queued',
@@ -66,7 +66,13 @@ test('gallery adapter submits every selected image beyond the old fifty-item cap
               outputPurpose: 'turnaround',
               description: '固定三视图预设'
             },
-            sourceImageIds
+            sourceImageIds,
+            targets: sourceImageIds.map((sourceImageId, index) => ({
+              sourceImageId,
+              imageId: childImageIds[index],
+              groupId: `grp-${index.toString(16).padStart(64, '0')}`,
+              purpose: 'turnaround'
+            }))
           } : {
             version: 1,
             projectId: 'project-a',

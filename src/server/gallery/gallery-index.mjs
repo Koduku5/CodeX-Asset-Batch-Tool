@@ -18,7 +18,10 @@ import { listSafeFiles, writeJsonAtomic, writeJsonImmutable } from './persistenc
 import { isObject, normalizeReceipt, receiptsEquivalent } from './receipt-contracts.mjs';
 import { ensureSafeDirectory, readSafeJson } from './path-safety.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
-import { makePrimaryImageGroupId } from './service-contracts.mjs';
+import {
+  imageGroupIdForReceipt,
+  makePrimaryImageGroupId
+} from './service-contracts.mjs';
 
 export const galleryPaths = (projectRoot) => Object.freeze({
   root: join(projectRoot, ...GALLERY_RELATIVE_ROOT),
@@ -226,9 +229,7 @@ export const buildAndStoreIndex = async (
     imageId,
     toIndexReceipt({
       ...receipt,
-      groupId: (receipt.outputPurpose ?? 'primary') === 'primary'
-        ? makePrimaryImageGroupId(receipt.assetKey)
-        : null
+      groupId: imageGroupIdForReceipt(receipt)
     })
   ]));
   const indexedReceipts = annotateLineage(metadata);
@@ -280,6 +281,19 @@ export const buildAndStoreIndex = async (
       || (migratingStoredLegacyCurrent && requestedOutput === undefined
         && currentReceipt.source.path !== outputPath)) {
       legacyUnsyncedOutputByGroup[groupId] = currentImageId;
+    }
+    const derivedByPurpose = new Map();
+    for (const version of versions.filter((item) => item.outputPurpose !== 'primary')) {
+      const groupVersions = derivedByPurpose.get(version.outputPurpose) ?? [];
+      groupVersions.push(version);
+      derivedByPurpose.set(version.outputPurpose, groupVersions);
+    }
+    for (const groupVersions of derivedByPurpose.values()) {
+      const derivedCurrent = [...groupVersions].sort((left, right) => (
+        Date.parse(right.createdAt) - Date.parse(left.createdAt)
+        || right.imageId.localeCompare(left.imageId)
+      ))[0];
+      currentByGroup[derivedCurrent.groupId] = derivedCurrent.imageId;
     }
   }
   const currentState = {

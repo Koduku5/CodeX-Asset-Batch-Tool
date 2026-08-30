@@ -130,6 +130,54 @@ test('gallery creation routes require canonical request ids before calling servi
   }
 });
 
+test('derived-group revision route binds the group, source version, and canonical request id', async () => {
+  const calls = [];
+  const services = {
+    galleryService: {},
+    galleryRevisionService: {
+      createDerivedGroupRevision: async (input) => {
+        calls.push(input);
+        return {
+          version: 2,
+          projectId: input.projectId,
+          batchId: BATCH_ID,
+          status: 'queued',
+          imageIds: [IMAGE_ID],
+          concurrency: 3,
+          groupId: input.groupId,
+          purpose: 'turnaround',
+          sourceImageId: input.imageId
+        };
+      }
+    }
+  };
+  const response = createResponse();
+
+  await createHandler()(
+    createRequest({
+      method: 'POST',
+      body: {
+        imageId: IMAGE_ID,
+        instruction: '修正三视图手部',
+        requestId: REQUEST_ID
+      }
+    }),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery/groups/${GROUP_ID}/revisions`,
+    services
+  );
+
+  assert.equal(response.result.status, 202);
+  assert.equal(jsonBody(response).data.groupId, GROUP_ID);
+  assert.deepEqual(calls, [{
+    projectId: PROJECT_ID,
+    groupId: GROUP_ID,
+    imageId: IMAGE_ID,
+    instruction: '修正三视图手部',
+    requestId: REQUEST_ID
+  }]);
+});
+
 test('gallery pool configuration route reads and updates the project concurrency', async () => {
   const calls = [];
   const services = {

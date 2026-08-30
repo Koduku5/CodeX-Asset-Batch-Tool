@@ -11,7 +11,7 @@ import {
   retryFailedPromptRedrawPreparations,
   settlePromptRedrawPreparation
 } from '../../engine/scripts/lib/image-revision/queue-store.mjs';
-import { createGalleryDerivationOperations } from './gallery-derivation-operations.mjs';
+import { createDerivedGroupRevisionOperation, createGalleryDerivationOperations } from './gallery-derivation-operations.mjs';
 import { identifyCanonicalProjectRoot } from './gallery/path-safety.mjs';
 import { createProjectPreparationScheduler } from './gallery/preparation-scheduler.mjs';
 import { createPromptPreparationRecovery } from './gallery/preparation-recovery.mjs';
@@ -402,20 +402,29 @@ export function createGalleryRevisionService({
     const projectId = requireProjectId(request.projectId);
     return withCreationAdmission(projectId, () => createBatchUnadmitted(request));
   };
-
+  const createDerivedGroupRevision = createDerivedGroupRevisionOperation({
+    createBatch: createBatchUnadmitted, fail, galleryService, materializeProjectRuntime, readQueue,
+    requestIdPattern: REVISION_REQUEST_ID_PATTERN,
+    requireImageIds, requireProjectId, resolveProject: resolveRoot,
+    withCreationAdmission
+  });
   const derivations = createGalleryDerivationOperations({
     assertProjectId: requireProjectId,
+    normalizeImageIds: requireImageIds,
     resolveSelection,
-    enqueueBatch,
-    readQueue: (projectRoot) => readQueue(getImageRevisionPaths(projectRoot)),
-    makeBatchId,
-    fail
+    resolveDurableQueue: async (projectId) => {
+      await materializeProjectRuntime({ projectId });
+      const project = await resolveRoot(projectId);
+      const queue = await readQueue(getImageRevisionPaths(project.projectRoot));
+      return { project, queue };
+    },
+    enqueueBatch, makeBatchId, fail,
+    readQueue: (projectRoot) => readQueue(getImageRevisionPaths(projectRoot))
   });
   const createDerivation = (request = {}) => {
     const projectId = requireProjectId(request.projectId);
     return withCreationAdmission(projectId, () => derivations.createDerivation(request));
   };
-
   const getBatchStatus = async ({ projectId, batchId } = {}) => {
     const id = requireProjectId(projectId);
     const batch = requireBatchId(batchId);
@@ -529,6 +538,7 @@ export function createGalleryRevisionService({
 
   return Object.freeze({
     createBatch,
+    createDerivedGroupRevision,
     createDerivation,
     listDerivationPresets: derivations.listDerivationPresets,
     getBatchStatus,

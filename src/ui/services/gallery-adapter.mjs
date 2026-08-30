@@ -14,6 +14,7 @@ import {
   requestedAssetId,
   requestedId,
   validateCurrentReceipt,
+  validateDerivedGroupRevisionReceipt,
   validateDerivationPresetList,
   validateDerivationReceipt,
   validateImageDetail,
@@ -315,6 +316,11 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     if (receipt.projectId !== id
       || receipt.sourceImageIds.length !== imageIds.length
       || receipt.sourceImageIds.some((imageId, index) => imageId !== imageIds[index])
+      || receipt.targets.some((target, index) => (
+        target.sourceImageId !== imageIds[index]
+        || target.imageId !== receipt.imageIds[index]
+        || target.purpose !== receipt.preset.outputPurpose
+      ))
       || receipt.preset.id !== presetId) {
       fail('PROJECT_MISMATCH', '三视图任务回执与请求不一致');
     }
@@ -368,6 +374,42 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     );
     if (receipt.projectId !== id || receipt.imageIds.length !== imageIds.length) {
       fail('PROJECT_MISMATCH', '返修批次回执与请求不一致');
+    }
+    return receipt;
+  }
+
+  async createDerivedGroupRevision({
+    projectId: requestedProjectId,
+    groupId: requestedGroupId,
+    imageId: requestedImageId,
+    instruction,
+    requestId: requestedRequestId
+  }) {
+    const id = projectId(requestedProjectId);
+    const groupId = requestedId(
+      requestedGroupId, '图片组编号', 'INVALID_REVISION', IMAGE_GROUP_ID
+    );
+    const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_REVISION', IMAGE_ID);
+    if (typeof instruction !== 'string' || !instruction.trim()
+      || instruction.length > 4000 || instruction.includes('\0')) {
+      fail('INVALID_REVISION', '请输入不超过 4000 字的返修意见');
+    }
+    const requestId = requestedId(
+      requestedRequestId, '返修请求编号', 'INVALID_REVISION', /^[a-f0-9]{32}$/u
+    );
+    const receipt = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/groups/${encodeURIComponent(groupId)}/revisions`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ imageId, instruction: instruction.trim(), requestId }),
+        retryNetwork: true
+      },
+      validateDerivedGroupRevisionReceipt,
+      '创建衍生图组返修批次'
+    );
+    if (receipt.projectId !== id || receipt.groupId !== groupId
+      || receipt.sourceImageId !== imageId) {
+      fail('PROJECT_MISMATCH', '衍生图组返修回执与请求不一致');
     }
     return receipt;
   }

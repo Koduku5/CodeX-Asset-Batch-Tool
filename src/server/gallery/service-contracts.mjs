@@ -13,6 +13,22 @@ export const makePrimaryImageGroupId = (assetKey) => (
   `grp-${createHash('sha256').update('primary').update('\0').update(assetKey).digest('hex')}`
 );
 
+export const makeDerivedImageGroupId = (assetKey, purpose) => (
+  `grp-${createHash('sha256')
+    .update('derived')
+    .update('\0')
+    .update(assetKey)
+    .update('\0')
+    .update(purpose)
+    .digest('hex')}`
+);
+
+export const imageGroupIdForReceipt = (receipt) => (
+  (receipt.outputPurpose ?? 'primary') === 'primary'
+    ? makePrimaryImageGroupId(receipt.assetKey)
+    : makeDerivedImageGroupId(receipt.assetKey, receipt.outputPurpose)
+);
+
 export const assertProjectId = (value) => {
   if (typeof value !== 'string' || !PROJECT_ID_PATTERN.test(value)) {
     fail('INVALID_PROJECT_ID', '项目编号格式无效');
@@ -50,8 +66,11 @@ export const normalizeClock = (clock) => {
 };
 
 export const reviewStatus = (receipt, index) => {
-  if (index.currentByAsset[receipt.assetKey] === receipt.imageId) return 'current';
-  if (receipt.storedStatus === 'pending' && !index.approvedImageIds.includes(receipt.imageId)) {
+  const groupId = receipt.groupId ?? imageGroupIdForReceipt(receipt);
+  if (index.currentByGroup[groupId] === receipt.imageId) return 'current';
+  if ((receipt.outputPurpose ?? 'primary') === 'primary'
+    && receipt.storedStatus === 'pending'
+    && !index.approvedImageIds.includes(receipt.imageId)) {
     return 'pending';
   }
   return 'history';

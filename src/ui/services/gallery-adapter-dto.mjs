@@ -369,6 +369,30 @@ export const createGalleryDtoValidators = ({
     });
   };
 
+  const validateDerivedGroupRevisionReceipt = (value) => {
+    if (!exactKeys(value, [
+      'version', 'projectId', 'batchId', 'status', 'imageIds', 'concurrency',
+      'groupId', 'purpose', 'sourceImageId'
+    ]) || value.version !== 2 || value.status !== 'queued'
+      || !Array.isArray(value.imageIds) || value.imageIds.length !== 1
+      || !Number.isInteger(value.concurrency) || value.concurrency < 1 || value.concurrency > 4) {
+      fail('INVALID_RESPONSE', '衍生图组返修回执无效');
+    }
+    return Object.freeze({
+      version: 2,
+      projectId: projectId(value.projectId),
+      batchId: responseId(value.batchId, 'batchId', BATCH_ID),
+      status: 'queued',
+      imageIds: Object.freeze(value.imageIds.map((imageId, index) => (
+        responseId(imageId, `imageIds[${index}]`, IMAGE_ID)
+      ))),
+      concurrency: value.concurrency,
+      groupId: responseId(value.groupId, 'groupId', IMAGE_GROUP_ID),
+      purpose: responseId(value.purpose, 'purpose', OUTPUT_PURPOSE_PATTERN),
+      sourceImageId: responseId(value.sourceImageId, 'sourceImageId', IMAGE_ID)
+    });
+  };
+
   const validateDerivationPreset = (value, label = '图片衍生预设') => {
     if (!hasOnlyKeys(value, [
       'id', 'version', 'title', 'assetType', 'sourcePurpose', 'outputPurpose', 'description'
@@ -412,25 +436,46 @@ export const createGalleryDtoValidators = ({
 
   const validateDerivationReceipt = (value) => {
     if (!exactKeys(value, [
-      'version', 'projectId', 'batchId', 'status', 'imageIds', 'preset', 'sourceImageIds'
-    ]) || value.version !== 1 || value.status !== 'queued'
+      'version', 'projectId', 'batchId', 'status', 'imageIds', 'preset', 'sourceImageIds',
+      'targets'
+    ]) || value.version !== 2 || value.status !== 'queued'
       || !Array.isArray(value.imageIds) || value.imageIds.length < 1
       || !Array.isArray(value.sourceImageIds)
-      || value.sourceImageIds.length !== value.imageIds.length) {
+      || value.sourceImageIds.length !== value.imageIds.length
+      || !Array.isArray(value.targets) || value.targets.length !== value.imageIds.length) {
       fail('INVALID_RESPONSE', '图片衍生任务回执无效');
     }
+    const imageIds = value.imageIds.map((imageId, index) => (
+      responseId(imageId, `imageIds[${index}]`, IMAGE_ID)
+    ));
+    const sourceImageIds = value.sourceImageIds.map((imageId, index) => (
+      responseId(imageId, `sourceImageIds[${index}]`, IMAGE_ID)
+    ));
+    const targets = value.targets.map((target, index) => {
+      if (!exactKeys(target, ['sourceImageId', 'imageId', 'groupId', 'purpose'])) {
+        fail('INVALID_RESPONSE', `targets[${index}]字段无效`);
+      }
+      const normalized = Object.freeze({
+        sourceImageId: responseId(target.sourceImageId, `targets[${index}].sourceImageId`, IMAGE_ID),
+        imageId: responseId(target.imageId, `targets[${index}].imageId`, IMAGE_ID),
+        groupId: responseId(target.groupId, `targets[${index}].groupId`, IMAGE_GROUP_ID),
+        purpose: responseId(target.purpose, `targets[${index}].purpose`, OUTPUT_PURPOSE_PATTERN)
+      });
+      if (normalized.sourceImageId !== sourceImageIds[index]
+        || normalized.imageId !== imageIds[index]) {
+        fail('INVALID_RESPONSE', `targets[${index}]与衍生任务不一致`);
+      }
+      return normalized;
+    });
     return Object.freeze({
-      version: 1,
+      version: 2,
       projectId: projectId(value.projectId),
       batchId: responseId(value.batchId, 'batchId', BATCH_ID),
       status: 'queued',
-      imageIds: Object.freeze(value.imageIds.map((imageId, index) => (
-        responseId(imageId, `imageIds[${index}]`, IMAGE_ID)
-      ))),
+      imageIds: Object.freeze(imageIds),
       preset: validateDerivationPreset(value.preset),
-      sourceImageIds: Object.freeze(value.sourceImageIds.map((imageId, index) => (
-        responseId(imageId, `sourceImageIds[${index}]`, IMAGE_ID)
-      )))
+      sourceImageIds: Object.freeze(sourceImageIds),
+      targets: Object.freeze(targets)
     });
   };
 
@@ -461,6 +506,7 @@ export const createGalleryDtoValidators = ({
 
   return Object.freeze({
     validateCurrentReceipt,
+    validateDerivedGroupRevisionReceipt,
     validateDerivationPresetList,
     validateDerivationReceipt,
     validateImageDetail,

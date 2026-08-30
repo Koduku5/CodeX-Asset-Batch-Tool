@@ -630,8 +630,15 @@ test('createDerivation binds every selected character source to one fixed turnar
   });
 
   assert.equal(result.batchId, BATCH_ID);
+  assert.equal(result.version, 2);
   assert.deepEqual(result.imageIds, [CHILD_A, CHILD_B]);
   assert.deepEqual(result.sourceImageIds, [PARENT_A, PARENT_B]);
+  assert.deepEqual(result.targets.map(({ sourceImageId, imageId, purpose }) => ({
+    sourceImageId, imageId, purpose
+  })), [
+    { sourceImageId: PARENT_A, imageId: CHILD_A, purpose: 'turnaround' },
+    { sourceImageId: PARENT_B, imageId: CHILD_B, purpose: 'turnaround' }
+  ]);
   assert.deepEqual(enqueueInput.requests, [
     {
       assetKey: 'characters:CHAR-0001',
@@ -696,8 +703,9 @@ test('createDerivation reuses the same request id and rejects crossed parameters
   assert.deepEqual(second, first);
   assert.equal(enqueueCalls, 1);
   selectedSources[0].sha256 = 'd'.repeat(64);
+  assert.deepEqual(await service.createDerivation(input), first);
   await assert.rejects(
-    service.createDerivation(input),
+    service.createDerivation({ ...input, imageIds: [PARENT_B] }),
     (error) => error instanceof GalleryRevisionServiceError
       && error.code === 'DERIVATION_REQUEST_CONFLICT'
       && error.status === 409
@@ -779,11 +787,10 @@ test('revising a derivation preserves its preset and output-purpose grouping', a
   });
 });
 
-test('createDerivation rejects non-character and derived turnaround sources', async () => {
+test('createDerivation rejects unsupported asset types before enqueue', async () => {
   let enqueueCount = 0;
   const unsupported = [
-    { source: { ...sources[0], assetType: 'props' }, code: 'DERIVATION_ASSET_UNSUPPORTED' },
-    { source: { ...sources[0], outputPurpose: 'turnaround' }, code: 'DERIVATION_SOURCE_UNSUPPORTED' }
+    { source: { ...sources[0], assetType: 'props' }, code: 'DERIVATION_ASSET_UNSUPPORTED' }
   ];
   for (const entry of unsupported) {
     const service = makeService({

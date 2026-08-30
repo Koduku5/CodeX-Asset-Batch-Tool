@@ -20,6 +20,7 @@ import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
 import {
+  imageGroupIdForReceipt,
   IMAGE_GROUP_ID_PATTERN,
   makePrimaryImageGroupId
 } from './service-contracts.mjs';
@@ -117,9 +118,10 @@ const normalizeIndexReceipt = (value) => {
     revisionInstruction: value.revisionInstructionAvailable ? 'index-validation-placeholder' : '',
     blobPath: value.blobPath
   });
-  const expectedGroupId = normalized.outputPurpose === 'primary'
-    ? makePrimaryImageGroupId(value.assetKey)
-    : null;
+  const expectedGroupId = imageGroupIdForReceipt({
+    ...normalized,
+    assetKey: value.assetKey
+  });
   if (value.groupId !== expectedGroupId) {
     fail('GALLERY_INDEX_INVALID', '图库索引图片组身份无效', { status: 409 });
   }
@@ -286,6 +288,26 @@ const normalizeStoredIndex = (raw) => {
       if (legacyCurrent !== imageId || receipt.source.path === outputPath) return null;
       legacyUnsyncedOutputByGroup[groupId] = legacyCurrent;
     }
+  }
+  const expectedGroups = new Map();
+  for (const receipt of receipts) {
+    const versions = expectedGroups.get(receipt.groupId) ?? [];
+    versions.push(receipt);
+    expectedGroups.set(receipt.groupId, versions);
+  }
+  for (const [groupId, versions] of expectedGroups) {
+    if (Object.hasOwn(currentByGroup, groupId)) continue;
+    const imageId = raw.currentByGroup[groupId];
+    const receipt = byId.get(imageId);
+    if (!receipt || receipt.groupId !== groupId || receipt.outputPurpose === 'primary'
+      || versions.some((version) => version.assetKey !== receipt.assetKey
+        || version.outputPurpose !== receipt.outputPurpose)) return null;
+    const expectedCurrent = [...versions].sort((left, right) => (
+      Date.parse(right.createdAt) - Date.parse(left.createdAt)
+      || right.imageId.localeCompare(left.imageId)
+    ))[0]?.imageId;
+    if (imageId !== expectedCurrent) return null;
+    currentByGroup[groupId] = imageId;
   }
   if (Object.keys(primaryGroupByAsset).length !== Object.keys(currentByAsset).length
     || Object.keys(currentByGroup).length !== Object.keys(raw.currentByGroup).length

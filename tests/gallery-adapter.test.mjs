@@ -16,6 +16,7 @@ const childImageId = `img-${'d'.repeat(64)}`;
 const batchId = `rev-batch-${'c'.repeat(32)}`;
 const requestId = 'e'.repeat(32);
 const primaryGroupId = `grp-${'f'.repeat(64)}`;
+const derivedGroupId = `grp-${'1'.repeat(64)}`;
 const originalVersion = {
   imageId: originalImageId,
   parentImageId: null,
@@ -117,7 +118,7 @@ test('gallery adapter loads safe summaries and fetches one full prompt only on d
   );
 });
 
-test('gallery adapter lists validated primary image groups for one visual asset', async () => {
+test('gallery adapter lists one primary group and independent derived-purpose groups', async () => {
   const calls = [];
   const adapter = new GalleryAdapter({
     fetchImpl: async (url, init) => {
@@ -144,6 +145,24 @@ test('gallery adapter lists validated primary image groups for one visual asset'
           },
           versionCount: 2,
           historyVersionCount: 1
+        }, {
+          groupId: derivedGroupId,
+          groupType: 'derived',
+          purpose: 'turnaround',
+          assetId: 'CHAR-001-EP1',
+          assetName: '赵媛',
+          assetType: 'characters',
+          currentVersionId: childImageId,
+          currentVersion: {
+            imageId: childImageId,
+            groupId: derivedGroupId,
+            assetId: 'CHAR-001-EP1',
+            parentImageId: originalImageId,
+            createdAt: '2026-08-09T14:00:00.000Z',
+            reviewStatus: 'current'
+          },
+          versionCount: 1,
+          historyVersionCount: 0
         }]
       } });
     }
@@ -155,8 +174,46 @@ test('gallery adapter lists validated primary image groups for one visual asset'
 
   assert.equal(result.groups[0].groupId, primaryGroupId);
   assert.equal(result.groups[0].currentVersion.imageId, originalImageId);
+  assert.equal(result.groups[1].groupType, 'derived');
+  assert.equal(result.groups[1].purpose, 'turnaround');
   assert.deepEqual(calls, [[
     '/api/projects/project-a/gallery/assets/CHAR-001-EP1/groups', 'GET'
+  ]]);
+});
+
+test('gallery adapter creates a replayable revision inside one explicit derived group', async () => {
+  const calls = [];
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return response({ ok: true, data: {
+        version: 2,
+        projectId: 'project-a',
+        batchId,
+        status: 'queued',
+        imageIds: [revisionImageId],
+        concurrency: 3,
+        groupId: derivedGroupId,
+        purpose: 'turnaround',
+        sourceImageId: childImageId
+      } });
+    }
+  });
+
+  const receipt = await adapter.createDerivedGroupRevision({
+    projectId: 'project-a',
+    groupId: derivedGroupId,
+    imageId: childImageId,
+    instruction: '  修正三视图手部  ',
+    requestId
+  });
+
+  assert.equal(receipt.groupId, derivedGroupId);
+  assert.equal(receipt.sourceImageId, childImageId);
+  assert.deepEqual(calls.map(({ url, init }) => [url, init.method, JSON.parse(init.body)]), [[
+    `/api/projects/project-a/gallery/groups/${derivedGroupId}/revisions`,
+    'POST',
+    { imageId: childImageId, instruction: '修正三视图手部', requestId }
   ]]);
 });
 
@@ -439,7 +496,7 @@ test('gallery adapter binds current-version and revision mutations to project an
       }
       if (url.endsWith('/derivations')) {
         return response({ ok: true, data: {
-          version: 1,
+          version: 2,
           projectId: 'project-a',
           batchId,
           status: 'queued',
@@ -453,7 +510,13 @@ test('gallery adapter binds current-version and revision mutations to project an
             outputPurpose: 'turnaround',
             description: '固定三视图预设'
           },
-           sourceImageIds: [originalImageId]
+           sourceImageIds: [originalImageId],
+           targets: [{
+             sourceImageId: originalImageId,
+             imageId: childImageId,
+             groupId: derivedGroupId,
+             purpose: 'turnaround'
+           }]
         } });
       }
       return response({ ok: true, data: {
@@ -492,6 +555,7 @@ test('gallery adapter binds current-version and revision mutations to project an
      requestId
    });
    assert.deepEqual(derivation.sourceImageIds, [originalImageId]);
+   assert.equal(derivation.targets[0].groupId, derivedGroupId);
    const derivationBody = JSON.parse(calls[3].init.body);
    assert.deepEqual({ ...derivationBody, requestId: undefined }, {
      imageIds: [originalImageId],

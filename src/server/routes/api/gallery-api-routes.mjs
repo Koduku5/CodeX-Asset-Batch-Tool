@@ -220,6 +220,36 @@ export const createGalleryApiRouteHandler = (context) => {
       return;
     }
 
+    const derivedGroupRevisionMatch = resource.match(
+      new RegExp(`^groups\/(${IMAGE_GROUP_ID})\/revisions$`, 'u')
+    );
+    if (derivedGroupRevisionMatch) {
+      requireMethod(request, 'POST');
+      if (!services.galleryRevisionService) {
+        throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
+      }
+      const input = exactRequestKeys(
+        await readJsonBody(request, MAX_BATCH_BODY_BYTES),
+        ['imageId', 'instruction', 'requestId'],
+        '衍生图组返修请求'
+      );
+      try {
+        sendJson(response, 202, {
+          ok: true,
+          data: await services.galleryRevisionService.createDerivedGroupRevision({
+            projectId,
+            groupId: derivedGroupRevisionMatch[1],
+            imageId: input.imageId,
+            instruction: input.instruction,
+            requestId: requireGalleryRequestId(input.requestId, HttpError)
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
     const imageGroupCurrentMatch = resource.match(
       new RegExp(`^groups\/(${IMAGE_GROUP_ID})\/current$`, 'u')
     );

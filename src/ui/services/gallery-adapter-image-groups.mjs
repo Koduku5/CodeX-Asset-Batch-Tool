@@ -25,10 +25,13 @@ export const createGalleryImageGroupValidators = ({
   };
 
   const validateGroupSummary = (value, label) => {
+    const groupType = value?.groupType;
+    const purpose = boundedText(value?.purpose, `${label}.purpose`, { max: 64 });
     if (!exactKeys(value, [
       'groupId', 'groupType', 'purpose', 'assetId', 'assetName', 'assetType',
       'currentVersionId', 'currentVersion', 'versionCount', 'historyVersionCount'
-    ]) || value.groupType !== 'primary' || value.purpose !== 'primary') {
+    ]) || !['primary', 'derived'].includes(groupType)
+      || (groupType === 'primary') !== (purpose === 'primary')) {
       fail('INVALID_RESPONSE', `${label}字段无效`);
     }
     const groupId = responseId(value.groupId, `${label}.groupId`, IMAGE_GROUP_ID);
@@ -46,8 +49,8 @@ export const createGalleryImageGroupValidators = ({
     }
     return Object.freeze({
       groupId,
-      groupType: 'primary',
-      purpose: 'primary',
+      groupType,
+      purpose,
       assetId,
       assetName: boundedText(value.assetName, `${label}.assetName`, { max: 512 }),
       assetType: enumValue(value.assetType, assetTypes, `${label}.assetType`),
@@ -67,7 +70,10 @@ export const createGalleryImageGroupValidators = ({
     const groups = value.groups.map((group, index) => (
       validateGroupSummary(group, `图片组 ${index + 1}`)
     ));
-    if (groups.length !== 1 || groups[0].assetId !== assetId) {
+    if (groups.filter((group) => group.groupType === 'primary').length !== 1
+      || groups.some((group) => group.assetId !== assetId)
+      || new Set(groups.map((group) => group.groupId)).size !== groups.length
+      || new Set(groups.map((group) => group.purpose)).size !== groups.length) {
       fail('INVALID_RESPONSE', '视觉资产主图组数量或身份无效');
     }
     return Object.freeze({
@@ -79,10 +85,13 @@ export const createGalleryImageGroupValidators = ({
   };
 
   const validateImageGroupDetail = (value) => {
+    const groupType = value?.groupType;
+    const purpose = boundedText(value?.purpose, 'purpose', { max: 64 });
     if (!exactKeys(value, [
       'version', 'projectId', 'groupId', 'groupType', 'purpose', 'assetId',
       'assetName', 'assetType', 'currentVersionId', 'currentVersion', 'historyVersions'
-    ]) || value.version !== 1 || value.groupType !== 'primary' || value.purpose !== 'primary'
+    ]) || value.version !== 1 || !['primary', 'derived'].includes(groupType)
+      || (groupType === 'primary') !== (purpose === 'primary')
       || !Array.isArray(value.historyVersions)) {
       fail('INVALID_RESPONSE', '图片组详情响应无效');
     }
@@ -104,8 +113,8 @@ export const createGalleryImageGroupValidators = ({
       version: 1,
       projectId: projectId(value.projectId),
       groupId,
-      groupType: 'primary',
-      purpose: 'primary',
+      groupType,
+      purpose,
       assetId,
       assetName: boundedText(value.assetName, 'assetName', { max: 512 }),
       assetType: enumValue(value.assetType, assetTypes, 'assetType'),
@@ -116,9 +125,10 @@ export const createGalleryImageGroupValidators = ({
   };
 
   const validateImageGroupCurrentVersion = (value) => {
+    const purpose = boundedText(value?.purpose, 'purpose', { max: 64 });
     if (!exactKeys(value, [
       'version', 'projectId', 'groupId', 'purpose', 'currentVersionId', 'currentVersion'
-    ]) || value.version !== 1 || value.purpose !== 'primary') {
+    ]) || value.version !== 1) {
       fail('INVALID_RESPONSE', '图片组当前版本响应无效');
     }
     const groupId = responseId(value.groupId, 'groupId', IMAGE_GROUP_ID);
@@ -132,7 +142,7 @@ export const createGalleryImageGroupValidators = ({
       version: 1,
       projectId: projectId(value.projectId),
       groupId,
-      purpose: 'primary',
+      purpose,
       currentVersionId,
       currentVersion
     });

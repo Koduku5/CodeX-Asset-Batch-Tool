@@ -37,7 +37,10 @@ import { createGalleryMutationGuard } from './gallery/mutation-guards.mjs';
 import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
 import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
 import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
-import { makePrimaryImageGroupId } from './gallery/service-contracts.mjs';
+import {
+  imageGroupIdForReceipt,
+  makePrimaryImageGroupId
+} from './gallery/service-contracts.mjs';
 import { recoverCurrentVersionPublication } from './gallery/current-version-publication.mjs';
 import { createGalleryCurrentOperations } from './gallery/service-current-operations.mjs';
 
@@ -338,6 +341,12 @@ export function createGalleryService({
           if ((parent.storageAssetKey ?? parent.assetKey) !== normalized.assetKey) {
             fail('GALLERY_PARENT_MISMATCH', '返修版本与父版本不属于同一资产', { status: 409 });
           }
+          if (normalized.originKind === 'revision'
+            && parent.groupId !== imageGroupIdForReceipt(normalized)) {
+            fail('GALLERY_PARENT_GROUP_MISMATCH', '返修版本与父版本不属于同一图片组', {
+              status: 409
+            });
+          }
         }
         const checkpoint = () => assertRootIdentityUnchanged(context);
         await checkpoint();
@@ -353,9 +362,7 @@ export function createGalleryService({
         ]));
         receipts.set(stored.imageId, stored);
         const next = await rebuildAndCache(context, receipts, normalizeClock(clock));
-        const groupId = normalized.outputPurpose === 'primary'
-          ? makePrimaryImageGroupId(normalized.assetKey)
-          : null;
+        const groupId = imageGroupIdForReceipt(normalized);
         return {
           version: 2,
           projectId: id,

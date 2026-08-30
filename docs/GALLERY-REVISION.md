@@ -22,6 +22,10 @@
 
 每个视觉资产在首次登记普通生成图片时建立唯一、稳定的主图组。每个 primary 图片版本都显式归属于该组；主图组分别保存组当前版本和历史版本，未被选为当前主图的普通生成结果仍是该组历史，不能仅因“非当前”被解释为衍生图。同一组内的图片继续以 `parentImageId` 表达版本来源；返修成功后创建新的 child 版本，原图和历史版本均保留。
 
+任一已有图片版本都可作为指定用途的衍生来源。每个 `assetKey + purpose` 对应一个稳定、独立的 derived 图组；首个成功结果成为该组 current，后续返修必须从该组内的版本发起，并把不可变 child 追加到同组历史、自动推进该组 current。不同用途的 current 与历史互不混用。derived 版本不能成为主图组 current，也不能改变 canonical 稳定输出；普通“设为当前版本”入口对 derived 版本关闭失败。这里不引入“交付图片”状态，也不改变主图组的审核或显式切换语义。
+
+衍生创建和组内返修都要求 32 位小写十六进制 `requestId`。同一请求与同一目标重放返回持久队列中的原结果，即使进程已重启或图库源暂时不可读；同一请求绑定不同来源、预设或目标组时返回冲突。队列、receipt、blob、每组 current 与恢复索引继续使用图库现有原子写入、跨进程独占发布和完整性验证协议，不建立旁路状态。
+
 每份 v2 receipt 都绑定 `.ka/state/gallery/blobs/<sha256前两位>/<sha256>.png`。blob 在 receipt 发布前由来源文件独立复制、同步并校验，不与正式输出建立硬链接；receipt 后续只引用这个不可变副本。`outputPath` 仅记录交付来源，交付文件被覆盖、移动或删除不会改变图库版本。旧 v1 receipt 在原输出仍可验证时会懒迁移；缺失或损坏的版本保留在谱系中并显示完整性诊断，不会级联隐藏后代。
 
 返修由 Codex 内置 ImageGen 执行，即使源版本来自 Infinite Canvas API 或历史导入。选择源图时得到的 SHA-256、字节数和项目根身份会随请求进入队列，并在队列原子提交、领取和完成前复核；同路径文件或项目根在窗口内变化时会拒绝旧请求。执行器只得到当前任务的单张 `sourceImage`、合成后的 `effectivePrompt`、目标路径和一次性 worker receipt；成功回执必须记录实际 Prompt，失败也必须经固定脚本回写。
@@ -40,7 +44,7 @@
 │     │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png      # 可丢弃缩略图缓存
 │     │  ├─ thumbnails/v1/<sha前两位>/<sha>-w384.png.json # 绑定源图与缩略图 SHA 的缓存凭证
 │     │  ├─ index.json                # metadata-only 可重建索引
-│     │  ├─ current.json              # 主图组注册、每组 current、稳定输出路径与已审核图片
+│     │  ├─ current.json              # primary/derived 图组注册、每组 current、主图稳定输出路径与已审核图片
 │     │  ├─ current-operations/       # 设为 current 的不可变幂等操作回执
 │     │  └─ current-publication.json  # 仅在切换中的输出/current 恢复日志
 │     └─ image-revisions/
@@ -65,13 +69,15 @@
 | --- | --- | --- |
 | `/api/projects/<id>/gallery?limit=&offset=&types=&query=&refresh=` | `GET` | 服务端分页、类型筛选和搜索后的资产摘要；`refresh=1` 强制发现外部 worker 新回执，不返回完整 Prompt。 |
 | `/api/projects/<id>/gallery/assets/<assetId>/versions?limit=&offset=&generation=` | `GET` | 分页返回单个资产的版本元数据；后续页绑定首屏 generation，索引变化时返回冲突并要求重新加载。 |
-| `/api/projects/<id>/gallery/assets/<assetId>/groups` | `GET` | 返回视觉资产的显式主图组摘要、用途、组当前版本和历史数量。 |
-| `/api/projects/<id>/gallery/groups/<groupId>` | `GET` | 返回主图组详情，分别给出组当前版本与同组历史版本。 |
+| `/api/projects/<id>/gallery/assets/<assetId>/groups` | `GET` | 返回视觉资产的显式 primary 与各用途 derived 图组摘要、用途、各组 current 和历史数量。 |
+| `/api/projects/<id>/gallery/groups/<groupId>` | `GET` | 返回一个 primary 或 derived 图组详情，分别给出该组 current 与同组历史版本。 |
 | `/api/projects/<id>/gallery/groups/<groupId>/current` | `GET` | 只返回该组的显式 current 指针与当前图片版本，不加载历史。 |
 | `/api/projects/<id>/gallery/<imageId>` | `GET` | 仅返回该项目内这一张图片的完整 Prompt、来源和可用状态。 |
 | `/api/projects/<id>/gallery/<imageId>/content` | `GET` | 返回经回执与指纹验证的 PNG；支持 ETag。 |
 | `/api/projects/<id>/gallery/<imageId>/thumbnail` | `GET` | 返回最长边 384px 的 SHA 绑定缩略图；支持 ETag 和 immutable 缓存。 |
-| `/api/projects/<id>/gallery/<imageId>/current` | `POST` | 用 `{ requestId }` 将同一主图组内可用的历史版本设为 current，并原子同步稳定输出；同一请求可安全重放。 |
+| `/api/projects/<id>/gallery/<imageId>/current` | `POST` | 用 `{ requestId }` 将同一主图组内可用的 primary 历史版本设为 current，并原子同步稳定输出；同一请求可安全重放，derived 版本失败关闭。 |
+| `/api/projects/<id>/gallery/derivations` | `POST` | 用 `{ imageIds, presetId, requestId }` 从任意已有版本创建指定用途衍生结果；v2 回执的 `targets[]` 逐项声明 `sourceImageId`、新 `imageId`、稳定 `groupId` 与 `purpose`。 |
+| `/api/projects/<id>/gallery/groups/<groupId>/revisions` | `POST` | 用 `{ imageId, instruction, requestId }` 在既有 derived 图组内追加返修；源版本必须属于该组，v2 回执绑定 `groupId`、`purpose` 与 `sourceImageId`。 |
 | `/api/projects/<id>/gallery/revisions` | `POST` | 用 `{ imageIds, instruction }` 建立 1–50 张图片的持久返修批次。 |
 | `/api/projects/<id>/gallery/revisions` | `GET` | 从新到旧列出持久返修批次及等待、派发、运行、审核或失败状态。 |
 | `/api/projects/<id>/gallery/revisions/<batchId>` | `GET` | 查询单个返修批次状态与项目计数。 |

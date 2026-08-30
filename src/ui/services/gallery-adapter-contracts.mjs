@@ -85,6 +85,7 @@ const hasOnlyKeys = (value, required, optional = []) => isObject(value)
 
 export const {
   validateCurrentReceipt,
+  validateDerivedGroupRevisionReceipt,
   validateDerivationPresetList,
   validateDerivationReceipt,
   validateImageDetail,

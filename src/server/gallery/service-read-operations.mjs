@@ -31,45 +31,75 @@ const versionDto = (receipt, index, groupId) => ({
   createdAt: receipt.createdAt,
   reviewStatus: index.currentByGroup[groupId] === receipt.imageId
     ? 'current'
-    : receipt.storedStatus === 'pending' && !index.approvedImageIds.includes(receipt.imageId)
+    : receipt.outputPurpose === 'primary'
+      && receipt.storedStatus === 'pending'
+      && !index.approvedImageIds.includes(receipt.imageId)
       ? 'pending'
       : 'history'
 });
 
-const primaryGroupForAsset = (index, assetId) => {
+const imageGroupsForAsset = (index, assetId) => {
   const matched = new Map();
   for (const receipt of index.receipts) {
-    if (receipt.assetId !== assetId || receipt.outputPurpose !== 'primary') continue;
+    if (receipt.assetId !== assetId) continue;
     const versions = matched.get(receipt.assetKey) ?? [];
     versions.push(receipt);
     matched.set(receipt.assetKey, versions);
   }
   if (!matched.size) fail('GALLERY_ASSET_NOT_FOUND', '图库资产不存在', { status: 404 });
   if (matched.size !== 1) fail('GALLERY_ASSET_CONFLICT', '图库资产编号存在冲突', { status: 409 });
-  const [[assetKey, versions]] = matched;
-  const groupId = index.primaryGroupByAsset[assetKey];
-  const currentVersionId = index.currentByGroup[groupId];
-  const current = versions.find((item) => item.imageId === currentVersionId);
-  if (!groupId || !current) {
-    fail('GALLERY_GROUP_STATE_INVALID', '主图组当前版本状态无效', { status: 409 });
+  const [[, versions]] = matched;
+  const grouped = new Map();
+  for (const receipt of versions) {
+    const groupVersions = grouped.get(receipt.groupId) ?? [];
+    groupVersions.push(receipt);
+    grouped.set(receipt.groupId, groupVersions);
   }
-  return { groupId, current, versions };
+  return [...grouped].map(([groupId, groupVersions]) => {
+    const currentVersionId = index.currentByGroup[groupId];
+    const current = groupVersions.find((item) => item.imageId === currentVersionId);
+    const purposes = new Set(groupVersions.map((item) => item.outputPurpose));
+    if (!groupId || !current || purposes.size !== 1) {
+      fail('GALLERY_GROUP_STATE_INVALID', '图片组当前版本状态无效', { status: 409 });
+    }
+    return { groupId, current, versions: groupVersions, purpose: current.outputPurpose };
+  }).sort((left, right) => (
+    Number(right.purpose === 'primary') - Number(left.purpose === 'primary')
+    || left.purpose.localeCompare(right.purpose)
+  ));
 };
 
-const primaryGroupById = (index, groupId) => {
+const imageGroupById = (index, groupId) => {
   if (typeof groupId !== 'string' || !IMAGE_GROUP_ID_PATTERN.test(groupId)) {
     fail('INVALID_GALLERY_GROUP_ID', '图片组编号无效');
   }
   const versions = index.receipts.filter((receipt) => (
-    receipt.groupId === groupId && receipt.outputPurpose === 'primary'
+    receipt.groupId === groupId
   ));
   const currentVersionId = index.currentByGroup[groupId];
   const current = versions.find((item) => item.imageId === currentVersionId);
   if (!versions.length || !current) {
     fail('GALLERY_IMAGE_GROUP_NOT_FOUND', '图片组不存在', { status: 404 });
   }
-  return { groupId, current, versions };
+  const purposes = new Set(versions.map((item) => item.outputPurpose));
+  if (purposes.size !== 1) {
+    fail('GALLERY_GROUP_STATE_INVALID', '图片组用途状态无效', { status: 409 });
+  }
+  return { groupId, current, versions, purpose: current.outputPurpose };
 };
+
+const groupSummary = (group, index) => ({
+  groupId: group.groupId,
+  groupType: group.purpose === 'primary' ? 'primary' : 'derived',
+  purpose: group.purpose,
+  assetId: group.current.assetId,
+  assetName: group.current.assetName,
+  assetType: group.current.assetType,
+  currentVersionId: group.current.imageId,
+  currentVersion: versionDto(group.current, index, group.groupId),
+  versionCount: group.versions.length,
+  historyVersionCount: group.versions.length - 1
+});
 
 export function createGalleryReadOperations({
   withReconciledIndex,
@@ -171,23 +201,12 @@ export function createGalleryReadOperations({
   const listImageGroups = async ({ projectId, assetId } = {}) => {
     const requestedAssetId = assertAssetId(assetId);
     return withCachedIndex(projectId, ({ id, index }) => {
-      const { groupId, current, versions } = primaryGroupForAsset(index, requestedAssetId);
+      const groups = imageGroupsForAsset(index, requestedAssetId);
       return {
         version: 1,
         projectId: id,
         assetId: requestedAssetId,
-        groups: [{
-          groupId,
-          groupType: 'primary',
-          purpose: 'primary',
-          assetId: current.assetId,
-          assetName: current.assetName,
-          assetType: current.assetType,
-          currentVersionId: current.imageId,
-          currentVersion: versionDto(current, index, groupId),
-          versionCount: versions.length,
-          historyVersionCount: versions.length - 1
-        }]
+        groups: groups.map((group) => groupSummary(group, index))
       };
     });
   };
@@ -195,7 +214,7 @@ export function createGalleryReadOperations({
   const getImageGroup = async ({ projectId, groupId } = {}) => withCachedIndex(
     projectId,
     ({ id, index }) => {
-      const group = primaryGroupById(index, groupId);
+      const group = imageGroupById(index, groupId);
       const history = group.versions
         .filter((item) => item.imageId !== group.current.imageId)
         .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)
@@ -204,8 +223,8 @@ export function createGalleryReadOperations({
         version: 1,
         projectId: id,
         groupId: group.groupId,
-        groupType: 'primary',
-        purpose: 'primary',
+        groupType: group.purpose === 'primary' ? 'primary' : 'derived',
+        purpose: group.purpose,
         assetId: group.current.assetId,
         assetName: group.current.assetName,
         assetType: group.current.assetType,
@@ -219,12 +238,12 @@ export function createGalleryReadOperations({
   const getImageGroupCurrentVersion = async ({ projectId, groupId } = {}) => withCachedIndex(
     projectId,
     ({ id, index }) => {
-      const group = primaryGroupById(index, groupId);
+      const group = imageGroupById(index, groupId);
       return {
         version: 1,
         projectId: id,
         groupId: group.groupId,
-        purpose: 'primary',
+        purpose: group.purpose,
         currentVersionId: group.current.imageId,
         currentVersion: versionDto(group.current, index, group.groupId)
       };

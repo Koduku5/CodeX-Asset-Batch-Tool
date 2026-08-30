@@ -82,8 +82,8 @@ export type GalleryImageGroupVersion = {
 
 export type GalleryImageGroupSummary = {
   readonly groupId: string
-  readonly groupType: "primary"
-  readonly purpose: "primary"
+  readonly groupType: "primary" | "derived"
+  readonly purpose: string
   readonly assetId: string
   readonly assetName: string
   readonly assetType: GalleryAssetType
@@ -113,7 +113,7 @@ export type GalleryImageGroupCurrentVersion = {
   readonly version: 1
   readonly projectId: string
   readonly groupId: string
-  readonly purpose: "primary"
+  readonly purpose: string
   readonly currentVersionId: string
   readonly currentVersion: GalleryImageGroupVersion
 }
@@ -154,6 +154,18 @@ export type GalleryRevisionReceipt = {
   readonly imageIds: readonly string[]
   readonly concurrency: number
   readonly mode?: "prompt_redraw"
+}
+
+export type GalleryDerivedGroupRevisionReceipt = {
+  readonly version: 2
+  readonly projectId: string
+  readonly batchId: string
+  readonly status: "queued"
+  readonly imageIds: readonly string[]
+  readonly concurrency: number
+  readonly groupId: string
+  readonly purpose: string
+  readonly sourceImageId: string
 }
 
 export type GalleryRevisionReference = {
@@ -227,13 +239,19 @@ export type GalleryTrashState = {
 }
 
 export type GalleryDerivationReceipt = {
-  readonly version: 1
+  readonly version: 2
   readonly projectId: string
   readonly batchId: string
   readonly status: "queued"
   readonly imageIds: readonly string[]
   readonly preset: GalleryDerivationPreset
   readonly sourceImageIds: readonly string[]
+  readonly targets: readonly {
+    readonly sourceImageId: string
+    readonly imageId: string
+    readonly groupId: string
+    readonly purpose: string
+  }[]
 }
 
 export type GalleryCurrentReceipt = {
@@ -459,6 +477,13 @@ export type GalleryAdapterLike = {
     referenceIds?: string[]
     requestId: string
   }): Promise<GalleryRevisionReceipt>
+  createDerivedGroupRevision(input: {
+    projectId: string
+    groupId: string
+    imageId: string
+    instruction: string
+    requestId: string
+  }): Promise<GalleryDerivedGroupRevisionReceipt>
   uploadRevisionReference(input: {
     projectId: string
     file: File
