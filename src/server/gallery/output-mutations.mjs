@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { copyFile, link, lstat, rename, rm, unlink } from 'node:fs/promises';
+import { copyFile, link, lstat, unlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 import { fail } from './errors.mjs';
+import { moveFileNoReplace } from './exclusive-move.mjs';
 import { createLifecycleOutputPublication } from './lifecycle-output-publication.mjs';
 import { syncGalleryDirectory } from './persistence.mjs';
 import { assertSafePath, ensureSafeDirectory, projectPath } from './path-safety.mjs';
@@ -39,6 +40,49 @@ export const createGalleryOutputMutations = ({
       context.projectRoot,
       join(dirname(target.absolute), `.${token}.gallery-owned-remove`)
     ).replaceAll('\\', '/'));
+    const acquisition = projectPath(context.projectRoot, relative(
+      context.projectRoot,
+      join(dirname(target.absolute), `.${token}.gallery-owned-acquire`)
+    ).replaceAll('\\', '/'));
+    const deletion = projectPath(context.projectRoot, relative(
+      context.projectRoot,
+      join(dirname(target.absolute), `.${token}.gallery-owned-delete`)
+    ).replaceAll('\\', '/'));
+    // The lifecycle journal already persists expectedIdentity. These three
+    // deterministic namespaces are therefore recoverable from that exact token
+    // without an unjournaled random path.
+    const moveBackWithoutReplace = async (source, movedIdentity, cause) => {
+      try {
+        const current = fileIdentity(await lstat(source.absolute));
+        if (!sameFileIdentity(current, movedIdentity)) {
+          throw new Error('私有命名空间文件在恢复前发生变化');
+        }
+        await moveFileNoReplace(source.absolute, target.absolute);
+        await syncGalleryDirectory(dirname(target.absolute));
+        const restored = fileIdentity(await lstat(target.absolute));
+        if (!sameFileAcrossRename(movedIdentity, restored)) {
+          throw new Error('外部文件恢复后身份发生变化');
+        }
+      } catch (rollbackError) {
+        cause.rollbackError = rollbackError;
+      }
+      throw cause;
+    };
+    const restoreDeletion = async (movedIdentity, cause) => {
+      try {
+        await moveFileNoReplace(deletion.absolute, quarantine.absolute);
+        await syncGalleryDirectory(dirname(quarantine.absolute));
+        const restored = fileIdentity(await lstat(quarantine.absolute));
+        if (!sameFileAcrossRename(movedIdentity, restored)) {
+          throw new Error('私有删除文件恢复到隔离区后身份发生变化');
+        }
+        return restoreQuarantine(restored, cause);
+      } catch (rollbackError) {
+        if (rollbackError === cause) throw rollbackError;
+        cause.rollbackError = rollbackError;
+        throw cause;
+      }
+    };
     const restoreQuarantine = async (movedIdentity, cause) => {
       try {
         const current = fileIdentity(await lstat(quarantine.absolute));
@@ -76,28 +120,43 @@ export const createGalleryOutputMutations = ({
         error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
         return restoreQuarantine(movedIdentity, error);
       }
-      const privateRemoval = projectPath(context.projectRoot, relative(
-        context.projectRoot,
-        join(dirname(target.absolute), `.${token}.${randomUUID()}.gallery-owned-delete`)
-      ).replaceAll('\\', '/'));
-      await rename(quarantine.absolute, privateRemoval.absolute);
-      await syncGalleryDirectory(dirname(privateRemoval.absolute));
-      const privatelyOwned = fileIdentity(await lstat(privateRemoval.absolute));
+      await moveFileNoReplace(quarantine.absolute, deletion.absolute);
+      await syncGalleryDirectory(dirname(deletion.absolute));
+      await lifecycleFault('after_owned_remove_delete_move');
+      const privatelyOwned = fileIdentity(await lstat(deletion.absolute));
       if (!sameFileAcrossRename(owned.identity, privatelyOwned)) {
         const error = new Error('图片进入私有删除区后身份发生变化');
         error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
-        try {
-          await rename(privateRemoval.absolute, quarantine.absolute);
-        } catch (rollbackError) {
-          error.rollbackError = rollbackError;
-          throw error;
-        }
-        return restoreQuarantine(fileIdentity(await lstat(quarantine.absolute)), error);
+        return restoreDeletion(privatelyOwned, error);
       }
-      await rm(privateRemoval.absolute);
-      await syncGalleryDirectory(dirname(privateRemoval.absolute));
+      await unlink(deletion.absolute);
+      await syncGalleryDirectory(dirname(deletion.absolute));
       return true;
     };
+    try {
+      const acquiredIdentity = fileIdentity(await lstat(acquisition.absolute));
+      if (!sameFileAcrossRename(expectedIdentity, acquiredIdentity)) {
+        const error = new Error('外部文件停留在可恢复夺取命名空间');
+        error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
+        return moveBackWithoutReplace(acquisition, acquiredIdentity, error);
+      }
+      await unlink(acquisition.absolute);
+      await syncGalleryDirectory(dirname(acquisition.absolute));
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    try {
+      const deletionIdentity = fileIdentity(await lstat(deletion.absolute));
+      if (!sameFileAcrossRename(expectedIdentity, deletionIdentity)) {
+        const error = new Error('私有删除命名空间不属于当前生命周期操作');
+        error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
+        return restoreDeletion(deletionIdentity, error);
+      }
+      await unlink(deletion.absolute);
+      await syncGalleryDirectory(dirname(deletion.absolute));
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
     try {
       await lstat(quarantine.absolute);
       return removeQuarantineIfOwned();
@@ -106,10 +165,6 @@ export const createGalleryOutputMutations = ({
     }
     await assertRootIdentityUnchanged(context);
     await lifecycleFault('before_owned_remove_quarantine_move');
-    const privateAcquisition = projectPath(context.projectRoot, relative(
-      context.projectRoot,
-      join(dirname(target.absolute), `.${token}.${randomUUID()}.gallery-owned-acquire`)
-    ).replaceAll('\\', '/'));
     try {
       await link(target.absolute, quarantine.absolute);
     } catch (error) {
@@ -133,15 +188,15 @@ export const createGalleryOutputMutations = ({
         status: 409
       });
     }
-    await rename(target.absolute, privateAcquisition.absolute);
+    await moveFileNoReplace(target.absolute, acquisition.absolute);
     await syncGalleryDirectory(dirname(target.absolute));
-    const acquired = fileIdentity(await lstat(privateAcquisition.absolute));
+    await lifecycleFault('after_owned_remove_acquire_move');
+    const acquired = fileIdentity(await lstat(acquisition.absolute));
     if (!sameFileAcrossRename(anchored, acquired)) {
       const error = new Error('正式输出在原子夺取时被其他写入者替换');
       error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
       try {
-        await link(privateAcquisition.absolute, target.absolute);
-        await unlink(privateAcquisition.absolute);
+        await moveFileNoReplace(acquisition.absolute, target.absolute);
         await unlink(quarantine.absolute);
         await syncGalleryDirectory(dirname(target.absolute));
       } catch (rollbackError) {
@@ -149,7 +204,7 @@ export const createGalleryOutputMutations = ({
       }
       throw error;
     }
-    await unlink(privateAcquisition.absolute);
+    await unlink(acquisition.absolute);
     await syncGalleryDirectory(dirname(target.absolute));
     await lifecycleFault('after_owned_remove_quarantine');
     return removeQuarantineIfOwned();

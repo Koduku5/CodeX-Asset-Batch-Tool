@@ -27,6 +27,7 @@ const normalizeOutputPublication = (value) => {
     || !['copy', 'link'].includes(value.publicationMode)
     || ![
       'preparing',
+      'resetting',
       'writing',
       'rewriting',
       'prepared',
@@ -41,6 +42,9 @@ const normalizeOutputPublication = (value) => {
       typeof value[key] === 'string' && value[key].length > 0
     ))
     || (value.candidateIdentity !== null && !validFileIdentity(value.candidateIdentity))
+    || (value.candidateReservationToken !== null
+      && value.candidateReservationToken !== undefined
+      && !/^[a-f0-9]{32}$/u.test(value.candidateReservationToken))
     || !previousValid
     || !value.next || typeof value.next !== 'object' || Array.isArray(value.next)
     || !IMAGE_ID_PATTERN.test(value.next.imageId ?? '')
@@ -52,7 +56,11 @@ const normalizeOutputPublication = (value) => {
       && (value.candidateIdentity !== null
         || value.backupIdentity !== null
         || value.publishedIdentity !== null))
-    || (value.phase !== 'preparing' && value.candidateIdentity === null)
+    || (value.phase === 'resetting'
+      && (value.candidateIdentity !== null
+        || value.candidateReservationToken === null
+        || value.publishedIdentity !== null))
+    || (!['preparing', 'resetting'].includes(value.phase) && value.candidateIdentity === null)
     || (value.phase === 'writing'
       && (value.backupIdentity !== null || value.publishedIdentity !== null))
     || (value.phase === 'rewriting' && value.publishedIdentity !== null)
@@ -80,6 +88,7 @@ const normalizeOutputPublication = (value) => {
     candidateIdentity: value.candidateIdentity === null
       ? null
       : Object.freeze({ ...value.candidateIdentity }),
+    candidateReservationToken: value.candidateReservationToken ?? null,
     previous: previous === null ? null : Object.freeze({
       snapshot: Object.freeze({ ...previous.snapshot }),
       identity: Object.freeze({ ...previous.identity })

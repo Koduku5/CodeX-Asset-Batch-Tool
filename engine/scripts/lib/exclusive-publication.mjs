@@ -86,14 +86,6 @@ export const installExclusivePublication = async ({
       throw error;
     }
 
-    // This boundary intentionally runs before any target identity is captured.
-    // A process-exit fault here therefore leaves the same durable namespace
-    // state that recovery must identify from its caller-owned source token.
-    await maybeFault("after_namespace_create_before_identity", Object.freeze(faultPayload({
-      sourceIdentity: preparedIdentity,
-      copyPublication,
-    })));
-
     await assertSafePath(root, targetPath, { targetMayBeMissing: false });
     const targetInfo = await lstat(targetPath);
     const capturedTargetIdentity = fileIdentity(targetInfo);
@@ -105,6 +97,11 @@ export const installExclusivePublication = async ({
     // It is captured before comparing the prepared identity so that rejecting
     // that race cannot leave the just-created target behind.
     targetOwnershipIdentity = capturedTargetIdentity;
+    await maybeFault("after_namespace_create_before_identity", Object.freeze(faultPayload({
+      sourceIdentity: preparedIdentity,
+      targetIdentity: targetOwnershipIdentity,
+      copyPublication,
+    })));
     if (!copyPublication
       && !preparedIdentitySurvivesHardLink(preparedIdentity, capturedTargetIdentity)) {
       throw conflict("exclusive publication target is not owned by the prepared candidate");

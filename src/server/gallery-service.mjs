@@ -160,7 +160,9 @@ export function createGalleryService({
       .map(([, outputPath]) => outputPath));
     const historical = lifecyclePublication
       ? []
-      : await scanHistoricalImagesImpl(projectRoot, { beforeWrite: checkpoint });
+      : await scanHistoricalImagesImpl(projectRoot, {
+        beforeWrite: checkpoint, trashEntries: lifecycle.trash.entries
+      });
     await checkpoint();
     const coveredGenerationSources = generationCoverage(receipts);
     for (const imported of historical) {

@@ -246,17 +246,27 @@ export const createGalleryTrashOperations = ({
         const remainingSources = new Set([...remaining.values()].map((receipt) => receipt.source.path));
         const remainingBlobs = new Set([...remaining.values()].map((receipt) => receipt.blobPath));
         for (const receipt of removed) {
-          for (const [relativePath, stillReferenced] of [
-            [receipt.source.path, remainingSources.has(receipt.source.path)],
-            [receipt.blobPath, remainingBlobs.has(receipt.blobPath)]
-          ]) {
-            if (stillReferenced) continue;
+          const version = entry.versions.find((item) => item.imageId === receipt.imageId);
+          if (!remainingSources.has(receipt.source.path) && version?.sourceIdentity) {
             try {
-              await readVerifiedPng(context.projectRoot, relativePath, { expected: receipt.source });
-              await rm(projectPath(context.projectRoot, relativePath).absolute, { force: true });
+              await removeOwnedPng(
+                context, receipt.source.path, receipt.source, version.sourceIdentity
+              );
             } catch (error) {
-              if (!['GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) throw error;
+              if (![
+                'ENOENT', 'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
+                'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE', 'GALLERY_DELETE_OUTPUT_CONFLICT'
+              ].includes(error?.code)) throw error;
             }
+          }
+          if (remainingBlobs.has(receipt.blobPath)) continue;
+          try {
+            await readVerifiedPng(context.projectRoot, receipt.blobPath, {
+              expected: receipt.source
+            });
+            await rm(projectPath(context.projectRoot, receipt.blobPath).absolute, { force: true });
+          } catch (error) {
+            if (!['GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) throw error;
           }
         }
         const nowIso = normalizeClock(clock);

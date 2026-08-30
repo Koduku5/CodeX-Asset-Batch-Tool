@@ -1,4 +1,4 @@
-import { open, readFile } from 'node:fs/promises';
+import { open, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { fail } from './errors.mjs';
@@ -16,18 +16,37 @@ export const createLifecycleCandidateWriter = ({
 }) => {
   const reserveCandidate = async (phase) => {
     const state = getState();
+    const reservationToken = state.candidateReservationToken;
     let handle;
     try {
-      try {
-        handle = await open(candidate.absolute, 'wx');
-      } catch (error) {
-        if (error?.code !== 'EEXIST') throw error;
-        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选私有命名空间已被其他写入者占用', {
-          status: 409
-        });
+      if (reservationToken) {
+        try {
+          await writeFile(candidate.absolute, reservationToken, { flag: 'wx' });
+          await syncGalleryDirectory(dirname(candidate.absolute));
+        } catch (error) {
+          if (error?.code !== 'EEXIST') throw error;
+          const retainedToken = await readFile(candidate.absolute, 'utf8');
+          if (retainedToken !== reservationToken) {
+            fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选保留令牌不属于当前 publication', {
+              status: 409
+            });
+          }
+        }
+        handle = await open(candidate.absolute, 'r+');
+      } else {
+        try {
+          handle = await open(candidate.absolute, 'wx');
+        } catch (error) {
+          if (error?.code !== 'EEXIST') throw error;
+          fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选私有命名空间已被其他写入者占用', {
+            status: 409
+          });
+        }
       }
       const identity = fileIdentity(await handle.stat());
-      await lifecycleFault('after_lifecycle_output_candidate_reserve_unjournaled');
+      await lifecycleFault(state.phase === 'resetting'
+        ? 'after_lifecycle_output_candidate_reset_reserve_unjournaled'
+        : 'after_lifecycle_output_candidate_reserve_unjournaled');
       await persistState({
         ...state,
         phase,

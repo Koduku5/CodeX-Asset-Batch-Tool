@@ -89,7 +89,10 @@ const fallbackAsset = ({ type, filename, relativePath }) => {
   return { assetId: `legacy-${digest}`, assetName: cleanText(stem) || '未命名资产' };
 };
 
-export const scanHistoricalImages = async (projectRoot, { beforeWrite = null } = {}) => {
+export const scanHistoricalImages = async (
+  projectRoot,
+  { beforeWrite = null, trashEntries = [] } = {}
+) => {
   const generationByPath = await loadGenerationMetadata(projectRoot);
   const candidates = [];
   const directories = await Promise.all(Object.entries(TYPE_DIRECTORIES).map(async (
@@ -135,6 +138,11 @@ export const scanHistoricalImages = async (projectRoot, { beforeWrite = null } =
       relativePath: sourcePath
     });
     const assetKey = makeAssetKey(assetType, asset.assetId);
+    const suppressedByTrash = trashEntries.some((entry) => (
+      entry.assetKey === assetKey
+      && Object.values(entry.outputByGroup).includes(sourcePath)
+    ));
+    if (suppressedByTrash) return null;
     return normalizeReceipt({
       version: 2,
       imageId: makeImportedImageId({ assetKey, sha256: verified.snapshot.sha256 }),
