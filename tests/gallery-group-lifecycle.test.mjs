@@ -775,6 +775,39 @@ test('logical delete preserves a different-byte or invalid stable-output replace
   }
 });
 
+test('primary current rollback preserves an unowned stable output while completing logical delete', async (t) => {
+  for (const [label, replacement] of [
+    ['different-png', PRIMARY_PNG],
+    ['invalid-png', Buffer.from('external current replacement')]
+  ]) {
+    await t.test(label, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const originalImageId = (await fixture.service.list({ projectId: PROJECT_ID }))
+        .assets[0].currentImageId;
+      const revision = await registerPrimaryRevision(
+        fixture, originalImageId, `unowned-current-${label}`, '2026-08-30T02:01:00.000Z'
+      );
+      await fixture.service.setCurrent({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        operationId: label === 'different-png' ? 'e'.repeat(32) : 'f'.repeat(32)
+      });
+      await writeFile(fixture.primaryAbsolute, replacement);
+
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: revision.childImageId,
+        scope: 'branch'
+      });
+      assert.equal(deleted.deletedCount, 1);
+      const gallery = await fixture.service.list({ projectId: PROJECT_ID });
+      assert.equal(gallery.assets[0].currentImageId, originalImageId);
+      assert.deepEqual(await readFile(fixture.primaryAbsolute), replacement);
+    });
+  }
+});
+
 test('registration replay recovers blob, immutable receipt, and derived group publication windows', async (t) => {
   for (const stage of ['after_blob_install', 'after_receipt_store', 'after_group_store']) {
     await t.test(stage, async (context) => {

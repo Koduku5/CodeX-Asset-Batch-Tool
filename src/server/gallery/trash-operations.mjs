@@ -13,6 +13,7 @@ import {
 import { cleanupDeletedSources } from './lifecycle-recovery.mjs';
 import { assertSafePath, projectPath } from './path-safety.mjs';
 import { trashEntryDto } from './trash-dto.mjs';
+import { publishDeletedAssetOutputs } from './trash-output-publication.mjs';
 import {
   assertImageId,
   assertProjectId,
@@ -178,34 +179,16 @@ export const createGalleryTrashOperations = ({
         await lifecycleFault('after_trash_persist');
         context = await rebuildAndCache(context, rawReceipts, now.toISOString());
         await lifecycleFault('after_group_persist');
-        const nextCurrentId = context.index.currentByAsset[selected.assetKey] ?? null;
-        const nextCurrent = nextCurrentId
-          ? context.index.receipts.find((receipt) => receipt.imageId === nextCurrentId)
-          : null;
-        if (nextCurrent && (nextCurrent.outputPurpose ?? 'primary') === 'primary'
-          && context.index.legacyUnsyncedOutputByGroup?.[nextCurrent.groupId]
-            !== nextCurrent.imageId) {
-          await replaceOutputMirrorFromBlob(
-            context,
-            nextCurrent,
-            Object.values(outputOwnershipByGroup).map((ownership) => ({
-              snapshot: rawReceipts.get(ownership.imageId)?.source,
-              identity: ownership.identity
-            })),
-            context.index.outputByGroup[nextCurrent.groupId],
-            { deletionId, groupId: nextCurrent.groupId }
-          );
-        } else {
-          for (const [groupId, outputPath] of Object.entries(outputByGroup)) {
-            if (context.index.currentByGroup[groupId]) continue;
-            const ownership = outputOwnershipByGroup[groupId];
-            if (!ownership) continue;
-            await removeOutputMirrorIfOwned(context, outputPath, [{
-              snapshot: rawReceipts.get(ownership.imageId)?.source,
-              identity: ownership.identity
-            }]);
-          }
-        }
+        await publishDeletedAssetOutputs({
+          context,
+          selected,
+          rawReceipts,
+          outputByGroup,
+          outputOwnershipByGroup,
+          deletionId,
+          replaceOutputMirrorFromBlob,
+          removeOutputMirrorIfOwned
+        });
         await lifecycleFault('after_output_publication');
         await cleanupDeletedSources({
           context,

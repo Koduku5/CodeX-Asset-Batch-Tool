@@ -1,8 +1,9 @@
-import { link, lstat, unlink } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { updateLifecycleOutputPublication } from './lifecycle-publication.mjs';
 import { isGalleryFileMissing } from './file-errors.mjs';
+import { moveFileNoReplace } from './exclusive-move.mjs';
 import { syncGalleryDirectory } from './persistence.mjs';
 import { sameFileAcrossRename, sameFileIdentity } from './publication-identity.mjs';
 
@@ -41,7 +42,7 @@ export const rollbackLifecycleOutputPublication = async ({
       throw candidateError;
     });
     if (targetMissing && state.previous && state.backupIdentity && backupOwned) {
-      await link(backup.absolute, output.absolute);
+      await moveFileNoReplace(backup.absolute, output.absolute);
       await syncGalleryDirectory(dirname(output.absolute));
       const restored = await captureOwnedPng(context, output.relative, state.previous.snapshot);
       if (!sameFileAcrossRename(state.backupIdentity, restored.identity)) {
@@ -49,8 +50,6 @@ export const rollbackLifecycleOutputPublication = async ({
         ownershipError.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
         error.rollbackError = ownershipError;
       } else {
-        await unlink(backup.absolute);
-        await syncGalleryDirectory(dirname(backup.absolute));
         rollbackComplete = true;
       }
     } else if (targetMissing && state.previous === null) {
