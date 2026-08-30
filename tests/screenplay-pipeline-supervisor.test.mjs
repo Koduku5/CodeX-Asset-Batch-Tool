@@ -64,7 +64,7 @@ const writeStoredDocxBody = async (docxPath, normalizedByteLength, { leadingBom 
   ]);
 };
 
-const createFixture = async (context, { extractDocxText } = {}) => {
+const createFixture = async (context, { extractDocxText, runCategoryTurn } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-pipeline-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const engineRoot = join(root, 'engine');
@@ -75,10 +75,325 @@ const createFixture = async (context, { extractDocxText } = {}) => {
   const supervisor = createScreenplayPipelineSupervisor({
     workspace,
     clock: () => new Date('2026-08-30T01:02:03.000Z'),
-    ...(extractDocxText ? { extractDocxText } : {})
+    ...(extractDocxText ? { extractDocxText } : {}),
+    ...(runCategoryTurn ? { runCategoryTurn } : {})
   });
   return { root, softwareRoot, workspace, supervisor };
 };
+
+test('one frozen episode persists five category checkpoints and canonical visual-form candidates', async (context) => {
+  const invocations = [];
+  const screenplay = [
+    '第一集 雾港',
+    '第1场 仓库',
+    '林舟穿黑色风衣走进仓库，守卫们握紧长枪。',
+    '第2场 码头',
+    '林舟仍穿黑色风衣，灰鲸从雾中浮出。'
+  ].join('\n');
+  const byteSpan = (text) => {
+    const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(text)));
+    return { startByte, endByte: startByte + Buffer.byteLength(text), text };
+  };
+  const firstLin = byteSpan('林舟穿黑色风衣');
+  const secondLin = byteSpan('林舟仍穿黑色风衣');
+  const warehouse = byteSpan('仓库');
+  const rifle = byteSpan('长枪');
+  const whale = byteSpan('灰鲸');
+  const secondSceneStartByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('第2场')));
+  const outputs = {
+    characters: [
+      { proposedName: '林舟', visualForm: '黑色风衣造型', evidence: [secondLin] },
+      { proposedName: '林舟', visualForm: '黑色风衣造型', evidence: [firstLin, firstLin] }
+    ],
+    extras: [],
+    scenes: [{ proposedName: '雾港仓库', visualForm: '仓库空间', evidence: [warehouse] }],
+    props: [{ proposedName: '守卫长枪', visualForm: '制式长枪', evidence: [rifle] }],
+    creatures: [{ proposedName: '灰鲸', visualForm: '雾中形态', evidence: [whale] }]
+  };
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      invocations.push(invocation);
+      const sceneFor = (span) => span.startByte < secondSceneStartByte ? 1 : 2;
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: outputs[invocation.category].map((candidate) => ({
+            ...candidate,
+            evidence: candidate.evidence.map((span) => ({
+              sceneIndex: sceneFor(span),
+              ...span
+            }))
+          }))
+        },
+        toolCalls: []
+      };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '单集候选',
+    screenplay: { filename: 'episode.txt', buffer: Buffer.from(screenplay) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  const extracted = await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'extract-episode-1'
+  });
+  const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+  const status = await restarted.getStatus({ projectId: created.projectId });
+
+  assert.deepEqual(invocations.map(({ category }) => category), [
+    'characters', 'extras', 'scenes', 'props', 'creatures'
+  ]);
+  assert.equal(invocations.every(({ outputSchema, schemaId, schemaSha256, templateRevision,
+    inputFingerprint }) => outputSchema.$id === schemaId
+      && /^[a-f0-9]{64}$/u.test(schemaSha256)
+      && templateRevision === 'episode-visual-form-candidates-v1'
+      && /^[a-f0-9]{64}$/u.test(inputFingerprint)), true);
+  assert.deepEqual(extracted.checkpoints.map(({ category, status: checkpointStatus }) => ({
+    category, status: checkpointStatus
+  })), [
+    { category: 'characters', status: 'succeeded' },
+    { category: 'extras', status: 'succeeded' },
+    { category: 'scenes', status: 'succeeded' },
+    { category: 'props', status: 'succeeded' },
+    { category: 'creatures', status: 'succeeded' }
+  ]);
+  const character = extracted.candidates.find(({ category }) => category === 'characters');
+  assert.equal(character.candidateId, 'CAND-EP0001-CHAR-0001');
+  assert.deepEqual(character.evidence.map(({ text }) => text), [
+    '林舟穿黑色风衣', '林舟仍穿黑色风衣'
+  ]);
+  assert.deepEqual(extracted.candidates.map(({ category }) => category), [
+    'characters', 'scenes', 'props', 'creatures'
+  ]);
+  assert.deepEqual(status.extractions, [extracted]);
+});
+
+test('episode extraction replays the same operation after restart and rejects a conflicting operation', async (context) => {
+  let callCount = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint }) => {
+      callCount += 1;
+      return {
+        output: { episodeIndex, category, sourceFingerprint, candidates: [] },
+        toolCalls: []
+      };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '幂等单集',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const first = await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'stable-operation'
+  });
+  const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+
+  assert.deepEqual(await restarted.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'stable-operation'
+  }), first);
+  assert.equal(callCount, 5);
+  await assert.rejects(
+    restarted.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex: 1,
+      operationId: 'conflicting-operation'
+    }),
+    { code: 'EPISODE_EXTRACTION_OPERATION_CONFLICT' }
+  );
+  assert.deepEqual((await restarted.getStatus({ projectId: created.projectId })).extractions, [first]);
+});
+
+test('episode extraction rejects invalid indexes and changed frozen sources before any Agent turn', async (context) => {
+  let callCount = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint }) => {
+      callCount += 1;
+      return {
+        output: { episodeIndex, category, sourceFingerprint, candidates: [] },
+        toolCalls: []
+      };
+    }
+  });
+  const original = '第一集 起点\n第1场 客厅\n门铃响起。';
+  const created = await fixture.supervisor.createProject({
+    displayName: '冻结换稿拒绝',
+    screenplay: { filename: 'episode.txt', buffer: Buffer.from(original) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  await assert.rejects(
+    fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex: 2,
+      operationId: 'missing-episode'
+    }),
+    { code: 'EPISODE_NOT_FOUND' }
+  );
+  const project = await fixture.workspace.getProject(created.projectId);
+  await writeFile(join(project.screenplayRoot, 'episode.txt'), `${original}\n换稿。`, 'utf8');
+  await assert.rejects(
+    fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex: 1,
+      operationId: 'changed-source'
+    }),
+    { code: 'SCREENPLAY_SOURCE_CHANGED' }
+  );
+  assert.equal(callCount, 0);
+  assert.equal((await fixture.supervisor.getStatus({ projectId: created.projectId })).extractions, undefined);
+});
+
+test('overlapping identical episode operations share one fan-out while a different operation conflicts', async (context) => {
+  let releaseTurns;
+  let allTurnsStarted;
+  let callCount = 0;
+  const turnGate = new Promise((resolve) => { releaseTurns = resolve; });
+  const started = new Promise((resolve) => { allTurnsStarted = resolve; });
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint }) => {
+      callCount += 1;
+      if (callCount === 5) allTurnsStarted();
+      await turnGate;
+      return {
+        output: { episodeIndex, category, sourceFingerprint, candidates: [] },
+        toolCalls: []
+      };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '并发幂等单集',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const first = fixture.supervisor.extractEpisode({
+    projectId: created.projectId, episodeIndex: 1, operationId: 'shared-operation'
+  });
+  await started;
+  const replay = fixture.supervisor.extractEpisode({
+    projectId: created.projectId, episodeIndex: 1, operationId: 'shared-operation'
+  });
+  const conflict = assert.rejects(
+    fixture.supervisor.extractEpisode({
+      projectId: created.projectId, episodeIndex: 1, operationId: 'other-operation'
+    }),
+    { code: 'EPISODE_EXTRACTION_OPERATION_CONFLICT' }
+  );
+  releaseTurns();
+
+  const [firstResult, replayResult] = await Promise.all([first, replay]);
+  await conflict;
+  assert.deepEqual(replayResult, firstResult);
+  assert.equal(callCount, 5);
+});
+
+test('strict Agent and evidence failures publish no partial category checkpoint', async (context) => {
+  const screenplay = '第一集 起点\n第1场 客厅\n门铃响起。';
+  const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('门铃')));
+  const validCandidate = {
+    proposedName: '门铃',
+    visualForm: '黄铜门铃',
+    evidence: [{
+      sceneIndex: 1,
+      startByte,
+      endByte: startByte + Buffer.byteLength('门铃'),
+      text: '门铃'
+    }]
+  };
+  const invalidCases = [
+    ['renamed key', ({ episodeIndex, category, sourceFingerprint }) => ({
+      output: { episodeIndex, category, sourceFingerprint, candidatez: [] }, toolCalls: []
+    }), 'EPISODE_AGENT_OUTPUT_INVALID'],
+    ['missing key', ({ episodeIndex, category, sourceFingerprint }) => ({
+      output: { episodeIndex, category, sourceFingerprint }, toolCalls: []
+    }), 'EPISODE_AGENT_OUTPUT_INVALID'],
+    ['wrong type', ({ episodeIndex, category, sourceFingerprint }) => ({
+      output: { episodeIndex, category, sourceFingerprint, candidates: {} }, toolCalls: []
+    }), 'EPISODE_AGENT_OUTPUT_INVALID'],
+    ['extra property', ({ episodeIndex, category, sourceFingerprint }) => ({
+      output: { episodeIndex, category, sourceFingerprint, candidates: [], extra: true }, toolCalls: []
+    }), 'EPISODE_AGENT_OUTPUT_INVALID'],
+    ['formal id', ({ episodeIndex, category, sourceFingerprint }) => ({
+      output: {
+        episodeIndex, category, sourceFingerprint,
+        candidates: [{ ...validCandidate, assetId: 'CHAR-001' }]
+      },
+      toolCalls: []
+    }), 'EPISODE_AGENT_OUTPUT_INVALID'],
+    ['tool call', ({ episodeIndex, category, sourceFingerprint }) => ({
+      output: { episodeIndex, category, sourceFingerprint, candidates: [] },
+      toolCalls: [{ name: 'read_file' }]
+    }), 'EPISODE_AGENT_TOOL_CALL_REJECTED'],
+    ['forged evidence', ({ episodeIndex, category, sourceFingerprint }) => ({
+      output: {
+        episodeIndex, category, sourceFingerprint,
+        candidates: [{
+          ...validCandidate,
+          evidence: [{ ...validCandidate.evidence[0], text: '伪造文本' }]
+        }]
+      },
+      toolCalls: []
+    }), 'EPISODE_CANDIDATE_EVIDENCE_INVALID'],
+    ['boundary failure', () => { throw new Error('app server unavailable'); },
+      'EPISODE_CATEGORY_EXTRACTION_FAILED']
+  ];
+
+  for (const [label, invalidResponse, expectedCode] of invalidCases) {
+    let failedCategory = false;
+    const fixture = await createFixture(context, {
+      runCategoryTurn: async (invocation) => {
+        if (!failedCategory && invocation.category === 'characters') {
+          failedCategory = true;
+          return invalidResponse(invocation);
+        }
+        return {
+          output: {
+            episodeIndex: invocation.episodeIndex,
+            category: invocation.category,
+            sourceFingerprint: invocation.sourceFingerprint,
+            candidates: []
+          },
+          toolCalls: []
+        };
+      }
+    });
+    const created = await fixture.supervisor.createProject({
+      displayName: `严格拒绝-${label}`,
+      screenplay: { filename: 'episode.txt', buffer: Buffer.from(screenplay) }
+    });
+    await fixture.supervisor.start({ projectId: created.projectId });
+
+    await assert.rejects(
+      fixture.supervisor.extractEpisode({
+        projectId: created.projectId,
+        episodeIndex: 1,
+        operationId: `invalid-${label.replaceAll(' ', '-')}`
+      }),
+      { code: expectedCode },
+      label
+    );
+    assert.equal(
+      (await fixture.supervisor.getStatus({ projectId: created.projectId })).extractions,
+      undefined,
+      label
+    );
+  }
+});
 
 const treeContents = async (root) => {
   const values = [];
@@ -543,6 +858,10 @@ test('layout 1.2 project returns LEGACY_PROJECT_UNSUPPORTED without scanning or 
   );
   await assert.rejects(
     fixture.supervisor.start({ projectId }),
+    { code: 'LEGACY_PROJECT_UNSUPPORTED' }
+  );
+  await assert.rejects(
+    fixture.supervisor.extractEpisode({ projectId, episodeIndex: 1, operationId: 'legacy-extract' }),
     { code: 'LEGACY_PROJECT_UNSUPPORTED' }
   );
 
