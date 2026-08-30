@@ -15,6 +15,10 @@ import {
   readBoundedImmutableJson
 } from './immutable-json-store-support.mjs';
 import { withWorldOverviewPublication } from './merge-lock-execution.mjs';
+import {
+  worldCapacityEnvelopeIsValid,
+  worldIdentifierIsValid
+} from './world-overview-contracts.mjs';
 
 const REFERENCE_KEYS = ['worldHash', 'worldId'];
 const SEAL_REFERENCE_KEYS = ['sealHash', 'sealId'];
@@ -49,9 +53,6 @@ const revisionPayload = (value) => ({
   content: value.content
 });
 
-const validIdentifier = (value) => typeof value === 'string' && value.length > 0
-  && value.length <= 512 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
-
 const validateReference = (value) => {
   if (!exactKeys(value, REFERENCE_KEYS)
     || !UUID_PATTERN.test(value.worldId ?? '') || !SHA256_PATTERN.test(value.worldHash ?? '')) {
@@ -64,7 +65,7 @@ const validateRevision = (value, expectedReference = null) => {
   if (!exactKeys(value, REVISION_KEYS)
     || value.version !== 1 || value.kind !== 'screenplay-world-overview'
     || !UUID_PATTERN.test(value.worldId ?? '') || !SHA256_PATTERN.test(value.worldHash ?? '')
-    || !validIdentifier(value.operationId)
+    || !worldIdentifierIsValid(value.operationId)
     || !SHA256_PATTERN.test(value.sourceFingerprint ?? '')
     || !exactKeys(value.sourceSeal, SEAL_REFERENCE_KEYS)
     || !UUID_PATTERN.test(value.sourceSeal.sealId ?? '')
@@ -73,13 +74,10 @@ const validateRevision = (value, expectedReference = null) => {
     || typeof value.model !== 'string' || !value.model
     || !SHA256_PATTERN.test(value.capabilityFingerprint ?? '')
     || !exactKeys(value.capacity, CAPACITY_KEYS)
-    || !Number.isSafeInteger(value.capacity.contextWindowTokens)
-    || !Number.isSafeInteger(value.capacity.outputReservationTokens)
-    || !Number.isSafeInteger(value.capacity.inputTokensUpperBound)
-    || value.capacity.inputTokensUpperBound + value.capacity.outputReservationTokens
-      > value.capacity.contextWindowTokens
+    || !worldCapacityEnvelopeIsValid(value.capacity)
     || !exactKeys(value.invocation, INVOCATION_KEYS)
-    || !validIdentifier(value.invocation.threadId) || !validIdentifier(value.invocation.turnId)
+    || !worldIdentifierIsValid(value.invocation.threadId)
+    || !worldIdentifierIsValid(value.invocation.turnId)
     || !SHA256_PATTERN.test(value.inputFingerprint ?? '')
     || typeof value.genre !== 'string' || !value.genre
     || typeof value.content !== 'string' || !value.content
@@ -95,11 +93,12 @@ const validateRevision = (value, expectedReference = null) => {
 
 const validateTransaction = (value) => {
   const invocationValid = value?.invocation === null || (exactKeys(value.invocation, INVOCATION_KEYS)
-    && validIdentifier(value.invocation.threadId) && validIdentifier(value.invocation.turnId));
+    && worldIdentifierIsValid(value.invocation.threadId)
+    && worldIdentifierIsValid(value.invocation.turnId));
   if (!exactKeys(value, TRANSACTION_KEYS)
     || value.version !== 1 || value.kind !== 'screenplay-world-overview-dispatch'
     || !['dispatching', 'running'].includes(value.phase)
-    || !validIdentifier(value.operationId)
+    || !worldIdentifierIsValid(value.operationId)
     || !SHA256_PATTERN.test(value.sourceFingerprint ?? '')
     || !exactKeys(value.sourceSeal, SEAL_REFERENCE_KEYS)
     || !UUID_PATTERN.test(value.sourceSeal.sealId ?? '')
@@ -108,11 +107,7 @@ const validateTransaction = (value) => {
     || typeof value.model !== 'string' || !value.model
     || !SHA256_PATTERN.test(value.capabilityFingerprint ?? '')
     || !exactKeys(value.capacity, CAPACITY_KEYS)
-    || !Number.isSafeInteger(value.capacity.contextWindowTokens)
-    || !Number.isSafeInteger(value.capacity.outputReservationTokens)
-    || !Number.isSafeInteger(value.capacity.inputTokensUpperBound)
-    || value.capacity.inputTokensUpperBound + value.capacity.outputReservationTokens
-      > value.capacity.contextWindowTokens
+    || !worldCapacityEnvelopeIsValid(value.capacity)
     || !SHA256_PATTERN.test(value.inputFingerprint ?? '')
     || !invocationValid
     || (value.phase === 'dispatching' && value.invocation !== null)
@@ -153,6 +148,7 @@ export class WorldOverviewStore {
     const paths = screenplayPipelinePaths(projectRoot);
     this.revisionsRoot = paths.worldOverviewRevisions;
     this.currentPath = paths.worldOverviewCurrent;
+    this.overviewPath = paths.worldOverview;
     this.lockPath = paths.worldOverviewLock;
     this.transactionPath = paths.worldOverviewTransaction;
     this.maybeFault = maybeFault;
@@ -192,6 +188,14 @@ export class WorldOverviewStore {
     await syncDirectoryBestEffort(dirname(this.transactionPath));
   }
 
+  async #publishOverviewProjection(revision) {
+    await writeJsonFileAtomic(this.overviewPath, {
+      genre: revision.genre,
+      content: revision.content
+    });
+    await syncDirectoryBestEffort(dirname(this.overviewPath));
+  }
+
   async readCurrent() {
     await this.#ensureStorage();
     return withWorldOverviewPublication(this.lockPath, async () => {
@@ -199,6 +203,7 @@ export class WorldOverviewStore {
       if (reference === null) return null;
       const revision = await this.#readRevision(reference.worldId, reference);
       if (revision === null) fail('WORLD_OVERVIEW_STATE_INVALID', '世界观 CURRENT revision 缺失');
+      await this.#publishOverviewProjection(revision);
       return revision;
     });
   }
@@ -210,6 +215,7 @@ export class WorldOverviewStore {
       if (reference !== null) {
         const revision = await this.#readRevision(reference.worldId, reference);
         if (revision === null) fail('WORLD_OVERVIEW_STATE_INVALID', '世界观 CURRENT revision 缺失');
+        await this.#publishOverviewProjection(revision);
         await this.#clearMatchingTransaction(revision.operationId);
         return revision;
       }
@@ -236,6 +242,8 @@ export class WorldOverviewStore {
       await writeJsonFileAtomic(this.currentPath, recoveredReference);
       await syncDirectoryBestEffort(dirname(this.currentPath));
       await this.maybeFault('after_world_current_switched');
+      await this.#publishOverviewProjection(orphan);
+      await this.maybeFault('after_world_overview_projected');
       await this.#clearMatchingTransaction(orphan.operationId);
       return orphan;
     });
@@ -356,6 +364,8 @@ export class WorldOverviewStore {
       await writeJsonFileAtomic(this.currentPath, reference);
       await syncDirectoryBestEffort(dirname(this.currentPath));
       await this.maybeFault('after_world_current_switched');
+      await this.#publishOverviewProjection(revision);
+      await this.maybeFault('after_world_overview_projected');
       await rm(this.transactionPath, { force: true });
       await syncDirectoryBestEffort(dirname(this.transactionPath));
       return revision;

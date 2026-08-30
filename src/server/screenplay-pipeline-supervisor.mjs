@@ -67,6 +67,7 @@ export const createScreenplayPipelineSupervisor = ({
   resolveWorldModelCapability = null,
   measureWorldInvocation = null,
   runWorldTurn = null,
+  reconcileWorldOperation = null,
   reconcileWorldTurn = null,
   worldMaybeFault = null
 } = {}) => {
@@ -112,7 +113,9 @@ export const createScreenplayPipelineSupervisor = ({
     let document;
     let status;
     if (persisted.document.phase === 'frozen') {
-      if (prepared.document.sourceFingerprint !== persisted.document.sourceFingerprint) {
+      if (prepared.document.sourceFingerprint !== persisted.document.sourceFingerprint
+        || prepared.document.normalizedByteLength !== persisted.document.normalizedByteLength
+        || prepared.document.normalizedText !== persisted.document.normalizedText) {
         fail('SCREENPLAY_SOURCE_CHANGED', '检测到剧本内容换稿；请新建项目，不能继续写入旧项目');
       }
       document = persisted.document;
@@ -365,6 +368,7 @@ export const createScreenplayPipelineSupervisor = ({
         resolveWorldModelCapability,
         measureWorldInvocation,
         runWorldTurn,
+        reconcileWorldOperation,
         reconcileWorldTurn,
         worldMaybeFault: worldMaybeFault ?? undefined
       }));

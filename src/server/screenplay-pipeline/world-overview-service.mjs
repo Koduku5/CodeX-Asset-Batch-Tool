@@ -6,14 +6,12 @@ import {
   WORLD_OVERVIEW_TEMPLATE_REVISION,
   assertWorldCapacityMeasurement,
   assertWorldModelCapability,
+  worldIdentifierIsValid,
   worldOverviewInputFingerprint,
   worldOverviewOutputSchema,
   worldOverviewPrompt
 } from './world-overview-contracts.mjs';
 import { WorldOverviewStore } from './world-overview-store.mjs';
-
-const validIdentity = (value) => typeof value === 'string' && value.length > 0
-  && value.length <= 512 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
 
 const assertInvocationIntact = (invocation, expectedFingerprint) => {
   let actualFingerprint;
@@ -72,6 +70,7 @@ export const generateWorldOverview = async ({
   resolveWorldModelCapability,
   measureWorldInvocation,
   runWorldTurn,
+  reconcileWorldOperation,
   reconcileWorldTurn,
   worldMaybeFault
 }) => {
@@ -115,11 +114,48 @@ export const generateWorldOverview = async ({
     model: worldTargetModel
   });
   let response;
-  if (transaction !== null) {
-    if (transaction.phase !== 'running') {
-      fail('WORLD_OVERVIEW_INVOCATION_OUTCOME_UNKNOWN',
-        '世界观 turn 已 dispatch 但 exact identity 未持久化，禁止猜测重试');
+  const runBoundTurn = async (binding) => {
+    if (typeof runWorldTurn !== 'function') {
+      fail('WORLD_OVERVIEW_AGENT_UNAVAILABLE', '世界观 Agent turn 端口尚未配置');
     }
+    let activeTransaction = binding;
+    let registeredIdentity = null;
+    const recordInvocationIdentity = async (identity) => {
+      if (!worldIdentifierIsValid(identity?.threadId) || !worldIdentifierIsValid(identity?.turnId)) {
+        fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_INVALID', '世界观调用缺少 exact thread/turn');
+      }
+      if (registeredIdentity && (registeredIdentity.threadId !== identity.threadId
+        || registeredIdentity.turnId !== identity.turnId)) {
+        fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_CONFLICT', '世界观调用 identity 不能重新绑定');
+      }
+      const exactIdentity = Object.freeze({ threadId: identity.threadId, turnId: identity.turnId });
+      activeTransaction = await store.recordInvocation(binding, exactIdentity);
+      registeredIdentity ??= exactIdentity;
+    };
+    const agentInvocation = Object.freeze({
+      operationId: binding.operationId,
+      model: binding.model,
+      capabilityFingerprint: binding.capabilityFingerprint,
+      contextWindowTokens: binding.capacity.contextWindowTokens,
+      outputReservationTokens: binding.capacity.outputReservationTokens,
+      inputTokensUpperBound: binding.capacity.inputTokensUpperBound,
+      sourceFingerprint: binding.sourceFingerprint,
+      sealReference: binding.sourceSeal,
+      templateRevision: binding.templateRevision,
+      inputFingerprint: binding.inputFingerprint,
+      prompt,
+      outputSchema: structuredClone(outputSchema),
+      recordInvocationIdentity
+    });
+    const turnResponse = await runWorldTurn(agentInvocation);
+    assertInvocationIntact(agentInvocation, binding.inputFingerprint);
+    if (!registeredIdentity) {
+      fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_NOT_PERSISTED',
+        '世界观 turn 返回前未持久化 exact thread/turn');
+    }
+    return { response: turnResponse, transaction: activeTransaction };
+  };
+  if (transaction !== null) {
     const recoveredFingerprint = worldOverviewInputFingerprint({
       sourceFingerprint: document.sourceFingerprint,
       sealReference,
@@ -131,27 +167,71 @@ export const generateWorldOverview = async ({
     if (recoveredFingerprint !== transaction.inputFingerprint) {
       fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '活动世界观 transaction 不属于完整当前剧本 invocation');
     }
-    if (typeof reconcileWorldTurn !== 'function') {
-      fail('WORLD_OVERVIEW_RECONCILIATION_UNAVAILABLE', '世界观 exact turn 必须通过 App Server 端口对账');
+    if (transaction.phase === 'dispatching') {
+      if (typeof reconcileWorldOperation !== 'function') {
+        fail('WORLD_OVERVIEW_RECONCILIATION_UNAVAILABLE',
+          'dispatching 世界观 operation 必须通过 App Server ledger 对账');
+      }
+      const operationInvocation = Object.freeze({
+        operationId,
+        model: transaction.model,
+        capabilityFingerprint: transaction.capabilityFingerprint,
+        contextWindowTokens: transaction.capacity.contextWindowTokens,
+        outputReservationTokens: transaction.capacity.outputReservationTokens,
+        inputTokensUpperBound: transaction.capacity.inputTokensUpperBound,
+        sourceFingerprint: document.sourceFingerprint,
+        sealReference,
+        templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
+        inputFingerprint: transaction.inputFingerprint,
+        prompt,
+        outputSchema: structuredClone(outputSchema)
+      });
+      const operationState = await reconcileWorldOperation(operationInvocation);
+      assertInvocationIntact(operationInvocation, transaction.inputFingerprint);
+      const operationKeys = operationState && typeof operationState === 'object'
+        && !Array.isArray(operationState) ? Object.keys(operationState).sort().join('\0') : '';
+      if (operationState?.status === 'not_started' && operationKeys === 'status') {
+        ({ response, transaction } = await runBoundTurn(transaction));
+      } else if (operationState?.status === 'started'
+        && operationKeys === 'status\0threadId\0turnId'
+        && worldIdentifierIsValid(operationState.threadId)
+        && worldIdentifierIsValid(operationState.turnId)) {
+        transaction = await store.recordInvocation(transaction, {
+          threadId: operationState.threadId,
+          turnId: operationState.turnId
+        });
+      } else {
+        fail('WORLD_OVERVIEW_INVOCATION_OUTCOME_UNKNOWN',
+          'App Server ledger 无法证明世界观 operation 是否已启动');
+      }
     }
-    const reconcileInvocation = Object.freeze({
-      operationId,
-      model: transaction.model,
-      capabilityFingerprint: transaction.capabilityFingerprint,
-      contextWindowTokens: transaction.capacity.contextWindowTokens,
-      outputReservationTokens: transaction.capacity.outputReservationTokens,
-      inputTokensUpperBound: transaction.capacity.inputTokensUpperBound,
-      sourceFingerprint: document.sourceFingerprint,
-      sealReference,
-      templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
-      inputFingerprint: transaction.inputFingerprint,
-      prompt,
-      outputSchema: structuredClone(outputSchema),
-      threadId: transaction.invocation.threadId,
-      turnId: transaction.invocation.turnId
-    });
-    response = await reconcileWorldTurn(reconcileInvocation);
-    assertInvocationIntact(reconcileInvocation, transaction.inputFingerprint);
+    if (response === undefined) {
+      if (transaction.phase !== 'running') {
+        fail('WORLD_OVERVIEW_INVOCATION_OUTCOME_UNKNOWN', '世界观 dispatch 状态无法安全收敛');
+      }
+      if (typeof reconcileWorldTurn !== 'function') {
+        fail('WORLD_OVERVIEW_RECONCILIATION_UNAVAILABLE',
+          '世界观 exact turn 必须通过 App Server 端口对账');
+      }
+      const reconcileInvocation = Object.freeze({
+        operationId,
+        model: transaction.model,
+        capabilityFingerprint: transaction.capabilityFingerprint,
+        contextWindowTokens: transaction.capacity.contextWindowTokens,
+        outputReservationTokens: transaction.capacity.outputReservationTokens,
+        inputTokensUpperBound: transaction.capacity.inputTokensUpperBound,
+        sourceFingerprint: document.sourceFingerprint,
+        sealReference,
+        templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
+        inputFingerprint: transaction.inputFingerprint,
+        prompt,
+        outputSchema: structuredClone(outputSchema),
+        threadId: transaction.invocation.threadId,
+        turnId: transaction.invocation.turnId
+      });
+      response = await reconcileWorldTurn(reconcileInvocation);
+      assertInvocationIntact(reconcileInvocation, transaction.inputFingerprint);
+    }
   } else {
     if (typeof resolveWorldModelCapability !== 'function'
       || typeof measureWorldInvocation !== 'function' || typeof runWorldTurn !== 'function') {
@@ -204,40 +284,7 @@ export const generateWorldOverview = async ({
       inputFingerprint
     };
     transaction = await store.beginDispatch(binding);
-    let registeredIdentity = null;
-    const recordInvocationIdentity = async (identity) => {
-      if (!validIdentity(identity?.threadId) || !validIdentity(identity?.turnId)) {
-        fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_INVALID', '世界观调用缺少 exact thread/turn');
-      }
-      if (registeredIdentity && (registeredIdentity.threadId !== identity.threadId
-        || registeredIdentity.turnId !== identity.turnId)) {
-        fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_CONFLICT', '世界观调用 identity 不能重新绑定');
-      }
-      const exactIdentity = Object.freeze({ threadId: identity.threadId, turnId: identity.turnId });
-      transaction = await store.recordInvocation(binding, exactIdentity);
-      registeredIdentity ??= exactIdentity;
-    };
-    const agentInvocation = Object.freeze({
-      operationId,
-      model: capability.model,
-      capabilityFingerprint: capability.capabilityFingerprint,
-      contextWindowTokens: capability.contextWindowTokens,
-      outputReservationTokens: capability.outputReservationTokens,
-      inputTokensUpperBound: measurement.inputTokensUpperBound,
-      sourceFingerprint: document.sourceFingerprint,
-      sealReference,
-      templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
-      inputFingerprint,
-      prompt,
-      outputSchema: structuredClone(outputSchema),
-      recordInvocationIdentity
-    });
-    response = await runWorldTurn(agentInvocation);
-    assertInvocationIntact(agentInvocation, inputFingerprint);
-    if (!registeredIdentity) {
-      fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_NOT_PERSISTED',
-        '世界观 turn 返回前未持久化 exact thread/turn');
-    }
+    ({ response, transaction } = await runBoundTurn(transaction));
   }
   const result = canonicalResult({
     response,

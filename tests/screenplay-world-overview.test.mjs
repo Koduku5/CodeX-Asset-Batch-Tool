@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -20,6 +21,24 @@ const SCREENPLAY = [
   '第2场 地下城',
   '地下城只在午夜回应钟声。'
 ].join('\n');
+
+const modelCapability = ({
+  model = 'verified-model', contextWindowTokens = 8_192,
+  outputReservationTokens = 1_024,
+  contractRevision = 'app-server-model-capability-v1',
+  tokenizerFingerprint = 'e'.repeat(64)
+} = {}) => {
+  const contract = {
+    model, contractRevision, tokenizerFingerprint, contextWindowTokens, outputReservationTokens
+  };
+  return {
+    ...contract,
+    capabilityFingerprint: createHash('sha256')
+      .update('ka-world-model-capability-v1\0', 'utf8')
+      .update(JSON.stringify(contract), 'utf8')
+      .digest('hex')
+  };
+};
 
 const emptyCategoryTurn = async (invocation) => {
   const threadId = `${invocation.category}-thread-${invocation.attempt}`;
@@ -56,12 +75,7 @@ const createFixture = async (context, overrides = {}) => {
     runMergeTurn: async () => ({ operations: [] }),
     resolveWorldModelCapability: async () => {
       calls.resolve += 1;
-      return {
-        model: 'verified-model',
-        capabilityFingerprint: 'a'.repeat(64),
-        contextWindowTokens: 8_192,
-        outputReservationTokens: 1_024
-      };
+      return modelCapability();
     },
     measureWorldInvocation: async (request) => {
       calls.measure += 1;
@@ -174,10 +188,27 @@ test('world overview stays behind the formal identity seal and binds the complet
   assert.equal(invocation.operationId, 'world-after-seal');
   assert.deepEqual(fixture.measurements[0], {
     model: 'verified-model',
-    capabilityFingerprint: 'a'.repeat(64),
+    capabilityFingerprint: invocation.capabilityFingerprint,
     prompt: invocation.prompt,
     outputSchema: invocation.outputSchema
   });
+});
+
+test('persisted normalized text cannot be forged independently of the frozen source bytes', async (context) => {
+  const fixture = await createFixture(context);
+  await completeAndSeal(fixture);
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const persisted = JSON.parse(await readFile(storage.readingProgress, 'utf8'));
+  persisted.normalizedText = persisted.normalizedText.replace('雨夜', '晴日');
+  assert.equal(Buffer.byteLength(persisted.normalizedText), persisted.normalizedByteLength);
+  await writeFile(storage.readingProgress, `${JSON.stringify(persisted, null, 2)}\n`, 'utf8');
+
+  await assert.rejects(fixture.supervisor.generateWorldOverview({
+    projectId: fixture.projectId,
+    operationId: 'world-forged-normalized-text'
+  }), { code: 'SCREENPLAY_SOURCE_CHANGED' });
+  assert.equal(fixture.calls.run, 0);
 });
 
 test('a capability contract for a model other than the configured target fails before measurement or Agent use', async (context) => {
@@ -186,12 +217,7 @@ test('a capability contract for a model other than the configured target fails b
     resolveWorldModelCapability: async (request) => {
       capabilityCalls += 1;
       assert.deepEqual(request, { model: 'verified-model' });
-      return {
-        model: 'different-model',
-        capabilityFingerprint: 'b'.repeat(64),
-        contextWindowTokens: 8_192,
-        outputReservationTokens: 1_024
-      };
+      return modelCapability({ model: 'different-model' });
     }
   });
   await completeAndSeal(fixture);
@@ -297,6 +323,38 @@ test('recovery after revision installation switches CURRENT without a second Age
   const project = await fixture.workspace.getProject(fixture.projectId);
   const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
   assert.equal((await readdir(storage.worldOverviewRevisions)).length, 1);
+  assert.deepEqual(JSON.parse(await readFile(storage.worldOverview, 'utf8')), recovered);
+});
+
+test('CURRENT and fixed overview projection crash windows recover without another Agent turn', async (context) => {
+  for (const faultPoint of ['after_world_current_switched', 'after_world_overview_projected']) {
+    await context.test(faultPoint, async () => {
+      let injected = false;
+      const fixture = await createFixture(context, {
+        worldMaybeFault: async (point) => {
+          if (!injected && point === faultPoint) {
+            injected = true;
+            throw Object.assign(new Error(`injected ${point}`), { code: 'INJECTED_WORLD_CRASH' });
+          }
+        }
+      });
+      await completeAndSeal(fixture);
+      const request = {
+        projectId: fixture.projectId,
+        operationId: `world-recover-${faultPoint}`
+      };
+      await assert.rejects(fixture.supervisor.generateWorldOverview(request), {
+        code: 'INJECTED_WORLD_CRASH'
+      });
+      const restarted = createScreenplayPipelineSupervisor(fixture.supervisorOptions);
+      const recovered = await restarted.generateWorldOverview(request);
+      assert.equal(fixture.calls.run, 1);
+      const project = await fixture.workspace.getProject(fixture.projectId);
+      const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+      assert.deepEqual(JSON.parse(await readFile(storage.worldOverview, 'utf8')), recovered);
+      await assert.rejects(access(storage.worldOverviewTransaction), { code: 'ENOENT' });
+    });
+  }
 });
 
 test('recovery after exact invocation persistence reconciles that turn and never starts another', async (context) => {
@@ -346,12 +404,40 @@ test('recovery after exact invocation persistence reconciles that turn and never
   assert.equal(fixture.calls.reconcile, 1);
 });
 
+test('recovery after dispatch persistence proves no turn started and resumes the same operation once', async (context) => {
+  let injected = false;
+  let operationReconciliations = 0;
+  const fixture = await createFixture(context, {
+    reconcileWorldOperation: async (request) => {
+      operationReconciliations += 1;
+      assert.equal(request.operationId, 'world-recover-dispatch');
+      return { status: 'not_started' };
+    },
+    worldMaybeFault: async (point) => {
+      if (!injected && point === 'after_world_dispatch_persisted') {
+        injected = true;
+        throw Object.assign(new Error(`injected ${point}`), { code: 'INJECTED_WORLD_CRASH' });
+      }
+    }
+  });
+  await completeAndSeal(fixture);
+  const request = { projectId: fixture.projectId, operationId: 'world-recover-dispatch' };
+  await assert.rejects(fixture.supervisor.generateWorldOverview(request), {
+    code: 'INJECTED_WORLD_CRASH'
+  });
+  assert.equal(fixture.calls.run, 0);
+
+  const restarted = createScreenplayPipelineSupervisor(fixture.supervisorOptions);
+  assert.deepEqual(await restarted.generateWorldOverview(request), {
+    genre: '哥特奇幻', content: '雨夜钟声支配地下城。\n规则稳定。'
+  });
+  assert.equal(operationReconciliations, 1);
+  assert.equal(fixture.calls.run, 1);
+});
+
 test('capacity uses a proven upper bound with an inclusive exact boundary and rejects uncertainty before Agent use', async (context) => {
   const exact = await createFixture(context, {
-    resolveWorldModelCapability: async () => ({
-      model: 'verified-model', capabilityFingerprint: 'c'.repeat(64),
-      contextWindowTokens: 3_072, outputReservationTokens: 1_024
-    }),
+    resolveWorldModelCapability: async () => modelCapability({ contextWindowTokens: 3_072 }),
     measureWorldInvocation: async ({ model, capabilityFingerprint }) => ({
       model, capabilityFingerprint, certainty: 'upper_bound', inputTokensUpperBound: 2_048
     })
@@ -367,10 +453,7 @@ test('capacity uses a proven upper bound with an inclusive exact boundary and re
 
   let overAgentCalls = 0;
   const over = await createFixture(context, {
-    resolveWorldModelCapability: async () => ({
-      model: 'verified-model', capabilityFingerprint: 'd'.repeat(64),
-      contextWindowTokens: 3_071, outputReservationTokens: 1_024
-    }),
+    resolveWorldModelCapability: async () => modelCapability({ contextWindowTokens: 3_071 }),
     measureWorldInvocation: async ({ model, capabilityFingerprint }) => ({
       model, capabilityFingerprint, certainty: 'upper_bound', inputTokensUpperBound: 2_048
     }),
@@ -426,6 +509,22 @@ test('capacity and capability port failures become explicit fail-closed errors w
     operationId: 'world-capability-port-failure'
   }), { code: 'WORLD_OVERVIEW_MODEL_CAPABILITY_UNVERIFIED' });
   assert.equal(capabilityAgentCalls, 0);
+
+  let fabricatedAgentCalls = 0;
+  const valid = modelCapability();
+  const fabricated = await createFixture(context, {
+    resolveWorldModelCapability: async () => ({
+      ...valid,
+      contextWindowTokens: valid.contextWindowTokens * 100
+    }),
+    runWorldTurn: async () => { fabricatedAgentCalls += 1; }
+  });
+  await completeAndSeal(fabricated);
+  await assert.rejects(fabricated.supervisor.generateWorldOverview({
+    projectId: fabricated.projectId,
+    operationId: 'world-fabricated-capability'
+  }), { code: 'WORLD_OVERVIEW_MODEL_CAPABILITY_UNVERIFIED' });
+  assert.equal(fabricatedAgentCalls, 0);
 });
 
 test('strict host validation rejects missing, extra, mistyped, and tool-using Agent results', async (context) => {
@@ -500,5 +599,8 @@ test('a committed operation rejects another operation and creates neither produc
   const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
   assert.equal(await new FormalAssetCatalog(storage.formalAssetCatalog).readCurrent(), null);
   await assert.rejects(access(storage.visualSpecProgress), { code: 'ENOENT' });
-  await assert.rejects(access(storage.worldOverview), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(storage.worldOverview, 'utf8')), {
+    genre: '哥特奇幻',
+    content: '雨夜钟声支配地下城。\n规则稳定。'
+  });
 });
