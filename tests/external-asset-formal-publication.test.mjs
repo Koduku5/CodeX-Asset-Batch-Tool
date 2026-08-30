@@ -370,3 +370,41 @@ test('a crash after compatibility commit remains fail-closed and recovers the fo
   });
   assert.deepEqual((await catalogFor(projectRoot).readCurrent()).reference, recovered.publicationReference);
 });
+
+test('a crash before conflict rollback recovers the previous compatibility projection', async (context) => {
+  const projectRoot = await makeProject(context);
+  const originalPath = path.join(projectRoot, 'conflict-original.xlsx');
+  const conflictingPath = path.join(projectRoot, 'conflict-new.xlsx');
+  await writeLegacyWorkbook(originalPath);
+  await writeFinalWorkbook(conflictingPath);
+  const first = await registerRealWorkbook({
+    projectRoot,
+    workbookPath: originalPath,
+    operationId: 'external-conflict-crash'
+  });
+  const beforeConflict = await compatibilitySnapshot(projectRoot);
+
+  await assert.rejects(registerRealWorkbook({
+    projectRoot,
+    workbookPath: conflictingPath,
+    operationId: 'external-conflict-crash',
+    transactionalCommit: async (cacheRoot, kind, values, options) => {
+      if (kind === 'external_asset_publication_rollback') {
+        throw new Error('simulated process exit before conflict rollback');
+      }
+      return transactionalCommitJson(cacheRoot, kind, values, options);
+    }
+  }), (error) => error?.code === 'ASSET_REGISTRATION_PUBLICATION_ROLLBACK_FAILED');
+
+  const interrupted = await createWorkbenchSnapshotReader(projectRoot).getSnapshot();
+  assert.ok(interrupted.warnings.includes('EXTERNAL_ASSET_PUBLICATION_RECOVERY_REQUIRED'));
+  const recovered = await registerRealWorkbook({
+    projectRoot,
+    workbookPath: originalPath,
+    operationId: 'external-conflict-crash'
+  });
+
+  assert.deepEqual(recovered.publicationReference, first.publicationReference);
+  assert.deepEqual(await compatibilitySnapshot(projectRoot), beforeConflict);
+  assert.deepEqual((await catalogFor(projectRoot).readCurrent()).reference, first.publicationReference);
+});

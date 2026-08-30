@@ -252,8 +252,8 @@ export function createWorkbenchSnapshotReader(root, {
       sourceEntry('workbook', warnings), readJson('lock', warnings), readJson('executionLock', warnings)
     ]);
     const screenplay = await readScreenplays(warnings, reading?.sources);
-    const publicationJournal = await readJson('externalAssetPublicationJournal', warnings);
-    const externalPublicationRecoveryRequired = publicationJournal.source.state !== 'missing';
+    const publicationJournalSource = await sourceEntry('externalAssetPublicationJournal', warnings);
+    const externalPublicationRecoveryRequired = publicationJournalSource.state !== 'missing';
     if (externalPublicationRecoveryRequired) {
       warnings.push('EXTERNAL_ASSET_PUBLICATION_RECOVERY_REQUIRED');
     }

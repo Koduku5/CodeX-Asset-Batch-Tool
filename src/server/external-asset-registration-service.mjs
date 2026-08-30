@@ -18,6 +18,11 @@ import { MAX_IMAGE_QUEUE_BYTES } from '../../engine/scripts/lib/image_queue_limi
 import { EXTERNAL_ASSET_SHEET_ORDER } from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { FormalAssetCatalog, FormalAssetCatalogError } from './formal-asset-catalog.mjs';
 import { assetsSha256 } from './formal-asset-catalog-contracts.mjs';
+import {
+  compatibilityRollbackOperations,
+  createExternalAssetPublicationJournal,
+  validateExternalAssetPublicationJournal
+} from './external-asset-publication-journal.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const PROJECT_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
@@ -225,47 +230,6 @@ const publicationFailure = (error) => {
   });
 };
 
-const restoreOperation = (target, snapshot, expectedCurrent) => ({
-  action: snapshot.exists ? 'write-json' : 'delete',
-  target,
-  ...(snapshot.exists ? { value: snapshot.value } : {}),
-  expectedBeforeExists: expectedCurrent.exists,
-  expectedBeforeSha256: expectedCurrent.sha256
-});
-
-const publicationJournal = ({ operationId, expectedCurrentRef, registration, candidate }) => Object.freeze({
-  version: 1,
-  kind: 'external-asset-formal-publication',
-  operationId,
-  expectedCurrentRef,
-  registrationSha256: serializedJsonSha256(registration),
-  assetsSha256: assetsSha256(candidate.assets)
-});
-
-const validatePublicationJournal = (value) => {
-  const fields = [
-    'assetsSha256',
-    'expectedCurrentRef',
-    'kind',
-    'operationId',
-    'registrationSha256',
-    'version'
-  ];
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).sort().join('\0') !== fields.join('\0')
-    || value.version !== 1 || value.kind !== 'external-asset-formal-publication'
-    || typeof value.operationId !== 'string'
-    || !/^[a-f0-9]{64}$/u.test(value.registrationSha256)
-    || !/^[a-f0-9]{64}$/u.test(value.assetsSha256)) {
-    fail(
-      'ASSET_REGISTRATION_PUBLICATION_RECOVERY_FAILED',
-      '外部资产发布恢复记录无效，已停止继续发布',
-      { status: 409 }
-    );
-  }
-  return value;
-};
-
 const publishOrConfirm = async ({ catalog, candidate, expectedCurrentRef, operationId }) => {
   try {
     return await catalog.publish(candidate, expectedCurrentRef, operationId);
@@ -321,7 +285,16 @@ export const createExternalAssetRegistrationService = ({
       storage.externalAssetPublicationJournal
     );
     if (!journalSnapshot.exists) return;
-    const journal = validatePublicationJournal(journalSnapshot.value);
+    let journal;
+    try {
+      journal = validateExternalAssetPublicationJournal(journalSnapshot.value);
+    } catch (cause) {
+      fail(
+        'ASSET_REGISTRATION_PUBLICATION_RECOVERY_FAILED',
+        '外部资产发布恢复记录无效，已停止继续发布',
+        { status: 409, cause }
+      );
+    }
     const registrationSnapshot = await readCompatibilitySnapshot(
       projectRoot,
       storage.externalAssetRegistration
@@ -358,6 +331,27 @@ export const createExternalAssetRegistrationService = ({
         journalSnapshot.sha256
       );
     } catch (cause) {
+      if (cause instanceof FormalAssetCatalogError && [
+        'FORMAL_ASSET_CURRENT_MISMATCH',
+        'FORMAL_ASSET_OPERATION_CONFLICT'
+      ].includes(cause.code)) {
+        try {
+          await transactionalCommit(cacheRoot, 'external_asset_publication_recovery_rollback', new Map(), {
+            operations: compatibilityRollbackOperations({
+              storage,
+              journal,
+              journalSha256: journalSnapshot.sha256
+            })
+          });
+          return;
+        } catch (rollbackError) {
+          fail(
+            'ASSET_REGISTRATION_PUBLICATION_RECOVERY_FAILED',
+            '上次外部资产发布冲突，兼容资产状态尚未安全恢复',
+            { status: 503, cause: new AggregateError([cause, rollbackError]) }
+          );
+        }
+      }
       fail(
         'ASSET_REGISTRATION_PUBLICATION_RECOVERY_FAILED',
         '上次外部资产发布尚未安全恢复，暂时无法继续注册',
@@ -439,11 +433,18 @@ export const createExternalAssetRegistrationService = ({
       delete nextQueue.referenceRedraw;
       const publicationCandidate = externalPublicationCandidate(registration);
       const publicationOperationId = operationId ?? `external-workbook:${registration.sha256}`;
-      const pendingPublicationJournal = publicationJournal({
+      const pendingPublicationJournal = createExternalAssetPublicationJournal({
         operationId: publicationOperationId,
         expectedCurrentRef,
-        registration,
-        candidate: publicationCandidate
+        registrationSha256: serializedJsonSha256(registration),
+        queueSha256: serializedJsonSha256(nextQueue),
+        assetsSha256: assetsSha256(publicationCandidate.assets),
+        previousCompatibility: {
+          builtinPromptPreset: previousPreset,
+          promptBranchMatches: previousRouting,
+          externalAssetRegistration: previousRegistration,
+          imageQueue: previousQueue
+        }
       });
       const pendingPublicationJournalSha256 = serializedJsonSha256(pendingPublicationJournal);
       try {
@@ -483,30 +484,11 @@ export const createExternalAssetRegistrationService = ({
       } catch (error) {
         try {
           await transactionalCommit(cacheRoot, 'external_asset_publication_rollback', new Map(), {
-            operations: [
-              restoreOperation(storage.builtinPromptPreset, previousPreset, {
-                exists: false,
-                sha256: null
-              }),
-              restoreOperation(storage.promptBranchMatches, previousRouting, {
-                exists: false,
-                sha256: null
-              }),
-              restoreOperation(storage.externalAssetRegistration, previousRegistration, {
-                exists: true,
-                sha256: serializedJsonSha256(registration)
-              }),
-              restoreOperation(queuePath, previousQueue, {
-                exists: true,
-                sha256: serializedJsonSha256(nextQueue)
-              }),
-              {
-                action: 'delete',
-                target: storage.externalAssetPublicationJournal,
-                expectedBeforeExists: true,
-                expectedBeforeSha256: pendingPublicationJournalSha256
-              }
-            ]
+            operations: compatibilityRollbackOperations({
+              storage,
+              journal: pendingPublicationJournal,
+              journalSha256: pendingPublicationJournalSha256
+            })
           });
         } catch (rollbackError) {
           fail(
