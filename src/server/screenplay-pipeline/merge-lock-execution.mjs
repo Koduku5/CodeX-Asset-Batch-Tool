@@ -10,9 +10,12 @@ const RETRY_DELAY_MS = 10;
 const STALE_RECOVERY_INTERVAL = 100;
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-const acquireTransientLock = async ({ lockPath, identity, busyCode, busyMessage }) => {
+const acquireTransientLock = async (
+  { lockPath, identity, busyCode, busyMessage },
+  { maxAttempts = MAX_LOCK_ATTEMPTS, returnNullWhenBusy = false } = {}
+) => {
   let lock = null;
-  for (let attempt = 0; attempt < MAX_LOCK_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
       lock = await acquirePipelineLock(lockPath, identity, {
         checkTransaction: false,
@@ -21,10 +24,13 @@ const acquireTransientLock = async ({ lockPath, identity, busyCode, busyMessage 
       break;
     } catch (error) {
       if (error?.code !== 'PIPELINE_LOCKED') throw error;
-      await wait(RETRY_DELAY_MS);
+      if (attempt + 1 < maxAttempts) await wait(RETRY_DELAY_MS);
     }
   }
-  if (lock === null) fail(busyCode, busyMessage);
+  if (lock === null) {
+    if (returnNullWhenBusy) return null;
+    fail(busyCode, busyMessage);
+  }
   return Object.freeze({
     release: () => releasePipelineLock(lockPath, { token: lock.token })
   });
@@ -39,9 +45,7 @@ const withTransientLock = async (claim, operation) => {
   }
 };
 
-export const acquireProjectMergeClaim = (
-  projectRoot, { blockId, operationId, runFence }
-) => acquireTransientLock({
+const projectMergeClaim = (projectRoot, { blockId, operationId, runFence }) => ({
   lockPath: screenplayPipelinePaths(projectRoot).mergeBlockClaimLock,
   identity: {
     kind: 'screenplay_merge',
@@ -55,6 +59,15 @@ export const acquireProjectMergeClaim = (
   busyCode: 'MERGE_BUSY',
   busyMessage: '项目已有活动 merge owner'
 });
+
+export const acquireProjectMergeClaim = (projectRoot, binding) => acquireTransientLock(
+  projectMergeClaim(projectRoot, binding)
+);
+
+export const tryAcquireProjectMergeClaim = (projectRoot, binding) => acquireTransientLock(
+  projectMergeClaim(projectRoot, binding),
+  { maxAttempts: 1, returnNullWhenBusy: true }
+);
 
 export const withProjectMergeClaim = async (projectRoot, binding, operation) => {
   const claim = await acquireProjectMergeClaim(projectRoot, binding);

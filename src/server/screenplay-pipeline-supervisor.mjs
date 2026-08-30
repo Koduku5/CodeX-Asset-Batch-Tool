@@ -18,7 +18,7 @@ import {
 import { MergePartitionStore } from './screenplay-pipeline/first-merge-partition-store.mjs';
 import { readMergeAttemptStates } from './screenplay-pipeline/merge-block-attempt-state.mjs';
 import { readMergeExecutionSnapshot } from './screenplay-pipeline/merge-execution-state.mjs';
-import { acquireProjectMergeClaim } from './screenplay-pipeline/merge-lock-execution.mjs';
+import { tryAcquireProjectMergeClaim } from './screenplay-pipeline/merge-lock-execution.mjs';
 import {
   assertPartitionChainForPlan,
   createMergeBlockRunner
@@ -66,6 +66,8 @@ import {
 export { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
 
 const ACTIVE_EXTRACTIONS_BY_WORKSPACE = new WeakMap();
+const MAX_MERGE_CLAIM_ATTEMPTS = 1000;
+const waitForMergeClaim = () => new Promise((resolve) => setTimeout(resolve, 10));
 const activeExtractionsFor = (workspace) => {
   let active = ACTIVE_EXTRACTIONS_BY_WORKSPACE.get(workspace);
   if (!active) {
@@ -297,6 +299,20 @@ export const createScreenplayPipelineSupervisor = ({
     const admission = await admitScreenplayCall(project.projectRoot, document, blocks, {
       kind: 'merge', key: blockId, operationId
     });
+    const acquireAuthorizedMergeClaim = async (claimProjectRoot, binding) => {
+      for (let attempt = 0; attempt < MAX_MERGE_CLAIM_ATTEMPTS; attempt += 1) {
+        const claim = await withScreenplayNewWork(
+          project.projectRoot,
+          document,
+          blocks,
+          admission,
+          () => tryAcquireProjectMergeClaim(claimProjectRoot, binding)
+        );
+        if (claim !== null) return claim;
+        await waitForMergeClaim();
+      }
+      fail('MERGE_BUSY', '项目已有活动 merge owner');
+    };
     try {
       return await runMergeBlock({
         projectRoot: project.projectRoot,
@@ -313,13 +329,7 @@ export const createScreenplayPipelineSupervisor = ({
         authorizeNewWork: (operation) => withScreenplayNewWork(
           project.projectRoot, document, blocks, admission, operation
         ),
-        acquireMergeClaim: (claimProjectRoot, binding) => withScreenplayNewWork(
-          project.projectRoot,
-          document,
-          blocks,
-          admission,
-          () => acquireProjectMergeClaim(claimProjectRoot, binding)
-        )
+        acquireMergeClaim: acquireAuthorizedMergeClaim
       });
     } finally {
       await settleScreenplayCall(project.projectRoot, document, blocks, admission);

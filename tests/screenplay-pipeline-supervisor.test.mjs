@@ -4522,6 +4522,99 @@ test('pause wins the post-admission race before a project merge claim is persist
   assert.equal(mergeCalls, 0);
 });
 
+test('a contended project merge claim retries outside run control so Pause can drain', async (context) => {
+  let firstMergeEntered;
+  let releaseFirstMerge;
+  let secondPreClaimEntered;
+  const firstEntered = new Promise((resolve) => { firstMergeEntered = resolve; });
+  const firstGate = new Promise((resolve) => { releaseFirstMerge = resolve; });
+  const secondEntered = new Promise((resolve) => { secondPreClaimEntered = resolve; });
+  let preClaimCount = 0;
+  let mergeCalls = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => ({
+      output: {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: []
+      },
+      toolCalls: []
+    }),
+    runMergeTurn: async () => {
+      mergeCalls += 1;
+      if (mergeCalls === 1) {
+        firstMergeEntered();
+        await firstGate;
+      }
+      return { operations: [] };
+    },
+    mergeMaybeFault: (phase) => {
+      if (phase === 'before_project_claim') {
+        preClaimCount += 1;
+        if (preClaimCount === 2) secondPreClaimEntered();
+      }
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '争用 claim 时暂停',
+    screenplay: {
+      filename: 'contended-claim.txt',
+      buffer: Buffer.from(screenplayEpisodes(7))
+    }
+  });
+  const started = await fixture.supervisor.start({ projectId: created.projectId });
+  for (let episodeIndex = 1; episodeIndex <= 7; episodeIndex += 1) {
+    await fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex,
+      operationId: `contended-claim-extract-${episodeIndex}`
+    });
+  }
+  const firstMerge = fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-001',
+    operationId: 'contended-claim-block-001',
+    expectedPredecessor: null,
+    expectedRunFence: started.run.runFence
+  });
+  await firstEntered;
+  const secondMerge = fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-002',
+    operationId: 'contended-claim-block-002',
+    expectedPredecessor: null,
+    expectedRunFence: started.run.runFence
+  }).then(
+    () => ({ status: 'fulfilled' }),
+    (error) => ({ status: 'rejected', code: error?.code })
+  );
+  await secondEntered;
+
+  const pause = fixture.supervisor.pause({
+    projectId: created.projectId,
+    operationId: 'pause-contended-project-claim'
+  }).then(
+    (value) => ({ status: 'fulfilled', value }),
+    (error) => ({ status: 'rejected', code: error?.code })
+  );
+  const pauseEnteredPromptly = await Promise.race([
+    pause.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 250))
+  ]);
+  releaseFirstMerge();
+  assert.equal((await firstMerge).status, 'committed');
+  const paused = await pause;
+  await secondMerge;
+
+  assert.equal(pauseEnteredPromptly, true);
+  assert.equal(paused.status, 'fulfilled');
+  assert.equal(paused.value.run.lifecycle, 'pausing');
+  assert.equal((await fixture.supervisor.getStatus({ projectId: created.projectId }))
+    .run.lifecycle, 'paused');
+  assert.equal(mergeCalls, 1);
+});
+
 test('common Chinese separators and episode-scene slug lines are recognized as original labels', async (context) => {
   const fixture = await createFixture(context);
   const created = await fixture.supervisor.createProject({
