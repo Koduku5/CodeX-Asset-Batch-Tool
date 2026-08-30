@@ -64,7 +64,9 @@ const writeStoredDocxBody = async (docxPath, normalizedByteLength, { leadingBom 
   ]);
 };
 
-const createFixture = async (context, { extractDocxText, runCategoryTurn } = {}) => {
+const createFixture = async (context, {
+  extractDocxText, runCategoryTurn, reconcileCategoryTurn
+} = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-pipeline-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   const engineRoot = join(root, 'engine');
@@ -72,11 +74,28 @@ const createFixture = async (context, { extractDocxText, runCategoryTurn } = {})
   await mkdir(join(engineRoot, 'assets'), { recursive: true });
   await writeFile(join(engineRoot, 'assets', 'catalog.json'), '{}\n', 'utf8');
   const workspace = createSoftwareWorkspace({ softwareRoot, engineRoot });
+  const controlledRunCategoryTurn = runCategoryTurn && (async (invocation) => {
+    const threadId = `${invocation.category}-thread-${invocation.attempt}`;
+    const turnId = `${invocation.category}-turn-${invocation.attempt}`;
+    try {
+      const response = await runCategoryTurn(invocation);
+      return response && typeof response === 'object' && !Array.isArray(response)
+        ? { threadId, turnId, ...response }
+        : response;
+    } catch (error) {
+      if (error && typeof error === 'object') {
+        if (error.threadId === undefined) error.threadId = threadId;
+        if (error.turnId === undefined) error.turnId = turnId;
+      }
+      throw error;
+    }
+  });
   const supervisor = createScreenplayPipelineSupervisor({
     workspace,
     clock: () => new Date('2026-08-30T01:02:03.000Z'),
     ...(extractDocxText ? { extractDocxText } : {}),
-    ...(runCategoryTurn ? { runCategoryTurn } : {})
+    ...(controlledRunCategoryTurn ? { runCategoryTurn: controlledRunCategoryTurn } : {}),
+    ...(reconcileCategoryTurn ? { reconcileCategoryTurn } : {})
   });
   return { root, engineRoot, softwareRoot, workspace, supervisor };
 };
@@ -173,6 +192,459 @@ test('one frozen episode persists five category checkpoints and canonical visual
   assert.deepEqual(status.extractions, [extracted]);
 });
 
+test('one failed category retries on two new threads without rerunning successful checkpoints', async (context) => {
+  const calls = [];
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const attempt = calls.filter(({ category }) => category === invocation.category).length + 1;
+      calls.push({ category: invocation.category, attempt });
+      const identity = {
+        threadId: `${invocation.category}-thread-${attempt}`,
+        turnId: `${invocation.category}-turn-${attempt}`
+      };
+      if (invocation.category === 'props' && attempt < 3) {
+        return {
+          ...identity,
+          output: {
+            episodeIndex: invocation.episodeIndex,
+            category: invocation.category,
+            sourceFingerprint: invocation.sourceFingerprint,
+            candidatez: []
+          },
+          toolCalls: []
+        };
+      }
+      return {
+        ...identity,
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '类别有界重试',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'bounded-category-retry'
+  });
+  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  const episode = status.episodeExtractions[0];
+  const props = episode.categories.find(({ category }) => category === 'props');
+
+  assert.deepEqual(Object.fromEntries(
+    ['characters', 'extras', 'scenes', 'props', 'creatures'].map((category) => [
+      category, calls.filter((call) => call.category === category).length
+    ])
+  ), { characters: 1, extras: 1, scenes: 1, props: 3, creatures: 1 });
+  assert.equal(episode.status, 'succeeded');
+  assert.equal(episode.mergeReadiness, 'ready_with_candidates');
+  assert.deepEqual(props.attempts.map(({ attempt, threadId, turnId, status: attemptStatus }) => ({
+    attempt, threadId, turnId, status: attemptStatus
+  })), [
+    { attempt: 1, threadId: 'props-thread-1', turnId: 'props-turn-1', status: 'failed' },
+    { attempt: 2, threadId: 'props-thread-2', turnId: 'props-turn-2', status: 'failed' },
+    { attempt: 3, threadId: 'props-thread-3', turnId: 'props-turn-3', status: 'succeeded' }
+  ]);
+  assert.deepEqual(props.attempts.slice(0, 2).map(({ failure }) => failure), [
+    {
+      kind: 'structure',
+      code: 'EPISODE_AGENT_OUTPUT_INVALID',
+      message: '单集 props Agent 输出不符合严格 schema',
+      action: 'retry_new_thread'
+    },
+    {
+      kind: 'structure',
+      code: 'EPISODE_AGENT_OUTPUT_INVALID',
+      message: '单集 props Agent 输出不符合严格 schema',
+      action: 'retry_new_thread'
+    }
+  ]);
+  assert.equal(props.checkpoint.status, 'succeeded');
+});
+
+test('retry exhaustion waits for explicit continue disposition before becoming a failed merge member', async (context) => {
+  const attempts = new Map();
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const attempt = (attempts.get(invocation.category) ?? 0) + 1;
+      attempts.set(invocation.category, attempt);
+      const response = {
+        threadId: `${invocation.category}-thread-${attempt}`,
+        turnId: `${invocation.category}-turn-${attempt}`,
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+      if (invocation.category === 'props') response.output.candidatez = response.output.candidates;
+      if (invocation.category === 'props') delete response.output.candidates;
+      return response;
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '类别重试耗尽',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  const waiting = await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'exhaust-category-retry'
+  });
+  const beforeDisposition = await fixture.supervisor.getStatus({ projectId: created.projectId });
+
+  assert.equal(waiting.status, 'waiting_user_disposition');
+  assert.equal(waiting.mergeReadiness, 'waiting_user_disposition');
+  assert.equal(waiting.disposition, null);
+  assert.equal(waiting.categories.find(({ category }) => category === 'props').attempts.length, 3);
+  assert.equal(beforeDisposition.extractions, undefined);
+  assert.equal(beforeDisposition.episodeExtractions[0].checkpoints.length, 4);
+  assert.deepEqual(await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'exhaust-category-retry'
+  }), waiting);
+  await assert.rejects(
+    fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex: 1,
+      operationId: 'conflicting-exhausted-operation'
+    }),
+    { code: 'EPISODE_EXTRACTION_OPERATION_CONFLICT' }
+  );
+
+  const confirmed = await fixture.supervisor.resolveEpisodeFailure({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'confirm-successful-episodes-only',
+    disposition: 'continue_with_successful_episodes'
+  });
+  const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+  const recovered = (await restarted.getStatus({ projectId: created.projectId })).episodeExtractions[0];
+
+  assert.equal(confirmed.status, 'failed_confirmed');
+  assert.equal(confirmed.mergeReadiness, 'ready_as_failed_member');
+  assert.deepEqual(confirmed.disposition, {
+    kind: 'continue_with_successful_episodes',
+    operationId: 'confirm-successful-episodes-only'
+  });
+  assert.deepEqual(recovered, confirmed);
+  assert.equal((await restarted.getStatus({ projectId: created.projectId })).extractions, undefined);
+});
+
+test('restart recovery preserves exhausted attempts and cancel disposition is idempotent and conflicting', async (context) => {
+  let callCount = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      callCount += 1;
+      const attempt = invocation.attempt;
+      const response = {
+        threadId: `${invocation.category}-thread-${attempt}`,
+        turnId: `${invocation.category}-turn-${attempt}`,
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+      if (invocation.category === 'scenes') response.toolCalls.push({ name: 'forbidden' });
+      return response;
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '失败恢复后取消',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'recover-exhausted-operation'
+  });
+  const callsBeforeRestart = callCount;
+  const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+
+  const recovered = await restarted.recoverEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'recover-exhausted-operation'
+  });
+  const cancelled = await restarted.resolveEpisodeFailure({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'cancel-failed-episode',
+    disposition: 'cancel'
+  });
+
+  assert.equal(callCount, callsBeforeRestart);
+  assert.equal(recovered.status, 'waiting_user_disposition');
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.mergeReadiness, 'not_mergeable');
+  assert.deepEqual(await restarted.resolveEpisodeFailure({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'cancel-failed-episode',
+    disposition: 'cancel'
+  }), cancelled);
+  await assert.rejects(
+    restarted.resolveEpisodeFailure({
+      projectId: created.projectId,
+      episodeIndex: 1,
+      operationId: 'continue-after-cancel',
+      disposition: 'continue_with_successful_episodes'
+    }),
+    { code: 'EPISODE_DISPOSITION_OPERATION_CONFLICT' }
+  );
+  assert.equal(
+    (await restarted.getStatus({ projectId: created.projectId })).episodeExtractions[0].mergeReadiness,
+    'not_mergeable'
+  );
+});
+
+test('outcome unknown reconciles the exact thread and turn after restart without blind replay', async (context) => {
+  let turnCalls = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      turnCalls += 1;
+      if (invocation.category === 'props') {
+        throw Object.assign(new Error('turn completion response was lost'), {
+          code: 'APP_SERVER_REQUEST_TIMEOUT',
+          outcomeUnknown: true,
+          threadId: 'props-uncertain-thread',
+          turnId: 'props-uncertain-turn'
+        });
+      }
+      return {
+        threadId: `${invocation.category}-thread-1`,
+        turnId: `${invocation.category}-turn-1`,
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    reconcileCategoryTurn: async () => ({ status: 'unknown' })
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '未知结果精确对账',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  const uncertain = await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'reconcile-unknown-outcome'
+  });
+  const reconciliationCalls = [];
+  const restarted = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runCategoryTurn: async () => {
+      turnCalls += 1;
+      throw new Error('must not blindly replay an uncertain turn');
+    },
+    reconcileCategoryTurn: async (invocation) => {
+      reconciliationCalls.push(invocation);
+      return {
+        status: 'succeeded',
+        threadId: invocation.threadId,
+        turnId: invocation.turnId,
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    }
+  });
+  const recovered = await restarted.recoverEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'reconcile-unknown-outcome'
+  });
+  const status = await restarted.getStatus({ projectId: created.projectId });
+  const props = status.episodeExtractions[0].categories.find(({ category }) => category === 'props');
+
+  assert.equal(uncertain.status, 'reconciling_outcome');
+  assert.equal(uncertain.mergeReadiness, 'not_ready');
+  assert.equal(uncertain.categories.find(({ category }) => category === 'props').attempts.length, 1);
+  assert.equal(
+    uncertain.categories.find(({ category }) => category === 'props').attempts[0].failure.action,
+    'reconcile_exact_turn'
+  );
+  assert.equal(recovered.status, 'succeeded');
+  assert.equal(turnCalls, 5);
+  assert.deepEqual(reconciliationCalls.map(({ threadId, turnId, attempt }) => ({
+    threadId, turnId, attempt
+  })), [{
+    threadId: 'props-uncertain-thread',
+    turnId: 'props-uncertain-turn',
+    attempt: 1
+  }]);
+  assert.deepEqual(props.attempts.map(({ status: attemptStatus, threadId, turnId }) => ({
+    status: attemptStatus, threadId, turnId
+  })), [{
+    status: 'succeeded',
+    threadId: 'props-uncertain-thread',
+    turnId: 'props-uncertain-turn'
+  }]);
+  assert.equal(props.checkpoint.status, 'succeeded');
+});
+
+test('structure semantic and proven timeout failures explicitly retry on new threads', async (context) => {
+  const counts = new Map();
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const attempt = (counts.get(invocation.category) ?? 0) + 1;
+      counts.set(invocation.category, attempt);
+      const identity = {
+        threadId: `${invocation.category}-thread-${attempt}`,
+        turnId: `${invocation.category}-turn-${attempt}`
+      };
+      if (attempt === 1 && invocation.category === 'props') {
+        throw Object.assign(new Error('known timeout before a result was produced'), {
+          code: 'APP_SERVER_REQUEST_TIMEOUT',
+          outcomeUnknown: false,
+          ...identity
+        });
+      }
+      const output = {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: []
+      };
+      if (attempt === 1 && invocation.category === 'characters') {
+        output.candidatez = output.candidates;
+        delete output.candidates;
+      }
+      if (attempt === 1 && invocation.category === 'scenes') {
+        output.candidates = [{
+          proposedName: '越界场景',
+          visualForm: '不可信形态',
+          evidence: [{ sceneIndex: 1, startByte: 0, endByte: 3, text: '第一' }]
+        }];
+      }
+      return { ...identity, output, toolCalls: [] };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '失败类型分流',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'route-category-failures'
+  });
+  const episode = (await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).episodeExtractions[0];
+  const failures = Object.fromEntries(episode.categories
+    .filter(({ category }) => ['characters', 'scenes', 'props'].includes(category))
+    .map(({ category, attempts: categoryAttempts }) => [category, categoryAttempts[0].failure]));
+
+  assert.deepEqual(Object.fromEntries(counts), {
+    characters: 2,
+    extras: 1,
+    scenes: 2,
+    props: 2,
+    creatures: 1
+  });
+  assert.deepEqual(Object.fromEntries(Object.entries(failures).map(([category, failure]) => [
+    category, { kind: failure.kind, action: failure.action }
+  ])), {
+    characters: { kind: 'structure', action: 'retry_new_thread' },
+    scenes: { kind: 'semantic', action: 'retry_new_thread' },
+    props: { kind: 'timeout', action: 'retry_new_thread' }
+  });
+  assert.equal(episode.status, 'succeeded');
+});
+
+test('a retry that reuses the failed thread is rejected instead of consuming another attempt', async (context) => {
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const response = {
+        threadId: invocation.category === 'props'
+          ? 'props-reused-thread'
+          : `${invocation.category}-thread-${invocation.attempt}`,
+        turnId: `${invocation.category}-turn-${invocation.attempt}`,
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+      if (invocation.category === 'props' && invocation.attempt === 1) {
+        response.output.candidatez = response.output.candidates;
+        delete response.output.candidates;
+      }
+      return response;
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '拒绝复用 retry thread',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  await assert.rejects(
+    fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex: 1,
+      operationId: 'reject-reused-thread'
+    }),
+    { code: 'EPISODE_CATEGORY_THREAD_REUSED' }
+  );
+  const props = (await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).episodeExtractions[0].categories.find(({ category }) => category === 'props');
+  assert.equal(props.attempts.length, 1);
+  assert.equal(props.attempts[0].threadId, 'props-reused-thread');
+});
+
 test('episode extraction replays the same operation after restart and rejects a conflicting operation', async (context) => {
   let callCount = 0;
   const fixture = await createFixture(context, {
@@ -214,6 +686,55 @@ test('episode extraction replays the same operation after restart and rejects a 
     { code: 'EPISODE_EXTRACTION_OPERATION_CONFLICT' }
   );
   assert.deepEqual((await restarted.getStatus({ projectId: created.projectId })).extractions, [first]);
+});
+
+test('recovery closes the crash window after immutable result publication without rerunning turns', async (context) => {
+  let callCount = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint }) => {
+      callCount += 1;
+      return {
+        output: { episodeIndex, category, sourceFingerprint, candidates: [] },
+        toolCalls: []
+      };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '结果发布后恢复',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'recover-after-result-publication'
+  });
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const journalPath = join(
+    storage.coreferenceCandidates,
+    '.episode-extractions',
+    '第0001集.json'
+  );
+  const interrupted = JSON.parse(await readFile(journalPath, 'utf8'));
+  interrupted.status = 'running';
+  interrupted.mergeReadiness = 'not_ready';
+  await writeFile(journalPath, `${JSON.stringify(interrupted)}\n`, 'utf8');
+  const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
+
+  await restarted.recoverEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'recover-after-result-publication'
+  });
+  const recovered = (await restarted.getStatus({ projectId: created.projectId })).episodeExtractions[0];
+
+  assert.equal(callCount, 5);
+  assert.equal(recovered.status, 'succeeded');
+  assert.equal(recovered.mergeReadiness, 'ready_with_candidates');
 });
 
 test('episode extraction rejects invalid indexes and changed frozen sources before any Agent turn', async (context) => {
@@ -285,11 +806,13 @@ test('overlapping operations conflict across Supervisor instances before another
   await fixture.supervisor.start({ projectId: created.projectId });
   const peer = createScreenplayPipelineSupervisor({
     workspace: fixture.workspace,
-    runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint }) => {
+    runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint, attempt }) => {
       callCount += 1;
       peerTurnStarted();
       await turnGate;
       return {
+        threadId: `peer-${category}-thread-${attempt}`,
+        turnId: `peer-${category}-turn-${attempt}`,
         output: { episodeIndex, category, sourceFingerprint, candidates: [] },
         toolCalls: []
       };
@@ -319,17 +842,20 @@ test('overlapping operations conflict across Supervisor instances before another
   assert.equal(callCount, 5);
 });
 
-test('exclusive candidate publication lets only one independent workspace operation commit', async (context) => {
+test('episode claim lets only one independent workspace operation fan out and commit', async (context) => {
   let releaseTurns;
   let allTurnsStarted;
   let callCount = 0;
   const turnGate = new Promise((resolve) => { releaseTurns = resolve; });
   const started = new Promise((resolve) => { allTurnsStarted = resolve; });
-  const runCategoryTurn = async ({ episodeIndex, category, sourceFingerprint }) => {
+  const runCategoryTurn = async ({ episodeIndex, category, sourceFingerprint, attempt }) => {
     callCount += 1;
-    if (callCount === 10) allTurnsStarted();
+    const callOrdinal = callCount;
+    if (callCount === 5) allTurnsStarted();
     await turnGate;
     return {
+      threadId: `${category}-thread-${attempt}-${callOrdinal}`,
+      turnId: `${category}-turn-${attempt}-${callOrdinal}`,
       output: { episodeIndex, category, sourceFingerprint, candidates: [] },
       toolCalls: []
     };
@@ -359,16 +885,17 @@ test('exclusive candidate publication lets only one independent workspace operat
       projectId: created.projectId, episodeIndex: 1, operationId: 'publisher-b'
     })
   ];
+  const settledPromise = Promise.allSettled(attempts);
   await started;
   releaseTurns();
-  const settled = await Promise.allSettled(attempts);
+  const settled = await settledPromise;
 
   assert.equal(settled.filter(({ status }) => status === 'fulfilled').length, 1);
   assert.deepEqual(
     settled.filter(({ status }) => status === 'rejected').map(({ reason }) => reason?.code),
     ['EPISODE_EXTRACTION_OPERATION_CONFLICT']
   );
-  assert.equal(callCount, 10);
+  assert.equal(callCount, 5);
   const committed = settled.find(({ status }) => status === 'fulfilled').value;
   assert.deepEqual(
     (await fixture.supervisor.getStatus({ projectId: created.projectId })).extractions,
@@ -441,7 +968,7 @@ test('public status rejects persisted candidates that no longer bind to the froz
   );
 });
 
-test('strict Agent and evidence failures publish no partial category checkpoint', async (context) => {
+test('strict Agent and evidence failures exhaust without forging a category checkpoint or final result', async (context) => {
   const screenplay = '第一集 起点\n第1场 客厅\n门铃响起。';
   const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('门铃')));
   const validCandidate = {
@@ -493,13 +1020,9 @@ test('strict Agent and evidence failures publish no partial category checkpoint'
   ];
 
   for (const [label, invalidResponse, expectedCode] of invalidCases) {
-    let failedCategory = false;
     const fixture = await createFixture(context, {
       runCategoryTurn: async (invocation) => {
-        if (!failedCategory && invocation.category === 'characters') {
-          failedCategory = true;
-          return invalidResponse(invocation);
-        }
+        if (invocation.category === 'characters') return invalidResponse(invocation);
         return {
           output: {
             episodeIndex: invocation.episodeIndex,
@@ -517,21 +1040,75 @@ test('strict Agent and evidence failures publish no partial category checkpoint'
     });
     await fixture.supervisor.start({ projectId: created.projectId });
 
-    await assert.rejects(
-      fixture.supervisor.extractEpisode({
-        projectId: created.projectId,
-        episodeIndex: 1,
-        operationId: `invalid-${label.replaceAll(' ', '-')}`
-      }),
-      { code: expectedCode },
-      label
-    );
-    assert.equal(
-      (await fixture.supervisor.getStatus({ projectId: created.projectId })).extractions,
-      undefined,
-      label
-    );
+    const waiting = await fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex: 1,
+      operationId: `invalid-${label.replaceAll(' ', '-')}`
+    });
+    const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+    const characters = waiting.categories.find(({ category }) => category === 'characters');
+
+    assert.equal(waiting.status, 'waiting_user_disposition', label);
+    assert.equal(status.extractions, undefined, label);
+    assert.equal(waiting.checkpoints.length, 4, label);
+    assert.equal(characters.checkpoint, null, label);
+    assert.deepEqual(characters.candidates, [], label);
+    assert.deepEqual(characters.attempts.map(({ failure }) => failure.code), [
+      expectedCode, expectedCode, expectedCode
+    ], label);
+    assert.equal(characters.attempts.at(-1).failure.action, 'retry_exhausted', label);
   }
+});
+
+test('restart status revalidates successful category checkpoints inside a failed episode journal', async (context) => {
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const response = {
+        threadId: `${invocation.category}-thread-${invocation.attempt}`,
+        turnId: `${invocation.category}-turn-${invocation.attempt}`,
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+      if (invocation.category === 'creatures') response.toolCalls.push({ name: 'forbidden' });
+      return response;
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '失败集 checkpoint 复验',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n门铃响起。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'revalidate-partial-checkpoints'
+  });
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const journalPath = join(
+    storage.coreferenceCandidates,
+    '.episode-extractions',
+    '第0001集.json'
+  );
+  const forged = JSON.parse(await readFile(journalPath, 'utf8'));
+  forged.categories.find(({ category }) => category === 'characters')
+    .checkpoint.inputFingerprint = 'f'.repeat(64);
+  await writeFile(journalPath, `${JSON.stringify(forged)}\n`, 'utf8');
+
+  await assert.rejects(
+    createScreenplayPipelineSupervisor({ workspace: fixture.workspace }).getStatus({
+      projectId: created.projectId
+    }),
+    { code: 'EPISODE_EXTRACTION_STATE_INVALID' }
+  );
 });
 
 const treeContents = async (root) => {

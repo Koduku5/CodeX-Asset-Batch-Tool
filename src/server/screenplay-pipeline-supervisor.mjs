@@ -9,6 +9,12 @@ import { fail } from './screenplay-pipeline/contracts.mjs';
 import { extractScreenplayDocxText } from './screenplay-pipeline/docx-text-extractor.mjs';
 import { extractEpisodeCandidates } from './screenplay-pipeline/episode-candidate-extraction.mjs';
 import { readEpisodeCandidateResults } from './screenplay-pipeline/episode-candidate-store.mjs';
+import {
+  readEpisodeExtractionState,
+  readEpisodeExtractionStates,
+  withEpisodeExtractionClaim,
+  writeEpisodeExtractionState
+} from './screenplay-pipeline/episode-extraction-state.mjs';
 import { prepareScreenplaySource } from './screenplay-pipeline/source-document.mjs';
 import {
   readScreenplayPipelineState,
@@ -31,7 +37,8 @@ export const createScreenplayPipelineSupervisor = ({
   workspace,
   clock = () => new Date(),
   extractDocxText = extractScreenplayDocxText,
-  runCategoryTurn = null
+  runCategoryTurn = null,
+  reconcileCategoryTurn = null
 } = {}) => {
   if (!workspace || typeof workspace.createProjectFromScreenplay !== 'function'
     || typeof workspace.getProject !== 'function'
@@ -92,6 +99,37 @@ export const createScreenplayPipelineSupervisor = ({
     }
     return operation({ project, document, status });
   });
+  const executeEpisode = async ({ projectId, episodeIndex, operationId, recoverOnly = false }) => {
+    const claimKey = `${projectId}\0${episodeIndex}`;
+    const active = activeExtractions.get(claimKey);
+    if (active) {
+      if (active.operationId === operationId) return active.promise;
+      fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集正在执行不同 operation 的候选提取');
+    }
+    const promise = withFrozenProjectSource(
+      projectId,
+      ({ project, document }) => withEpisodeExtractionClaim(
+        project.projectRoot,
+        episodeIndex,
+        operationId,
+        () => extractEpisodeCandidates({
+          projectRoot: project.projectRoot,
+          document,
+          episodeIndex,
+          operationId,
+          runCategoryTurn,
+          reconcileCategoryTurn,
+          recoverOnly
+        })
+      )
+    );
+    activeExtractions.set(claimKey, { operationId, promise });
+    try {
+      return await promise;
+    } finally {
+      if (activeExtractions.get(claimKey)?.promise === promise) activeExtractions.delete(claimKey);
+    }
+  };
   return Object.freeze({
     async createProject({ displayName, screenplay, screenplays } = {}) {
       const projectId = projectIdFromDisplayName(displayName);
@@ -122,36 +160,57 @@ export const createScreenplayPipelineSupervisor = ({
     async getStatus({ projectId } = {}) {
       const project = await workspace.getProject(projectId);
       const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
-      const extractions = await readEpisodeCandidateResults(project.projectRoot, persisted.document);
+      const [extractions, episodeExtractions] = await Promise.all([
+        readEpisodeCandidateResults(project.projectRoot, persisted.document),
+        readEpisodeExtractionStates(project.projectRoot, persisted.document)
+      ]);
       return Object.freeze({
         ...persisted.status,
-        ...(extractions.length > 0 ? { extractions } : {})
+        ...(extractions.length > 0 ? { extractions } : {}),
+        ...(episodeExtractions.length > 0 ? { episodeExtractions } : {})
       });
     },
 
     async extractEpisode({ projectId, episodeIndex, operationId } = {}) {
-      const claimKey = `${projectId}\0${episodeIndex}`;
-      const active = activeExtractions.get(claimKey);
-      if (active) {
-        if (active.operationId === operationId) return active.promise;
-        fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集正在执行不同 operation 的候选提取');
+      return executeEpisode({ projectId, episodeIndex, operationId });
+    },
+
+    async recoverEpisode({ projectId, episodeIndex, operationId } = {}) {
+      return executeEpisode({ projectId, episodeIndex, operationId, recoverOnly: true });
+    },
+
+    async resolveEpisodeFailure({ projectId, episodeIndex, operationId, disposition } = {}) {
+      if (typeof operationId !== 'string'
+        || !/^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,127})$/u.test(operationId)) {
+        fail('INVALID_OPERATION_ID', 'operationId 格式无效');
       }
-      const promise = withFrozenProjectSource(
-        projectId,
-        ({ project, document }) => extractEpisodeCandidates({
-          projectRoot: project.projectRoot,
-          document,
-          episodeIndex,
-          operationId,
-          runCategoryTurn
-        })
-      );
-      activeExtractions.set(claimKey, { operationId, promise });
-      try {
-        return await promise;
-      } finally {
-        if (activeExtractions.get(claimKey)?.promise === promise) activeExtractions.delete(claimKey);
+      if (!['cancel', 'continue_with_successful_episodes'].includes(disposition)) {
+        fail('INVALID_EPISODE_DISPOSITION', '剧集失败处置必须明确为取消或只使用成功剧集继续');
       }
+      return withFrozenProjectSource(projectId, async ({ project, document }) => withEpisodeExtractionClaim(
+        project.projectRoot,
+        episodeIndex,
+        operationId,
+        async () => {
+        const state = await readEpisodeExtractionState(project.projectRoot, episodeIndex, document);
+        if (!state) fail('EPISODE_FAILURE_NOT_FOUND', '该剧集没有可处置的失败状态');
+        if (state.disposition !== null) {
+          if (state.disposition.operationId === operationId
+            && state.disposition.kind === disposition) return state;
+          fail('EPISODE_DISPOSITION_OPERATION_CONFLICT', '该剧集失败已经由不同 disposition operation 处置');
+        }
+        if (state.status !== 'waiting_user_disposition') {
+          fail('EPISODE_DISPOSITION_NOT_READY', '该剧集尚未耗尽重试，不能提前处置失败');
+        }
+        const resolved = {
+          ...state,
+          status: disposition === 'cancel' ? 'cancelled' : 'failed_confirmed',
+          mergeReadiness: disposition === 'cancel' ? 'not_mergeable' : 'ready_as_failed_member',
+          disposition: { kind: disposition, operationId }
+        };
+        return writeEpisodeExtractionState(project.projectRoot, resolved, document);
+        }
+      ));
     },
 
     async start({ projectId } = {}) {

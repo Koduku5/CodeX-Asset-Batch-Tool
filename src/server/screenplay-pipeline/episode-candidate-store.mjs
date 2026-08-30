@@ -135,6 +135,27 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
   return structuredClone(value);
 };
 
+export const episodeCandidateCategoryIsValid = ({
+  checkpoint, candidates, document, episodeIndex, operationId, category
+}) => {
+  const episode = document?.episodes?.find((item) => item.episodeIndex === episodeIndex);
+  if (!episode || !EPISODE_CANDIDATE_CATEGORIES.includes(category)
+    || !Array.isArray(candidates)) return false;
+  const result = { episodeIndex, operationId };
+  for (let offset = 0; offset < candidates.length; offset += 1) {
+    if (candidates[offset]?.category !== category
+      || !validCandidate(candidates[offset], result, document, episode, offset + 1)) return false;
+  }
+  return validCheckpoint(
+    checkpoint,
+    result,
+    document,
+    episode,
+    category,
+    candidates.length
+  );
+};
+
 export const readEpisodeCandidateResult = async (projectRoot, episodeIndex, document) => {
   try {
     return validateResult(
