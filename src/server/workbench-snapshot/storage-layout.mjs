@@ -27,6 +27,7 @@ const files = {
   redrawProgress: '@screenplay/出图/批量重绘/进度.json',
   lock: '@screenplay/.runtime/locks/pipeline.json',
   executionLock: '@screenplay/.runtime/locks/execution.json',
+  externalAssetPublicationJournal: '@screenplay/.runtime/external-asset-publication.json',
   worldRecords: '@screenplay/累计记录/世界观记录.json',
   originals: '@screenplay/单集原文',
   analyses: '@screenplay/单集正式结果'
@@ -48,6 +49,7 @@ const DIRECT_STORAGE_KEYS = Object.freeze({
   mainProgress: 'imageProgress',
   lock: 'pipelineLock',
   executionLock: 'executionLock',
+  externalAssetPublicationJournal: 'externalAssetPublicationJournal',
   originals: 'episodeOriginals',
   analyses: 'episodeResults'
 });

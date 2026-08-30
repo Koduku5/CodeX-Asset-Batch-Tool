@@ -47,6 +47,7 @@ const makeFixture = async (context) => {
     presetPath: storage.builtinPromptPreset,
     routingPath: storage.promptBranchMatches,
     registrationPath: storage.externalAssetRegistration,
+    publicationJournalPath: storage.externalAssetPublicationJournal,
     queuePath: storage.imageQueue
   };
 };
@@ -106,7 +107,7 @@ test('external asset registration atomically deletes stale configuration before 
       assetCount: registration.assetCount
     }
   });
-  assert.equal(observed.length, 1);
+  assert.equal(observed.length, 2);
   assert.equal(observed[0].cacheRoot, fixture.cacheRoot);
   assert.equal(observed[0].kind, 'external_asset_registration');
   assert.ok(observed[0].values instanceof Map);
@@ -115,7 +116,11 @@ test('external asset registration atomically deletes stale configuration before 
     { action: 'delete', target: fixture.presetPath },
     { action: 'delete', target: fixture.routingPath },
     { action: 'write-json', target: fixture.registrationPath },
-    { action: 'write-json', target: fixture.queuePath }
+    { action: 'write-json', target: fixture.queuePath },
+    { action: 'write-json', target: fixture.publicationJournalPath }
+  ]);
+  assert.deepEqual(observed[1].operations.map(({ action, target }) => ({ action, target })), [
+    { action: 'delete', target: fixture.publicationJournalPath }
   ]);
   assert.equal(await exists(fixture.presetPath), false);
   assert.equal(await exists(fixture.routingPath), false);
@@ -254,9 +259,12 @@ test('registration recovers a pending transaction before reading the queue', asy
       recovered = true;
       await writeJson(fixture.queuePath, { version: 4, items: [], recovered: true });
     },
-    transactionalCommit: async (_cacheRoot, _kind, _values, options) => {
+    transactionalCommit: async (cacheRoot, kind, values, options) => {
       assert.equal(recovered, true);
-      assert.equal(options.operations[3].value.recovered, true);
+      if (kind === 'external_asset_registration') {
+        assert.equal(options.operations[3].value.recovered, true);
+      }
+      return transactionalCommitJson(cacheRoot, kind, values, options);
     }
   });
 

@@ -6,11 +6,13 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 
 import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
+import { transactionalCommitJson } from '../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT } from '../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { createExternalAssetRegistrationService } from '../src/server/external-asset-registration-service.mjs';
 import { FormalAssetCatalog } from '../src/server/formal-asset-catalog.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
+import { createWorkbenchSnapshotReader } from '../src/server/workbench-snapshot.mjs';
 
 const templatePath = path.resolve('engine', 'assets', 'Excel模板', '剧本资产制表模板.xlsx');
 const productionFixturePath = path.resolve(
@@ -335,4 +337,36 @@ test('catalog storage failure rolls the compatibility projection back exactly', 
   }));
 
   assert.deepEqual(await compatibilitySnapshot(projectRoot), beforeFailure);
+});
+
+test('a crash after compatibility commit remains fail-closed and recovers the formal publication', async (context) => {
+  const projectRoot = await makeProject(context);
+  const workbookPath = path.join(projectRoot, 'crash-window.xlsx');
+  await writeLegacyWorkbook(workbookPath);
+  let interruptAfterCommit = true;
+
+  await assert.rejects(registerRealWorkbook({
+    projectRoot,
+    workbookPath,
+    operationId: 'external-crash-recovery',
+    transactionalCommit: async (...args) => {
+      await transactionalCommitJson(...args);
+      if (interruptAfterCommit) {
+        interruptAfterCommit = false;
+        throw new Error('simulated process exit after compatibility commit');
+      }
+    }
+  }));
+
+  const interrupted = await createWorkbenchSnapshotReader(projectRoot).getSnapshot();
+  assert.equal(interrupted.pipeline.externalAssetRegistration ?? null, null);
+  assert.ok(interrupted.warnings.includes('EXTERNAL_ASSET_PUBLICATION_RECOVERY_REQUIRED'));
+  assert.equal(await catalogFor(projectRoot).readCurrent(), null);
+
+  const recovered = await registerRealWorkbook({
+    projectRoot,
+    workbookPath,
+    operationId: 'external-crash-recovery'
+  });
+  assert.deepEqual((await catalogFor(projectRoot).readCurrent()).reference, recovered.publicationReference);
 });

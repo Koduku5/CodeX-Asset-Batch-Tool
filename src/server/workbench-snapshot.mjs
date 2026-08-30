@@ -252,6 +252,12 @@ export function createWorkbenchSnapshotReader(root, {
       sourceEntry('workbook', warnings), readJson('lock', warnings), readJson('executionLock', warnings)
     ]);
     const screenplay = await readScreenplays(warnings, reading?.sources);
+    const publicationJournal = await readJson('externalAssetPublicationJournal', warnings);
+    const externalPublicationRecoveryRequired = publicationJournal.source.state !== 'missing';
+    if (externalPublicationRecoveryRequired) {
+      warnings.push('EXTERNAL_ASSET_PUBLICATION_RECOVERY_REQUIRED');
+    }
+    const visibleMainQueue = externalPublicationRecoveryRequired ? null : mainQueue;
     const lockSource = lockResult.source;
     sources.screenplays = screenplay.source;
     sources.originals = originals.source; sources.analyses = analyses.source; sources.workbook = workbookSource; sources.lock = lockSource;
@@ -284,22 +290,22 @@ export function createWorkbenchSnapshotReader(root, {
     } else if (executionLockResult.source.state !== 'missing') {
       warnings.push('EXECUTION_LEASE_UNAVAILABLE');
     }
-    const externalAssetRoute = deriveExternalAssetRoute(mainQueue, cleanText);
+    const externalAssetRoute = deriveExternalAssetRoute(visibleMainQueue, cleanText);
     const externalAssetRegistration = externalAssetRoute.registration;
     const externalRegistrationPendingBuild = externalAssetRoute.pendingBuild;
     if (externalAssetRegistration && !externalRegistrationPendingBuild) {
       assetCounts = deriveExternalAssetCounts({
-        queue: mainQueue,
+        queue: visibleMainQueue,
         registration: externalAssetRegistration,
         warnings
       }) ?? assetCounts;
     }
-    let mainBatch = statusCounts(mainQueue, mainProgress, 'main', warnings);
+    let mainBatch = statusCounts(visibleMainQueue, mainProgress, 'main', warnings);
     if (externalRegistrationPendingBuild) {
       mainBatch = idleBatchForPendingExternalRegistration();
     }
     const redrawBatch = statusCounts(redrawQueue, redrawProgress, 'directory-redraw', warnings);
-    const imageLockTask = taskFromImageLock(lockResult.value, mainQueue, warnings);
+    const imageLockTask = taskFromImageLock(lockResult.value, visibleMainQueue, warnings);
     if (!externalRegistrationPendingBuild && imageLockTask && mainBatch.mode !== 'active' && redrawBatch.mode !== 'active') {
       mainBatch = { ...mainBatch, mode: 'active', backend: imageLockTask.backend, activeTask: imageLockTask };
     }

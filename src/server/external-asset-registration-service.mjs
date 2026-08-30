@@ -7,7 +7,10 @@ import {
   recoverPendingTransaction,
   transactionalCommitJson
 } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
-import { parseExternalAssetWorkbook } from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
+import {
+  parseExternalAssetWorkbook,
+  validateExternalAssetRegistration
+} from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { externalAssetRegistrationBinding } from '../../engine/scripts/lib/image_queue_asset_source.mjs';
@@ -100,58 +103,62 @@ const writeUpload = async (stream, target) => {
   return size;
 };
 
-const readExistingQueue = async (projectRoot, queuePath) => {
-  let info;
-  let canonical;
-  try {
-    [info, canonical] = await Promise.all([lstat(queuePath), realpath(queuePath)]);
-  } catch (error) {
-    if (error?.code === 'ENOENT') {
-      return Object.freeze({ value: null, exists: false, sha256: null });
-    }
-    fail('QUEUE_STATE_UNAVAILABLE', '现有出图队列暂时无法读取', { status: 503, cause: error });
-  }
-  if (info.isFile() && !info.isSymbolicLink() && info.size > MAX_IMAGE_QUEUE_BYTES && isInside(projectRoot, canonical)) {
-    fail('QUEUE_STATE_TOO_LARGE', '现有出图队列超过 64 MiB 安全上限，请先归档或重建队列', { status: 409 });
-  }
-  if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || !isInside(projectRoot, canonical)) {
-    fail('QUEUE_STATE_UNSAFE', '现有出图队列不是安全的项目文件', { status: 409 });
-  }
-  let parsed;
-  let raw;
-  try {
-    raw = await readFile(canonical);
-    parsed = JSON.parse(raw.toString('utf8'));
-  } catch (cause) {
-    fail('QUEUE_STATE_INVALID', '现有出图队列不是有效 JSON，已停止注册以保护原队列', { status: 409, cause });
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
-    || ![4, 5].includes(parsed.version) || !Array.isArray(parsed.items)) {
-    fail('QUEUE_STATE_INVALID', '现有出图队列结构无效，已停止注册以保护原队列', { status: 409 });
-  }
-  return Object.freeze({ value: parsed, exists: true, sha256: sha256(raw) });
-};
-
-const readCompatibilitySnapshot = async (projectRoot, target) => {
+const readProjectJsonSnapshot = async ({ projectRoot, target, errors }) => {
   let info;
   let canonical;
   try {
     [info, canonical] = await Promise.all([lstat(target), realpath(target)]);
   } catch (error) {
     if (error?.code === 'ENOENT') return Object.freeze({ value: null, exists: false, sha256: null });
-    fail('COMPATIBILITY_STATE_UNAVAILABLE', '兼容资产状态暂时无法读取', { status: 503, cause: error });
+    fail(errors.unavailable.code, errors.unavailable.message, { status: 503, cause: error });
   }
-  if (!info.isFile() || info.isSymbolicLink() || info.size < 1
-    || info.size > MAX_IMAGE_QUEUE_BYTES || !isInside(projectRoot, canonical)) {
-    fail('COMPATIBILITY_STATE_UNSAFE', '兼容资产状态不是安全的项目文件', { status: 409 });
+  if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || !isInside(projectRoot, canonical)) {
+    fail(errors.unsafe.code, errors.unsafe.message, { status: 409 });
+  }
+  if (info.size > MAX_IMAGE_QUEUE_BYTES) {
+    fail(errors.tooLarge.code, errors.tooLarge.message, { status: 409 });
   }
   const raw = await readFile(canonical);
   try {
-    return Object.freeze({ value: JSON.parse(raw.toString('utf8')), exists: true, sha256: sha256(raw) });
+    return Object.freeze({
+      value: JSON.parse(raw.toString('utf8')),
+      exists: true,
+      sha256: sha256(raw)
+    });
   } catch (cause) {
-    fail('COMPATIBILITY_STATE_INVALID', '兼容资产状态不是有效 JSON', { status: 409, cause });
+    fail(errors.invalid.code, errors.invalid.message, { status: 409, cause });
   }
 };
+
+const readExistingQueue = async (projectRoot, queuePath) => {
+  const snapshot = await readProjectJsonSnapshot({
+    projectRoot,
+    target: queuePath,
+    errors: {
+      unavailable: { code: 'QUEUE_STATE_UNAVAILABLE', message: '现有出图队列暂时无法读取' },
+      unsafe: { code: 'QUEUE_STATE_UNSAFE', message: '现有出图队列不是安全的项目文件' },
+      tooLarge: { code: 'QUEUE_STATE_TOO_LARGE', message: '现有出图队列超过 64 MiB 安全上限，请先归档或重建队列' },
+      invalid: { code: 'QUEUE_STATE_INVALID', message: '现有出图队列不是有效 JSON，已停止注册以保护原队列' }
+    }
+  });
+  if (!snapshot.exists) return snapshot;
+  if (!snapshot.value || typeof snapshot.value !== 'object' || Array.isArray(snapshot.value)
+    || ![4, 5].includes(snapshot.value.version) || !Array.isArray(snapshot.value.items)) {
+    fail('QUEUE_STATE_INVALID', '现有出图队列结构无效，已停止注册以保护原队列', { status: 409 });
+  }
+  return snapshot;
+};
+
+const readCompatibilitySnapshot = (projectRoot, target) => readProjectJsonSnapshot({
+  projectRoot,
+  target,
+  errors: {
+    unavailable: { code: 'COMPATIBILITY_STATE_UNAVAILABLE', message: '兼容资产状态暂时无法读取' },
+    unsafe: { code: 'COMPATIBILITY_STATE_UNSAFE', message: '兼容资产状态不是安全的项目文件' },
+    tooLarge: { code: 'COMPATIBILITY_STATE_UNSAFE', message: '兼容资产状态不是安全的项目文件' },
+    invalid: { code: 'COMPATIBILITY_STATE_INVALID', message: '兼容资产状态不是有效 JSON' }
+  }
+});
 
 const pendingQueueItems = (items) => items.map((item) => {
   if (!item || typeof item !== 'object' || Array.isArray(item) || !Object.hasOwn(item, 'builtinRequest')) {
@@ -226,6 +233,52 @@ const restoreOperation = (target, snapshot, expectedCurrent) => ({
   expectedBeforeSha256: expectedCurrent.sha256
 });
 
+const publicationJournal = ({ operationId, expectedCurrentRef, registration, candidate }) => Object.freeze({
+  version: 1,
+  kind: 'external-asset-formal-publication',
+  operationId,
+  expectedCurrentRef,
+  registrationSha256: serializedJsonSha256(registration),
+  assetsSha256: assetsSha256(candidate.assets)
+});
+
+const validatePublicationJournal = (value) => {
+  const fields = [
+    'assetsSha256',
+    'expectedCurrentRef',
+    'kind',
+    'operationId',
+    'registrationSha256',
+    'version'
+  ];
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || Object.keys(value).sort().join('\0') !== fields.join('\0')
+    || value.version !== 1 || value.kind !== 'external-asset-formal-publication'
+    || typeof value.operationId !== 'string'
+    || !/^[a-f0-9]{64}$/u.test(value.registrationSha256)
+    || !/^[a-f0-9]{64}$/u.test(value.assetsSha256)) {
+    fail(
+      'ASSET_REGISTRATION_PUBLICATION_RECOVERY_FAILED',
+      '外部资产发布恢复记录无效，已停止继续发布',
+      { status: 409 }
+    );
+  }
+  return value;
+};
+
+const publishOrConfirm = async ({ catalog, candidate, expectedCurrentRef, operationId }) => {
+  try {
+    return await catalog.publish(candidate, expectedCurrentRef, operationId);
+  } catch (error) {
+    const committedRevision = await catalog.readCurrent().catch(() => null);
+    if (committedRevision?.operationId === operationId
+      && committedRevision.reference.assetsSha256 === assetsSha256(candidate.assets)) {
+      return committedRevision.reference;
+    }
+    throw error;
+  }
+};
+
 /**
  * Receives an XLSX only long enough to validate it, writes the existing
  * compatibility registration projection, then publishes the same normalized
@@ -250,6 +303,68 @@ export const createExternalAssetRegistrationService = ({
     || typeof recoverTransaction !== 'function') {
     throw new TypeError('parseWorkbook, transactionalCommit, and recoverTransaction must be functions');
   }
+
+  const clearPublicationJournal = async (cacheRoot, journalPath, journalSha256) => {
+    await transactionalCommit(cacheRoot, 'external_asset_publication_complete', new Map(), {
+      operations: [{
+        action: 'delete',
+        target: journalPath,
+        expectedBeforeExists: true,
+        expectedBeforeSha256: journalSha256
+      }]
+    });
+  };
+
+  const recoverExternalPublication = async ({ projectRoot, cacheRoot, storage }) => {
+    const journalSnapshot = await readCompatibilitySnapshot(
+      projectRoot,
+      storage.externalAssetPublicationJournal
+    );
+    if (!journalSnapshot.exists) return;
+    const journal = validatePublicationJournal(journalSnapshot.value);
+    const registrationSnapshot = await readCompatibilitySnapshot(
+      projectRoot,
+      storage.externalAssetRegistration
+    );
+    if (!registrationSnapshot.exists
+      || registrationSnapshot.sha256 !== journal.registrationSha256
+      || !validateExternalAssetRegistration(registrationSnapshot.value, {
+        sheetOrder: EXTERNAL_ASSET_SHEET_ORDER
+      })) {
+      fail(
+        'ASSET_REGISTRATION_PUBLICATION_RECOVERY_FAILED',
+        '外部资产发布恢复记录与兼容登记不一致，已停止继续发布',
+        { status: 409 }
+      );
+    }
+    const candidate = externalPublicationCandidate(registrationSnapshot.value);
+    if (assetsSha256(candidate.assets) !== journal.assetsSha256) {
+      fail(
+        'ASSET_REGISTRATION_PUBLICATION_RECOVERY_FAILED',
+        '外部资产发布恢复记录与正式候选不一致，已停止继续发布',
+        { status: 409 }
+      );
+    }
+    try {
+      await publishOrConfirm({
+        catalog: new FormalAssetCatalog(storage.formalAssetCatalog),
+        candidate,
+        expectedCurrentRef: journal.expectedCurrentRef,
+        operationId: journal.operationId
+      });
+      await clearPublicationJournal(
+        cacheRoot,
+        storage.externalAssetPublicationJournal,
+        journalSnapshot.sha256
+      );
+    } catch (cause) {
+      fail(
+        'ASSET_REGISTRATION_PUBLICATION_RECOVERY_FAILED',
+        '上次外部资产发布尚未安全恢复，暂时无法继续注册',
+        { status: 503, cause }
+      );
+    }
+  };
 
   const registerWorkbook = async ({
     projectId,
@@ -298,6 +413,7 @@ export const createExternalAssetRegistrationService = ({
       } catch (error) {
         transactionFailure('recovery', error);
       }
+      await recoverExternalPublication({ projectRoot, cacheRoot, storage });
       const queuePath = storage.imageQueue;
       const previousQueue = await readExistingQueue(projectRoot, queuePath);
       const [previousPreset, previousRouting, previousRegistration] = await Promise.all([
@@ -323,6 +439,13 @@ export const createExternalAssetRegistrationService = ({
       delete nextQueue.referenceRedraw;
       const publicationCandidate = externalPublicationCandidate(registration);
       const publicationOperationId = operationId ?? `external-workbook:${registration.sha256}`;
+      const pendingPublicationJournal = publicationJournal({
+        operationId: publicationOperationId,
+        expectedCurrentRef,
+        registration,
+        candidate: publicationCandidate
+      });
+      const pendingPublicationJournalSha256 = serializedJsonSha256(pendingPublicationJournal);
       try {
         await transactionalCommit(cacheRoot, 'external_asset_registration', new Map(), {
           operations: [
@@ -335,6 +458,13 @@ export const createExternalAssetRegistrationService = ({
               value: nextQueue,
               expectedBeforeExists: previousQueue.exists,
               expectedBeforeSha256: previousQueue.sha256
+            },
+            {
+              action: 'write-json',
+              target: storage.externalAssetPublicationJournal,
+              value: pendingPublicationJournal,
+              expectedBeforeExists: false,
+              expectedBeforeSha256: null
             }
           ]
         });
@@ -344,48 +474,61 @@ export const createExternalAssetRegistrationService = ({
       const catalog = new FormalAssetCatalog(storage.formalAssetCatalog);
       let publicationReference;
       try {
-        publicationReference = await catalog.publish(
-          publicationCandidate,
+        publicationReference = await publishOrConfirm({
+          catalog,
+          candidate: publicationCandidate,
           expectedCurrentRef,
-          publicationOperationId
-        );
+          operationId: publicationOperationId
+        });
       } catch (error) {
-        const committedRevision = await catalog.readCurrent().catch(() => null);
-        if (committedRevision?.operationId === publicationOperationId
-          && committedRevision.reference.assetsSha256 === assetsSha256(publicationCandidate.assets)) {
-          publicationReference = committedRevision.reference;
+        try {
+          await transactionalCommit(cacheRoot, 'external_asset_publication_rollback', new Map(), {
+            operations: [
+              restoreOperation(storage.builtinPromptPreset, previousPreset, {
+                exists: false,
+                sha256: null
+              }),
+              restoreOperation(storage.promptBranchMatches, previousRouting, {
+                exists: false,
+                sha256: null
+              }),
+              restoreOperation(storage.externalAssetRegistration, previousRegistration, {
+                exists: true,
+                sha256: serializedJsonSha256(registration)
+              }),
+              restoreOperation(queuePath, previousQueue, {
+                exists: true,
+                sha256: serializedJsonSha256(nextQueue)
+              }),
+              {
+                action: 'delete',
+                target: storage.externalAssetPublicationJournal,
+                expectedBeforeExists: true,
+                expectedBeforeSha256: pendingPublicationJournalSha256
+              }
+            ]
+          });
+        } catch (rollbackError) {
+          fail(
+            'ASSET_REGISTRATION_PUBLICATION_ROLLBACK_FAILED',
+            '正式资产发布失败，兼容资产状态尚未安全恢复',
+            { status: 503, cause: new AggregateError([error, rollbackError]) }
+          );
         }
-        if (publicationReference === undefined) {
-          try {
-            await transactionalCommit(cacheRoot, 'external_asset_publication_rollback', new Map(), {
-              operations: [
-                restoreOperation(storage.builtinPromptPreset, previousPreset, {
-                  exists: false,
-                  sha256: null
-                }),
-                restoreOperation(storage.promptBranchMatches, previousRouting, {
-                  exists: false,
-                  sha256: null
-                }),
-                restoreOperation(storage.externalAssetRegistration, previousRegistration, {
-                  exists: true,
-                  sha256: serializedJsonSha256(registration)
-                }),
-                restoreOperation(queuePath, previousQueue, {
-                  exists: true,
-                  sha256: serializedJsonSha256(nextQueue)
-                })
-              ]
-            });
-          } catch (rollbackError) {
-            fail(
-              'ASSET_REGISTRATION_PUBLICATION_ROLLBACK_FAILED',
-              '正式资产发布失败，兼容资产状态尚未安全恢复',
-              { status: 503, cause: new AggregateError([error, rollbackError]) }
-            );
-          }
-          publicationFailure(error);
-        }
+        publicationFailure(error);
+      }
+      try {
+        await clearPublicationJournal(
+          cacheRoot,
+          storage.externalAssetPublicationJournal,
+          pendingPublicationJournalSha256
+        );
+      } catch (cause) {
+        fail(
+          'ASSET_REGISTRATION_PUBLICATION_RECOVERY_FAILED',
+          '正式资产已发布，但恢复记录尚未安全清理',
+          { status: 503, cause }
+        );
       }
       return Object.freeze({
         projectId: id,
