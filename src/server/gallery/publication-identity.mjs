@@ -30,6 +30,11 @@ export const sameFileAcrossRename = (before, after) => before?.dev === after?.de
   && before?.birthtimeMs === after?.birthtimeMs
   && before?.mtimeMs === after?.mtimeMs;
 
+export const sameFileAcrossPublicationRename = (before, after) => before?.dev === after?.dev
+  && before?.ino === after?.ino
+  && before?.size === after?.size
+  && before?.mtimeMs === after?.mtimeMs;
+
 export const validFileIdentity = (value) => value && typeof value === 'object'
   && ['dev', 'ino', 'size', 'birthtimeMs', 'ctimeMs', 'mtimeMs']
     .every((key) => Number.isFinite(value[key]));

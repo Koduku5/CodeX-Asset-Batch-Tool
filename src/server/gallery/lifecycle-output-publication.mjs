@@ -1,12 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, rename } from 'node:fs/promises';
+import { link, lstat, open, unlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 import { fail } from './errors.mjs';
-import {
-  createLifecycleCandidateWriter,
-  createLifecycleCopyWriter
-} from './lifecycle-candidate-writer.mjs';
+import { createLifecycleCandidateWriter } from './lifecycle-candidate-writer.mjs';
 import { isGalleryFileMissing } from './file-errors.mjs';
 import { installExclusivePublication } from '../../../engine/scripts/lib/exclusive-publication.mjs';
 import {
@@ -21,6 +18,7 @@ import {
   pngSnapshotsMatch,
   preparedIdentitySurvivesHardLink,
   sameFileAcrossRename,
+  sameFileAcrossPublicationRename,
   sameFileIdentity
 } from './publication-identity.mjs';
 
@@ -92,19 +90,25 @@ export const createLifecycleOutputPublication = ({
           if (error?.code !== 'ENOENT') throw error;
         }
       }
-      journal = await updateLifecycleOutputPublication(
-        context.projectRoot,
-        context.paths,
-        deletionId,
-        {
+      let candidateHandle;
+      try {
+        candidateHandle = await open(candidate.absolute, 'wx');
+        const candidateIdentity = fileIdentity(await candidateHandle.stat());
+        await syncGalleryDirectory(dirname(candidate.absolute));
+        await lifecycleFault('after_lifecycle_output_candidate_reserve_unjournaled');
+        journal = await updateLifecycleOutputPublication(
+          context.projectRoot,
+          context.paths,
+          deletionId,
+          {
           kind: 'replace',
           publicationMode: process.platform === 'win32' ? 'copy' : 'link',
-          phase: 'preparing',
+          phase: 'writing',
           groupId,
           targetPath: output.relative,
           candidatePath: candidate.relative,
           backupPath: backup.relative,
-          candidateIdentity: null,
+          candidateIdentity,
           previous,
           next: {
             imageId: receipt.imageId,
@@ -113,9 +117,12 @@ export const createLifecycleOutputPublication = ({
           },
           backupIdentity: null,
           publishedIdentity: null
-        },
-        { beforeWrite: () => assertRootIdentityUnchanged(context) }
-      );
+          },
+          { beforeWrite: () => assertRootIdentityUnchanged(context) }
+        );
+      } finally {
+        await candidateHandle?.close().catch(() => {});
+      }
     }
     let state = journal.output;
     if (state.groupId !== groupId
@@ -153,16 +160,6 @@ export const createLifecycleOutputPublication = ({
       blobAbsolute: blob.absolute,
       getState: () => state,
       persistState,
-      assertSafePath,
-      captureOwnedPng,
-      lifecycleFault
-    });
-    const { reserveCopyTarget, finishCopyTarget } = createLifecycleCopyWriter({
-      context,
-      candidate,
-      output,
-      getState: () => state,
-      persistState,
       captureOwnedPng,
       lifecycleFault
     });
@@ -187,21 +184,38 @@ export const createLifecycleOutputPublication = ({
             await lstat(backup.absolute);
           } catch (error) {
             if (error?.code !== 'ENOENT') throw error;
-            await rename(output.absolute, backup.absolute);
+            await lifecycleFault('before_lifecycle_output_backup_move');
+            try {
+              await link(output.absolute, backup.absolute);
+            } catch (linkError) {
+              if (linkError?.code === 'EEXIST') {
+                fail('GALLERY_DELETE_OUTPUT_CONFLICT', '稳定输出备份命名空间被并发占用', {
+                  status: 409
+                });
+              }
+              throw linkError;
+            }
             await syncGalleryDirectory(dirname(output.absolute));
           }
           const detached = await captureOwnedPng(context, backup.relative, state.previous.snapshot);
           if (!sameFileAcrossRename(state.previous.identity, detached.identity)) {
-            try {
-              await lstat(output.absolute);
-            } catch (error) {
-              if (error?.code !== 'ENOENT') throw error;
-              await rename(backup.absolute, output.absolute);
-              await syncGalleryDirectory(dirname(output.absolute));
-            }
             fail('GALLERY_DELETE_OUTPUT_CONFLICT', '正式输出在分离时失去原事务所有权', {
               status: 409
             });
+          }
+          try {
+            const stillPublished = await captureOwnedPng(
+              context, output.relative, state.previous.snapshot
+            );
+            if (!sameFileIdentity(detached.identity, stillPublished.identity)) {
+              fail('GALLERY_DELETE_OUTPUT_CONFLICT', '正式输出分离期间被其他写入者替换', {
+                status: 409
+              });
+            }
+            await unlink(output.absolute);
+            await syncGalleryDirectory(dirname(output.absolute));
+          } catch (error) {
+            if (!isGalleryFileMissing(error)) throw error;
           }
           detachedIdentity = detached.identity;
         } else {
@@ -216,6 +230,39 @@ export const createLifecycleOutputPublication = ({
         }
         await persistState({ ...state, phase: 'detached', backupIdentity: detachedIdentity });
         await lifecycleFault('after_lifecycle_output_detach');
+      }
+      if (state.phase === 'detached' && state.publicationMode === 'copy') {
+        const prepared = await captureOptionalPng(candidate.relative, state.next.snapshot);
+        const installed = await captureOptionalPng(output.relative, state.next.snapshot);
+        if (installed) {
+          if (!sameFileAcrossPublicationRename(state.candidateIdentity, installed.identity)) {
+            fail('GALLERY_DELETE_OUTPUT_CONFLICT', '未登记 copy 输出不属于候选文件对象', {
+              status: 409
+            });
+          }
+          await persistState({ ...state, phase: 'installed', publishedIdentity: installed.identity });
+        } else {
+          if (!prepared || !sameFileIdentity(prepared.identity, state.candidateIdentity)) {
+            fail('GALLERY_DELETE_OUTPUT_CONFLICT', 'copy 输出候选身份发生变化', { status: 409 });
+          }
+          await lifecycleFault('before_lifecycle_output_namespace_move');
+          try {
+            await link(candidate.absolute, output.absolute);
+          } catch (error) {
+            if (error?.code === 'EEXIST') {
+              fail('GALLERY_DELETE_OUTPUT_CONFLICT', '正式输出被并发写入者占用', { status: 409 });
+            }
+            throw error;
+          }
+          await syncGalleryDirectory(dirname(output.absolute));
+          await lifecycleFault('after_lifecycle_output_namespace_unjournaled');
+          const published = await captureOwnedPng(context, output.relative, state.next.snapshot);
+          if (!preparedIdentitySurvivesHardLink(prepared.identity, published.identity)) {
+            fail('GALLERY_DELETE_OUTPUT_CONFLICT', 'copy 输出安装后身份发生变化', { status: 409 });
+          }
+          await persistState({ ...state, phase: 'installed', publishedIdentity: published.identity });
+          await lifecycleFault('after_lifecycle_output_namespace');
+        }
       }
       if (state.phase === 'detached') {
         const prepared = await captureOwnedPng(context, candidate.relative, state.next.snapshot);
@@ -239,8 +286,6 @@ export const createLifecycleOutputPublication = ({
             candidateIdentity: prepared.identity,
             publishedIdentity: unjournaledTarget.identity
           });
-        } else if (state.publicationMode === 'copy') {
-          await reserveCopyTarget();
         } else await installExclusivePublication({
           root: context.projectRoot,
           sourcePath: candidate.absolute,
@@ -306,7 +351,6 @@ export const createLifecycleOutputPublication = ({
           await lifecycleFault('after_lifecycle_output_publish');
         }
       }
-      if (state.phase === 'copying') await finishCopyTarget();
       if (state.phase === 'installed') {
         const installed = await captureOptionalPng(output.relative, state.next.snapshot);
         const prepared = await captureOptionalPng(candidate.relative, state.next.snapshot);
@@ -336,7 +380,8 @@ export const createLifecycleOutputPublication = ({
           });
         }
         if (prepared) {
-          if (!sameFileIdentity(prepared.identity, state.candidateIdentity)) {
+          if (!sameFileIdentity(prepared.identity, state.candidateIdentity)
+            && !preparedIdentitySurvivesHardLink(state.candidateIdentity, prepared.identity)) {
             fail('GALLERY_DELETE_OUTPUT_CONFLICT', '已安装输出的候选身份发生变化', { status: 409 });
           }
           await removeOwnedPng(

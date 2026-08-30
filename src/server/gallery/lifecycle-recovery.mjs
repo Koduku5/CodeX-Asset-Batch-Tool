@@ -48,6 +48,7 @@ const repairLifecycleOutputs = async ({
         });
       }
     }
+    if (replaceableSnapshots.length === 0 && publication?.operation !== 'restore') continue;
     await replaceOutputMirrorFromBlob(
       context,
       currentReceipt,
@@ -63,6 +64,7 @@ const repairLifecycleOutputs = async ({
       if (livePrimaryGroups.has(groupId)) continue;
       const ownership = publication?.outputOwnershipByGroup[groupId]
         ?? entry.outputOwnershipByGroup[groupId];
+      if (!ownership) continue;
       const ownedSnapshots = ownership ? [{
         snapshot: receipts.get(ownership.imageId)?.source,
         identity: ownership.identity

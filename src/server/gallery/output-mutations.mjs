@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { copyFile, lstat, rename, rm } from 'node:fs/promises';
+import { copyFile, link, lstat, rename, rm, unlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 import { fail } from './errors.mjs';
@@ -45,18 +45,14 @@ export const createGalleryOutputMutations = ({
         if (!sameFileIdentity(movedIdentity, current)) {
           throw new Error('隔离图片在回滚前发生变化');
         }
-        try {
-          await lstat(target.absolute);
-          throw new Error('原图片路径已被其他写入者占用');
-        } catch (targetError) {
-          if (targetError?.code !== 'ENOENT') throw targetError;
-        }
-        await rename(quarantine.absolute, target.absolute);
+        await link(quarantine.absolute, target.absolute);
         await syncGalleryDirectory(dirname(target.absolute));
         const restored = fileIdentity(await lstat(target.absolute));
         if (!sameFileAcrossRename(movedIdentity, restored)) {
           throw new Error('隔离图片回滚后身份发生变化');
         }
+        await unlink(quarantine.absolute);
+        await syncGalleryDirectory(dirname(quarantine.absolute));
       } catch (rollbackError) {
         cause.rollbackError = rollbackError;
       }
@@ -109,9 +105,17 @@ export const createGalleryOutputMutations = ({
       if (error?.code !== 'ENOENT') throw error;
     }
     await assertRootIdentityUnchanged(context);
+    await lifecycleFault('before_owned_remove_quarantine_move');
+    const privateAcquisition = projectPath(context.projectRoot, relative(
+      context.projectRoot,
+      join(dirname(target.absolute), `.${token}.${randomUUID()}.gallery-owned-acquire`)
+    ).replaceAll('\\', '/'));
     try {
-      await rename(target.absolute, quarantine.absolute);
+      await link(target.absolute, quarantine.absolute);
     } catch (error) {
+      if (error?.code === 'EEXIST') {
+        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '隔离命名空间已被其他写入者占用', { status: 409 });
+      }
       if (error?.code !== 'ENOENT') throw error;
       try {
         await lstat(quarantine.absolute);
@@ -121,6 +125,31 @@ export const createGalleryOutputMutations = ({
         return false;
       }
     }
+    const anchored = fileIdentity(await lstat(quarantine.absolute));
+    if (!sameFileAcrossRename(expectedIdentity, anchored)) {
+      await unlink(quarantine.absolute);
+      await syncGalleryDirectory(dirname(quarantine.absolute));
+      fail('GALLERY_DELETE_OUTPUT_CONFLICT', '正式输出在隔离时失去原事务所有权', {
+        status: 409
+      });
+    }
+    await rename(target.absolute, privateAcquisition.absolute);
+    await syncGalleryDirectory(dirname(target.absolute));
+    const acquired = fileIdentity(await lstat(privateAcquisition.absolute));
+    if (!sameFileAcrossRename(anchored, acquired)) {
+      const error = new Error('正式输出在原子夺取时被其他写入者替换');
+      error.code = 'GALLERY_DELETE_OUTPUT_CONFLICT';
+      try {
+        await link(privateAcquisition.absolute, target.absolute);
+        await unlink(privateAcquisition.absolute);
+        await unlink(quarantine.absolute);
+        await syncGalleryDirectory(dirname(target.absolute));
+      } catch (rollbackError) {
+        error.rollbackError = rollbackError;
+      }
+      throw error;
+    }
+    await unlink(privateAcquisition.absolute);
     await syncGalleryDirectory(dirname(target.absolute));
     await lifecycleFault('after_owned_remove_quarantine');
     return removeQuarantineIfOwned();

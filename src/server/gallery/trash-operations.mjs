@@ -130,7 +130,17 @@ export const createGalleryTrashOperations = ({
           const currentImageId = context.index.currentByGroup[groupId];
           const currentReceipt = rawReceipts.get(currentImageId);
           if (!currentReceipt || !imageIds.includes(currentImageId)) continue;
-          const ownership = await captureOwnedPng(context, outputPath, currentReceipt.source);
+          const ownership = await captureOwnedPng(context, outputPath, currentReceipt.source)
+            .catch((error) => {
+              if ([
+                'GALLERY_IMAGE_NOT_FOUND',
+                'GALLERY_PATH_MISSING',
+                'GALLERY_IMAGE_CHANGED',
+                'INVALID_GALLERY_IMAGE'
+              ].includes(error?.code)) return null;
+              throw error;
+            });
+          if (!ownership) continue;
           outputOwnershipByGroup[groupId] = {
             imageId: currentImageId,
             identity: ownership.identity
@@ -189,10 +199,11 @@ export const createGalleryTrashOperations = ({
           for (const [groupId, outputPath] of Object.entries(outputByGroup)) {
             if (context.index.currentByGroup[groupId]) continue;
             const ownership = outputOwnershipByGroup[groupId];
-            await removeOutputMirrorIfOwned(context, outputPath, ownership ? [{
+            if (!ownership) continue;
+            await removeOutputMirrorIfOwned(context, outputPath, [{
               snapshot: rawReceipts.get(ownership.imageId)?.source,
               identity: ownership.identity
-            }] : []);
+            }]);
           }
         }
         await lifecycleFault('after_output_publication');
@@ -425,8 +436,7 @@ export const createGalleryTrashOperations = ({
         });
         await lifecycleFault('after_restore_group_persist');
         const priorGroupId = prior ? imageGroupIdForReceipt(prior) : null;
-        if (prior && context.index.currentByAsset[prior.assetKey] === prior.imageId
-          && context.index.legacyUnsyncedOutputByGroup?.[priorGroupId] !== prior.imageId) {
+        if (prior && context.index.currentByAsset[prior.assetKey] === prior.imageId) {
           await replaceOutputMirrorFromBlob(
             context,
             prior,

@@ -110,7 +110,13 @@ export const scanHistoricalImages = async (projectRoot, { beforeWrite = null } =
     const sourcePath = toRelativePath(projectRoot, file.path);
     const matched = generationByPath.get(sourcePath);
     if (matched && !matched.completed) return null;
-    const verified = await readVerifiedPng(projectRoot, sourcePath);
+    let verified;
+    try {
+      verified = await readVerifiedPng(projectRoot, sourcePath);
+    } catch (error) {
+      if (['INVALID_GALLERY_IMAGE', 'GALLERY_IMAGE_CHANGED'].includes(error?.code)) return null;
+      throw error;
+    }
     const blob = await installGalleryBlob(
       projectRoot,
       sourcePath,
