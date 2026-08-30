@@ -30,6 +30,9 @@ export const sameFileAcrossRename = (before, after) => before?.dev === after?.de
   && before?.birthtimeMs === after?.birthtimeMs
   && before?.mtimeMs === after?.mtimeMs;
 
+// Windows may tunnel a previous target name's creation time across File.Move.
+// The volume file id (dev + ino) remains the exact object token; size and mtime
+// additionally prove that the prepared immutable bytes survived the move.
 export const sameFileAcrossPublicationRename = (before, after) => before?.dev === after?.dev
   && before?.ino === after?.ino
   && before?.size === after?.size
