@@ -14,8 +14,8 @@ import {
   readMergeAttemptState,
   recordMergeAttemptFailure
 } from './merge-block-attempt-state.mjs';
-import { withProjectMergeClaim } from './merge-lock-execution.mjs';
 import { readMergeBlockInputs } from './merge-block-inputs.mjs';
+import { acquireProjectMergeClaim } from './merge-lock-execution.mjs';
 import {
   adoptMergeReduction,
   clearMergeExecutionState,
@@ -72,6 +72,7 @@ export const createMergeBlockRunner = ({
     runFence = null,
     authorizeCompletion = async () => {},
     authorizeNewWork = async (operation) => operation(),
+    acquireMergeClaim = acquireProjectMergeClaim,
     onCommitted = null
   }) => {
     const blocks = await readMergeBlocks(projectRoot, document);
@@ -88,11 +89,13 @@ export const createMergeBlockRunner = ({
     const plannedBlock = blocks[blockIndex];
     const block = runFence === null ? plannedBlock : { ...plannedBlock, runFence };
     const predecessorBlockId = blockIndex === 0 ? null : blocks[blockIndex - 1].blockId;
-    return withProjectMergeClaim(projectRoot, {
+    await mergeMaybeFault('before_project_claim');
+    const projectClaim = await acquireMergeClaim(projectRoot, {
       blockId,
       operationId,
       runFence: block.runFence
-    }, async () => {
+    });
+    try {
       const complete = async (result) => {
         if (typeof onCommitted === 'function') {
           await onCommitted(result);
@@ -210,6 +213,20 @@ export const createMergeBlockRunner = ({
       }
       let attempts = existingAttempt?.attempts ?? 0;
       let reduced;
+      const recordFailedAttempt = async (error) => {
+        await clearMergeExecutionState(projectRoot, blockId);
+        const attemptState = await recordMergeAttemptFailure(projectRoot, {
+          blockId,
+          operationId,
+          inputFingerprint: prepared.invocation.inputFingerprint,
+          errorCode: error?.code ?? 'MERGE_AGENT_FAILURE'
+        });
+        if (attemptState.status === 'blocked') {
+          fail('MERGE_BLOCK_BLOCKED', '归并块 retry 已耗尽，后续 merge 不得跨越该缺口', error);
+        }
+        execution = null;
+        return attemptState.attempts;
+      };
       while (attempts < 3) {
         execution ??= await readMergeExecutionState(projectRoot, binding);
         execution ??= await authorizeNewWork(() => (
@@ -238,19 +255,11 @@ export const createMergeBlockRunner = ({
             );
             execution = await recordMergeTurnResult(projectRoot, binding, execution, response);
           } catch (error) {
-            await clearMergeExecutionState(projectRoot, blockId);
-            if (error?.code === 'MERGE_INVOCATION_TAMPERED') throw error;
-            const attemptState = await recordMergeAttemptFailure(projectRoot, {
-              blockId,
-              operationId,
-              inputFingerprint: prepared.invocation.inputFingerprint,
-              errorCode: error?.code ?? 'MERGE_AGENT_FAILURE'
-            });
-            attempts = attemptState.attempts;
-            if (attemptState.status === 'blocked') {
-              fail('MERGE_BLOCK_BLOCKED', '归并块 retry 已耗尽，后续 merge 不得跨越该缺口', error);
+            if (error?.code === 'MERGE_INVOCATION_TAMPERED') {
+              await clearMergeExecutionState(projectRoot, blockId);
+              throw error;
             }
-            execution = null;
+            attempts = await recordFailedAttempt(error);
             continue;
           }
           await mergeMaybeFault('after_turn');
@@ -265,18 +274,7 @@ export const createMergeBlockRunner = ({
             });
             execution = await recordMergeReduction(projectRoot, binding, execution, reduced);
           } catch (error) {
-            await clearMergeExecutionState(projectRoot, blockId);
-            const attemptState = await recordMergeAttemptFailure(projectRoot, {
-              blockId,
-              operationId,
-              inputFingerprint: prepared.invocation.inputFingerprint,
-              errorCode: error?.code ?? 'MERGE_AGENT_FAILURE'
-            });
-            attempts = attemptState.attempts;
-            if (attemptState.status === 'blocked') {
-              fail('MERGE_BLOCK_BLOCKED', '归并块 retry 已耗尽，后续 merge 不得跨越该缺口', error);
-            }
-            execution = null;
+            attempts = await recordFailedAttempt(error);
             continue;
           }
           await mergeMaybeFault('after_reducer');
@@ -294,6 +292,8 @@ export const createMergeBlockRunner = ({
       await clearMergeAttemptState(projectRoot, blockId);
       await clearMergeExecutionState(projectRoot, blockId);
       return complete(committedBlockStatus(block, partition, predecessorBlockId));
-    });
+    } finally {
+      await projectClaim.release();
+    }
   }
 );

@@ -4006,6 +4006,10 @@ test('pausing gates write commands, permits cancel upgrade, and drains an active
   assert.equal((await setup.fixture.supervisor.getStatus({
     projectId: setup.created.projectId
   })).run.lifecycle, 'paused');
+  assert.deepEqual(await setup.fixture.supervisor.pause({
+    projectId: setup.created.projectId,
+    operationId: 'pause-active-merge'
+  }), pausing);
 
   const cancelled = await setup.fixture.supervisor.cancel({
     projectId: setup.created.projectId,
@@ -4071,21 +4075,22 @@ test('continue preserves the run DAG and checkpoints while rotating execution an
     projectId: created.projectId,
     operationId: 'continue-operation'
   });
+  const continuedStatus = await fixture.supervisor.getStatus({ projectId: created.projectId });
   assert.equal(continued.run.runId, beforePause.run.runId);
   assert.equal(continued.run.sourceFingerprint, beforePause.run.sourceFingerprint);
   assert.equal(continued.run.planFingerprint, beforePause.run.planFingerprint);
   assert.equal(continued.run.lifecycle, 'running');
   assert.equal(continued.run.runFence.fenceEpoch, beforePause.run.runFence.fenceEpoch + 1);
   assert.notEqual(continued.run.runFence.executionId, beforePause.run.runFence.executionId);
-  assert.deepEqual(continued.episodes, beforePause.episodes);
-  assert.deepEqual(continued.episodeExtractions, beforePause.episodeExtractions);
-  assert.equal(continued.mergeBlocks[0].partitionRevision, firstPartition.partitionRevision);
-  assert.deepEqual(continued.mergeBlocks[0].predecessor, null);
-  assert.deepEqual(continued.mergeBlocks[1].predecessor, {
+  assert.deepEqual(continuedStatus.episodes, beforePause.episodes);
+  assert.deepEqual(continuedStatus.episodeExtractions, beforePause.episodeExtractions);
+  assert.equal(continuedStatus.mergeBlocks[0].partitionRevision, firstPartition.partitionRevision);
+  assert.deepEqual(continuedStatus.mergeBlocks[0].predecessor, null);
+  assert.deepEqual(continuedStatus.mergeBlocks[1].predecessor, {
     revisionId: firstPartition.partitionRevision,
     partitionHash: firstPartition.partitionHash
   });
-  assert.deepEqual(continued.mergeBlocks[1].runFence, continued.run.runFence);
+  assert.deepEqual(continuedStatus.mergeBlocks[1].runFence, continued.run.runFence);
   assert.deepEqual(await fixture.supervisor.continue({
     projectId: created.projectId,
     operationId: 'continue-operation'
@@ -4488,14 +4493,17 @@ test('pause wins the post-admission race before a project merge claim is persist
     return { operations: validMergeOperations(invocation) };
   }, {
     mergeMaybeFault: async (phase) => {
-      if (phase === 'after_ready') {
+      if (phase === 'before_project_claim') {
         readyEntered();
         await gate;
       }
     }
   });
   const merging = setup.merge();
-  await entered;
+  assert.equal(await Promise.race([
+    entered.then(() => 'before_project_claim'),
+    merging.then(() => 'merge_finished')
+  ]), 'before_project_claim');
 
   const pausing = await setup.fixture.supervisor.pause({
     projectId: setup.created.projectId,

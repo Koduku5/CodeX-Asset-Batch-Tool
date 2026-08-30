@@ -10,7 +10,7 @@ const RETRY_DELAY_MS = 10;
 const STALE_RECOVERY_INTERVAL = 100;
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-const withTransientLock = async ({ lockPath, identity, busyCode, busyMessage }, operation) => {
+const acquireTransientLock = async ({ lockPath, identity, busyCode, busyMessage }) => {
   let lock = null;
   for (let attempt = 0; attempt < MAX_LOCK_ATTEMPTS; attempt += 1) {
     try {
@@ -25,18 +25,23 @@ const withTransientLock = async ({ lockPath, identity, busyCode, busyMessage }, 
     }
   }
   if (lock === null) fail(busyCode, busyMessage);
+  return Object.freeze({
+    release: () => releasePipelineLock(lockPath, { token: lock.token })
+  });
+};
+
+const withTransientLock = async (claim, operation) => {
+  const lock = await acquireTransientLock(claim);
   try {
     return await operation();
   } finally {
-    await releasePipelineLock(lockPath, { token: lock.token });
+    await lock.release();
   }
 };
 
-export const withProjectMergeClaim = (
-  projectRoot,
-  { blockId, operationId, runFence },
-  operation
-) => withTransientLock({
+export const acquireProjectMergeClaim = (
+  projectRoot, { blockId, operationId, runFence }
+) => acquireTransientLock({
   lockPath: screenplayPipelinePaths(projectRoot).mergeBlockClaimLock,
   identity: {
     kind: 'screenplay_merge',
@@ -49,7 +54,16 @@ export const withProjectMergeClaim = (
   },
   busyCode: 'MERGE_BUSY',
   busyMessage: '项目已有活动 merge owner'
-}, operation);
+});
+
+export const withProjectMergeClaim = async (projectRoot, binding, operation) => {
+  const claim = await acquireProjectMergeClaim(projectRoot, binding);
+  try {
+    return await operation();
+  } finally {
+    await claim.release();
+  }
+};
 
 export const withMergePartitionPublication = (lockPath, operation) => withTransientLock({
   lockPath,

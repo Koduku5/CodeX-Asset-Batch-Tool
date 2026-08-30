@@ -335,14 +335,19 @@ export const admitScreenplayCall = async (
   fail('MERGE_BUSY', '项目已有活动 merge owner');
 };
 
-export const assertScreenplayCallActive = async (
-  projectRoot, document, blocks, admission, { newWork = false } = {}
-) => withControlLock(projectRoot, async () => {
-  const state = await readState(projectRoot, document, blocks);
+const assertActiveAdmission = (state, admission) => {
   const active = state?.activeCalls.find(({ admissionId }) => admissionId === admission.admissionId);
   if (!active || !sameJson(active, admission)) {
     fail('SCREENPLAY_RUN_FENCE_RETIRED', '调用不再持有精确 run admission');
   }
+  return active;
+};
+
+export const assertScreenplayCallActive = async (
+  projectRoot, document, blocks, admission, { newWork = false } = {}
+) => withControlLock(projectRoot, async () => {
+  const state = await readState(projectRoot, document, blocks);
+  assertActiveAdmission(state, admission);
   if (newWork && state.lifecycle !== 'running') {
     fail('SCREENPLAY_RUN_PAUSED', 'Pause 后禁止创建新 attempt');
   }
@@ -353,10 +358,7 @@ export const withScreenplayNewWork = (
   projectRoot, document, blocks, admission, operation
 ) => withControlLock(projectRoot, async () => {
   const state = await readState(projectRoot, document, blocks);
-  const active = state?.activeCalls.find(({ admissionId }) => admissionId === admission.admissionId);
-  if (!active || !sameJson(active, admission)) {
-    fail('SCREENPLAY_RUN_FENCE_RETIRED', '调用不再持有精确 run admission');
-  }
+  assertActiveAdmission(state, admission);
   if (state.lifecycle !== 'running') {
     fail('SCREENPLAY_RUN_PAUSED', 'Pause 后禁止创建新 attempt');
   }
