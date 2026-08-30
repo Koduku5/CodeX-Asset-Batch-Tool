@@ -1,5 +1,5 @@
 import { fail } from './errors.mjs';
-import { galleryPaths, makeCurrentState } from './gallery-index.mjs';
+import { makeCurrentState, readCurrentState } from './gallery-index.mjs';
 import { restoreStorageIdentity } from './lifecycle-state.mjs';
 import {
   assertImageId,
@@ -43,10 +43,6 @@ export const createGalleryCurrentOperations = ({
     const id = assertProjectId(projectId);
     return serializeWithCacheSafety(id, async (prepared) => {
       return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
-        const directReplay = await readMatchingReplay(
-          projectRoot, galleryPaths(projectRoot), operationIdValue, imageIdValue
-        );
-        if (directReplay) return directReplay;
         invalidateChangedRoot(id, prepared);
         const context = await reconcileAndCache(prepared, { allowStored: true });
         // Reconciliation may have completed a pointer-persisted crash and
@@ -87,6 +83,18 @@ export const createGalleryCurrentOperations = ({
           || previousCurrent.assetKey !== receipt.assetKey || !outputMainPath) {
           fail('GALLERY_GROUP_STATE_INVALID', '主图组输出主图身份无效', { status: 409 });
         }
+        const persistedCurrent = await readCurrentState(projectRoot, context.paths);
+        if (persistedCurrent?.unownedOutputByGroup?.[groupId]) {
+          fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '主图组稳定输出已由外部写入者占用', {
+            status: 409
+          });
+        }
+        const previousOutputIdentity = persistedCurrent?.outputIdentityByGroup?.[groupId] ?? null;
+        if (!previousOutputIdentity) {
+          fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '主图组稳定输出缺少可验证的写入所有权', {
+            status: 409
+          });
+        }
         const currentState = makeCurrentState(context.index, receipt, nowIso);
         const result = {
           version: 1,
@@ -101,6 +109,7 @@ export const createGalleryCurrentOperations = ({
           groupId,
           operationId: operationIdValue,
           previousReceipt: previousCurrent,
+          previousOutputIdentity,
           nextReceipt: receipt,
           targetRelativePath: outputMainPath,
           currentState,
@@ -111,12 +120,19 @@ export const createGalleryCurrentOperations = ({
           maybeFault: currentVersionFault
         });
         await checkpoint();
+        const committedCurrentState = await readCurrentState(projectRoot, context.paths);
+        if (committedCurrentState?.currentByGroup?.[groupId] !== receipt.imageId
+          || !committedCurrentState.outputIdentityByGroup?.[groupId]) {
+          fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图提交状态缺少稳定输出身份', {
+            status: 409
+          });
+        }
         const receipts = new Map(context.index.receipts.map((item) => [
           item.imageId, restoreStorageIdentity(item)
         ]));
         try {
           await rebuildAndCache(context, receipts, nowIso, {
-            currentState,
+            currentState: committedCurrentState,
             persistCurrent: false
           });
         } catch (error) {

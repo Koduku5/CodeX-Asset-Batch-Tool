@@ -1,174 +1,225 @@
-import { constants as fsConstants } from 'node:fs';
-import {
-  copyFile,
-  lstat,
-  open,
-  readFile,
-  rename,
-  rm,
-  unlink
-} from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 import { installExclusivePublication } from '../../../engine/scripts/lib/exclusive-publication.mjs';
+import { prepareCurrentPublicationCandidate } from './current-publication-candidate.mjs';
+import { cleanupCurrentOwnedFile } from './current-publication-cleanup.mjs';
+import {
+  assertExpectedCurrentPng as assertExpectedPng,
+  assertOneOfExpectedCurrentPng as assertOneOfExpectedPng,
+  currentPublicationConflict as publicationConflict,
+  matchesPreviousCurrentIdentity as matchesPreviousIdentity,
+  optionalCurrentFileInfo as optionalInfo,
+  readStableCurrentPng as readStablePng
+} from './current-publication-images.mjs';
+import {
+  readCurrentPublicationJournal,
+  removeCurrentPublicationJournal,
+  writeCurrentPublicationJournal
+} from './current-publication-journal.mjs';
+import {
+  committedCurrentOutputOwned,
+  withOwnedCurrentOutput,
+  withUnownedCurrentOutput
+} from './current-publication-state.mjs';
+import { moveFileNoReplace } from './exclusive-move.mjs';
 import { GalleryServiceError, fail } from './errors.mjs';
 import { readCurrentState } from './gallery-index.mjs';
 import { storeCurrentOperation } from './current-version-operations.mjs';
 import { syncGalleryDirectory, writeJsonAtomic } from './persistence.mjs';
-import { inspectPng } from './png.mjs';
 import {
   fileIdentity,
   pngSnapshotsMatch,
   preparedIdentitySurvivesHardLink,
-  sameFileAcrossRename,
-  sameFileIdentity,
-  validFileIdentity
+  sameFileAcrossPublicationRename,
+  sameFileIdentity
 } from './publication-identity.mjs';
-import { assertSafePath, projectPath, readSafeJson } from './path-safety.mjs';
+import { assertSafePath, projectPath } from './path-safety.mjs';
 
-const matchesPreviousIdentity = (journal, identity) => Boolean(
-  sameFileIdentity(journal.previousIdentity, identity)
-    || sameFileAcrossRename(journal.previousIdentity, identity)
-    || sameFileIdentity(journal.backupIdentity, identity)
-    || sameFileAcrossRename(journal.backupIdentity, identity)
-);
+const writeJournal = writeCurrentPublicationJournal;
 
-const optionalInfo = async (target) => {
+const runCleanup = (
+  projectRoot,
+  paths,
+  journal,
+  { kind, sourceRelativePath, expectedIdentity, beforeWrite = null, maybeFault }
+) => cleanupCurrentOwnedFile({
+  projectRoot,
+  journal,
+  kind,
+  sourceRelativePath,
+  expectedIdentity,
+  writeJournal: (next) => writeJournal(projectRoot, paths, next, beforeWrite),
+  maybeFault
+});
+
+const readJournal = readCurrentPublicationJournal;
+const removeJournal = removeCurrentPublicationJournal;
+
+const persistRolledBackOutputOwnership = async (
+  projectRoot,
+  paths,
+  journal,
+  beforeWrite,
+  maybeFault
+) => {
+  const currentState = await readCurrentState(projectRoot, paths);
+  const target = projectPath(projectRoot, journal.targetPath).absolute;
+  let restoredIdentity = null;
   try {
-    return await lstat(target);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw error;
-  }
-};
-
-const readStablePng = async (projectRoot, target) => {
-  await assertSafePath(projectRoot, target, { type: 'file' });
-  const before = await lstat(target);
-  if (!before.isFile() || before.isSymbolicLink()) {
-    fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '输出主图不是安全普通文件', { status: 409 });
-  }
-  const bytes = await readFile(target);
-  const snapshot = inspectPng(bytes, { label: '输出主图' });
-  const after = await lstat(target);
-  if (!sameFileIdentity(fileIdentity(before), fileIdentity(after))) {
-    fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '输出主图在校验期间发生变化', { status: 409 });
-  }
-  return Object.freeze({ snapshot, identity: fileIdentity(after) });
-};
-
-const assertOneOfExpectedPng = async (projectRoot, target, expectedSnapshots, label) => {
-  let stable;
-  try {
-    stable = await readStablePng(projectRoot, target);
-  } catch (error) {
-    if (error instanceof GalleryServiceError
-      && ['INVALID_GALLERY_IMAGE', 'GALLERY_PATH_MISSING'].includes(error.code)) {
-      fail('GALLERY_CURRENT_OUTPUT_CONFLICT', `${label}内容无效`, { status: 409, cause: error });
+    const restored = await assertExpectedPng(
+      projectRoot, target, journal.previous.snapshot, '回滚后的输出主图'
+    );
+    if (matchesPreviousIdentity(journal, restored.identity)) {
+      restoredIdentity = restored.identity;
     }
-    throw error;
+  } catch (error) {
+    if (!(error instanceof GalleryServiceError) || ![
+      'GALLERY_CURRENT_OUTPUT_CONFLICT',
+      'GALLERY_PATH_MISSING',
+      'GALLERY_PATH_UNSAFE'
+    ].includes(error.code)) throw error;
   }
-  if (!expectedSnapshots.some((expected) => pngSnapshotsMatch(stable.snapshot, expected))) {
-    fail('GALLERY_CURRENT_OUTPUT_CONFLICT', `${label} SHA-256 与图片版本身份不一致`, {
-      status: 409
-    });
-  }
-  return stable;
+  const recoveredState = restoredIdentity
+    ? withOwnedCurrentOutput(
+      currentState, journal.groupId, journal.previous.imageId, restoredIdentity
+    )
+    : withUnownedCurrentOutput(currentState, journal.groupId, journal.previous.imageId);
+  await writeJsonAtomic(projectRoot, paths.current, recoveredState, { beforeWrite });
+  await maybeFault('after_current_rollback_state_persist');
 };
 
-const assertExpectedPng = (projectRoot, target, expected, label) => assertOneOfExpectedPng(
-  projectRoot, target, [expected], label
-);
-
-const removeOwned = async (projectRoot, target, expectedIdentity) => {
-  const info = await optionalInfo(target);
-  if (!info) return false;
-  await assertSafePath(projectRoot, target, { type: 'file' });
-  if (!info.isFile() || info.isSymbolicLink()
-    || !sameFileIdentity(fileIdentity(info), expectedIdentity)) {
-    fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图的文件所有权发生冲突', {
-      status: 409
-    });
-  }
-  await unlink(target);
-  await syncGalleryDirectory(dirname(target));
-  return true;
-};
-
-const publicationConflict = (message) => new GalleryServiceError(
-  'GALLERY_CURRENT_OUTPUT_CONFLICT',
-  `输出主图 exclusive publication 冲突：${message}`,
-  { status: 409 }
-);
-
-const writeJournal = async (projectRoot, paths, journal, beforeWrite) => {
-  await writeJsonAtomic(projectRoot, paths.currentPublication, journal, { beforeWrite });
-  return journal;
-};
-
-const readJournal = async (projectRoot, paths) => {
-  const value = await readSafeJson(projectRoot, paths.currentPublication, { optional: true });
-  if (value === null) return null;
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-    || value.version !== 1 || value.kind !== 'gallery-current-publication'
-    || typeof value.operationId !== 'string' || typeof value.targetPath !== 'string'
-    || typeof value.candidatePath !== 'string' || typeof value.backupPath !== 'string'
-    || !validFileIdentity(value.previousIdentity)
-    || (value.backupIdentity !== null && !validFileIdentity(value.backupIdentity))
-    || (value.publishedIdentity !== null && !validFileIdentity(value.publishedIdentity))
-    || !value.previous || !value.next || !value.currentState || !value.result) {
-    fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图事务日志无效', { status: 409 });
-  }
-  return value;
-};
-
-const removeJournal = async (projectRoot, paths, operationId) => {
-  const current = await readJournal(projectRoot, paths);
-  if (current?.operationId !== operationId) {
-    fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图事务日志所有权不一致', {
-      status: 409
-    });
-  }
-  await rm(paths.currentPublication, { force: true });
-  await syncGalleryDirectory(dirname(paths.currentPublication));
-};
-
-const cleanupCandidate = async (projectRoot, candidate, identity) => {
-  if (!identity) return;
-  await removeOwned(projectRoot, candidate, identity);
-};
-
-const rollbackJournal = async (projectRoot, paths, journal) => {
+const rollbackJournal = async (
+  projectRoot,
+  paths,
+  journal,
+  beforeWrite = null,
+  maybeFault = async () => {}
+) => {
   const target = projectPath(projectRoot, journal.targetPath).absolute;
   const backup = projectPath(projectRoot, journal.backupPath).absolute;
   const candidate = projectPath(projectRoot, journal.candidatePath).absolute;
   const targetInfo = await optionalInfo(target);
-  if (targetInfo) {
-    const current = await readStablePng(projectRoot, target);
-    if (pngSnapshotsMatch(current.snapshot, journal.previous.snapshot)) {
-      if (!matchesPreviousIdentity(journal, current.identity)) {
-        fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '已恢复输出主图不属于待回滚事务', {
-          status: 409
-        });
+  const detachDidNotCommit = journal.phase === 'backup_acquiring'
+    && targetInfo?.isFile() && !targetInfo.isSymbolicLink()
+    && sameFileIdentity(journal.previousIdentity, fileIdentity(targetInfo));
+  if (targetInfo && !detachDidNotCommit) {
+    let current = null;
+    try {
+      current = await readStablePng(projectRoot, target, { maybeFault });
+    } catch (error) {
+      if (!(error instanceof GalleryServiceError) || ![
+        'GALLERY_CURRENT_OUTPUT_CONFLICT',
+        'GALLERY_PATH_MISSING',
+        'GALLERY_PATH_UNSAFE',
+        'INVALID_GALLERY_IMAGE'
+      ].includes(error.code)) throw error;
+    }
+    if (current && pngSnapshotsMatch(current.snapshot, journal.next.snapshot)) {
+      const candidateInfo = await optionalInfo(candidate);
+      if (!journal.publishedIdentity) {
+        const exactMove = !candidateInfo
+          && sameFileAcrossPublicationRename(journal.candidateIdentity, current.identity);
+        const exactLink = candidateInfo
+          && preparedIdentitySurvivesHardLink(
+            journal.candidateIdentity,
+            fileIdentity(candidateInfo)
+          )
+          && preparedIdentitySurvivesHardLink(fileIdentity(candidateInfo), current.identity);
+        if (!exactMove && !exactLink) {
+          current = null;
+        } else {
+          journal = {
+            ...journal,
+            phase: 'output_installed',
+            publishedIdentity: current.identity
+          };
+          await writeJournal(projectRoot, paths, journal, beforeWrite);
+        }
+      } else if (!sameFileIdentity(journal.publishedIdentity, current.identity)
+        && !candidateInfo
+        && preparedIdentitySurvivesHardLink(journal.publishedIdentity, current.identity)
+        && sameFileAcrossPublicationRename(journal.candidateIdentity, current.identity)) {
+        journal = {
+          ...journal,
+          phase: 'output_installed',
+          publishedIdentity: current.identity
+        };
+        await writeJournal(projectRoot, paths, journal, beforeWrite);
+        await maybeFault('after_current_candidate_retire_identity_journaled');
       }
-    } else if (pngSnapshotsMatch(current.snapshot, journal.next.snapshot)
+    }
+    if (current && pngSnapshotsMatch(current.snapshot, journal.previous.snapshot)) {
+      if (!matchesPreviousIdentity(journal, current.identity)) {
+        current = null;
+      }
+    } else if (current && pngSnapshotsMatch(current.snapshot, journal.next.snapshot)
       && journal.publishedIdentity
       && sameFileIdentity(current.identity, journal.publishedIdentity)) {
-      await removeOwned(projectRoot, target, journal.publishedIdentity);
-    } else {
-      fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '输出主图不再属于待回滚事务', { status: 409 });
+      journal = await runCleanup(projectRoot, paths, journal, {
+        kind: 'published',
+        sourceRelativePath: journal.targetPath,
+        expectedIdentity: journal.publishedIdentity,
+        beforeWrite,
+        maybeFault
+      });
     }
   }
+  if (detachDidNotCommit) {
+    journal = await runCleanup(projectRoot, paths, journal, {
+      kind: 'candidate',
+      sourceRelativePath: journal.candidatePath,
+      expectedIdentity: journal.candidateIdentity,
+      beforeWrite,
+      maybeFault
+    });
+    await persistRolledBackOutputOwnership(
+      projectRoot, paths, journal, beforeWrite, maybeFault
+    );
+    await removeJournal(projectRoot, paths, journal.operationId);
+    return;
+  }
   if (!await optionalInfo(target)) {
+    if (!await optionalInfo(backup)) {
+      journal = await runCleanup(projectRoot, paths, journal, {
+        kind: 'candidate',
+        sourceRelativePath: journal.candidatePath,
+        expectedIdentity: journal.candidateIdentity,
+        beforeWrite,
+        maybeFault
+      });
+      await persistRolledBackOutputOwnership(
+        projectRoot, paths, journal, beforeWrite, maybeFault
+      );
+      await removeJournal(projectRoot, paths, journal.operationId);
+      return;
+    }
     const restored = await assertExpectedPng(
       projectRoot, backup, journal.previous.snapshot, '待恢复输出主图'
     );
     if (!matchesPreviousIdentity(journal, restored.identity)) {
       fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '待恢复输出主图身份不一致', { status: 409 });
     }
-    await rename(backup, target);
+    if (!journal.backupIdentity) {
+      journal = { ...journal, phase: 'backup_moved', backupIdentity: restored.identity };
+      await writeJournal(projectRoot, paths, journal, beforeWrite);
+    }
+    journal = { ...journal, phase: 'backup_restoring' };
+    await writeJournal(projectRoot, paths, journal, beforeWrite);
+    await moveFileNoReplace(backup, target, { expectedIdentity: restored.identity });
     await syncGalleryDirectory(dirname(target));
-    await assertExpectedPng(projectRoot, target, journal.previous.snapshot, '恢复后的输出主图');
+    await maybeFault('after_current_output_backup_restore_move_before_identity_journal', {
+      targetPath: target
+    });
+    const restoredTarget = await assertExpectedPng(
+      projectRoot, target, journal.previous.snapshot, '恢复后的输出主图'
+    );
+    if (!sameFileAcrossPublicationRename(restored.identity, restoredTarget.identity)) {
+      fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '恢复后的输出主图身份不一致', { status: 409 });
+    }
+    journal = { ...journal, phase: 'backup_restored' };
+    await writeJournal(projectRoot, paths, journal, beforeWrite);
   } else if (await optionalInfo(backup)) {
     const redundant = await assertExpectedPng(
       projectRoot, backup, journal.previous.snapshot, '冗余输出主图备份'
@@ -176,54 +227,79 @@ const rollbackJournal = async (projectRoot, paths, journal) => {
     if (!matchesPreviousIdentity(journal, redundant.identity)) {
       fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '冗余输出主图备份身份不一致', { status: 409 });
     }
-    await removeOwned(projectRoot, backup, redundant.identity);
+    journal = await runCleanup(projectRoot, paths, journal, {
+      kind: 'backup',
+      sourceRelativePath: journal.backupPath,
+      expectedIdentity: redundant.identity,
+      beforeWrite,
+      maybeFault
+    });
   }
-  await cleanupCandidate(projectRoot, candidate, journal.candidateIdentity);
+  journal = await runCleanup(projectRoot, paths, journal, {
+    kind: 'candidate',
+    sourceRelativePath: journal.candidatePath,
+    expectedIdentity: journal.candidateIdentity,
+    beforeWrite,
+    maybeFault
+  });
+  await persistRolledBackOutputOwnership(
+    projectRoot, paths, journal, beforeWrite, maybeFault
+  );
   await removeJournal(projectRoot, paths, journal.operationId);
 };
 
 export const recoverCurrentVersionPublication = async ({
   projectRoot,
   paths,
-  beforeWrite = null
+  beforeWrite = null,
+  maybeFault = async () => {}
 }) => {
-  const journal = await readJournal(projectRoot, paths);
+  let journal = await readJournal(projectRoot, paths);
   if (!journal) return null;
+  if (journal.cleanup) {
+    journal = await runCleanup(projectRoot, paths, journal, {
+      kind: journal.cleanup.kind,
+      sourceRelativePath: journal.cleanup.sourcePath,
+      expectedIdentity: journal.cleanup.expectedIdentity,
+      beforeWrite
+    });
+  }
   if (beforeWrite) await beforeWrite();
   const current = await readCurrentState(projectRoot, paths);
   const currentVersionId = current?.currentByGroup?.[journal.groupId] ?? null;
   if (currentVersionId === journal.next.imageId) {
     const target = projectPath(projectRoot, journal.targetPath).absolute;
-    const committed = await assertExpectedPng(
-      projectRoot, target, journal.next.snapshot, '已提交输出主图'
-    );
-    if (!journal.publishedIdentity
-      || !sameFileIdentity(committed.identity, journal.publishedIdentity)) {
-      fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '已提交输出主图身份不属于待恢复事务', {
-        status: 409
-      });
-    }
+    const outputOwned = await committedCurrentOutputOwned(projectRoot, target, journal);
+    const recoveredState = outputOwned
+      ? withOwnedCurrentOutput(
+        current, journal.groupId, journal.next.imageId, journal.publishedIdentity
+      )
+      : withUnownedCurrentOutput(current, journal.groupId, journal.next.imageId);
+    await writeJsonAtomic(projectRoot, paths.current, recoveredState, { beforeWrite });
     await storeCurrentOperation(projectRoot, paths, {
       operationId: journal.operationId,
       imageId: journal.next.imageId,
       result: journal.result
     }, { beforeWrite });
-    const backup = projectPath(projectRoot, journal.backupPath).absolute;
-    if (await optionalInfo(backup)) {
-      await removeOwned(projectRoot, backup, journal.backupIdentity);
-    }
-    await cleanupCandidate(
-      projectRoot,
-      projectPath(projectRoot, journal.candidatePath).absolute,
-      journal.candidateIdentity
-    );
+    journal = await runCleanup(projectRoot, paths, journal, {
+      kind: 'backup',
+      sourceRelativePath: journal.backupPath,
+      expectedIdentity: journal.backupIdentity,
+      beforeWrite
+    });
+    journal = await runCleanup(projectRoot, paths, journal, {
+      kind: 'candidate',
+      sourceRelativePath: journal.candidatePath,
+      expectedIdentity: journal.candidateIdentity,
+      beforeWrite
+    });
     await removeJournal(projectRoot, paths, journal.operationId);
     return Object.freeze({ status: 'committed', operationId: journal.operationId });
   }
   if (currentVersionId !== journal.previous.imageId) {
     fail('GALLERY_CURRENT_RECOVERY_REQUIRED', 'current 指针不属于待恢复事务', { status: 409 });
   }
-  await rollbackJournal(projectRoot, paths, journal);
+  await rollbackJournal(projectRoot, paths, journal, beforeWrite, maybeFault);
   return Object.freeze({ status: 'rolled_back', operationId: journal.operationId });
 };
 
@@ -233,6 +309,7 @@ export const publishCurrentVersion = async ({
   groupId,
   operationId,
   previousReceipt,
+  previousOutputIdentity,
   nextReceipt,
   targetRelativePath,
   currentState,
@@ -244,13 +321,16 @@ export const publishCurrentVersion = async ({
   const projectRoot = context.projectRoot;
   const target = projectPath(projectRoot, targetRelativePath);
   const blob = projectPath(projectRoot, nextReceipt.blobPath);
-  const token = `${basename(target.absolute)}.${operationId}`;
+  const token = `${basename(target.absolute)}.${operationId}.${randomUUID()}`;
   const candidate = join(dirname(target.absolute), `.${token}.gallery-current.tmp`);
   const backup = join(dirname(target.absolute), `.${token}.gallery-current.previous`);
   const candidateRelative = projectPath(projectRoot, targetRelativePath).relative
     .replace(/[^/]+$/u, `.${token}.gallery-current.tmp`);
   const backupRelative = projectPath(projectRoot, targetRelativePath).relative
     .replace(/[^/]+$/u, `.${token}.gallery-current.previous`);
+  await maybeFault('before_current_output_initial_capture', {
+    targetPath: target.absolute
+  });
   const previous = await assertOneOfExpectedPng(
     projectRoot,
     target.absolute,
@@ -259,38 +339,31 @@ export const publishCurrentVersion = async ({
       : [previousReceipt.source],
     '切换前输出主图'
   );
+  if (!sameFileIdentity(previous.identity, previousOutputIdentity)) {
+    fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '切换前输出主图不再属于当前主图组', {
+      status: 409
+    });
+  }
   await assertSafePath(projectRoot, blob.absolute, { type: 'file' });
   await assertExpectedPng(projectRoot, blob.absolute, nextReceipt.source, '所选图片版本 blob');
   if (await optionalInfo(candidate) || await optionalInfo(backup)) {
     fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图候选或备份已存在', { status: 409 });
   }
 
-  await copyFile(blob.absolute, candidate, fsConstants.COPYFILE_EXCL);
-  await assertSafePath(projectRoot, candidate, { type: 'file' });
-  let handle;
-  try {
-    handle = await open(candidate, 'r+');
-    await handle.sync();
-  } finally {
-    await handle?.close().catch(() => {});
-  }
-  await syncGalleryDirectory(dirname(candidate));
-  const prepared = await assertExpectedPng(
-    projectRoot, candidate, nextReceipt.source, '输出主图发布候选'
-  );
   let journal = {
     version: 1,
     kind: 'gallery-current-publication',
-    phase: 'prepared',
+    phase: 'candidate_reserving',
     operationId,
     groupId,
     targetPath: target.relative,
     candidatePath: candidateRelative,
     backupPath: backupRelative,
-    candidateIdentity: prepared.identity,
+    candidateIdentity: null,
     previousIdentity: previous.identity,
     backupIdentity: null,
     publishedIdentity: null,
+    cleanup: null,
     previous: { imageId: previousReceipt.imageId, snapshot: previous.snapshot },
     next: { imageId: nextReceipt.imageId, snapshot: nextReceipt.source },
     currentState,
@@ -299,20 +372,42 @@ export const publishCurrentVersion = async ({
   await writeJournal(projectRoot, paths, journal, beforeWrite);
   let currentPersisted = false;
   try {
-    if (beforeWrite) await beforeWrite();
-    await rename(target.absolute, backup);
+    const prepared = await prepareCurrentPublicationCandidate({
+      projectRoot,
+      candidatePath: candidate,
+      blobPath: blob.absolute,
+      expectedSnapshot: nextReceipt.source,
+      maybeFault
+    });
+    journal = { ...journal, phase: 'prepared', candidateIdentity: prepared.identity };
+    await writeJournal(projectRoot, paths, journal, beforeWrite);
+    journal = { ...journal, phase: 'backup_acquiring', backupIdentity: null };
+    await writeJournal(projectRoot, paths, journal, beforeWrite);
+    await maybeFault('before_current_output_backup_move', {
+      targetPath: target.absolute,
+      backupPath: backup
+    });
+    await moveFileNoReplace(target.absolute, backup, { expectedIdentity: previous.identity });
     await syncGalleryDirectory(dirname(target.absolute));
+    await maybeFault('after_current_output_backup_move_before_identity_journal', {
+      backupPath: backup
+    });
     const detached = await assertExpectedPng(
       projectRoot, backup, previous.snapshot, '切换前输出主图备份'
     );
-    if (!sameFileAcrossRename(previous.identity, detached.identity)) {
+    if (!sameFileAcrossPublicationRename(previous.identity, detached.identity)) {
       fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '切换前输出主图身份在备份时发生变化', {
         status: 409
       });
     }
     await maybeFault('after_output_detach');
-    journal = { ...journal, phase: 'output_detached', backupIdentity: detached.identity };
+    journal = { ...journal, phase: 'backup_moved', backupIdentity: detached.identity };
     await writeJournal(projectRoot, paths, journal, beforeWrite);
+    const publicationMode = process.platform === 'win32' ? 'move' : 'link';
+    if (publicationMode === 'move') {
+      journal = { ...journal, phase: 'output_installing', publishedIdentity: null };
+      await writeJournal(projectRoot, paths, journal, beforeWrite);
+    }
     await installExclusivePublication({
       root: projectRoot,
       sourcePath: candidate,
@@ -326,22 +421,67 @@ export const publishCurrentVersion = async ({
       snapshotsMatch: pngSnapshotsMatch,
       fileIdentity,
       sameFileIdentity,
+      sameFileAcrossPublicationRename,
       preparedIdentitySurvivesHardLink,
+      moveFileNoReplace,
+      lstat: (path) => lstat(path, { bigint: true }),
       unlinkSourceAnchored: async ({ sourcePath, expectedIdentity, syncDirectory }) => {
-        await removeOwned(projectRoot, sourcePath, expectedIdentity);
+        journal = await runCleanup(projectRoot, paths, journal, {
+          kind: 'candidate',
+          sourceRelativePath: journal.candidatePath,
+          expectedIdentity,
+          beforeWrite,
+          maybeFault
+        });
         await syncDirectory(dirname(sourcePath));
+      },
+      retractPublishedTarget: async ({ targetIdentity, sourceMismatch }) => {
+        if (sourceMismatch) return;
+        journal = {
+          ...journal,
+          phase: 'output_installing',
+          publishedIdentity: targetIdentity
+        };
+        await writeJournal(projectRoot, paths, journal, beforeWrite);
+        journal = await runCleanup(projectRoot, paths, journal, {
+          kind: 'published',
+          sourceRelativePath: journal.targetPath,
+          expectedIdentity: targetIdentity,
+          beforeWrite,
+          maybeFault
+        });
       },
       syncDirectory: syncGalleryDirectory,
       conflict: publicationConflict,
       faultPayload: (payload) => payload,
+      publicationMode,
       maybeFault: async (stage, payload) => {
-        if (stage !== 'after_published_hash') return;
-        journal = {
-          ...journal,
-          phase: 'output_published',
-          publishedIdentity: payload.targetIdentity
-        };
-        await writeJournal(projectRoot, paths, journal, beforeWrite);
+        if (stage === 'after_namespace_install_before_target_identity_capture') {
+          await maybeFault('after_current_output_namespace_install_before_target_identity_capture');
+        } else if (stage === 'after_target_identity_capture_before_source_validation') {
+          journal = {
+            ...journal,
+            phase: 'output_installing',
+            publishedIdentity: payload.targetIdentity
+          };
+          await writeJournal(projectRoot, paths, journal, beforeWrite);
+          await maybeFault('after_current_output_target_identity_journaled');
+        } else if (stage === 'after_candidate_unlink') {
+          journal = {
+            ...journal,
+            phase: 'output_installed',
+            publishedIdentity: payload.targetIdentity
+          };
+          await writeJournal(projectRoot, paths, journal, beforeWrite);
+          await maybeFault('after_current_candidate_retire_identity_journaled');
+        } else if (stage === 'after_published_hash') {
+          journal = {
+            ...journal,
+            phase: 'output_published',
+            publishedIdentity: payload.targetIdentity
+          };
+          await writeJournal(projectRoot, paths, journal, beforeWrite);
+        }
       }
     });
     const published = await assertExpectedPng(
@@ -352,9 +492,14 @@ export const publishCurrentVersion = async ({
         status: 409
       });
     }
+    const committedCurrentState = withOwnedCurrentOutput(
+      currentState, groupId, nextReceipt.imageId, published.identity
+    );
+    journal = { ...journal, currentState: committedCurrentState };
+    await writeJournal(projectRoot, paths, journal, beforeWrite);
     await maybeFault('after_output_publish');
     await maybeFault('before_current_persist');
-    await writeJsonAtomic(projectRoot, paths.current, currentState, { beforeWrite });
+    await writeJsonAtomic(projectRoot, paths.current, committedCurrentState, { beforeWrite });
     currentPersisted = true;
     journal = { ...journal, phase: 'current_persisted' };
     await writeJournal(projectRoot, paths, journal, beforeWrite);
@@ -364,15 +509,23 @@ export const publishCurrentVersion = async ({
       imageId: nextReceipt.imageId,
       result
     }, { beforeWrite });
-    await removeOwned(projectRoot, backup, detached.identity);
+    await maybeFault('after_current_operation_receipt');
+    journal = await runCleanup(projectRoot, paths, journal, {
+      kind: 'backup',
+      sourceRelativePath: journal.backupPath,
+      expectedIdentity: detached.identity,
+      beforeWrite,
+      maybeFault
+    });
     await removeJournal(projectRoot, paths, operationId);
     return result;
   } catch (error) {
     if (error?.simulateProcessCrash === true) throw error;
     if (!currentPersisted) {
       try {
-        await recoverCurrentVersionPublication({ projectRoot, paths, beforeWrite });
+        await recoverCurrentVersionPublication({ projectRoot, paths, beforeWrite, maybeFault });
       } catch (rollbackError) {
+        if (rollbackError?.simulateProcessCrash === true) throw rollbackError;
         throw new GalleryServiceError(
           'GALLERY_CURRENT_RECOVERY_REQUIRED',
           '设置当前主图失败且无法精确回滚',
