@@ -198,6 +198,48 @@ test('external asset registration uses an exclusive mutation guard without publi
   assert.equal(await readProjectExecutionLease(cacheDir), null);
 });
 
+test('external asset registration is rejected by a pausing screenplay run authority', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const storage = screenplayStoragePaths(cacheDir);
+  await mkdir(path.dirname(storage.screenplayRunState), { recursive: true });
+  await writeFile(storage.screenplayRunState, json({
+    protocolVersion: 1,
+    runId: 'screenplay-run-pausing',
+    lifecycle: 'pausing'
+  }), 'utf8');
+  let mutationCalls = 0;
+
+  await assert.rejects(
+    coordinator.withExternalAssetRegistrationAdmission('project-a', async () => {
+      mutationCalls += 1;
+    }),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+  assert.equal(mutationCalls, 0);
+  assert.equal(await readPipelineLock(storage.operationLock), null);
+});
+
+test('project deletion is rejected by a paused screenplay run authority', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const storage = screenplayStoragePaths(cacheDir);
+  await mkdir(path.dirname(storage.screenplayRunState), { recursive: true });
+  await writeFile(storage.screenplayRunState, json({
+    protocolVersion: 1,
+    runId: 'screenplay-run-paused',
+    lifecycle: 'paused'
+  }), 'utf8');
+  let deletionCalls = 0;
+
+  await assert.rejects(
+    coordinator.withProjectDeletion('project-a', async () => {
+      deletionCalls += 1;
+    }),
+    (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+  );
+  assert.equal(deletionCalls, 0);
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
 test('external asset registration rejects every live ImageGen execution before mutation', async (context) => {
   const { cacheDir, coordinator } = await makeFixture(context);
   const imagegen = await coordinator.beginBuiltinImagegen({

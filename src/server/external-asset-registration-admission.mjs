@@ -63,6 +63,11 @@ export function createExternalAssetRegistrationAdmission({
     };
     let guard = null;
     try {
+      if (await readProjectJson(cacheDir, storage.screenplayRunState, {
+        maxBytes: maxStateBytes
+      })) {
+        busy('剧本资产 run 正在运行或暂停收尾，外部资产表未注册');
+      }
       const priorValue = await readProjectJson(cacheDir, storage.executionLock, {
         maxBytes: maxLockBytes
       });
@@ -121,13 +126,15 @@ export function createExternalAssetRegistrationAdmission({
         throw error;
       }
 
-      const [mainLock, progress, executionValue, transaction, galleryKinds] = await Promise.all([
+      const [mainLock, progress, executionValue, transaction, galleryKinds, screenplayRun] = await Promise.all([
         readProjectJson(cacheDir, storage.pipelineLock, { maxBytes: maxLockBytes }),
         readProjectJson(cacheDir, storage.imageProgress),
         readProjectJson(cacheDir, storage.executionLock, { maxBytes: maxLockBytes }),
         readProjectJson(cacheDir, storage.transactionJournal, { maxBytes: maxStateBytes }),
-        readGalleryActivityKinds(projectRoot)
+        readGalleryActivityKinds(projectRoot),
+        readProjectJson(cacheDir, storage.screenplayRunState, { maxBytes: maxStateBytes })
       ]);
+      if (screenplayRun) busy('剧本资产 run 正在运行或暂停收尾，外部资产表未注册');
       if (transaction) busy('项目存在未完成事务，外部资产表未注册');
       if (galleryKinds.size > 0) busy('项目存在图库任务，外部资产表未注册');
       if (executionValue) {

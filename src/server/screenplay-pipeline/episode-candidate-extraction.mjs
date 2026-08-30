@@ -16,7 +16,7 @@ import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 
 export const extractEpisodeCandidates = async ({
   projectRoot, document, episodeIndex, operationId, runCategoryTurn, reconcileCategoryTurn,
-  recoverOnly = false
+  recoverOnly = false, authorizeCategoryAttempt = async () => {}, authorizeCompletion = async () => {}
 }) => {
   if (!Number.isSafeInteger(episodeIndex) || episodeIndex < 1) {
     fail('INVALID_EPISODE_INDEX', 'episodeIndex 必须是从 1 开始的内部剧集索引');
@@ -69,6 +69,7 @@ export const extractEpisodeCandidates = async ({
   let persist = Promise.resolve();
   const updateState = (operation) => {
     const next = persist.then(async () => {
+      await authorizeCompletion();
       state = operation(structuredClone(state));
       return writeEpisodeExtractionState(projectRoot, state, document);
     });
@@ -196,6 +197,14 @@ export const extractEpisodeCandidates = async ({
       existingCategory = state.categories.find((entry) => entry.category === category);
     }
     for (let attempt = existingCategory.attempts.length + 1; attempt <= 3; attempt += 1) {
+      if (attempt > 1) {
+        try {
+          await authorizeCategoryAttempt({ category, attempt });
+        } catch (error) {
+          if (error?.code === 'SCREENPLAY_RUN_PAUSED') return 'paused';
+          throw error;
+        }
+      }
       await updateState((current) => {
         current.categories.find((entry) => entry.category === category).status = 'running';
         return current;
@@ -280,6 +289,11 @@ export const extractEpisodeCandidates = async ({
     }
   };
   const categoryOutcomes = await Promise.all(EPISODE_CANDIDATE_CATEGORIES.map(runWithRetries));
+  if (categoryOutcomes.includes('paused')) {
+    return updateState((current) => transitionEpisodeAggregateState(current, {
+      status: 'running', mergeReadiness: 'not_ready'
+    }));
+  }
   if (categoryOutcomes.includes('unknown')) {
     return updateState((current) => transitionEpisodeAggregateState(current, {
       status: 'reconciling_outcome', mergeReadiness: 'not_ready'

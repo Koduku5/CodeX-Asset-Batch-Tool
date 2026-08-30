@@ -506,9 +506,27 @@ export function createProjectExecutionCoordinator({
     });
   };
 
-  const withProjectDeletion = (projectId, operation) => runServerOperation(projectId, operation, {
-    phase: 'operation', label: '删除项目', action: 'delete-project'
-  });
+  const assertNoScreenplayRun = async (projectId, message) => {
+    const { cacheDir } = await cacheForProject(
+      projectId,
+      resolveProjectRoot,
+      resolveProjectCache,
+      migrateProjectLayout
+    );
+    const storage = screenplayStoragePaths(cacheDir);
+    if (await directJson(cacheDir, storage.screenplayRunState)) busy(message);
+  };
+
+  const withProjectDeletion = async (projectId, operation) => {
+    const blockedMessage = '剧本资产 run 正在运行或暂停收尾，项目未删除';
+    await assertNoScreenplayRun(projectId, blockedMessage);
+    return runServerOperation(projectId, async () => {
+      await assertNoScreenplayRun(projectId, blockedMessage);
+      return operation();
+    }, {
+      phase: 'operation', label: '删除项目', action: 'delete-project'
+    });
+  };
 
   const withApiBatchExecution = (projectId, apiBatchOperation, operation) => {
     if (!API_BATCH_OPERATIONS.has(apiBatchOperation)) throw new TypeError('unsupported API batch operation');

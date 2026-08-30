@@ -17,6 +17,7 @@ import {
 } from './screenplay-pipeline/first-merge-block-state.mjs';
 import { MergePartitionStore } from './screenplay-pipeline/first-merge-partition-store.mjs';
 import { readMergeAttemptStates } from './screenplay-pipeline/merge-block-attempt-state.mjs';
+import { readMergeExecutionSnapshot } from './screenplay-pipeline/merge-execution-state.mjs';
 import {
   assertPartitionChainForPlan,
   createMergeBlockRunner
@@ -46,6 +47,19 @@ import {
   readScreenplaySchedulerStatus,
   withScreenplayPoolCapacity
 } from './screenplay-pipeline/scheduler-state.mjs';
+import {
+  admitScreenplayCall,
+  assertScreenplayCallActive,
+  assertScreenplayRunWritable,
+  continueScreenplayRun,
+  ensureScreenplayRun,
+  pauseScreenplayRun,
+  publicScreenplayRun,
+  readScreenplayRun,
+  recoverDeadScreenplayCalls,
+  requestScreenplayCancel,
+  settleScreenplayCall
+} from './screenplay-pipeline/run-control.mjs';
 
 export { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
 
@@ -66,6 +80,7 @@ export const createScreenplayPipelineSupervisor = ({
   runCategoryTurn = null,
   reconcileCategoryTurn = null,
   runMergeTurn = null,
+  mergeMaybeFault = null,
   partitionMaybeFault = null,
   reviewMaybeFault = null,
   sealMaybeFault = null
@@ -78,7 +93,11 @@ export const createScreenplayPipelineSupervisor = ({
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
   if (typeof extractDocxText !== 'function') throw new TypeError('extractDocxText must be a function');
   const activeExtractions = activeExtractionsFor(workspace);
-  const runMergeBlock = createMergeBlockRunner({ runMergeTurn, partitionMaybeFault });
+  const runMergeBlock = createMergeBlockRunner({
+    runMergeTurn,
+    partitionMaybeFault,
+    ...(mergeMaybeFault ? { mergeMaybeFault } : {})
+  });
   const withFrozenProjectSource = (
     projectId,
     operation = ({ status }) => status
@@ -129,8 +148,9 @@ export const createScreenplayPipelineSupervisor = ({
       status = await writeScreenplayPipelineState(project.projectRoot, document);
     }
     const mergeBlocks = await ensureMergeBlocks(project.projectRoot, document);
+    const run = await ensureScreenplayRun(project.projectRoot, document, mergeBlocks);
     return {
-      project,
+      project, run,
       document,
       status: Object.freeze({
         ...status,
@@ -147,20 +167,36 @@ export const createScreenplayPipelineSupervisor = ({
     }
     const promise = withFrozenProjectSource(
       projectId,
-      ({ project, document }) => withEpisodeExtractionClaim(
-        project.projectRoot,
-        episodeIndex,
-        operationId,
-        () => extractEpisodeCandidates({
-          projectRoot: project.projectRoot,
-          document,
-          episodeIndex,
-          operationId,
-          runCategoryTurn,
-          reconcileCategoryTurn,
-          recoverOnly
-        })
-      )
+      async ({ project, document, status }) => {
+        const blocks = await readMergeBlocks(project.projectRoot, document);
+        const admission = await admitScreenplayCall(project.projectRoot, document, blocks, {
+          kind: 'episode', key: String(episodeIndex), operationId
+        });
+        try {
+          return await withEpisodeExtractionClaim(
+            project.projectRoot,
+            episodeIndex,
+            operationId,
+            () => extractEpisodeCandidates({
+              projectRoot: project.projectRoot,
+              document,
+              episodeIndex,
+              operationId,
+              runCategoryTurn,
+              reconcileCategoryTurn,
+              recoverOnly,
+              authorizeCategoryAttempt: () => assertScreenplayCallActive(
+                project.projectRoot, document, blocks, admission, { newWork: true }
+              ),
+              authorizeCompletion: () => assertScreenplayCallActive(
+                project.projectRoot, document, blocks, admission
+              )
+            })
+          );
+        } finally {
+          await settleScreenplayCall(project.projectRoot, document, blocks, admission);
+        }
+      }
     );
     activeExtractions.set(claimKey, { operationId, promise });
     try {
@@ -187,12 +223,26 @@ export const createScreenplayPipelineSupervisor = ({
     const mergeAttemptStates = mergeBlocks === null
       ? []
       : await readMergeAttemptStates(project.projectRoot, mergeBlocks);
+    const mergeExecutionStates = mergeBlocks === null
+      ? []
+      : await Promise.all(mergeBlocks.map(({ blockId }) => (
+          readMergeExecutionSnapshot(project.projectRoot, blockId)
+        )));
+    const run = mergeBlocks === null
+      ? null
+      : await readScreenplayRun(project.projectRoot, document, mergeBlocks);
     return Object.freeze({
       ...status,
+      ...(run === null ? {} : { run: publicScreenplayRun(run) }),
       ...(extractions.length > 0 ? { extractions } : {}),
       ...(episodeExtractions.length > 0 ? { episodeExtractions } : {}),
       ...(mergeBlocks === null ? {} : {
-        mergeBlocks: mergeBlocks.map((mergeBlock, index) => mergeBlockStatus(mergeBlock, {
+        mergeBlocks: mergeBlocks.map((mergeBlock, index) => mergeBlockStatus({
+          ...mergeBlock,
+          runFence: partitionByBlock.has(mergeBlock.blockId)
+            ? mergeBlock.runFence
+            : run.runFence
+        }, {
           episodeStates: episodeExtractions,
           candidateResults: extractions,
           partition: partitionByBlock.get(mergeBlock.blockId) ?? null,
@@ -200,7 +250,8 @@ export const createScreenplayPipelineSupervisor = ({
           predecessorPartition: index > 0
             ? partitionByBlock.get(mergeBlocks[index - 1].blockId) ?? null
             : null,
-          attemptState: mergeAttemptStates[index]
+          attemptState: mergeAttemptStates[index],
+          executionState: mergeExecutionStates[index]
         }))
       })
     });
@@ -237,25 +288,73 @@ export const createScreenplayPipelineSupervisor = ({
     runMergeBlock,
     partitionMaybeFault
   });
+  const runAdmittedMerge = async ({ project, document }, {
+    blockId, operationId, expectedPredecessor, expectedRunFence, onCommitted = null
+  }) => {
+    const blocks = await readMergeBlocks(project.projectRoot, document);
+    const admission = await admitScreenplayCall(project.projectRoot, document, blocks, {
+      kind: 'merge', key: blockId, operationId
+    });
+    try {
+      return await runMergeBlock({
+        projectRoot: project.projectRoot,
+        document,
+        blockId,
+        operationId,
+        expectedPredecessor,
+        expectedRunFence,
+        runFence: admission.runFence,
+        authorizeCompletion: () => assertScreenplayCallActive(
+          project.projectRoot, document, blocks, admission
+        ),
+        onCommitted
+      });
+    } finally {
+      await settleScreenplayCall(project.projectRoot, document, blocks, admission);
+    }
+  };
   const merge = async ({
     projectId, blockId = 'block-001', operationId, expectedPredecessor, expectedRunFence
   } = {}) => {
     await admitScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
     return withScreenplayPoolCapacity(workspace.workspaceRoot, {
       pool: 'merge', projectId, operationId
-    }, async () => {
-      const result = await withFrozenProjectSource(projectId, async ({ project, document }) => {
-        return runMergeBlock({
-          projectRoot: project.projectRoot,
-          document,
+    }, () => withFrozenProjectSource(projectId, (context) => runAdmittedMerge(context, {
           blockId,
           operationId,
           expectedPredecessor,
           expectedRunFence,
           onCommitted: () => schedulerCoordinator.syncMergeReadiness(projectId)
-        });
-      });
-      return result;
+        })));
+  };
+  const rebuildPersistentDag = (status) => {
+    const extractionByEpisode = new Map(
+      (status.episodeExtractions ?? []).map((episode) => [episode.episodeIndex, episode])
+    );
+    return Object.freeze({
+      readyEpisodeTickets: status.episodes
+        .map(({ episodeIndex }) => episodeIndex)
+        .filter((episodeIndex) => !extractionByEpisode.has(episodeIndex)),
+      recoverableEpisodeAttempts: (status.episodeExtractions ?? [])
+        .filter(({ status: episodeStatus }) => ['running', 'reconciling_outcome'].includes(episodeStatus))
+        .map(({ episodeIndex, operationId }) => ({ episodeIndex, operationId })),
+      readyMergeClaims: (status.mergeBlocks ?? [])
+        .filter(({ status: blockStatus }) => ['ready', 'waiting_noop_checkpoint'].includes(blockStatus))
+        .map(({ blockId }) => blockId),
+      recoverableMergeAttempts: (status.mergeBlocks ?? [])
+        .filter(({ mergeExecution }) => mergeExecution !== undefined)
+        .map(({ blockId, mergeExecution }) => ({
+          blockId,
+          operationId: mergeExecution.operationId,
+          stage: mergeExecution.stage,
+          runFence: structuredClone(mergeExecution.runFence)
+        })),
+      waitingPredecessor: (status.mergeBlocks ?? [])
+        .filter(({ status: blockStatus }) => blockStatus === 'waiting_predecessor')
+        .map(({ blockId }) => blockId),
+      committedBlocks: (status.mergeBlocks ?? [])
+        .filter(({ status: blockStatus }) => blockStatus === 'committed')
+        .map(({ blockId }) => blockId)
     });
   };
   return Object.freeze({
@@ -312,6 +411,42 @@ export const createScreenplayPipelineSupervisor = ({
       return schedulerCoordinator.run({ operationId });
     },
 
+    async pause({ projectId, operationId } = {}) {
+      return withFrozenProjectSource(projectId, async ({ project, document, status }) => {
+        const blocks = await readMergeBlocks(project.projectRoot, document);
+        await pauseScreenplayRun(project.projectRoot, document, blocks, operationId);
+        return readPublicStatus({ project, document, status });
+      });
+    },
+
+    async continue({ projectId, operationId } = {}) {
+      return withFrozenProjectSource(projectId, async ({ project, document, status }) => {
+        const blocks = await readMergeBlocks(project.projectRoot, document);
+        await continueScreenplayRun(project.projectRoot, document, blocks, operationId);
+        return readPublicStatus({ project, document, status });
+      });
+    },
+
+    async cancel({ projectId, operationId } = {}) {
+      return withFrozenProjectSource(projectId, async ({ project, document, status }) => {
+        const blocks = await readMergeBlocks(project.projectRoot, document);
+        await requestScreenplayCancel(project.projectRoot, document, blocks, operationId);
+        return readPublicStatus({ project, document, status });
+      });
+    },
+
+    async recover({ projectId } = {}) {
+      return withFrozenProjectSource(projectId, async ({ project, document, status }) => {
+        const blocks = await readMergeBlocks(project.projectRoot, document);
+        await recoverDeadScreenplayCalls(project.projectRoot, document, blocks);
+        const recoveredStatus = await readPublicStatus({ project, document, status });
+        return Object.freeze({
+          status: recoveredStatus,
+          dag: rebuildPersistentDag(recoveredStatus)
+        });
+      });
+    },
+
     async extractEpisode({ projectId, episodeIndex, operationId } = {}) {
       await admitScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
       return withScreenplayPoolCapacity(workspace.workspaceRoot, {
@@ -343,20 +478,21 @@ export const createScreenplayPipelineSupervisor = ({
       if (!['cancel', 'continue_with_successful_episodes'].includes(disposition)) {
         fail('INVALID_EPISODE_DISPOSITION', '剧集失败处置必须明确为取消或只使用成功剧集继续');
       }
-      const result = await withFrozenProjectSource(
-        projectId,
-        async ({ project, document }) => withEpisodeExtractionClaim(
-        project.projectRoot,
-        episodeIndex,
-        operationId,
-        async () => {
-          const state = await readEpisodeExtractionState(project.projectRoot, episodeIndex, document);
-          if (!state) fail('EPISODE_FAILURE_NOT_FOUND', '该剧集没有可处置的失败状态');
-          const resolved = transitionEpisodeDisposition(state, { operationId, disposition });
-          return writeEpisodeExtractionState(project.projectRoot, resolved, document);
-        }
-        )
-      );
+      const result = await withFrozenProjectSource(projectId, async ({ project, document }) => {
+        const blocks = await readMergeBlocks(project.projectRoot, document);
+        await assertScreenplayRunWritable(project.projectRoot, document, blocks);
+        return withEpisodeExtractionClaim(
+          project.projectRoot,
+          episodeIndex,
+          operationId,
+          async () => {
+            const state = await readEpisodeExtractionState(project.projectRoot, episodeIndex, document);
+            if (!state) fail('EPISODE_FAILURE_NOT_FOUND', '该剧集没有可处置的失败状态');
+            const resolved = transitionEpisodeDisposition(state, { operationId, disposition });
+            return writeEpisodeExtractionState(project.projectRoot, resolved, document);
+          }
+        );
+      });
       await schedulerCoordinator.syncMergeReadiness(projectId);
       return result;
     },

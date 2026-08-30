@@ -150,7 +150,8 @@ export const mergeBlockStatus = (
   state,
   {
     episodeStates = [], candidateResults = [], partition = null,
-    predecessorBlockId = null, predecessorPartition = null, attemptState = null
+    predecessorBlockId = null, predecessorPartition = null, attemptState = null,
+    executionState = null
   } = {}
 ) => {
   if (partition !== null) {
@@ -201,8 +202,10 @@ export const mergeBlockStatus = (
     && ['ready', 'waiting_noop_checkpoint'].includes(memberStatus)
     ? 'waiting_predecessor'
     : memberStatus;
-  const status = attemptState?.status === 'blocked'
-    ? 'blocked'
+  const status = executionState !== null
+    ? 'recovering'
+    : attemptState?.status === 'blocked'
+      ? 'blocked'
     : attemptState?.status === 'retrying'
       ? 'retrying'
       : readinessStatus;
@@ -224,6 +227,14 @@ export const mergeBlockStatus = (
     ...(attemptState === null ? {} : {
       mergeAttempts: attemptState.attempts,
       lastErrorCode: attemptState.lastErrorCode
+    }),
+    ...(executionState === null ? {} : {
+      mergeExecution: {
+        operationId: executionState.operationId,
+        attempt: executionState.attempt,
+        stage: executionState.stage,
+        runFence: structuredClone(executionState.runFence)
+      }
     }),
     status
   });

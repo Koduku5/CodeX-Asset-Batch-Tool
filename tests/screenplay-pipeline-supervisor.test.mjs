@@ -73,7 +73,7 @@ const writeStoredDocxBody = async (docxPath, normalizedByteLength, { leadingBom 
 
 const createFixture = async (context, {
   extractDocxText, runCategoryTurn, reconcileCategoryTurn, categoryAttemptIdentity,
-  runMergeTurn, partitionMaybeFault
+  runMergeTurn, partitionMaybeFault, mergeMaybeFault
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-pipeline-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -108,6 +108,7 @@ const createFixture = async (context, {
     ...(controlledRunCategoryTurn ? { runCategoryTurn: controlledRunCategoryTurn } : {}),
     ...(reconcileCategoryTurn ? { reconcileCategoryTurn } : {}),
     ...(runMergeTurn ? { runMergeTurn } : {}),
+    ...(mergeMaybeFault ? { mergeMaybeFault } : {}),
     ...(partitionMaybeFault ? { partitionMaybeFault } : {})
   });
   return { root, engineRoot, softwareRoot, workspace, supervisor };
@@ -1468,6 +1469,7 @@ const createReadyMergeFixture = async (context, responseForInvocation, options =
       toolCalls: []
     }),
     runMergeTurn: responseForInvocation,
+    ...(options.mergeMaybeFault ? { mergeMaybeFault: options.mergeMaybeFault } : {}),
     ...(options.partitionMaybeFault ? { partitionMaybeFault: options.partitionMaybeFault } : {})
   });
   const created = await fixture.supervisor.createProject({
@@ -3881,6 +3883,569 @@ test('a published project with only one ownership document fails closed as inval
     fixture.supervisor.getStatus({ projectId: created.projectId }),
     { code: 'SCREENPLAY_STATE_INVALID' }
   );
+});
+
+test('pause drains started category turns while closing episode retry and merge admissions', async (context) => {
+  let releaseTurns;
+  let propsStarted;
+  const turnGate = new Promise((resolve) => { releaseTurns = resolve; });
+  const propsEntered = new Promise((resolve) => { propsStarted = resolve; });
+  const calls = [];
+  let mergeCalls = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      calls.push({ category: invocation.category, attempt: invocation.attempt });
+      if (invocation.category === 'props') propsStarted();
+      await turnGate;
+      return {
+        output: invocation.category === 'props'
+          ? {
+              episodeIndex: invocation.episodeIndex,
+              category: invocation.category,
+              sourceFingerprint: invocation.sourceFingerprint,
+              candidatez: []
+            }
+          : {
+              episodeIndex: invocation.episodeIndex,
+              category: invocation.category,
+              sourceFingerprint: invocation.sourceFingerprint,
+              candidates: []
+            },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => {
+      mergeCalls += 1;
+      return { operations: [] };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '暂停排空活动调用',
+    screenplay: {
+      filename: 'pause.txt',
+      buffer: Buffer.from(screenplayEpisodes(2))
+    }
+  });
+  const started = await fixture.supervisor.start({ projectId: created.projectId });
+  const extraction = fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'pause-active-episode'
+  });
+  await propsEntered;
+
+  const pausing = await fixture.supervisor.pause({
+    projectId: created.projectId,
+    operationId: 'pause-operation-1'
+  });
+  assert.equal(pausing.run.lifecycle, 'pausing');
+  assert.equal(pausing.run.activeCalls.length, 1);
+
+  releaseTurns();
+  const drainedEpisode = await extraction;
+  assert.equal(drainedEpisode.status, 'running');
+  assert.equal(
+    drainedEpisode.categories.find(({ category }) => category === 'props').attempts.length,
+    1
+  );
+  assert.equal(calls.filter(({ category }) => category === 'props').length, 1);
+
+  const paused = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  assert.equal(paused.run.lifecycle, 'paused');
+  assert.deepEqual(paused.run.activeCalls, []);
+  await assert.rejects(fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 2,
+    operationId: 'pause-must-not-admit-episode'
+  }), { code: 'SCREENPLAY_RUN_PAUSED' });
+  await assert.rejects(fixture.supervisor.mergeFirstBlock({
+    projectId: created.projectId,
+    operationId: 'pause-must-not-admit-merge',
+    expectedPredecessor: null,
+    expectedRunFence: started.mergeBlocks[0].runFence
+  }), { code: 'SCREENPLAY_RUN_PAUSED' });
+  assert.equal(calls.some(({ attempt }) => attempt > 1), false);
+  assert.equal(mergeCalls, 0);
+});
+
+test('pausing gates write commands, permits cancel upgrade, and drains an active merge', async (context) => {
+  let mergeStarted;
+  let releaseMerge;
+  const entered = new Promise((resolve) => { mergeStarted = resolve; });
+  const gate = new Promise((resolve) => { releaseMerge = resolve; });
+  const setup = await createReadyMergeFixture(context, async (invocation) => {
+    mergeStarted();
+    await gate;
+    return { operations: validMergeOperations(invocation) };
+  });
+  const merging = setup.merge();
+  await entered;
+
+  const pausing = await setup.fixture.supervisor.pause({
+    projectId: setup.created.projectId,
+    operationId: 'pause-active-merge'
+  });
+  assert.equal(pausing.run.lifecycle, 'pausing');
+  assert.deepEqual(pausing.run.activeCalls.map(({ kind, key }) => ({ kind, key })), [
+    { kind: 'merge', key: 'block-001' }
+  ]);
+  await assert.rejects(setup.fixture.supervisor.resolveEpisodeFailure({
+    projectId: setup.created.projectId,
+    episodeIndex: 1,
+    operationId: 'write-during-pause',
+    disposition: 'cancel'
+  }), { code: 'SCREENPLAY_RUN_PAUSED' });
+  await assert.rejects(setup.fixture.supervisor.continue({
+    projectId: setup.created.projectId,
+    operationId: 'continue-before-drain'
+  }), { code: 'SCREENPLAY_RUN_NOT_PAUSED' });
+
+  releaseMerge();
+  const committed = await merging;
+  assert.equal(committed.status, 'committed');
+  assert.equal((await setup.fixture.supervisor.getStatus({
+    projectId: setup.created.projectId
+  })).run.lifecycle, 'paused');
+
+  const cancelled = await setup.fixture.supervisor.cancel({
+    projectId: setup.created.projectId,
+    operationId: 'upgrade-paused-to-cancel'
+  });
+  assert.equal(cancelled.run.lifecycle, 'cancel_requested');
+  assert.deepEqual(await setup.fixture.supervisor.cancel({
+    projectId: setup.created.projectId,
+    operationId: 'upgrade-paused-to-cancel'
+  }), cancelled);
+});
+
+test('continue preserves the run DAG and checkpoints while rotating execution and fence epoch', async (context) => {
+  let categoryCalls = 0;
+  let mergeCalls = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      categoryCalls += 1;
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => {
+      mergeCalls += 1;
+      return { operations: [] };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '继续同一持久 DAG',
+    screenplay: {
+      filename: 'continue.txt',
+      buffer: Buffer.from(screenplayEpisodes(7))
+    }
+  });
+  const started = await fixture.supervisor.start({ projectId: created.projectId });
+  for (let episodeIndex = 1; episodeIndex <= 7; episodeIndex += 1) {
+    await fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex,
+      operationId: `continue-extract-${episodeIndex}`
+    });
+  }
+  const firstPartition = await fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-001',
+    operationId: 'continue-merge-001',
+    expectedPredecessor: null,
+    expectedRunFence: started.run.runFence
+  });
+  const beforePause = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  await fixture.supervisor.pause({
+    projectId: created.projectId,
+    operationId: 'continue-pause'
+  });
+
+  const continued = await fixture.supervisor.continue({
+    projectId: created.projectId,
+    operationId: 'continue-operation'
+  });
+  assert.equal(continued.run.runId, beforePause.run.runId);
+  assert.equal(continued.run.sourceFingerprint, beforePause.run.sourceFingerprint);
+  assert.equal(continued.run.planFingerprint, beforePause.run.planFingerprint);
+  assert.equal(continued.run.lifecycle, 'running');
+  assert.equal(continued.run.runFence.fenceEpoch, beforePause.run.runFence.fenceEpoch + 1);
+  assert.notEqual(continued.run.runFence.executionId, beforePause.run.runFence.executionId);
+  assert.deepEqual(continued.episodes, beforePause.episodes);
+  assert.deepEqual(continued.episodeExtractions, beforePause.episodeExtractions);
+  assert.equal(continued.mergeBlocks[0].partitionRevision, firstPartition.partitionRevision);
+  assert.deepEqual(continued.mergeBlocks[0].predecessor, null);
+  assert.deepEqual(continued.mergeBlocks[1].predecessor, {
+    revisionId: firstPartition.partitionRevision,
+    partitionHash: firstPartition.partitionHash
+  });
+  assert.deepEqual(continued.mergeBlocks[1].runFence, continued.run.runFence);
+  assert.deepEqual(await fixture.supervisor.continue({
+    projectId: created.projectId,
+    operationId: 'continue-operation'
+  }), continued);
+
+  const callsBeforeReplay = categoryCalls;
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 7,
+    operationId: 'continue-extract-7'
+  });
+  assert.equal(categoryCalls, callsBeforeReplay);
+  const secondPartition = await fixture.supervisor.merge({
+    projectId: created.projectId,
+    blockId: 'block-002',
+    operationId: 'continue-merge-002',
+    expectedPredecessor: {
+      revisionId: firstPartition.partitionRevision,
+      partitionHash: firstPartition.partitionHash
+    },
+    expectedRunFence: continued.run.runFence
+  });
+  assert.deepEqual(secondPartition.runFence, continued.run.runFence);
+  assert.equal(mergeCalls, 2);
+});
+
+test('restart recover rebuilds readiness only from the persisted DAG and never redoes checkpoints', async (context) => {
+  let categoryCalls = 0;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      categoryCalls += 1;
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '持久 DAG 恢复',
+    screenplay: {
+      filename: 'recover.txt',
+      buffer: Buffer.from(screenplayEpisodes(7))
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  for (let episodeIndex = 1; episodeIndex <= 6; episodeIndex += 1) {
+    await fixture.supervisor.extractEpisode({
+      projectId: created.projectId,
+      episodeIndex,
+      operationId: `recover-extract-${episodeIndex}`
+    });
+  }
+  const callsBeforeRestart = categoryCalls;
+  const restarted = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runCategoryTurn: async () => assert.fail('recover must not redo a successful checkpoint'),
+    runMergeTurn: async () => assert.fail('recover readiness must not claim a merge')
+  });
+
+  const recovered = await restarted.recover({
+    projectId: created.projectId,
+    uiPhase: 'review'
+  });
+  assert.equal(categoryCalls, callsBeforeRestart);
+  assert.deepEqual(recovered.dag, {
+    readyEpisodeTickets: [7],
+    recoverableEpisodeAttempts: [],
+    readyMergeClaims: ['block-001'],
+    recoverableMergeAttempts: [],
+    waitingPredecessor: [],
+    committedBlocks: []
+  });
+  assert.equal(recovered.status.phase, 'frozen');
+  assert.equal(recovered.status.mergeBlocks[0].status, 'ready');
+  assert.equal(recovered.status.mergeBlocks[1].status, 'collecting_members');
+  assert.equal(recovered.status.episodeExtractions.length, 6);
+});
+
+for (const crashPhase of ['after_ready', 'after_claim', 'after_turn', 'after_reducer']) {
+  test(`persistent merge DAG recovers the ${crashPhase} crash window exactly once`, async (context) => {
+    let faultArmed = true;
+    let mergeCalls = 0;
+    const runMergeTurn = async (invocation) => {
+      mergeCalls += 1;
+      return { operations: validMergeOperations(invocation) };
+    };
+    const setup = await createReadyMergeFixture(context, runMergeTurn, {
+      mergeMaybeFault: (phase) => {
+        if (faultArmed && phase === crashPhase) {
+          faultArmed = false;
+          throw new Error(`injected merge DAG crash at ${phase}`);
+        }
+      }
+    });
+
+    await assert.rejects(setup.merge(), new RegExp(`injected merge DAG crash at ${crashPhase}`, 'u'));
+    const restarted = createScreenplayPipelineSupervisor({
+      workspace: setup.fixture.workspace,
+      runMergeTurn
+    });
+    const recovered = await restarted.mergeFirstBlock({
+      projectId: setup.created.projectId,
+      operationId: 'merge-validation-operation',
+      expectedPredecessor: null,
+      expectedRunFence: setup.frozen.run.runFence
+    });
+    const replayed = await restarted.mergeFirstBlock({
+      projectId: setup.created.projectId,
+      operationId: 'merge-validation-operation',
+      expectedPredecessor: null,
+      expectedRunFence: setup.frozen.run.runFence
+    });
+
+    assert.equal(mergeCalls, 1);
+    assert.equal(recovered.status, 'committed');
+    assert.deepEqual(replayed, recovered);
+    assert.equal((await restarted.recover({ projectId: setup.created.projectId }))
+      .dag.committedBlocks.length, 1);
+  });
+}
+
+test('a trusted old-epoch reducer receipt stays atomic but cannot publish through the continued epoch', async (context) => {
+  let faultArmed = true;
+  let mergeCalls = 0;
+  const setup = await createReadyMergeFixture(context, async (invocation) => {
+    mergeCalls += 1;
+    return { operations: validMergeOperations(invocation) };
+  }, {
+    mergeMaybeFault: (phase) => {
+      if (faultArmed && phase === 'after_reducer') {
+        faultArmed = false;
+        throw new Error('injected old epoch completion');
+      }
+    }
+  });
+  await assert.rejects(setup.merge(), /injected old epoch completion/u);
+  const saved = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
+  assert.deepEqual(saved.mergeBlocks[0].mergeExecution, {
+    operationId: 'merge-validation-operation',
+    attempt: 1,
+    stage: 'reduced',
+    runFence: setup.frozen.run.runFence
+  });
+  const recoveredDag = await setup.fixture.supervisor.recover({
+    projectId: setup.created.projectId
+  });
+  assert.deepEqual(recoveredDag.dag.readyMergeClaims, []);
+  assert.deepEqual(recoveredDag.dag.recoverableMergeAttempts, [{
+    blockId: 'block-001',
+    operationId: 'merge-validation-operation',
+    stage: 'reduced',
+    runFence: setup.frozen.run.runFence
+  }]);
+
+  await setup.fixture.supervisor.pause({
+    projectId: setup.created.projectId,
+    operationId: 'pause-after-old-turn'
+  });
+  const continued = await setup.fixture.supervisor.continue({
+    projectId: setup.created.projectId,
+    operationId: 'continue-after-old-turn'
+  });
+  await assert.rejects(setup.fixture.supervisor.mergeFirstBlock({
+    projectId: setup.created.projectId,
+    operationId: 'merge-validation-operation',
+    expectedPredecessor: null,
+    expectedRunFence: setup.frozen.run.runFence
+  }), { code: 'MERGE_RUN_FENCE_CONFLICT' });
+
+  const isolated = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
+  assert.equal(mergeCalls, 1);
+  assert.equal(isolated.mergeBlocks[0].partitionRevision, null);
+  assert.deepEqual(isolated.mergeBlocks[0].mergeExecution.runFence, setup.frozen.run.runFence);
+  assert.notDeepEqual(isolated.mergeBlocks[0].mergeExecution.runFence, continued.run.runFence);
+});
+
+test('cross-service pause and continue operations have one replayable authoritative result', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '跨服务暂停继续',
+    screenplay: {
+      filename: 'concurrent-control.txt',
+      buffer: Buffer.from(screenplayEpisodes(1))
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const peer = createScreenplayPipelineSupervisor({
+    workspace: createSoftwareWorkspace({
+      softwareRoot: fixture.softwareRoot,
+      engineRoot: fixture.engineRoot
+    })
+  });
+
+  const pauseOutcomes = await Promise.allSettled([
+    fixture.supervisor.pause({ projectId: created.projectId, operationId: 'pause-authority-a' }),
+    peer.pause({ projectId: created.projectId, operationId: 'pause-authority-b' })
+  ]);
+  assert.equal(pauseOutcomes.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.deepEqual(pauseOutcomes.filter(({ status }) => status === 'rejected')
+    .map(({ reason }) => reason.code), ['SCREENPLAY_RUN_OPERATION_CONFLICT']);
+  const pauseWinner = pauseOutcomes.find(({ status }) => status === 'fulfilled').value;
+  const pauseOperationId = pauseOutcomes[0].status === 'fulfilled'
+    ? 'pause-authority-a'
+    : 'pause-authority-b';
+  assert.deepEqual(await peer.pause({
+    projectId: created.projectId,
+    operationId: pauseOperationId
+  }), pauseWinner);
+
+  const continueOutcomes = await Promise.allSettled([
+    fixture.supervisor.continue({
+      projectId: created.projectId, operationId: 'continue-authority-a'
+    }),
+    peer.continue({ projectId: created.projectId, operationId: 'continue-authority-b' })
+  ]);
+  assert.equal(continueOutcomes.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.deepEqual(continueOutcomes.filter(({ status }) => status === 'rejected')
+    .map(({ reason }) => reason.code), ['SCREENPLAY_RUN_NOT_PAUSED']);
+  const continueWinner = continueOutcomes.find(({ status }) => status === 'fulfilled').value;
+  const continueOperationId = continueOutcomes[0].status === 'fulfilled'
+    ? 'continue-authority-a'
+    : 'continue-authority-b';
+  assert.deepEqual(await peer.continue({
+    projectId: created.projectId,
+    operationId: continueOperationId
+  }), continueWinner);
+  await assert.rejects(peer.continue({
+    projectId: created.projectId,
+    operationId: pauseOperationId
+  }), { code: 'SCREENPLAY_RUN_OPERATION_CONFLICT' });
+});
+
+test('restart retires a dead admission and reconciles exact persisted turns after continue', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '死亡进程恢复',
+    screenplay: {
+      filename: 'dead-process.txt',
+      buffer: Buffer.from(screenplayEpisodes(1))
+    }
+  });
+  const started = await fixture.supervisor.start({ projectId: created.projectId });
+  const child = spawn(process.execPath, [
+    join(process.cwd(), 'tests', 'fixtures', 'screenplay-episode-process.mjs'),
+    fixture.softwareRoot,
+    fixture.engineRoot,
+    created.projectId,
+    'dead-process-extraction'
+  ], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true });
+  context.after(() => {
+    if (child.exitCode === null) child.kill();
+  });
+  await new Promise((resolve, reject) => {
+    child.once('message', resolve);
+    child.once('error', reject);
+    child.once('exit', (code, signal) => reject(new Error(
+      `episode child exited before attempts persisted: ${signal ?? code}`
+    )));
+  });
+  const pausing = await fixture.supervisor.pause({
+    projectId: created.projectId,
+    operationId: 'pause-before-process-death'
+  });
+  assert.equal(pausing.run.lifecycle, 'pausing');
+  const childExited = new Promise((resolve) => child.once('exit', resolve));
+  child.send({ type: 'crash' });
+  await childExited;
+
+  let newTurnCalls = 0;
+  const restarted = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    runCategoryTurn: async () => {
+      newTurnCalls += 1;
+      assert.fail('exact persisted turns must reconcile without a new turn');
+    },
+    reconcileCategoryTurn: async ({ episodeIndex, category, threadId, turnId,
+      sourceFingerprint }) => ({
+      status: 'succeeded',
+      threadId,
+      turnId,
+      output: { episodeIndex, category, sourceFingerprint, candidates: [] },
+      toolCalls: []
+    })
+  });
+  const recovered = await restarted.recover({ projectId: created.projectId });
+  assert.equal(recovered.status.run.lifecycle, 'paused');
+  assert.deepEqual(recovered.status.run.activeCalls, []);
+  assert.deepEqual(recovered.dag.recoverableEpisodeAttempts, [{
+    episodeIndex: 1,
+    operationId: 'dead-process-extraction'
+  }]);
+  const continued = await restarted.continue({
+    projectId: created.projectId,
+    operationId: 'continue-after-process-death'
+  });
+  assert.equal(continued.run.runFence.fenceEpoch, started.run.runFence.fenceEpoch + 1);
+  const reconciled = await restarted.recoverEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'dead-process-extraction'
+  });
+  assert.equal(reconciled.status, 'succeeded');
+  assert.equal(newTurnCalls, 0);
+  const reconciledEpisode = (await restarted.getStatus({ projectId: created.projectId }))
+    .episodeExtractions[0];
+  assert.equal(reconciledEpisode.categories.every(({ attempts }) => (
+    attempts.length === 1 && attempts[0].status === 'succeeded'
+  )), true);
+});
+
+test('pause closes a merge waiter before it can claim after the active owner commits', async (context) => {
+  let firstEntered;
+  let releaseFirst;
+  const entered = new Promise((resolve) => { firstEntered = resolve; });
+  const gate = new Promise((resolve) => { releaseFirst = resolve; });
+  const setup = await createReadyMergeFixture(context, async (invocation) => {
+    firstEntered();
+    await gate;
+    return { operations: validMergeOperations(invocation) };
+  });
+  let peerAgentCalls = 0;
+  const peer = createScreenplayPipelineSupervisor({
+    workspace: createSoftwareWorkspace({
+      softwareRoot: setup.fixture.softwareRoot,
+      engineRoot: setup.fixture.engineRoot
+    }),
+    runMergeTurn: async (invocation) => {
+      peerAgentCalls += 1;
+      return { operations: validMergeOperations(invocation) };
+    }
+  });
+  const active = setup.merge();
+  await entered;
+  const waiting = peer.mergeFirstBlock({
+    projectId: setup.created.projectId,
+    operationId: 'merge-waiter-before-pause',
+    expectedPredecessor: null,
+    expectedRunFence: setup.frozen.run.runFence
+  }).then(
+    () => ({ status: 'fulfilled' }),
+    (error) => ({ status: 'rejected', code: error?.code })
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const pausing = await setup.fixture.supervisor.pause({
+    projectId: setup.created.projectId,
+    operationId: 'pause-with-merge-waiter'
+  });
+  assert.equal(pausing.run.lifecycle, 'pausing');
+  releaseFirst();
+  assert.equal((await active).status, 'committed');
+  assert.deepEqual(await waiting, { status: 'rejected', code: 'SCREENPLAY_RUN_PAUSED' });
+  assert.equal(peerAgentCalls, 0);
+  assert.equal((await setup.fixture.supervisor.getStatus({
+    projectId: setup.created.projectId
+  })).run.lifecycle, 'paused');
 });
 
 test('common Chinese separators and episode-scene slug lines are recognized as original labels', async (context) => {
