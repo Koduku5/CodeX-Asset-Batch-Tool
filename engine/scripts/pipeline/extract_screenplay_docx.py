@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 
@@ -19,6 +20,8 @@ from screenplay_sources import (  # noqa: E402
 )
 from source_manifest_protocol import MAX_SOURCE_FILE_BYTES, UserError  # noqa: E402
 
+MAX_NORMALIZED_SCREENPLAY_BYTES = 5 * 1024 * 1024
+
 
 def main() -> int:
     raw = sys.stdin.buffer.read(MAX_SOURCE_FILE_BYTES + 1)
@@ -28,9 +31,20 @@ def main() -> int:
         source = Path(temporary) / "screenplay.docx"
         source.write_bytes(raw)
         lines = read_docx(source)
+    text = unicodedata.normalize(
+        "NFC",
+        "\n".join(lines).replace("\r\n", "\n").replace("\r", "\n"),
+    )
+    if len(text.encode("utf-8")) > MAX_NORMALIZED_SCREENPLAY_BYTES:
+        json.dump(
+            {"bodyTooLarge": True},
+            sys.stdout,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return 0
     if len(lines) > MAX_TOTAL_PARAGRAPHS:
         raise UserError("Word 剧本正文段落数量超过安全上限")
-    text = "\n".join(lines)
     if len(text) > MAX_TOTAL_TEXT_CHARACTERS:
         raise UserError("Word 剧本正文字符数量超过安全上限")
     json.dump({"text": text}, sys.stdout, ensure_ascii=False, separators=(",", ":"))

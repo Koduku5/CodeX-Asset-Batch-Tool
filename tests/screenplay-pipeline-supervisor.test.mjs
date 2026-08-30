@@ -285,6 +285,40 @@ test('default DOCX boundary reads main-document paragraphs and tables but exclud
   assert.doesNotMatch(status.normalizedText, /页眉/u);
 });
 
+test('default DOCX boundary maps a valid oversized extracted body to the unified limit error', async (context) => {
+  const fixture = await createFixture(context);
+  const docxPath = join(fixture.root, 'oversized-screenplay.docx');
+  await runPython([
+    '-c',
+    [
+      'from docx import Document',
+      'import os, sys, zipfile',
+      "prefix = '第一集 真实DOCX\\n第1场 客厅\\n'",
+      'body = prefix + (\'a\' * (5242881 - len(prefix.encode(\'utf-8\'))))',
+      'document = Document()',
+      'document.add_paragraph(body)',
+      'document.save(sys.argv[1])',
+      "temporary = sys.argv[1] + '.stored'",
+      "source = zipfile.ZipFile(sys.argv[1], 'r')",
+      "target = zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_STORED)",
+      '[target.writestr(item.filename, source.read(item.filename)) for item in source.infolist()]',
+      'source.close()',
+      'target.close()',
+      'os.replace(temporary, sys.argv[1])'
+    ].join(';'),
+    docxPath
+  ]);
+
+  await assert.rejects(
+    fixture.supervisor.createProject({
+      displayName: '真实 Word 正文超限',
+      screenplay: { filename: 'oversized.docx', buffer: await readFile(docxPath) }
+    }),
+    { code: 'SCREENPLAY_BODY_TOO_LARGE' }
+  );
+  assert.deepEqual(await fixture.workspace.listProjects(), []);
+});
+
 test('mixed-source 5 MiB gate counts combined body bytes but excludes DOCX container overhead', async (context) => {
   const twoMiBBody = screenplayWithNormalizedByteLength(2 * 1024 * 1024);
   const exactRemainder = screenplayWithNormalizedByteLength(
@@ -329,6 +363,30 @@ test('mixed-source 5 MiB gate counts combined body bytes but excludes DOCX conta
     '容器开销不计正文',
     '混合正文恰好边界'
   ]);
+  assert.deepEqual(
+    (await readdir(join(fixture.softwareRoot, 'workspace', 'projects')))
+      .filter((name) => name.startsWith('.creating-')),
+    []
+  );
+});
+
+test('DOCX boundary preserves the unified body-limit error and publishes no project', async (context) => {
+  const fixture = await createFixture(context, {
+    extractDocxText: async () => {
+      const error = new Error('extracted DOCX body exceeds 5 MiB');
+      error.code = 'SCREENPLAY_BODY_TOO_LARGE';
+      throw error;
+    }
+  });
+
+  await assert.rejects(
+    fixture.supervisor.createProject({
+      displayName: 'Word 正文超过边界',
+      screenplay: { filename: 'oversized.docx', buffer: Buffer.from('valid-docx-container') }
+    }),
+    { code: 'SCREENPLAY_BODY_TOO_LARGE' }
+  );
+  assert.deepEqual(await fixture.workspace.listProjects(), []);
   assert.deepEqual(
     (await readdir(join(fixture.softwareRoot, 'workspace', 'projects')))
       .filter((name) => name.startsWith('.creating-')),

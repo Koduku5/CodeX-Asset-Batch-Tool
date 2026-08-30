@@ -117,7 +117,7 @@ const prepareSource = async ({ filename, buffer }, extractDocxText) => {
     try {
       extracted = await extractDocxText({ filename, buffer: Buffer.from(buffer) });
     } catch (error) {
-      if (error?.code === 'SCREENPLAY_DOCX_INVALID') throw error;
+      if (['SCREENPLAY_BODY_TOO_LARGE', 'SCREENPLAY_DOCX_INVALID'].includes(error?.code)) throw error;
       fail('SCREENPLAY_DOCX_INVALID', `无法提取 Word 剧本正文：${filename}`, error);
     }
     if (typeof extracted !== 'string') {

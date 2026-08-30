@@ -90,6 +90,13 @@ export const extractScreenplayDocxText = async ({
       error
     );
   }
+  if (result && typeof result === 'object' && !Array.isArray(result)
+    && Object.keys(result).join('\0') === 'bodyTooLarge' && result.bodyTooLarge === true) {
+    throw new ScreenplayPipelineError(
+      'SCREENPLAY_BODY_TOO_LARGE',
+      '规范化剧本正文总量不能超过 5242880 字节'
+    );
+  }
   if (!result || typeof result !== 'object' || Array.isArray(result)
     || Object.keys(result).join('\0') !== 'text' || typeof result.text !== 'string') {
     throw new ScreenplayPipelineError(
