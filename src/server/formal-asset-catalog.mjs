@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 
+import {
+  acquirePipelineLock,
+  releasePipelineLock
+} from '../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { syncDirectoryBestEffort } from '../../engine/scripts/lib/pipeline-runtime/runtime-core.mjs';
 import {
   FormalAssetCatalogError,
+  assetsSha256,
   failFormalAssetCatalog,
   makePublicationRevision,
   normalizePublicationCandidate,
@@ -19,6 +24,16 @@ import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 const MAX_POINTER_BYTES = 64 * 1024;
 const MAX_REVISION_BYTES = 64 * 1024 * 1024;
 const JOURNAL_NAME = 'PUBLICATION.json';
+const REVISION_FILE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/u;
+const LOCK_RETRY_LIMIT = 3000;
+const LOCK_RETRY_DELAY_MS = 10;
+const LOCK_STALE_RECHECK_INTERVAL = 500;
+const LOCK_RELEASE_RETRY_LIMIT = 3;
+const LOCK_RELEASE_RETRY_DELAY_MS = 20;
+
+const wait = (milliseconds) => new Promise((resolve) => {
+  setTimeout(resolve, milliseconds);
+});
 
 const readBoundedJson = async (target, maxBytes, errorCode, label) => {
   try {
@@ -58,6 +73,7 @@ export class FormalAssetCatalog {
     this.stagingRoot = path.join(this.catalogRoot, 'staging');
     this.currentPath = path.join(this.catalogRoot, 'CURRENT');
     this.journalPath = path.join(this.catalogRoot, JOURNAL_NAME);
+    this.lockPath = path.join(this.catalogRoot, 'PUBLICATION.lock');
     this.maybeFault = maybeFault;
     this.publicationTail = Promise.resolve();
   }
@@ -65,6 +81,58 @@ export class FormalAssetCatalog {
   async #ensureStorage() {
     await mkdir(this.revisionsRoot, { recursive: true });
     await mkdir(this.stagingRoot, { recursive: true });
+  }
+
+  async #withPublicationLock(operation) {
+    let acquired = null;
+    let lastBusy = null;
+    for (let attempt = 0; attempt < LOCK_RETRY_LIMIT; attempt += 1) {
+      try {
+        acquired = await acquirePipelineLock(this.lockPath, {
+          kind: 'formal_asset_catalog_publication',
+          key: path.basename(this.catalogRoot),
+          leaseMode: 'transient'
+        }, {
+          checkTransaction: false,
+          recoverStale: attempt % LOCK_STALE_RECHECK_INTERVAL === 0
+        });
+        break;
+      } catch (error) {
+        if (error?.code !== 'PIPELINE_LOCKED') throw error;
+        lastBusy = error;
+        await wait(LOCK_RETRY_DELAY_MS);
+      }
+    }
+    if (acquired === null) {
+      failFormalAssetCatalog(
+        'FORMAL_ASSET_CATALOG_BUSY',
+        '正式视觉资产目录 publication lock 获取超时',
+        lastBusy
+      );
+    }
+    try {
+      return await operation();
+    } finally {
+      let lastBusy = null;
+      for (let attempt = 0; attempt < LOCK_RELEASE_RETRY_LIMIT; attempt += 1) {
+        try {
+          await releasePipelineLock(this.lockPath, { token: acquired.token });
+          lastBusy = null;
+          break;
+        } catch (error) {
+          if (error?.code !== 'PIPELINE_LOCKED') throw error;
+          lastBusy = error;
+          await wait(LOCK_RELEASE_RETRY_DELAY_MS * (attempt + 1));
+        }
+      }
+      if (lastBusy !== null) {
+        failFormalAssetCatalog(
+          'FORMAL_ASSET_CATALOG_RELEASE_UNCERTAIN',
+          '正式视觉资产目录 transaction 已完成，但 publication lock 释放结果不确定',
+          lastBusy
+        );
+      }
+    }
   }
 
   async #readCurrentReference() {
@@ -139,6 +207,34 @@ export class FormalAssetCatalog {
     return validatePublicationJournal(value);
   }
 
+  async #findOperationRevision(operationId) {
+    const entries = await readdir(this.revisionsRoot, { withFileTypes: true });
+    let matched = null;
+    for (const entry of entries) {
+      if (!entry.isFile() || !REVISION_FILE.test(entry.name)) continue;
+      const publicationId = entry.name.slice(0, -'.json'.length);
+      const revision = await this.#readRevisionPath(
+        path.join(this.revisionsRoot, entry.name),
+        null
+      );
+      if (revision.reference.publicationId !== publicationId) {
+        failFormalAssetCatalog(
+          'FORMAL_ASSET_REVISION_CORRUPT',
+          '正式视觉资产 revision 文件名与 publication 引用不匹配'
+        );
+      }
+      if (revision.operationId !== operationId) continue;
+      if (matched !== null && !referencesMatch(matched.reference, revision.reference)) {
+        failFormalAssetCatalog(
+          'FORMAL_ASSET_OPERATION_CONFLICT',
+          '正式视觉资产 publication operationId 对应多个 revision'
+        );
+      }
+      matched = revision;
+    }
+    return matched;
+  }
+
   async #installStagedRevision(journal) {
     const stagedPath = path.join(this.stagingRoot, journal.stagingName);
     const revisionPath = path.join(this.revisionsRoot, journal.revisionName);
@@ -188,9 +284,13 @@ export class FormalAssetCatalog {
 
   async readCurrent() {
     await this.#ensureStorage();
-    await this.#recoverPendingPublication();
-    const reference = await this.#readCurrentReference();
-    return reference === null ? null : this.#readRevisionPath(this.#revisionPath(reference), reference);
+    return this.#withPublicationLock(async () => {
+      await this.#recoverPendingPublication();
+      const reference = await this.#readCurrentReference();
+      return reference === null
+        ? null
+        : this.#readRevisionPath(this.#revisionPath(reference), reference);
+    });
   }
 
   async readRevision(referenceInput) {
@@ -206,6 +306,17 @@ export class FormalAssetCatalog {
     const operationId = validateOperationId(operationIdInput);
     await this.#ensureStorage();
     await this.#recoverPendingPublication();
+    const replayed = await this.#findOperationRevision(operationId);
+    if (replayed !== null) {
+      if (replayed.source !== candidate.source
+        || replayed.reference.assetsSha256 !== assetsSha256(candidate.assets)) {
+        failFormalAssetCatalog(
+          'FORMAL_ASSET_OPERATION_CONFLICT',
+          '正式视觉资产 publication operationId 已绑定其他 candidate'
+        );
+      }
+      return replayed.reference;
+    }
     const currentReference = await this.#readCurrentReference();
     if (!referencesMatch(expectedCurrentRef, currentReference)) {
       failFormalAssetCatalog(
@@ -236,6 +347,7 @@ export class FormalAssetCatalog {
     await writeJsonFileExclusive(stagedPath, revision);
     await syncDirectoryBestEffort(this.stagingRoot);
     await this.#readRevisionPath(stagedPath, reference);
+    await this.maybeFault('after_staging_persisted');
     await this.#writePointer(this.journalPath, journal);
     await this.maybeFault('after_journal_prepared');
 
@@ -251,6 +363,7 @@ export class FormalAssetCatalog {
         '正式视觉资产目录在 CURRENT 提交前已变化'
       );
     }
+    await this.maybeFault('before_current_switched');
     await this.#writePointer(this.currentPath, reference);
     await this.maybeFault('after_current_switched');
     await this.#removeRecoveryFiles(installedJournal);
@@ -260,7 +373,12 @@ export class FormalAssetCatalog {
   async publish(candidate, expectedCurrentRef, operationId) {
     const publication = this.publicationTail
       .catch(() => {})
-      .then(() => this.#publish(candidate, expectedCurrentRef, operationId));
+      .then(async () => {
+        await this.#ensureStorage();
+        return this.#withPublicationLock(
+          () => this.#publish(candidate, expectedCurrentRef, operationId)
+        );
+      });
     this.publicationTail = publication;
     return publication;
   }

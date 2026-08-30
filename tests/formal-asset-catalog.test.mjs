@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { FormalAssetCatalog } from '../src/server/formal-asset-catalog.mjs';
 
@@ -14,6 +16,42 @@ const makeCatalogFixture = async (context, options = {}) => {
 };
 
 const makeCatalog = async (context) => (await makeCatalogFixture(context)).catalog;
+
+const processFixturePath = fileURLToPath(new URL(
+  './fixtures/formal-asset-catalog-process.mjs',
+  import.meta.url
+));
+
+const waitForChildMessage = (child, expectedType) => new Promise((resolve, reject) => {
+  const onMessage = (message) => {
+    if (message?.type !== expectedType) return;
+    cleanup();
+    resolve(message);
+  };
+  const onExit = (code, signal) => {
+    cleanup();
+    reject(new Error(`catalog child exited before ${expectedType}: ${code ?? signal}`));
+  };
+  const cleanup = () => {
+    child.off('message', onMessage);
+    child.off('exit', onExit);
+  };
+  child.on('message', onMessage);
+  child.on('exit', onExit);
+});
+
+const startCatalogProcess = (context, input) => {
+  const child = fork(processFixturePath, [], {
+    env: {
+      ...process.env,
+      FORMAL_ASSET_CATALOG_PROCESS_INPUT: JSON.stringify(input)
+    },
+    serialization: 'json',
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc']
+  });
+  context.after(() => child.kill());
+  return child;
+};
 
 const internalCandidate = (assets) => ({ source: 'internal', assets });
 
@@ -97,6 +135,128 @@ test('keeps prior revisions immutable while CURRENT advances from the expected r
   assert.deepEqual((await catalog.readCurrent()).reference, secondReference);
 });
 
+test('allows only one process to publish from the same expected CURRENT reference', async (context) => {
+  const { catalog, catalogRoot } = await makeCatalogFixture(context);
+  const candidates = [
+    internalCandidate([formalAsset({ assetName: '进程甲' })]),
+    internalCandidate([formalAsset({ assetName: '进程乙' })])
+  ];
+  const publishers = candidates.map((candidate, index) => startCatalogProcess(context, {
+    catalogRoot,
+    candidate,
+    expectedCurrentRef: null,
+    operationId: `process-race-${index + 1}`,
+    pauseAt: 'after_journal_prepared'
+  }));
+
+  await Promise.all(publishers.map((child) => waitForChildMessage(child, 'ready')));
+  const results = publishers.map((child) => waitForChildMessage(child, 'result'));
+  publishers.forEach((child) => {
+    child.on('message', (message) => {
+      if (message?.type === 'paused') child.send({ type: 'continue' });
+    });
+    child.send({ type: 'start' });
+  });
+  const outcomes = await Promise.all(results);
+
+  assert.equal(outcomes.filter(({ ok }) => ok).length, 1);
+  assert.deepEqual(
+    outcomes.filter(({ ok }) => !ok).map(({ error }) => error.code),
+    ['FORMAL_ASSET_CURRENT_MISMATCH']
+  );
+  const winner = outcomes.find(({ ok }) => ok);
+  assert.deepEqual((await catalog.readCurrent()).reference, winner.reference);
+});
+
+test('replays an operation with its original result without switching CURRENT again', async (context) => {
+  const catalog = await makeCatalog(context);
+  const firstCandidate = internalCandidate([formalAsset({ assetName: '幂等发布甲' })]);
+  const firstReference = await catalog.publish(firstCandidate, null, 'replay-publication');
+  const secondReference = await catalog.publish(
+    internalCandidate([formalAsset({ assetName: '后续发布乙' })]),
+    firstReference,
+    'later-publication'
+  );
+
+  const replayedReference = await catalog.publish(firstCandidate, null, 'replay-publication');
+
+  assert.deepEqual(replayedReference, firstReference);
+  assert.deepEqual((await catalog.readCurrent()).reference, secondReference);
+  assert.deepEqual(
+    (await catalog.readRevision(replayedReference)).assets,
+    firstCandidate.assets
+  );
+});
+
+test('rejects reuse of an operation ID for a different publication candidate', async (context) => {
+  const catalog = await makeCatalog(context);
+  const reference = await catalog.publish(
+    internalCandidate([formalAsset({ assetName: '原始候选' })]),
+    null,
+    'candidate-binding'
+  );
+
+  await assert.rejects(
+    catalog.publish(
+      internalCandidate([formalAsset({ assetName: '冲突候选' })]),
+      reference,
+      'candidate-binding'
+    ),
+    (error) => error?.code === 'FORMAL_ASSET_OPERATION_CONFLICT'
+  );
+  assert.deepEqual((await catalog.readCurrent()).reference, reference);
+});
+
+test('concurrent reader processes only observe a complete publication during publish', async (context) => {
+  const { catalog, catalogRoot } = await makeCatalogFixture(context);
+  const oldReference = await catalog.publish(
+    internalCandidate([formalAsset({ assetName: '并发读取旧目录' })]),
+    null,
+    'reader-baseline'
+  );
+  const newCandidate = internalCandidate([
+    formalAsset({ assetName: '并发读取新角色' }),
+    formalAsset({
+      assetId: 'PROP-009',
+      category: 'props',
+      assetName: '并发读取新道具',
+      sourceOrder: 2
+    })
+  ]);
+  const publisher = startCatalogProcess(context, {
+    catalogRoot,
+    candidate: newCandidate,
+    expectedCurrentRef: oldReference,
+    operationId: 'reader-race-publication',
+    pauseAt: 'after_revision_installed'
+  });
+  await waitForChildMessage(publisher, 'ready');
+  publisher.send({ type: 'start' });
+  await waitForChildMessage(publisher, 'paused');
+
+  const readers = Array.from({ length: 3 }, () => startCatalogProcess(context, {
+    mode: 'read',
+    catalogRoot,
+    iterations: 12
+  }));
+  await Promise.all(readers.map((child) => waitForChildMessage(child, 'ready')));
+  const readerResults = readers.map((child) => waitForChildMessage(child, 'result'));
+  readers.forEach((child) => child.send({ type: 'start' }));
+  await Promise.all(readers.map((child) => waitForChildMessage(child, 'reading')));
+
+  const publisherResult = waitForChildMessage(publisher, 'result');
+  publisher.send({ type: 'continue' });
+  const published = await publisherResult;
+  const observed = (await Promise.all(readerResults)).flatMap(({ revisions }) => revisions);
+
+  assert.equal(published.ok, true, JSON.stringify(published.error));
+  assert.equal(observed.length, 36);
+  for (const revision of observed) {
+    assert.deepEqual(revision.reference, published.reference);
+    assert.deepEqual(revision.assets, newCandidate.assets);
+  }
+});
+
 test('accepts duplicate names but rejects invalid formal records without changing CURRENT', async (context) => {
   const catalog = await makeCatalog(context);
   const initialReference = await catalog.publish(
@@ -156,6 +316,7 @@ test('recovers a complete publication across its journal and CURRENT crash windo
   for (const crashPhase of [
     'after_journal_prepared',
     'after_revision_installed',
+    'before_current_switched',
     'after_current_switched'
   ]) {
     const fixture = await makeCatalogFixture(context, {
@@ -175,6 +336,39 @@ test('recovers a complete publication across its journal and CURRENT crash windo
     assert.deepEqual(recovered.assets, candidate.assets);
     assert.deepEqual(await recoveredCatalog.readRevision(recovered.reference), recovered);
   }
+});
+
+test('keeps the old complete revision after a crash that only persisted staging', async (context) => {
+  const fixture = await makeCatalogFixture(context);
+  const oldCandidate = internalCandidate([formalAsset({ assetName: '旧完整目录' })]);
+  const oldReference = await fixture.catalog.publish(
+    oldCandidate,
+    null,
+    'staging-crash-baseline'
+  );
+  const newCandidate = internalCandidate([formalAsset({ assetName: '新完整目录' })]);
+  const faultingCatalog = new FormalAssetCatalog(fixture.catalogRoot, {
+    maybeFault: (phase) => {
+      if (phase === 'after_staging_persisted') {
+        throw new Error('injected crash after staging persisted');
+      }
+    }
+  });
+
+  await assert.rejects(
+    faultingCatalog.publish(newCandidate, oldReference, 'staging-crash-publication'),
+    /injected crash after staging persisted/u
+  );
+
+  const recoveredCatalog = new FormalAssetCatalog(fixture.catalogRoot);
+  assert.deepEqual((await recoveredCatalog.readCurrent()).assets, oldCandidate.assets);
+  const replayed = await recoveredCatalog.publish(
+    newCandidate,
+    oldReference,
+    'staging-crash-publication'
+  );
+  assert.deepEqual((await recoveredCatalog.readCurrent()).reference, replayed);
+  assert.deepEqual((await recoveredCatalog.readRevision(replayed)).assets, newCandidate.assets);
 });
 
 test('fails closed when persisted revision assets no longer match assetsSha256', async (context) => {
