@@ -223,7 +223,7 @@ test('historical PNG files are imported with backend metadata and list DTO never
 
   const storedIndexText = await readFile(join(fixture.root, '.ka', 'state', 'gallery', 'index.json'), 'utf8');
   const storedIndex = JSON.parse(storedIndexText);
-  assert.equal(storedIndex.version, 5);
+  assert.equal(storedIndex.version, 6);
   assert.equal(storedIndex.receipts.length, 3);
   assert.equal(storedIndexText.includes(fixture.longPrompt), false);
   assert.equal(storedIndex.receipts.some((receipt) => Object.hasOwn(receipt, 'prompt')), false);
@@ -1391,6 +1391,41 @@ test('current selection fails closed when output main has an unexpected SHA-256'
   assert.equal(after.assets[0].currentImageId, original);
 });
 
+test('current selection rejects an external output replacement even when it matches the selected history bytes', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const revisedId = imageId('matching-foreign-output');
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisedId}.png`;
+  await writePng(fixture.root, revisionPath.split('/'), PNG_B);
+  await fixture.service.registerReceipt({
+    projectId: 'project-a',
+    receipt: {
+      version: 1, imageId: revisedId, assetId: 'CHAR-001-EP1', assetName: '赵婉',
+      assetType: 'characters', parentImageId: original, backend: 'builtin',
+      status: 'pending_review', outputPath: revisionPath, usedPrompt: '同 SHA 外部替换',
+      promptSource: 'exact', revisionInstruction: '不得接管外部输出',
+      file: { sha256: sha256(PNG_B), size: PNG_B.length, width: 1, height: 1 },
+      createdAt: '2026-08-09T03:40:00.000Z'
+    }
+  });
+  const output = join(fixture.root, ...fixture.characterPath.split('/'));
+  const replacement = `${output}.replacement`;
+  await writeFile(replacement, PNG_B);
+  await unlink(output);
+  await rename(replacement, output);
+
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: revisedId,
+    operationId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  }), 'GALLERY_CURRENT_OUTPUT_CONFLICT');
+  assert.deepEqual(await readFile(output), PNG_B);
+  const pointer = JSON.parse(await readFile(galleryPaths(fixture.root).current, 'utf8'));
+  assert.equal(pointer.currentByAsset['characters:CHAR-001-EP1'], original);
+});
+
 test('current selection rolls back its owned output write when current persistence fails', async (t) => {
   const fixture = await makeProject({
     dependencies: {
@@ -1629,6 +1664,8 @@ test('legacy current state keeps the stable output path when a revision is alrea
   });
   const migrated = await restarted.list({ projectId: 'project-a', types: ['characters'] });
   assert.equal(migrated.assets[0].currentImageId, revisedId);
+  const migrationState = JSON.parse(await readFile(paths.current, 'utf8'));
+  assert.equal(migrationState.legacyUnsyncedOutputByGroup[registration.groupId], revisedId);
   await restarted.setCurrent({
     projectId: 'project-a',
     imageId: original,
@@ -1636,6 +1673,8 @@ test('legacy current state keeps the stable output path when a revision is alrea
   });
   assert.deepEqual(await readFile(join(fixture.root, ...revisionPath.split('/'))), PNG_B);
   assert.deepEqual(await readFile(join(fixture.root, ...fixture.characterPath.split('/'))), PNG_A);
+  const repairedState = JSON.parse(await readFile(paths.current, 'utf8'));
+  assert.equal(repairedState.legacyUnsyncedOutputByGroup[registration.groupId], undefined);
 });
 
 test('recovery rejects a same-bytes replacement of the detached output backup', async (t) => {
@@ -1941,7 +1980,7 @@ test('a corrupt index is rebuilt without losing the durable current-version poin
     selected
   );
   const stored = JSON.parse(await readFile(indexPath, 'utf8'));
-  assert.equal(stored.version, 5);
+  assert.equal(stored.version, 6);
   assert.equal(stored.receipts.length, 3);
 });
 

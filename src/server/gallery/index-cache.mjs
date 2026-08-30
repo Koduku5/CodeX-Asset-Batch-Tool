@@ -24,7 +24,7 @@ import {
   makePrimaryImageGroupId
 } from './service-contracts.mjs';
 
-const INDEX_VERSION = 5;
+const INDEX_VERSION = 6;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
 const LINEAGE_STATUSES = new Set([
   'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'cycle', 'ancestor_invalid'
@@ -250,6 +250,7 @@ const normalizeStoredIndex = (raw) => {
     || !isObject(raw.primaryGroupByAsset)
     || !isObject(raw.currentByGroup)
     || !isObject(raw.outputByGroup)
+    || !isObject(raw.legacyUnsyncedOutputByGroup)
     || !validSnapshotShape(raw.fileSnapshot)) return null;
   const receipts = raw.receipts.map(normalizeIndexReceipt);
   if (new Set(receipts.map((receipt) => receipt.imageId)).size !== receipts.length) return null;
@@ -263,6 +264,7 @@ const normalizeStoredIndex = (raw) => {
   const primaryGroupByAsset = {};
   const currentByGroup = {};
   const outputByGroup = {};
+  const legacyUnsyncedOutputByGroup = {};
   for (const [assetKey, groupId] of Object.entries(raw.primaryGroupByAsset)) {
     if (!IMAGE_GROUP_ID_PATTERN.test(groupId)
       || groupId !== makePrimaryImageGroupId(assetKey)
@@ -279,10 +281,17 @@ const normalizeStoredIndex = (raw) => {
       return null;
     }
     outputByGroup[groupId] = outputPath;
+    const legacyCurrent = raw.legacyUnsyncedOutputByGroup[groupId];
+    if (legacyCurrent !== undefined) {
+      if (legacyCurrent !== imageId || receipt.source.path === outputPath) return null;
+      legacyUnsyncedOutputByGroup[groupId] = legacyCurrent;
+    }
   }
   if (Object.keys(primaryGroupByAsset).length !== Object.keys(currentByAsset).length
     || Object.keys(currentByGroup).length !== Object.keys(raw.currentByGroup).length
-    || Object.keys(outputByGroup).length !== Object.keys(raw.outputByGroup).length) return null;
+    || Object.keys(outputByGroup).length !== Object.keys(raw.outputByGroup).length
+    || Object.keys(legacyUnsyncedOutputByGroup).length
+      !== Object.keys(raw.legacyUnsyncedOutputByGroup).length) return null;
   const approvedImageIds = raw.approvedImageIds.filter((id) => (
     typeof id === 'string' && IMAGE_ID_PATTERN.test(id) && byId.has(id)
   ));
@@ -294,6 +303,7 @@ const normalizeStoredIndex = (raw) => {
     primaryGroupByAsset,
     currentByGroup,
     outputByGroup,
+    legacyUnsyncedOutputByGroup,
     approvedImageIds,
     receipts: Object.freeze(receipts),
     diagnostics: Object.freeze(receipts

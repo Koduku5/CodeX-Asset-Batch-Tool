@@ -243,6 +243,7 @@ export const buildAndStoreIndex = async (
   const primaryGroupByAsset = {};
   const currentByGroup = {};
   const outputByGroup = {};
+  const legacyUnsyncedOutputByGroup = {};
   for (const [assetKey, versions] of grouped) {
     const primaryVersions = versions.filter((item) => item.outputPurpose === 'primary');
     if (!primaryVersions.length) continue;
@@ -267,9 +268,16 @@ export const buildAndStoreIndex = async (
     primaryGroupByAsset[assetKey] = groupId;
     currentByGroup[groupId] = currentImageId;
     const requestedOutput = saved?.outputByGroup?.[groupId];
-    outputByGroup[groupId] = chooseStableOutputPath(
+    const outputPath = chooseStableOutputPath(
       primaryVersions, requestedOutput, currentImageId
     );
+    outputByGroup[groupId] = outputPath;
+    const currentReceipt = primaryVersions.find((item) => item.imageId === currentImageId);
+    if (saved?.legacyUnsyncedOutputByGroup?.[groupId] === currentImageId
+      || (saved !== null && requestedOutput === undefined
+        && currentReceipt.source.path !== outputPath)) {
+      legacyUnsyncedOutputByGroup[groupId] = currentImageId;
+    }
   }
   const currentState = {
     version: 1,
@@ -278,6 +286,7 @@ export const buildAndStoreIndex = async (
     primaryGroupByAsset,
     currentByGroup,
     outputByGroup,
+    legacyUnsyncedOutputByGroup,
     approvedImageIds: [...approved].filter((id) => indexedReceipts.has(id)).sort()
   };
   const orderedReceipts = [...indexedReceipts.values()].sort((left, right) => (
@@ -304,6 +313,7 @@ export const buildAndStoreIndex = async (
     primaryGroupByAsset,
     currentByGroup,
     outputByGroup,
+    legacyUnsyncedOutputByGroup,
     approvedImageIds: currentState.approvedImageIds,
     receipts: orderedReceipts,
     diagnostics,
@@ -326,6 +336,8 @@ export const makeCurrentState = (index, receipt, nowIso) => {
   const approved = new Set(index.approvedImageIds);
   approved.add(receipt.imageId);
   const groupId = receipt.groupId ?? makePrimaryImageGroupId(receipt.assetKey);
+  const legacyUnsyncedOutputByGroup = { ...index.legacyUnsyncedOutputByGroup };
+  delete legacyUnsyncedOutputByGroup[groupId];
   return {
     version: 1,
     updatedAt: nowIso,
@@ -336,6 +348,7 @@ export const makeCurrentState = (index, receipt, nowIso) => {
     },
     currentByGroup: { ...index.currentByGroup, [groupId]: receipt.imageId },
     outputByGroup: { ...index.outputByGroup },
+    legacyUnsyncedOutputByGroup,
     approvedImageIds: [...approved].sort()
   };
 };

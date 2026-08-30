@@ -106,6 +106,8 @@ export const createGalleryCurrentOperations = ({
           targetRelativePath: outputMainPath,
           currentState,
           result,
+          allowExistingNextOutput: context.index.legacyUnsyncedOutputByGroup?.[groupId]
+            === previousCurrent.imageId,
           beforeWrite: checkpoint,
           maybeFault: currentVersionFault
         });

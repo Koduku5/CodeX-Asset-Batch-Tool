@@ -266,6 +266,7 @@ export const publishCurrentVersion = async ({
   targetRelativePath,
   currentState,
   result,
+  allowExistingNextOutput = false,
   beforeWrite = null,
   maybeFault = async () => {}
 }) => {
@@ -282,7 +283,9 @@ export const publishCurrentVersion = async ({
   const previous = await assertOneOfExpectedPng(
     projectRoot,
     target.absolute,
-    [previousReceipt.source, nextReceipt.source],
+    allowExistingNextOutput
+      ? [previousReceipt.source, nextReceipt.source]
+      : [previousReceipt.source],
     '切换前输出主图'
   );
   await assertSafePath(projectRoot, blob.absolute, { type: 'file' });
