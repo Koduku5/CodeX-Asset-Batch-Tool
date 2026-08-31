@@ -4,8 +4,10 @@ import path from "node:path";
 
 import {
   captureFileIdentity,
+  createPrivateDirectoryNoReplace,
   moveFileNoReplace,
   moveDirectoryNoReplace,
+  reservePrivateFileNoReplace,
   removeDirectoryExact,
   sameCapturedFileIdentity,
   unlinkFileExact,
@@ -15,6 +17,8 @@ import {
   openCreatorBoundCandidate,
   persistCreatorBoundMarker,
 } from "./owned-candidate-writer.mjs";
+import { reserveOwnedPrivateEntry } from "./owned-candidate-namespace.mjs";
+import { cleanupRetiredCandidateScaffold } from "./owned-candidate-retirement.mjs";
 
 const OWNER_FILE_PATTERN = /^owner-([a-f0-9]{64})-([a-f0-9]{32})$/u;
 const OWNER_ANCHOR_PREFIX = ".owner-anchor-";
@@ -226,6 +230,8 @@ export const createOwnedPublicationCandidate = async ({
   moveExactFile = moveFileNoReplace,
   platform = process.platform,
   randomId = crypto.randomUUID,
+  createPrivateDirectory = createPrivateDirectoryNoReplace,
+  reservePrivateFile = reservePrivateFileNoReplace,
 } = {}) => {
   for (const dependency of [
     assertSafePath,
@@ -238,18 +244,33 @@ export const createOwnedPublicationCandidate = async ({
     linkFile,
     moveExactFile,
     randomId,
+    createPrivateDirectory,
+    reservePrivateFile,
   ]) {
     if (typeof dependency !== "function") {
       throw new TypeError("owned publication candidate dependencies must be functions");
     }
   }
   await assertCandidateParent(root, parentPath, assertSafePath);
-  const containerPath = path.join(parentPath, `${containerPrefix}${randomId()}`);
+  const containerName = `${containerPrefix}${randomId()}`;
+  const containerPath = path.join(parentPath, containerName);
   await assertSafePath(root, containerPath, { targetMayBeMissing: true });
-  await fs.mkdir(containerPath);
+  const reservedContainerIdentity = await reserveOwnedPrivateEntry({
+    root,
+    parentPath,
+    entryName: containerName,
+    platform,
+    reserveEntry: createPrivateDirectory,
+    conflict,
+    description: "candidate container",
+  });
   await assertSafePath(root, containerPath, { targetMayBeMissing: false });
   const createdContainer = await fs.lstat(containerPath, { bigint: true });
   const createdContainerIdentity = fileIdentity(createdContainer);
+  if (!createdContainer.isDirectory() || createdContainer.isSymbolicLink()
+    || !sameCapturedFileIdentity(reservedContainerIdentity, createdContainerIdentity)) {
+    throw conflict("exclusive publication candidate container changed after its exact creation");
+  }
   await syncDirectory(parentPath);
   await maybeFault("after_owned_candidate_container_create", Object.freeze({
     containerPath,
@@ -257,10 +278,27 @@ export const createOwnedPublicationCandidate = async ({
   }));
   const temporaryPath = path.join(containerPath, "candidate.png");
   await assertSafePath(root, temporaryPath, { targetMayBeMissing: true });
+  const reservedCandidateIdentity = await reserveOwnedPrivateEntry({
+    root,
+    parentPath: containerPath,
+    entryName: "candidate.png",
+    platform,
+    expectedParentIdentity: createdContainerIdentity,
+    reserveEntry: reservePrivateFile,
+    conflict,
+    description: "candidate",
+  });
+  await maybeFault("after_owned_candidate_reserve_before_handle_bind", Object.freeze({
+    containerPath,
+    temporaryPath,
+    reservedCandidateIdentity,
+  }));
   const writer = await openCreatorBoundCandidate({
     sourcePath,
     temporaryPath,
     fileIdentity,
+    reservedIdentity: reservedCandidateIdentity,
+    conflict,
   });
   try {
     const assertBoundCandidate = () => assertCreatorBoundCandidatePath({
@@ -300,6 +338,7 @@ export const createOwnedPublicationCandidate = async ({
       markerNameForAnchor: (identity) => (
         `owner-${ownedCandidateDigest(writer.creatorIdentity)}-${objectToken(identity)}`
       ),
+      reservePrivateFile,
       moveExactFile,
       linkFile,
       syncDirectory,
@@ -329,77 +368,6 @@ export const createOwnedPublicationCandidate = async ({
   } finally {
     await writer.handle.close().catch(() => {});
   }
-};
-
-const cleanupRetiredScaffold = async ({
-  root,
-  ownership,
-  assertSafePath,
-  syncDirectory,
-  maybeFault,
-  fileIdentity,
-  removeExactFile,
-  removeExactDirectory,
-}) => {
-  const {
-    retirementPath,
-    retirementIdentity,
-    containerPath,
-    containerToken,
-    parentPath,
-  } = ownership;
-  await assertSafePath(root, retirementPath, { targetMayBeMissing: false });
-  const retirementInfo = await fs.lstat(retirementPath, { bigint: true });
-  const currentRetirementIdentity = fileIdentity(retirementInfo);
-  if ((!retirementInfo.isFile() && !retirementInfo.isDirectory())
-    || retirementInfo.isSymbolicLink()
-    || (retirementInfo.isFile() && Number(retirementInfo.size) !== 0)
-    || !sameCapturedFileIdentity(retirementIdentity, currentRetirementIdentity)
-    || (retirementInfo.isDirectory()
-      && (await fs.readdir(retirementPath)).length !== 0)) return false;
-  let removeContainer = false;
-  let currentContainerIdentity = null;
-  try {
-    await assertSafePath(root, containerPath, { targetMayBeMissing: false });
-    const containerInfo = await fs.lstat(containerPath, { bigint: true });
-    currentContainerIdentity = fileIdentity(containerInfo);
-    if (!containerInfo.isDirectory() || containerInfo.isSymbolicLink()
-      || objectToken(currentContainerIdentity) !== containerToken
-      || (await fs.readdir(containerPath)).length !== 0) return false;
-    removeContainer = true;
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  if (removeContainer) {
-    await maybeFault("before_owned_candidate_container_retire", Object.freeze({
-      containerPath,
-      containerIdentity: currentContainerIdentity,
-    }));
-    await removeExactDirectory(containerPath, {
-      expectedIdentity: currentContainerIdentity,
-      root,
-    });
-    await syncDirectory(parentPath);
-    await maybeFault("after_owned_candidate_container_retire", Object.freeze({
-      containerPath,
-      containerIdentity: currentContainerIdentity,
-    }));
-  }
-  await maybeFault("before_owned_candidate_retirement_marker_retire", Object.freeze({
-    retirementPath,
-    retirementIdentity: currentRetirementIdentity,
-  }));
-  const removeRetirement = retirementInfo.isDirectory() ? removeExactDirectory : removeExactFile;
-  await removeRetirement(retirementPath, {
-    expectedIdentity: currentRetirementIdentity,
-    root,
-  });
-  await syncDirectory(parentPath);
-  await maybeFault("after_owned_candidate_retirement_marker_retire", Object.freeze({
-    retirementPath,
-    retirementIdentity: currentRetirementIdentity,
-  }));
-  return true;
 };
 
 /**
@@ -441,13 +409,15 @@ export const retireOwnedPublicationCandidate = async ({
   if (!ownership) return false;
   try {
     if (ownership.retirementPath) {
-      return await cleanupRetiredScaffold({
+      return await cleanupRetiredCandidateScaffold({
         root,
         ownership,
         assertSafePath,
         syncDirectory,
         maybeFault,
         fileIdentity,
+        sameFileIdentity,
+        objectToken,
         removeExactFile,
         removeExactDirectory,
       });
@@ -508,7 +478,7 @@ export const retireOwnedPublicationCandidate = async ({
       retirementPath,
       retirementIdentity,
     }));
-    return await cleanupRetiredScaffold({
+    return await cleanupRetiredCandidateScaffold({
       root,
       ownership: Object.freeze({
         retirementPath,
@@ -521,6 +491,8 @@ export const retireOwnedPublicationCandidate = async ({
       syncDirectory,
       maybeFault,
       fileIdentity,
+      sameFileIdentity,
+      objectToken,
       removeExactFile,
       removeExactDirectory,
     });

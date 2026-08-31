@@ -6,6 +6,9 @@ import {
   moveWithWindowsFileApi,
   unlinkWithWindowsFileApi
 } from './exact-namespace-windows.mjs';
+import {
+  createPrivateNamespaceEntryWithWindowsFileApi
+} from './exact-private-namespace-windows.mjs';
 
 const wait = (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs));
 const WINDOWS_RETRY_DELAYS_MS = Object.freeze([15, 30, 60]);
@@ -119,6 +122,53 @@ const codedMoveError = (message, code, cause = undefined) => {
   return error;
 };
 
+const privateEntryName = (entryName) => {
+  if (typeof entryName !== 'string' || entryName.length === 0
+    || entryName === '.' || entryName === '..'
+    || entryName.includes('/') || entryName.includes('\\')) {
+    throw new TypeError('private namespace entry name must be one path segment');
+  }
+  return entryName;
+};
+
+export const createPrivateNamespaceEntryNoReplace = async (
+  parentPath,
+  entryName,
+  {
+    root = '',
+    directory = false,
+    expectedParentIdentity = null,
+    platform = process.platform,
+    createWindows = createPrivateNamespaceEntryWithWindowsFileApi,
+  } = {},
+) => {
+  privateEntryName(entryName);
+  if (platform !== 'win32') {
+    throw codedMoveError('当前平台不支持父目录绑定的私有命名空间创建', 'ENOTSUP');
+  }
+  return createWindows({
+    root,
+    parentPath,
+    entryName,
+    directory,
+    expectedParentIdentity,
+  });
+};
+
+export const createPrivateDirectoryNoReplace = (parentPath, entryName, options = {}) => (
+  createPrivateNamespaceEntryNoReplace(parentPath, entryName, {
+    ...options,
+    directory: true,
+  })
+);
+
+export const reservePrivateFileNoReplace = (parentPath, entryName, options = {}) => (
+  createPrivateNamespaceEntryNoReplace(parentPath, entryName, {
+    ...options,
+    directory: false,
+  })
+);
+
 const pythonExecutable = () => String(process.env.KA_PYTHON_RUNTIME ?? '').trim() || 'python3';
 
 const moveWithPosixFileApi = async (source, target, expectedIdentity, platform) => {
@@ -180,6 +230,7 @@ export const moveFileNoReplace = async (
     waitForRetry = wait,
     retryDelays = WINDOWS_RETRY_DELAYS_MS,
     expectedIdentity = null,
+    expectedTargetParentIdentity = null,
     root = '',
     directory = false
   } = {}
@@ -187,7 +238,14 @@ export const moveFileNoReplace = async (
   if (platform === 'win32') {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await moveWindows(source, target, expectedIdentity, root, directory);
+        await moveWindows(
+          source,
+          target,
+          expectedIdentity,
+          root,
+          directory,
+          expectedTargetParentIdentity,
+        );
         return;
       } catch (error) {
         if (!WINDOWS_RETRYABLE_CODES.has(error?.code) || attempt >= retryDelays.length) {

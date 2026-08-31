@@ -13,7 +13,7 @@ import {
   writeFile
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -112,6 +112,190 @@ test('owned candidate creation never binds a same-bytes replacement between copy
   assert.equal(replayed.candidates.length, 1);
   assert.equal(replayed.candidates[0].temporaryPath, recovered.temporaryPath);
   assert.deepEqual(await readFile(replacedPath), bytes);
+});
+
+test('owned candidate creation preserves a container replaced after exclusive create', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-owned-container-bind-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourcePath = join(root, 'source.png');
+  const bytes = Buffer.from('container creator identity');
+  await writeFile(sourcePath, bytes);
+  let externalContainer = null;
+  let externalIdentity = null;
+  const guardedSafePath = async (safeRoot, target, options) => {
+    await assertSafeOutputPath(safeRoot, target, options);
+    if (externalContainer !== null || options.targetMayBeMissing
+      || !target.includes('.container-bind-')) return;
+    externalContainer = target;
+    await rename(target, `${target}.creator`);
+    await mkdir(target);
+    externalIdentity = fileIdentity(await lstat(target, { bigint: true }));
+  };
+
+  await assert.rejects(createOwnedPublicationCandidate({
+    root,
+    parentPath: root,
+    containerPrefix: '.container-bind-',
+    sourcePath,
+    expected: bytes,
+    assertSafePath: guardedSafePath,
+    fileIdentity,
+    readCandidate: async (target) => ({
+      identity: fileIdentity(await lstat(target, { bigint: true })),
+      snapshot: await readFile(target)
+    }),
+    snapshotsMatch: (actual, expected) => Buffer.compare(actual, expected) === 0,
+    syncDirectory: async () => {},
+    conflict: (message) => Object.assign(new Error(message), {
+      code: 'OWNED_CANDIDATE_CONFLICT'
+    })
+  }), { code: 'OWNED_CANDIDATE_CONFLICT' });
+
+  const retained = fileIdentity(await lstat(externalContainer, { bigint: true }));
+  assert.equal(retained.inoExact, externalIdentity.inoExact);
+  assert.deepEqual(await readdir(externalContainer), []);
+});
+
+test('owned candidate creation never follows a container junction swapped before candidate bind', {
+  skip: process.platform !== 'win32'
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-owned-candidate-parent-bind-'));
+  const outside = await mkdtemp(join(tmpdir(), 'gallery-owned-candidate-outside-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const probe = join(root, 'junction-probe');
+  try {
+    await symlink(outside, probe, 'junction');
+    await rm(probe);
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'UNKNOWN'].includes(error?.code)) {
+      t.skip('Windows policy does not permit creating a directory junction');
+      return;
+    }
+    throw error;
+  }
+  const sourcePath = join(root, 'source.png');
+  const bytes = Buffer.from('candidate parent-bound bytes');
+  await writeFile(sourcePath, bytes);
+  const escapedCandidate = join(outside, 'candidate.png');
+  let swapped = false;
+  const guardedSafePath = async (safeRoot, target, options) => {
+    await assertSafeOutputPath(safeRoot, target, options);
+    if (swapped || !options.targetMayBeMissing || target !== join(dirname(target), 'candidate.png')) {
+      return;
+    }
+    swapped = true;
+    const containerPath = dirname(target);
+    await rename(containerPath, `${containerPath}.creator`);
+    await symlink(outside, containerPath, 'junction');
+  };
+
+  await assert.rejects(createOwnedPublicationCandidate({
+    root,
+    parentPath: root,
+    containerPrefix: '.candidate-parent-bind-',
+    sourcePath,
+    expected: bytes,
+    assertSafePath: guardedSafePath,
+    fileIdentity,
+    readCandidate: async (target) => ({
+      identity: fileIdentity(await lstat(target, { bigint: true })),
+      snapshot: await readFile(target)
+    }),
+    snapshotsMatch: (actual, expected) => Buffer.compare(actual, expected) === 0,
+    syncDirectory: async () => {},
+    conflict: (message) => Object.assign(new Error(message), {
+      code: 'OWNED_CANDIDATE_CONFLICT'
+    })
+  }), { code: 'OWNED_CANDIDATE_CONFLICT' });
+
+  assert.equal(swapped, true);
+  await assert.rejects(access(escapedCandidate), { code: 'ENOENT' });
+});
+
+test('owned candidate marker never adopts an anchor replaced before creator-handle bind', {
+  skip: process.platform !== 'win32'
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-owned-anchor-bind-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourcePath = join(root, 'source.png');
+  const bytes = Buffer.from('anchor creator identity');
+  await writeFile(sourcePath, bytes);
+  let externalAnchor = null;
+  let externalIdentity = null;
+
+  await assert.rejects(createOwnedPublicationCandidate({
+    root,
+    parentPath: root,
+    containerPrefix: '.anchor-bind-',
+    sourcePath,
+    expected: bytes,
+    assertSafePath: assertSafeOutputPath,
+    fileIdentity,
+    readCandidate: async (target) => ({
+      identity: fileIdentity(await lstat(target, { bigint: true })),
+      snapshot: await readFile(target)
+    }),
+    snapshotsMatch: (actual, expected) => Buffer.compare(actual, expected) === 0,
+    syncDirectory: async () => {},
+    conflict: (message) => Object.assign(new Error(message), {
+      code: 'OWNED_CANDIDATE_CONFLICT'
+    }),
+    maybeFault: async (stage, payload) => {
+      if (stage !== 'after_owned_candidate_marker_anchor_reserve_before_handle_bind') return;
+      externalAnchor = payload.anchorPath;
+      await rename(externalAnchor, `${externalAnchor}.creator`);
+      await writeFile(externalAnchor, Buffer.alloc(0));
+      externalIdentity = fileIdentity(await lstat(externalAnchor, { bigint: true }));
+    }
+  }), { code: 'OWNED_CANDIDATE_CONFLICT' });
+
+  const retained = fileIdentity(await lstat(externalAnchor, { bigint: true }));
+  assert.equal(retained.inoExact, externalIdentity.inoExact);
+  assert.equal((await readFile(externalAnchor)).length, 0);
+});
+
+test('owned candidate marker never adopts a same-name replacement after exact install', {
+  skip: process.platform !== 'win32'
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-owned-marker-bind-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourcePath = join(root, 'source.png');
+  const bytes = Buffer.from('marker rename survival');
+  await writeFile(sourcePath, bytes);
+  let externalMarker = null;
+  let externalIdentity = null;
+
+  await assert.rejects(createOwnedPublicationCandidate({
+    root,
+    parentPath: root,
+    containerPrefix: '.marker-bind-',
+    sourcePath,
+    expected: bytes,
+    assertSafePath: assertSafeOutputPath,
+    fileIdentity,
+    readCandidate: async (target) => ({
+      identity: fileIdentity(await lstat(target, { bigint: true })),
+      snapshot: await readFile(target)
+    }),
+    snapshotsMatch: (actual, expected) => Buffer.compare(actual, expected) === 0,
+    syncDirectory: async (directory) => {
+      if (externalMarker !== null || directory === root) return;
+      const markerName = (await readdir(directory)).find((entry) => entry.startsWith('owner-'));
+      if (!markerName) return;
+      externalMarker = join(directory, markerName);
+      await rename(externalMarker, `${externalMarker}.creator`);
+      await writeFile(externalMarker, Buffer.alloc(0));
+      externalIdentity = fileIdentity(await lstat(externalMarker, { bigint: true }));
+    },
+    conflict: (message) => Object.assign(new Error(message), {
+      code: 'OWNED_CANDIDATE_CONFLICT'
+    })
+  }), { code: 'OWNED_CANDIDATE_CONFLICT' });
+
+  const retained = fileIdentity(await lstat(externalMarker, { bigint: true }));
+  assert.equal(retained.inoExact, externalIdentity.inoExact);
+  assert.equal((await readFile(externalMarker)).length, 0);
 });
 
 test('Windows no-replace move retries bounded transient sharing failures', async () => {

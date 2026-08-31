@@ -1,7 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { sameCapturedFileIdentity } from "./exact-namespace.mjs";
+import {
+  capturedIdentitySurvivesHardLink,
+  capturedIdentitySurvivesPublicationRename,
+  sameCapturedFileIdentity,
+} from "./exact-namespace.mjs";
+import { reserveOwnedPrivateEntry } from "./owned-candidate-namespace.mjs";
 
 const COPY_BUFFER_BYTES = 1024 * 1024;
 
@@ -18,6 +23,43 @@ const writeAll = async (handle, buffer, length) => {
   }
 };
 
+const openReservedCreatorHandle = async ({
+  targetPath,
+  reservedIdentity,
+  fileIdentity,
+  conflict,
+}) => {
+  let handle;
+  try {
+    handle = await fs.open(targetPath, "r+");
+  } catch (error) {
+    if (["EACCES", "ENOENT", "EPERM"].includes(error?.code)) {
+      throw conflict("exclusive publication private entry changed before creator handle bind");
+    }
+    throw error;
+  }
+  try {
+    const [handleInfo, pathInfo] = await Promise.all([
+      handle.stat({ bigint: true }),
+      fs.lstat(targetPath, { bigint: true }),
+    ]);
+    const handleIdentity = fileIdentity(handleInfo);
+    if (!handleInfo.isFile() || !pathInfo.isFile() || pathInfo.isSymbolicLink()
+      || Number(handleInfo.size) !== 0 || Number(pathInfo.size) !== 0
+      || !sameCapturedFileIdentity(reservedIdentity, handleIdentity)
+      || !sameCapturedFileIdentity(reservedIdentity, fileIdentity(pathInfo))) {
+      throw conflict("exclusive publication private entry changed before creator handle bind");
+    }
+    return Object.freeze({ handle, creatorIdentity: handleIdentity });
+  } catch (error) {
+    await handle.close().catch(() => {});
+    if (["EACCES", "ENOENT", "EPERM"].includes(error?.code)) {
+      throw conflict("exclusive publication private entry changed before creator handle bind");
+    }
+    throw error;
+  }
+};
+
 /**
  * Copy one source into a namespace entry created by this exact open handle.
  * The returned handle remains open so its caller can bind all subsequent path
@@ -27,11 +69,20 @@ export const openCreatorBoundCandidate = async ({
   sourcePath,
   temporaryPath,
   fileIdentity,
+  reservedIdentity,
+  conflict,
 } = {}) => {
-  if (typeof fileIdentity !== "function") {
-    throw new TypeError("creator-bound candidate fileIdentity must be a function");
+  if (typeof fileIdentity !== "function" || typeof conflict !== "function"
+    || !reservedIdentity) {
+    throw new TypeError("creator-bound candidate dependencies are invalid");
   }
-  const candidateHandle = await fs.open(temporaryPath, "wx");
+  const reserved = await openReservedCreatorHandle({
+    targetPath: temporaryPath,
+    reservedIdentity,
+    fileIdentity,
+    conflict,
+  });
+  const candidateHandle = reserved.handle;
   try {
     const sourceHandle = await fs.open(sourcePath, "r");
     try {
@@ -101,6 +152,7 @@ export const persistCreatorBoundMarker = async ({
   maybeFault,
   randomId,
   markerNameForAnchor,
+  reservePrivateFile,
   moveExactFile,
   linkFile,
   syncDirectory,
@@ -116,15 +168,32 @@ export const persistCreatorBoundMarker = async ({
     return identity;
   };
   await assertContainer("exclusive publication candidate container changed before ownership was durable");
-  const anchorPath = path.join(containerPath, `${anchorPrefix}${randomId()}`);
+  const anchorName = `${anchorPrefix}${randomId()}`;
+  const anchorPath = path.join(containerPath, anchorName);
   await assertSafePath(root, anchorPath, { targetMayBeMissing: true });
-  const anchorHandle = await fs.open(anchorPath, "wx");
-  try {
-    await anchorHandle.sync();
-  } finally {
-    await anchorHandle.close();
-  }
-  const anchorBeforeBind = fileIdentity(await fs.lstat(anchorPath, { bigint: true }));
+  const reservedAnchorIdentity = await reserveOwnedPrivateEntry({
+    root,
+    parentPath: containerPath,
+    entryName: anchorName,
+    platform,
+    expectedParentIdentity: createdContainerIdentity,
+    reserveEntry: reservePrivateFile,
+    conflict,
+    description: "marker",
+  });
+  await maybeFault("after_owned_candidate_marker_anchor_reserve_before_handle_bind", Object.freeze({
+    anchorPath,
+    anchorIdentity: reservedAnchorIdentity,
+  }));
+  const anchorWriter = await openReservedCreatorHandle({
+    targetPath: anchorPath,
+    reservedIdentity: reservedAnchorIdentity,
+    fileIdentity,
+    conflict,
+  });
+  await anchorWriter.handle.sync();
+  const anchorBeforeBind = anchorWriter.creatorIdentity;
+  await anchorWriter.handle.close();
   await maybeFault("after_owned_candidate_marker_anchor_create", Object.freeze({
     anchorPath,
     anchorIdentity: anchorBeforeBind,
@@ -134,26 +203,48 @@ export const persistCreatorBoundMarker = async ({
   let retainedAnchorPath = anchorPath;
   let retainedAnchorIdentity = null;
   if (platform === "win32") {
-    await moveExactFile(anchorPath, markerPath, {
-      platform,
-      expectedIdentity: anchorBeforeBind,
-      root,
-    });
+    try {
+      await moveExactFile(anchorPath, markerPath, {
+        platform,
+        expectedIdentity: anchorBeforeBind,
+        expectedTargetParentIdentity: createdContainerIdentity,
+        root,
+      });
+    } catch (error) {
+      if (["EEXIST", "ENOENT", "ESAFEPATH", "ESOURCECHANGED", "ETARGETCHANGED"]
+        .includes(error?.code)) {
+        throw conflict("exclusive publication marker namespace changed during exact install");
+      }
+      throw error;
+    }
     retainedAnchorPath = null;
   } else {
     await linkFile(anchorPath, markerPath);
     retainedAnchorIdentity = fileIdentity(await fs.lstat(anchorPath, { bigint: true }));
   }
+  await maybeFault("after_owned_candidate_marker_install_before_path_identity", Object.freeze({
+    markerPath,
+    anchorIdentity: anchorBeforeBind,
+  }));
   await syncDirectory(containerPath);
   await syncDirectory(parentPath);
   const markerInfo = await fs.lstat(markerPath, { bigint: true });
+  const markerIdentity = fileIdentity(markerInfo);
+  const markerSurvivedInstall = platform === "win32"
+    ? capturedIdentitySurvivesPublicationRename(anchorBeforeBind, markerIdentity, platform)
+    : capturedIdentitySurvivesHardLink(anchorBeforeBind, markerIdentity);
+  if (!markerInfo.isFile() || markerInfo.isSymbolicLink() || Number(markerInfo.size) !== 0
+    || !markerSurvivedInstall
+    || path.basename(markerPath) !== markerNameForAnchor(anchorBeforeBind)) {
+    throw conflict("exclusive publication owner marker changed before identity was durable");
+  }
   const containerIdentity = await assertContainer(
     "exclusive publication candidate container changed while ownership became durable",
   );
   return Object.freeze({
     containerIdentity,
     markerPath,
-    markerIdentity: fileIdentity(markerInfo),
+    markerIdentity,
     anchorPath: retainedAnchorPath,
     anchorIdentity: retainedAnchorIdentity,
   });

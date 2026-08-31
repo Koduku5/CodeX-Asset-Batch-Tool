@@ -15,6 +15,7 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 public sealed class ExactSourceIdentityException : Exception {}
+public sealed class ExactTargetParentIdentityException : Exception {}
 public sealed class ExactNamespacePathException : Exception {}
 
 public static class ExactNamespaceMove {
@@ -206,6 +207,23 @@ public static class ExactNamespaceMove {
     }
   }
 
+  private static void AssertTargetParentIdentity(
+    SafeFileHandle handle,
+    bool hasExpectedIdentity,
+    ulong expectedDevice,
+    ulong expectedInode
+  ) {
+    if (!hasExpectedIdentity) return;
+    ByHandleFileInformation file;
+    if (!GetFileInformationByHandle(handle, out file)) {
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+    ulong inode = ((ulong)file.FileIndexHigh << 32) | file.FileIndexLow;
+    if ((ulong)file.VolumeSerialNumber != expectedDevice || inode != expectedInode) {
+      throw new ExactTargetParentIdentityException();
+    }
+  }
+
   public static void Move(
     string source,
     string target,
@@ -215,7 +233,10 @@ public static class ExactNamespaceMove {
     ulong expectedInode,
     ulong expectedSize,
     double expectedLastWriteMs,
-    double expectedChangeMs
+    double expectedChangeMs,
+    bool hasExpectedTargetParentIdentity,
+    ulong expectedTargetParentDevice,
+    ulong expectedTargetParentInode
   ) {
     const uint DeleteAccess = 0x00010000;
     // Keep reads available while this handle is open, but deny new writes and
@@ -235,6 +256,12 @@ public static class ExactNamespaceMove {
       using (SafeFileHandle parentHandle = OpenDirectory(targetParent, false)) {
         AssertNotReparsePoint(parentHandle);
         AssertHandleAtExpectedRootPath(parentHandle, root, targetParent);
+        AssertTargetParentIdentity(
+          parentHandle,
+          hasExpectedTargetParentIdentity,
+          expectedTargetParentDevice,
+          expectedTargetParentInode
+        );
         byte[] name = Encoding.Unicode.GetBytes(targetName);
         int rootOffset = IntPtr.Size;
         int lengthOffset = rootOffset + IntPtr.Size;
@@ -321,7 +348,10 @@ try {
       [UInt64]::Parse($env:KA_EXACT_NAMESPACE_INODE),
       [UInt64]::Parse($env:KA_EXACT_NAMESPACE_SIZE),
       [Double]::Parse($env:KA_EXACT_NAMESPACE_MTIME_MS, [Globalization.CultureInfo]::InvariantCulture),
-      [Double]::Parse($env:KA_EXACT_NAMESPACE_CTIME_MS, [Globalization.CultureInfo]::InvariantCulture)
+      [Double]::Parse($env:KA_EXACT_NAMESPACE_CTIME_MS, [Globalization.CultureInfo]::InvariantCulture),
+      ($env:KA_EXACT_NAMESPACE_HAS_TARGET_PARENT_IDENTITY -eq '1'),
+      [UInt64]::Parse($env:KA_EXACT_NAMESPACE_TARGET_PARENT_DEVICE),
+      [UInt64]::Parse($env:KA_EXACT_NAMESPACE_TARGET_PARENT_INODE)
     )
   }
   exit 0
@@ -329,6 +359,7 @@ try {
   $failure = $_.Exception
   while ($null -ne $failure.InnerException) { $failure = $failure.InnerException }
   if ($failure.GetType().Name -eq 'ExactSourceIdentityException') { exit 18 }
+  if ($failure.GetType().Name -eq 'ExactTargetParentIdentityException') { exit 24 }
   if ($failure.GetType().Name -eq 'ExactNamespacePathException') { exit 23 }
   if ($failure -is [System.ComponentModel.Win32Exception]) {
     if ($failure.NativeErrorCode -eq 80 -or $failure.NativeErrorCode -eq 183) { exit 17 }
@@ -345,7 +376,8 @@ const runWindowsExactFileOperation = async ({
   source,
   target = '',
   root = '',
-  expectedIdentity
+  expectedIdentity,
+  expectedTargetParentIdentity = null,
 }) => {
   if (!expectedIdentity) throw new TypeError('Windows exact move requires an expected source identity');
   const exactInode = expectedIdentity.inoExact
@@ -359,6 +391,15 @@ const runWindowsExactFileOperation = async ({
     || !Number.isFinite(expectedIdentity.mtimeMs)
     || !Number.isFinite(expectedIdentity.ctimeMs)) {
     throw new TypeError('Windows exact namespace mutation requires size and write-time identity');
+  }
+  const targetParentInode = expectedTargetParentIdentity?.inoExact
+    ?? (Number.isSafeInteger(expectedTargetParentIdentity?.ino)
+      ? String(expectedTargetParentIdentity.ino)
+      : null);
+  if (expectedTargetParentIdentity !== null && targetParentInode === null) {
+    const error = new Error('Windows exact move requires a lossless target-parent file id');
+    error.code = 'ETARGETIDENTITYUNSAFE';
+    throw error;
   }
   const encoded = Buffer.from(WINDOWS_EXACT_NAMESPACE_SCRIPT, 'utf16le').toString('base64');
   const exitCode = await new Promise((resolve, reject) => {
@@ -378,7 +419,11 @@ const runWindowsExactFileOperation = async ({
         KA_EXACT_NAMESPACE_INODE: exactInode,
         KA_EXACT_NAMESPACE_SIZE: expectedIdentity.sizeExact ?? String(expectedIdentity.size),
         KA_EXACT_NAMESPACE_MTIME_MS: String(expectedIdentity.mtimeMs),
-        KA_EXACT_NAMESPACE_CTIME_MS: String(expectedIdentity.ctimeMs)
+        KA_EXACT_NAMESPACE_CTIME_MS: String(expectedIdentity.ctimeMs),
+        KA_EXACT_NAMESPACE_HAS_TARGET_PARENT_IDENTITY: expectedTargetParentIdentity === null ? '0' : '1',
+        KA_EXACT_NAMESPACE_TARGET_PARENT_DEVICE: expectedTargetParentIdentity?.devExact
+          ?? String(expectedTargetParentIdentity?.dev ?? 0),
+        KA_EXACT_NAMESPACE_TARGET_PARENT_INODE: targetParentInode ?? '0'
       }
     });
     child.once('error', reject);
@@ -393,6 +438,7 @@ const runWindowsExactFileOperation = async ({
   else if (exitCode === 19 || !await pathExists(source)) error.code = 'ENOENT';
   else if (exitCode === 22) error.code = 'EBUSY';
   else if (exitCode === 23) error.code = 'ESAFEPATH';
+  else if (exitCode === 24) error.code = 'ETARGETCHANGED';
   else if (exitCode === 13) error.code = 'EACCES';
   else error.code = 'EBUSY';
   throw error;
@@ -403,14 +449,16 @@ export const moveWithWindowsFileApi = async (
   target,
   expectedIdentity,
   root = '',
-  directory = false
+  directory = false,
+  expectedTargetParentIdentity = null,
 ) => (
   runWindowsExactFileOperation({
     action: directory ? 'move-directory' : 'move',
     source,
     target,
     root,
-    expectedIdentity
+    expectedIdentity,
+    expectedTargetParentIdentity,
   })
 );
 
