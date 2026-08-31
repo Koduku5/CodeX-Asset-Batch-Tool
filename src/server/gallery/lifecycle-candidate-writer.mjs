@@ -1,8 +1,11 @@
-import { lstat, open, readFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { lstat } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
 
 import { fail } from './errors.mjs';
-import { syncGalleryDirectory } from './persistence.mjs';
+import {
+  replacePrivateFileContentsExact,
+  reservePrivateFileNoReplace
+} from './exclusive-move.mjs';
 import { fileIdentity, sameFileIdentity, sameFileObject } from './publication-identity.mjs';
 
 export const createLifecycleCandidateWriter = ({
@@ -23,76 +26,76 @@ export const createLifecycleCandidateWriter = ({
   const reserveCandidate = async (phase) => {
     const state = getState();
     const reservationToken = state.candidateReservationToken;
-    let handle;
+    let identity;
     try {
-      if (reservationToken) {
-        try {
-          handle = await open(candidate.absolute, 'wx');
-        } catch (error) {
-          if (error?.code !== 'EEXIST') throw error;
-          return false;
-        }
-        await handle.writeFile(reservationToken);
-        await handle.sync();
-        await syncGalleryDirectory(dirname(candidate.absolute));
-        const before = await handle.stat({ bigint: true });
-        const pathInfo = await lstat(candidate.absolute, { bigint: true });
-        const after = await handle.stat({ bigint: true });
-        if (!before.isFile() || !pathInfo.isFile() || pathInfo.isSymbolicLink()
-          || !sameFileObject(fileIdentity(before), fileIdentity(pathInfo))
-          || !sameFileObject(fileIdentity(before), fileIdentity(after))) {
-          fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选保留令牌不属于当前 publication', {
-            status: 409
-          });
-        }
-      } else {
-        try {
-          handle = await open(candidate.absolute, 'wx');
-        } catch (error) {
-          if (error?.code !== 'EEXIST') throw error;
-          fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选私有命名空间已被其他写入者占用', {
-            status: 409
-          });
-        }
+      identity = await reservePrivateFileNoReplace(
+        dirname(candidate.absolute),
+        basename(candidate.absolute),
+        { root: context.projectRoot }
+      );
+    } catch (error) {
+      if (error?.code === 'EEXIST' && reservationToken) return false;
+      if ([
+        'EEXIST', 'ENOENT', 'ESAFEPATH', 'ESOURCECHANGED',
+        'ETARGETCHANGED', 'EACCES', 'EBUSY', 'EPERM', 'ENOTSUP'
+      ].includes(error?.code)) {
+        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选私有命名空间无法按项目根精确保留', {
+          status: 409,
+          cause: error
+        });
       }
-      const identity = fileIdentity(await handle.stat({ bigint: true }));
-      await lifecycleFault(state.phase === 'resetting'
-        ? 'after_lifecycle_output_candidate_reset_reserve_unjournaled'
-        : 'after_lifecycle_output_candidate_reserve_unjournaled');
-      await persistState({
-        ...state,
-        phase,
-        candidateIdentity: identity,
-        candidateReservationToken: null,
-        publishedIdentity: null
-      });
-      await lifecycleFault('after_lifecycle_output_candidate_reserve_journaled');
-      return true;
-    } finally {
-      await handle?.close().catch(() => {});
+      throw error;
     }
+    await lifecycleFault(state.phase === 'resetting'
+      ? 'after_lifecycle_output_candidate_reset_reserve_unjournaled'
+      : 'after_lifecycle_output_candidate_reserve_unjournaled');
+    await persistState({
+      ...state,
+      phase,
+      candidateIdentity: identity,
+      candidateReservationToken: null,
+      publishedIdentity: null
+    });
+    await lifecycleFault('after_lifecycle_output_candidate_reserve_journaled');
+    return true;
   };
 
   const finishCandidateWrite = async (nextPhase) => {
     const state = getState();
-    let handle;
+    let sourceInfo;
     try {
-      handle = await open(candidate.absolute, 'r+');
-      const before = fileIdentity(await handle.stat({ bigint: true }));
-      if (!sameFileIdentity(before, state.candidateIdentity)) {
-        return false;
-      }
-      await handle.truncate(0);
-      await handle.writeFile(await readFile(blobAbsolute));
-      await handle.sync();
-      const after = fileIdentity(await handle.stat({ bigint: true }));
-      if (!sameFileObject(before, after)) {
-        return false;
-      }
-    } finally {
-      await handle?.close().catch(() => {});
+      sourceInfo = await lstat(blobAbsolute, { bigint: true });
+      if (!sourceInfo.isFile() || sourceInfo.isSymbolicLink()) return false;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return false;
+      throw error;
     }
-    await syncGalleryDirectory(dirname(candidate.absolute));
+    let writtenIdentity;
+    try {
+      writtenIdentity = await replacePrivateFileContentsExact({
+        root: context.projectRoot,
+        parentPath: dirname(candidate.absolute),
+        entryName: basename(candidate.absolute),
+        expectedParentIdentity: null,
+        expectedIdentity: state.candidateIdentity,
+        sourcePath: blobAbsolute,
+        expectedSourceIdentity: fileIdentity(sourceInfo)
+      });
+    } catch (error) {
+      if (['ENOENT', 'ESOURCECHANGED'].includes(error?.code)) return false;
+      if ([
+        'ESAFEPATH', 'ETARGETCHANGED', 'EACCES', 'EBUSY', 'EPERM', 'ENOTSUP'
+      ].includes(error?.code)) {
+        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '输出候选无法按项目根和精确身份写入', {
+          status: 409,
+          cause: error
+        });
+      }
+      throw error;
+    }
+    if (!sameFileObject(state.candidateIdentity, writtenIdentity)) {
+      return false;
+    }
     let prepared;
     try {
       prepared = await captureOwnedPng(context, candidate.relative, state.next.snapshot);
@@ -100,7 +103,7 @@ export const createLifecycleCandidateWriter = ({
       if (isUnownedCandidate(error)) return false;
       throw error;
     }
-    if (!sameFileObject(prepared.identity, state.candidateIdentity)) {
+    if (!sameFileIdentity(prepared.identity, writtenIdentity)) {
       return false;
     }
     await lifecycleFault('after_lifecycle_output_candidate_write_unjournaled');
