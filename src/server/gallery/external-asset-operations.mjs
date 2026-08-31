@@ -1,7 +1,11 @@
 import { installGalleryBlob } from './blob-store.mjs';
 import { IMAGE_OUTPUT_RELATIVE_ROOT, TYPE_DIRECTORIES } from './constants.mjs';
 import { fail } from './errors.mjs';
-import { preserveCurrentState, storeImmutableReceipt } from './gallery-index.mjs';
+import {
+  preserveCurrentState,
+  readCurrentState,
+  storeImmutableReceipt
+} from './gallery-index.mjs';
 import { activeTrashedImageIds, writeBindingState } from './lifecycle-state.mjs';
 import { makeAssetKey, makeImportedImageId, normalizeReceipt } from './receipt-contracts.mjs';
 import { assertProjectId, findReceipt, normalizeClock } from './service-contracts.mjs';
@@ -158,8 +162,16 @@ export const createGalleryExternalAssetOperations = ({
             bindings
           }));
         }
+        const durableCurrent = targetAlreadyHasImage
+          ? await readCurrentState(context.projectRoot, context.paths)
+          : null;
         const preservedCurrent = targetAlreadyHasImage
-          ? preserveCurrentState(context.index, createdAt)
+          ? preserveCurrentState(context.index, createdAt, {
+            sourceIdentityByImageId: durableCurrent?.sourceIdentityByImageId
+              ?? context.index.sourceIdentityByImageId,
+            unownedSourceImageIds: durableCurrent?.unownedSourceImageIds
+              ?? context.index.unownedSourceImageIds
+          })
           : null;
         context = await rebuildAndCache(context, rawReceipts, createdAt, preservedCurrent
           ? { currentState: preservedCurrent }

@@ -26,20 +26,15 @@ const isFormalPrimaryGeneration = (receipt) => receipt.originKind === 'generatio
 export const historicalAliasCoveredByReceipt = (alias, receipt) => (
   alias?.originKind === 'historical_import'
   && isFormalPrimaryGeneration(receipt)
-  && (exactSourceKey(alias) === exactSourceKey(receipt)
-    || (/^legacy-[a-f0-9]{16}$/u.test(alias.assetId)
-      && sourceNamespaceKey(alias) === sourceNamespaceKey(receipt)))
+  && exactSourceKey(alias) === exactSourceKey(receipt)
 );
 
 export const omitCoveredHistoricalAliases = (receipts) => {
   const formalReceipts = [...receipts.values()].filter(isFormalPrimaryGeneration);
   const formalSources = new Set(formalReceipts.map(exactSourceKey));
-  const fallbackSources = new Set(formalReceipts.map(sourceNamespaceKey));
   return new Map([...receipts].filter(([, receipt]) => (
     receipt.originKind !== 'historical_import'
-    || (!formalSources.has(exactSourceKey(receipt))
-      && (!/^legacy-[a-f0-9]{16}$/u.test(receipt.assetId)
-        || !fallbackSources.has(sourceNamespaceKey(receipt))))
+    || !formalSources.has(exactSourceKey(receipt))
   )));
 };
 
