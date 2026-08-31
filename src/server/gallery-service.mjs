@@ -102,7 +102,7 @@ export function createGalleryService({
 
   const reconcileInternal = async (
     { id, projectRoot, rootIdentity },
-    { allowStored = true } = {}
+    { allowStored = true, rejectPurgedImageId = null } = {}
   ) => {
     const rootContext = { id, projectRoot, rootIdentity };
     const checkpoint = () => assertRootIdentityUnchanged(rootContext);
@@ -113,6 +113,7 @@ export function createGalleryService({
       projectRoot, paths, beforeWrite: checkpoint, currentVersionFault, lifecycleFault
     });
     const purgeTombstones = createPurgeTombstoneProjection(purgeRecovery);
+    if (rejectPurgedImageId) purgeTombstones.assertMutable(rejectPurgedImageId);
     await checkpoint();
     const lifecycle = await loadGalleryLifecycleState(projectRoot, paths);
     let lifecyclePublication = await readLifecyclePublication(projectRoot, paths);
@@ -360,15 +361,8 @@ export function createGalleryService({
           snapshot: verified.snapshot,
           fallbackCreatedAt: normalizeClock(clock)
         });
-        await installGalleryBlob(
-          projectRoot,
-          normalized.source.path,
-          normalized.source,
-          { beforeWrite: () => assertRootIdentityUnchanged(prepared) }
-        );
-        await assertRootIdentityUnchanged(prepared);
-        await registrationFault('after_blob_install');
-        const context = await reconcileAndCache(prepared, { allowStored: true });
+        const context = await reconcileAndCache(prepared,
+          { allowStored: true, rejectPurgedImageId: normalized.imageId });
         await assertRootIdentityUnchanged(context);
         context.purgeTombstones.assertMutable(normalized.imageId);
         if (normalized.parentImageId) {
@@ -385,6 +379,14 @@ export function createGalleryService({
         }
         const checkpoint = () => assertRootIdentityUnchanged(context);
         await checkpoint();
+        await installGalleryBlob(
+          projectRoot,
+          normalized.source.path,
+          normalized.source,
+          { beforeWrite: checkpoint }
+        );
+        await checkpoint();
+        await registrationFault('after_blob_install');
         const stored = await storeImmutableReceipt(
           projectRoot,
           context.paths,

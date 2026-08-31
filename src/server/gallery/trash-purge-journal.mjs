@@ -48,8 +48,12 @@ const normalizeJournal = (value) => {
     fail('GALLERY_TRASH_PURGE_INVALID', '回收站永久清理日志无效', { status: 409 });
   }
   const receiptTargets = normalizeTargets(value.receiptTargets, true);
-  const purgedImageIds = receiptTargets.map((target) => basename(target.path, '.json'));
-  if (purgedImageIds.some((imageId) => !IMAGE_ID_PATTERN.test(imageId))) {
+  const receiptImageIds = receiptTargets.map((target) => basename(target.path, '.json'));
+  const purgedImageIds = value.purgedImageIds ?? receiptImageIds;
+  if (!Array.isArray(purgedImageIds)
+    || purgedImageIds.some((imageId) => !IMAGE_ID_PATTERN.test(imageId))
+    || new Set(purgedImageIds).size !== purgedImageIds.length
+    || receiptImageIds.some((imageId) => !purgedImageIds.includes(imageId))) {
     fail('GALLERY_TRASH_PURGE_INVALID', '回收站永久清理回执路径无效', { status: 409 });
   }
   return Object.freeze({
@@ -57,7 +61,7 @@ const normalizeJournal = (value) => {
     kind: 'gallery-trash-purge',
     deletionId: value.deletionId,
     receiptTargets,
-    purgedImageIds: Object.freeze(purgedImageIds),
+    purgedImageIds: Object.freeze([...purgedImageIds]),
     blobTargets: normalizeTargets(value.blobTargets, false),
     sourceTargets: normalizeTargets(value.sourceTargets, false),
     nextBindings: normalizeBindingState(value.nextBindings),

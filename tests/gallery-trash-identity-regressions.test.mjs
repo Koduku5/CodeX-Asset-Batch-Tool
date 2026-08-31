@@ -784,6 +784,87 @@ test('completed purge journal permanently suppresses a recreated required receip
   assert.deepEqual(await readFile(blobAbsolute), PRIMARY_PNG);
 });
 
+test('permanent purge tombstones the historical alias derived from a formal receipt', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await initialIdentity(fixture);
+  const assetId = 'CHAR-009-EP1';
+  const assetName = '别名测试';
+  const formalImageId = imageId('formal-alias-tombstone');
+  const stagedPath = `输出/资产图/角色/${assetId}_${assetName}.png`;
+  const fingerprint = sha256(Buffer.from(formalImageId));
+  await writeJson(join(fixture.root, 'cache', '出图队列.json'), {
+    version: 4,
+    items: [{
+      key: `角色:${assetId}`,
+      sheetName: '角色',
+      assetId,
+      assetName,
+      prompt: '普通 formal 出图',
+      outputPath: stagedPath,
+      inputFingerprint: fingerprint
+    }]
+  });
+  await writeJson(join(fixture.root, 'cache', '出图进度.json'), {
+    version: 3,
+    items: {
+      [`角色:${assetId}`]: {
+        status: 'running',
+        outputPath: stagedPath,
+        inputFingerprint: fingerprint,
+        updatedAt: '2026-08-30T02:05:00.000Z'
+      }
+    }
+  });
+  await writePng(fixture.root, stagedPath, OTHER_PNG);
+  await fixture.service.registerReceipt({
+    projectId: PROJECT_ID,
+    receipt: {
+      version: 1,
+      imageId: formalImageId,
+      assetKey: `characters:${assetId}`,
+      assetId,
+      assetName,
+      assetType: 'characters',
+      parentImageId: null,
+      backend: 'builtin',
+      status: 'current',
+      outputPath: stagedPath,
+      usedPrompt: '普通 formal 出图',
+      promptSource: 'exact',
+      revisionInstruction: '',
+      inputFingerprint: fingerprint,
+      file: { sha256: sha256(OTHER_PNG), size: OTHER_PNG.length, width: 1, height: 1 },
+      createdAt: '2026-08-30T02:06:00.000Z'
+    }
+  });
+  await writeJson(join(fixture.root, 'cache', '出图进度.json'), {
+    version: 3,
+    items: {
+      [`角色:${assetId}`]: {
+        status: 'completed',
+        backend: 'builtin',
+        outputPath: stagedPath,
+        inputFingerprint: fingerprint,
+        updatedAt: '2026-08-30T02:07:00.000Z'
+      }
+    }
+  });
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: formalImageId,
+    scope: 'asset'
+  });
+  await fixture.service.permanentlyDeleteTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  });
+  await writePng(fixture.root, stagedPath, OTHER_PNG);
+
+  const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets.some((asset) => asset.assetId === assetId), false);
+});
+
 test('permanent purge tombstones reject normal receipt and external import replays',
   async (t) => {
     await t.test('receipt registration', async (context) => {
@@ -800,12 +881,16 @@ test('permanent purge tombstones reject normal receipt and external import repla
         projectId: PROJECT_ID,
         deletionId: deleted.deletionId
       });
+      const blobAbsolute = join(fixture.root, ...receipt.blobPath.split('/'));
+      await rm(blobAbsolute, { force: true });
       await writePng(fixture.root, receipt.source.path, PRIMARY_PNG);
+      await assert.rejects(access(blobAbsolute), { code: 'ENOENT' });
 
       await assert.rejects(fixture.service.registerReceipt({
         projectId: PROJECT_ID,
         receipt
       }), { code: 'GALLERY_IMAGE_PERMANENTLY_DELETED' });
+      await assert.rejects(access(blobAbsolute), { code: 'ENOENT' });
       assert.equal((await fixture.service.list({ projectId: PROJECT_ID })).assets
         .some((asset) => asset.assetId === ASSET_ID), false);
       assert.equal((await fixture.createService().list({ projectId: PROJECT_ID, refresh: true })).assets

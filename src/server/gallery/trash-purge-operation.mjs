@@ -7,6 +7,7 @@ import { permanentDeletionClosure } from './trash-delete-selection.mjs';
 import { galleryNamespaceKey } from './stable-output-paths.mjs';
 import { assertSafePath, projectPath } from './path-safety.mjs';
 import { fileIdentity, sameFileIdentity } from './publication-identity.mjs';
+import { makeImportedImageId } from './receipt-contracts.mjs';
 import { assertProjectId, normalizeClock } from './service-contracts.mjs';
 import { beginTrashPurge, recoverTrashPurge } from './trash-purge-journal.mjs';
 
@@ -22,6 +23,20 @@ const relativePath = (root, target) => relative(root, target).replaceAll('\\', '
 const uniqueTargets = (targets) => [...new Map(targets.map((target) => [
   galleryNamespaceKey(target.path), target
 ])).values()];
+
+const purgeTombstoneImageIds = (entry, imageIds) => {
+  const tombstones = new Set(imageIds);
+  for (const imageId of imageIds) {
+    const ownership = entry.purgeOwnershipByImageId[imageId];
+    const version = entry.versions.find((item) => item.imageId === imageId);
+    const digest = ownership?.blobPath.match(/\/([a-f0-9]{64})\.png$/u)?.[1];
+    const assetKey = version?.assetKey ?? entry.assetKey;
+    if (digest && assetKey) {
+      tombstones.add(makeImportedImageId({ assetKey, sha256: digest }));
+    }
+  }
+  return Object.freeze([...tombstones]);
+};
 
 const assertOwnedFileUnchanged = async (context, target, expectedIdentity, imageId) => {
   try {
@@ -144,6 +159,7 @@ export const createTrashPurgeOperation = ({
       };
       await beginTrashPurge(context.projectRoot, context.paths, {
         deletionId,
+        purgedImageIds: purgeTombstoneImageIds(entry, removedImageIds),
         receiptTargets,
         blobTargets,
         sourceTargets,
