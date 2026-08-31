@@ -6,6 +6,7 @@ import {
   sanitizeScreenplayFilename
 } from './software-workspace/contracts.mjs';
 import { fail } from './screenplay-pipeline/contracts.mjs';
+import { readScreenplayAgentPrompt } from './screenplay-pipeline/agent-prompt-resource.mjs';
 import { extractScreenplayDocxText } from './screenplay-pipeline/docx-text-extractor.mjs';
 import { extractEpisodeCandidates } from './screenplay-pipeline/episode-candidate-extraction.mjs';
 import { readEpisodeCandidateResults } from './screenplay-pipeline/episode-candidate-store.mjs';
@@ -96,6 +97,16 @@ export const createScreenplayPipelineSupervisor = ({
   }
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
   if (typeof extractDocxText !== 'function') throw new TypeError('extractDocxText must be a function');
+  const promptedCategoryTurn = runCategoryTurn === null ? null : async (invocation) => (
+    runCategoryTurn(Object.freeze({
+      ...invocation,
+      prompt: await readScreenplayAgentPrompt({
+        sharedAssetsRoot: workspace.sharedAssetsRoot,
+        task: 'candidate',
+        category: invocation.category
+      })
+    }))
+  );
   const activeExtractions = activeExtractionsFor(workspace);
   const runMergeBlock = createMergeBlockRunner({
     runMergeTurn,
@@ -186,7 +197,7 @@ export const createScreenplayPipelineSupervisor = ({
               document,
               episodeIndex,
               operationId,
-              runCategoryTurn,
+              runCategoryTurn: promptedCategoryTurn,
               reconcileCategoryTurn,
               recoverOnly,
               authorizeCategoryAttempt: () => assertScreenplayCallActive(
@@ -287,7 +298,7 @@ export const createScreenplayPipelineSupervisor = ({
   const schedulerCoordinator = createScreenplaySchedulerCoordinator({
     workspace,
     openProjectSession: openScheduledProject,
-    runCategoryTurn,
+    runCategoryTurn: promptedCategoryTurn,
     reconcileCategoryTurn,
     runMergeBlock,
     partitionMaybeFault

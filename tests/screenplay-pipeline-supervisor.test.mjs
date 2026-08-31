@@ -79,8 +79,12 @@ const createFixture = async (context, {
   context.after(() => rm(root, { recursive: true, force: true }));
   const engineRoot = join(root, 'engine');
   const softwareRoot = join(root, 'software');
-  await mkdir(join(engineRoot, 'assets'), { recursive: true });
+  const candidatePromptRoot = join(engineRoot, 'assets', '剧本资产分析', '候选提取');
+  await mkdir(candidatePromptRoot, { recursive: true });
   await writeFile(join(engineRoot, 'assets', 'catalog.json'), '{}\n', 'utf8');
+  await Promise.all(['characters', 'extras', 'scenes', 'props', 'creatures'].map((category) => (
+    writeFile(join(candidatePromptRoot, `${category}.md`), `${category} test prompt\n`, 'utf8')
+  )));
   const workspace = createSoftwareWorkspace({ softwareRoot, engineRoot });
   const controlledRunCategoryTurn = runCategoryTurn && (async (invocation) => {
     const identity = categoryAttemptIdentity?.(invocation) ?? {
@@ -1079,7 +1083,7 @@ test('successor merges extend a persisted identity through the full predecessor 
           && [1, 7, 13].includes(invocation.episodeIndex)
           ? [{
               proposedName: '林舟',
-              visualForm: '工作服',
+              appearanceSetting: '工作服',
               evidence: [evidenceFor(invocation.episodeIndex)]
             }]
           : []
@@ -1333,7 +1337,7 @@ test('first merge invocation binds successful receipts and confirmed failed memb
         candidates: invocation.episodeIndex === 1 && invocation.category === 'characters'
           ? [{
               proposedName: '角色1',
-              visualForm: '第一集造型',
+              appearanceSetting: '第一集造型',
               evidence: [{
                 sceneIndex: 1,
                 startByte: candidateStart,
@@ -1409,12 +1413,12 @@ test('first merge invocation binds successful receipts and confirmed failed memb
     candidateId: candidate.candidateId,
     category: candidate.category,
     proposedName: candidate.proposedName,
-    visualForm: candidate.visualForm
+    appearanceSetting: candidate.appearanceSetting
   })), [{
     candidateId: 'CAND-EP0001-CHAR-0001',
     category: 'characters',
     proposedName: '角色1',
-    visualForm: '第一集造型'
+    appearanceSetting: '第一集造型'
   }]);
   assert.match(invocations[0].candidateReceiptHashes[0].receiptHash, /^[a-f0-9]{64}$/u);
   assert.match(invocations[0].inputFingerprint, /^[a-f0-9]{64}$/u);
@@ -1461,9 +1465,9 @@ const createReadyMergeFixture = async (context, responseForInvocation, options =
         category: invocation.category,
         sourceFingerprint: invocation.sourceFingerprint,
         candidates: invocation.category === 'characters'
-          ? [{ proposedName: '林舟', visualForm: '工作服', evidence: [evidenceFor('林舟')] }]
+          ? [{ proposedName: '林舟', appearanceSetting: '工作服', evidence: [evidenceFor('林舟')] }]
           : invocation.category === 'props'
-            ? [{ proposedName: '铜钥匙', visualForm: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
+            ? [{ proposedName: '铜钥匙', appearanceSetting: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
             : []
       },
       toolCalls: []
@@ -1749,7 +1753,7 @@ test('a successor no-op checkpoint binds its fixed failed member and predecessor
         candidates: invocation.episodeIndex === 1 && invocation.category === 'characters'
           ? [{
               proposedName: '角色1',
-              visualForm: '第一集造型',
+              appearanceSetting: '第一集造型',
               evidence: [{
                 sceneIndex: 1,
                 startByte: candidateStart,
@@ -2203,7 +2207,7 @@ test('tampering an immutable partition revision fails closed through public read
   }), { code: 'MERGE_PARTITION_STATE_INVALID' });
 });
 
-test('one frozen episode persists five category checkpoints and canonical visual-form candidates', async (context) => {
+test('one frozen episode persists five category checkpoints and canonical appearance candidates', async (context) => {
   const invocations = [];
   const screenplay = [
     '第一集 雾港',
@@ -2224,13 +2228,13 @@ test('one frozen episode persists five category checkpoints and canonical visual
   const secondSceneStartByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('第2场')));
   const outputs = {
     characters: [
-      { proposedName: '林舟', visualForm: '黑色风衣造型', evidence: [secondLin] },
-      { proposedName: '林舟', visualForm: '黑色风衣造型', evidence: [firstLin, firstLin] }
+      { proposedName: '林舟', appearanceSetting: '黑色风衣造型', evidence: [secondLin] },
+      { proposedName: '林舟', appearanceSetting: '黑色风衣造型', evidence: [firstLin, firstLin] }
     ],
     extras: [],
-    scenes: [{ proposedName: '雾港仓库', visualForm: '仓库空间', evidence: [warehouse] }],
-    props: [{ proposedName: '守卫长枪', visualForm: '制式长枪', evidence: [rifle] }],
-    creatures: [{ proposedName: '灰鲸', visualForm: '雾中形态', evidence: [whale] }]
+    scenes: [{ proposedName: '雾港仓库', appearanceSetting: '仓库空间', evidence: [warehouse] }],
+    props: [{ proposedName: '守卫长枪', appearanceSetting: '制式长枪', evidence: [rifle] }],
+    creatures: [{ proposedName: '灰鲸', appearanceSetting: '雾中形态', evidence: [whale] }]
   };
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => {
@@ -2270,10 +2274,10 @@ test('one frozen episode persists five category checkpoints and canonical visual
   assert.deepEqual(invocations.map(({ category }) => category), [
     'characters', 'extras', 'scenes', 'props', 'creatures'
   ]);
-  assert.equal(invocations.every(({ outputSchema, schemaId, schemaSha256, templateRevision,
+  assert.equal(invocations.every(({ outputSchema, schemaId, schemaSha256, prompt,
     inputFingerprint }) => outputSchema.$id === schemaId
       && /^[a-f0-9]{64}$/u.test(schemaSha256)
-      && templateRevision === 'episode-visual-form-candidates-v1'
+      && typeof prompt === 'string' && prompt.endsWith('test prompt\n')
       && /^[a-f0-9]{64}$/u.test(inputFingerprint)), true);
   assert.deepEqual(extracted.checkpoints.map(({ category, status: checkpointStatus }) => ({
     category, status: checkpointStatus
@@ -2825,7 +2829,7 @@ test('structure semantic and proven timeout failures explicitly retry on new thr
       if (attempt === 1 && invocation.category === 'scenes') {
         output.candidates = [{
           proposedName: '越界场景',
-          visualForm: '不可信形态',
+          appearanceSetting: '不可信形态',
           evidence: [{ sceneIndex: 1, startByte: 0, endByte: 3, text: '第一' }]
         }];
       }
@@ -3196,7 +3200,7 @@ test('public status rejects persisted candidates that no longer bind to the froz
         sourceFingerprint,
         candidates: category === 'props' ? [{
           proposedName: '门铃',
-          visualForm: '黄铜门铃',
+          appearanceSetting: '黄铜门铃',
           evidence: [{
             sceneIndex: 1,
             startByte,
@@ -3255,7 +3259,7 @@ test('strict Agent and evidence failures exhaust without forging a category chec
   const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('门铃')));
   const validCandidate = {
     proposedName: '门铃',
-    visualForm: '黄铜门铃',
+    appearanceSetting: '黄铜门铃',
     evidence: [{
       sceneIndex: 1,
       startByte,

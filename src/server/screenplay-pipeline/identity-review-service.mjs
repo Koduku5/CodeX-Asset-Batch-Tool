@@ -59,7 +59,9 @@ const unresolvedCases = (partition, candidateById) => {
     const candidates = group.candidateIds.map((candidateId) => candidateById.get(candidateId));
     const conflictTypes = group.candidateIds.length > 1 ? ['identity'] : [];
     if (new Set(candidates.map(({ proposedName }) => proposedName)).size > 1) conflictTypes.push('name');
-    if (new Set(candidates.map(({ visualForm }) => visualForm)).size > 1) conflictTypes.push('visual_form');
+    if (new Set(candidates.map(({ appearanceSetting }) => appearanceSetting)).size > 1) {
+      conflictTypes.push('visual_form');
+    }
     conflictTypes.push('production_qualification');
     return {
       caseId: `review-${group.groupId}`,
