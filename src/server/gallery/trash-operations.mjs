@@ -29,7 +29,6 @@ import {
 import { publishDeletedAssetOutputs } from './trash-output-publication.mjs';
 import {
   assertTrashPurgeOwnershipUnchanged,
-  captureTrashPurgeOwnership,
   createTrashPurgeOperation
 } from './trash-purge-operation.mjs';
 import {
@@ -83,7 +82,8 @@ export const createGalleryTrashOperations = ({
         const selected = findReceipt(context.index, selectedImageId);
         const selectedImageIds = deletionClosure(context.index, selectedImageId, scope);
         await assertImagesNotReferencedByActiveWork(context, selectedImageIds);
-        const rawReceipts = await loadAllRawReceipts(context);
+        const loadedReceipts = await loadAllRawReceipts(context, { includeOwnership: true });
+        const rawReceipts = loadedReceipts.receipts;
         const coveredAliasImageIds = coveredHistoricalAliasImageIds(
           rawReceipts, selectedImageIds
         );
@@ -95,12 +95,9 @@ export const createGalleryTrashOperations = ({
           ?? context.index.sourceIdentityByImageId ?? {};
         const removedReceipts = selectedImageIds
           .map((candidate) => rawReceipts.get(candidate)).filter(Boolean);
-        const purgeOwnershipByImageId = await captureTrashPurgeOwnership({
-          context,
-          imageIds,
-          receipts: rawReceipts,
-          captureOwnedPng
-        });
+        const purgeOwnershipByImageId = Object.freeze(Object.fromEntries(imageIds.map((id) => (
+          [id, loadedReceipts.ownershipByImageId[id]]
+        )).filter(([, ownership]) => ownership)));
         await lifecycleFault('after_receipt_blob_verify');
         await assertTrashPurgeOwnershipUnchanged({ context, ownershipByImageId: purgeOwnershipByImageId });
         const now = new Date(normalizeClock(clock));

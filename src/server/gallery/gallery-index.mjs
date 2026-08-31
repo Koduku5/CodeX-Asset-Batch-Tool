@@ -6,7 +6,6 @@ import {
   IMAGE_ID_PATTERN,
   RECEIPTS_RELATIVE_ROOT
 } from './constants.mjs';
-import { installGalleryBlob, readGalleryBlob } from './blob-store.mjs';
 import { GalleryServiceError, fail } from './errors.mjs';
 import { observeExpectedPngIdentity } from './gallery-output-observation.mjs';
 import {
@@ -20,6 +19,7 @@ import { sameFileIdentity } from './publication-identity.mjs';
 import { isObject, normalizeReceipt, receiptsEquivalent } from './receipt-contracts.mjs';
 import { ensureSafeDirectory, readSafeJson } from './path-safety.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
+import { loadReceipts, readReceiptFile } from './receipt-loader.mjs';
 import {
   imageGroupIdForReceipt,
   makePrimaryImageGroupId
@@ -36,6 +36,8 @@ import {
   rebuildReceiptSourceOwnership
 } from './registration-source-ownership.mjs';
 
+export { loadReceipts };
+
 export const galleryPaths = (projectRoot) => Object.freeze({
   root: join(projectRoot, ...GALLERY_RELATIVE_ROOT),
   blobs: join(projectRoot, ...BLOBS_RELATIVE_ROOT),
@@ -50,75 +52,6 @@ export const galleryPaths = (projectRoot) => Object.freeze({
   lifecyclePublication: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'lifecycle-publication.v1.json'),
   mutationLock: join(projectRoot, ...GALLERY_RELATIVE_ROOT, '.mutation.lock')
 });
-
-const readReceiptFile = async (
-  projectRoot,
-  file,
-  { beforeWrite = null, strict = false, verifyBlob = true } = {}
-) => {
-  if (!file.name.endsWith('.json')) return null;
-  let raw;
-  try {
-    raw = await readSafeJson(projectRoot, file.path);
-    const normalized = normalizeReceipt(raw);
-    if (file.name !== `${normalized.imageId}.json`) {
-      fail('INVALID_GALLERY_RECEIPT', '图库回执文件名与 imageId 不一致', { status: 409 });
-    }
-    let integrityStatus = 'available';
-    if (verifyBlob) {
-      try {
-        await readGalleryBlob(projectRoot, normalized.source);
-      } catch (blobError) {
-        if (blobError?.code !== 'GALLERY_IMAGE_NOT_FOUND') {
-          if (['GALLERY_BLOB_CONFLICT', 'INVALID_GALLERY_IMAGE', 'GALLERY_IMAGE_CHANGED'].includes(blobError?.code)) {
-            integrityStatus = 'corrupt';
-          } else {
-            throw blobError;
-          }
-        } else {
-          try {
-            await installGalleryBlob(
-              projectRoot,
-              normalized.source.path,
-              normalized.source,
-              { beforeWrite }
-            );
-          } catch (migrationError) {
-            if (migrationError?.code === 'GALLERY_IMAGE_NOT_FOUND') integrityStatus = 'missing';
-            else if (['GALLERY_BLOB_CONFLICT', 'INVALID_GALLERY_IMAGE', 'GALLERY_IMAGE_CHANGED'].includes(migrationError?.code)) {
-              integrityStatus = 'corrupt';
-            } else {
-              throw migrationError;
-            }
-          }
-        }
-      }
-    }
-    return Object.freeze({ ...normalized, integrityStatus });
-  } catch (error) {
-    if (!strict && error instanceof GalleryServiceError && [
-      'INVALID_GALLERY_RECEIPT',
-      'GALLERY_DATA_INVALID'
-    ].includes(error.code)) return null;
-    throw error;
-  }
-};
-
-export const loadReceipts = async (projectRoot, paths, { beforeWrite = null } = {}) => {
-  const files = await listSafeFiles(projectRoot, paths.receipts);
-  const loaded = await mapWithConcurrency(files, 8, (file) => (
-    readReceiptFile(projectRoot, file, { beforeWrite })
-  ));
-  const receipts = new Map();
-  for (const receipt of loaded) {
-    if (!receipt) continue;
-    if (receipts.has(receipt.imageId)) {
-      fail('GALLERY_RECEIPT_CONFLICT', '图库存在重复 imageId', { status: 409 });
-    }
-    receipts.set(receipt.imageId, receipt);
-  }
-  return receipts;
-};
 
 export const storeImmutableReceipt = async (
   projectRoot,

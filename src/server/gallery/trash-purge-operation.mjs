@@ -23,36 +23,6 @@ const uniqueTargets = (targets) => [...new Map(targets.map((target) => [
   galleryNamespaceKey(target.path), target
 ])).values()];
 
-export const captureTrashPurgeOwnership = async ({
-  context,
-  imageIds,
-  receipts,
-  captureOwnedPng
-}) => {
-  const ownershipByImageId = {};
-  for (const imageId of imageIds) {
-    const receipt = receipts.get(imageId);
-    if (!receipt) continue;
-    const receiptAbsolute = join(context.paths.receipts, `${imageId}.json`);
-    await assertSafePath(context.projectRoot, receiptAbsolute, { type: 'file' });
-    let blobIdentity = null;
-    try {
-      blobIdentity = (await captureOwnedPng(context, receipt.blobPath, receipt.source)).identity;
-    } catch (error) {
-      if (![
-        'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
-        'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'
-      ].includes(error?.code)) throw error;
-    }
-    ownershipByImageId[imageId] = Object.freeze({
-      receiptIdentity: fileIdentity(await lstat(receiptAbsolute, { bigint: true })),
-      blobPath: receipt.blobPath,
-      blobIdentity
-    });
-  }
-  return Object.freeze(ownershipByImageId);
-};
-
 const assertOwnedFileUnchanged = async (context, target, expectedIdentity, imageId) => {
   try {
     await assertSafePath(context.projectRoot, target, { type: 'file' });

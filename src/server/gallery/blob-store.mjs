@@ -19,6 +19,7 @@ import {
   projectPath,
   readVerifiedPng
 } from './path-safety.mjs';
+import { fileIdentity, sameFileIdentity } from './publication-identity.mjs';
 import { makeGalleryBlobPath } from './receipt-contracts.mjs';
 
 const LOCK_STALE_MS = 5 * 60 * 1000;
@@ -47,9 +48,23 @@ const assertSnapshotMatches = (actual, expected) => {
 
 export const readGalleryBlob = async (projectRoot, expected) => {
   const blobPath = makeGalleryBlobPath(expected.sha256);
+  const target = projectPath(projectRoot, blobPath).absolute;
+  let beforeIdentity;
+  try {
+    beforeIdentity = fileIdentity(await lstat(target, { bigint: true }));
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      fail('GALLERY_IMAGE_NOT_FOUND', '图库图片不存在', { status: 404 });
+    }
+    throw error;
+  }
   const verified = await readVerifiedPng(projectRoot, blobPath, { expected });
+  const identity = fileIdentity(await lstat(target, { bigint: true }));
+  if (!sameFileIdentity(beforeIdentity, identity)) {
+    fail('GALLERY_IMAGE_CHANGED', '图库 blob 在校验期间发生变化', { status: 409 });
+  }
   assertSnapshotMatches(verified.snapshot, expected);
-  return Object.freeze({ ...verified, blobPath });
+  return Object.freeze({ ...verified, blobPath, identity });
 };
 
 const readExistingBlob = async (projectRoot, expected) => {

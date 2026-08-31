@@ -277,11 +277,12 @@ export function createGalleryService({
     }
   };
 
-  const loadAllRawReceipts = async (context) => {
+  const loadAllRawReceipts = async (context, { includeOwnership = false } = {}) => {
     const checkpoint = () => assertRootIdentityUnchanged(context);
     await checkpoint();
     const receipts = await loadReceiptsImpl(context.projectRoot, context.paths, {
-      beforeWrite: checkpoint
+      beforeWrite: checkpoint,
+      includeOwnership
     });
     await checkpoint();
     return receipts;
