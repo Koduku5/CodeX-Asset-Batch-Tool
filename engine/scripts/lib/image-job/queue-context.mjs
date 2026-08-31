@@ -23,8 +23,8 @@ import {
   validateBuiltinPromptDefinition
 } from '../pipeline_runtime.mjs';
 import { imageQueueScopeIsValid } from '../image_queue_item_builder.mjs';
+import { readCurrentFormalAssetRecords } from '../image_queue_asset_source.mjs';
 import { validateFinalBuiltinRequest } from './final-request.mjs';
-import { externalAssetRegistrationBindingFromQueue } from '../image_queue_asset_source.mjs';
 
 const VIEWER_SAFE_REFERENCE_MAX_BYTES = 3 * 1024 * 1024;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
@@ -99,6 +99,7 @@ export const assertScopedConditionMatchingCurrent = (queue, scopeKeys) => {
 
 export async function loadImageJobQueueContext({
   skillRoot,
+  cacheDir,
   onlyKey,
   queuePath,
   builtinDefinitionPath,
@@ -113,12 +114,6 @@ export async function loadImageJobQueueContext({
     throw new Error('内置 image_gen 固定字段结构无效');
   }
   const queue = await readJsonFile(queuePath, { label: '出图队列', retries: 2 });
-  if (queue?.registrationPendingBuild === true) {
-    throw new Error('外部资产表已注册，请先重新完成出图配置并建立队列');
-  }
-  const externalRegistration = externalAssetRegistrationBindingFromQueue(queue, [
-    '角色', '生物', '群演', '场景', '道具'
-  ]);
   const usesCurrentFormalAssets = CURRENT_FORMAL_FINGERPRINT_PATTERN.test(
     cleanText(queue?.eligibilityFingerprint)
   );
@@ -135,12 +130,16 @@ export async function loadImageJobQueueContext({
   if (cleanText(queue.operation) && queue.operation !== 'generate') {
     throw new Error('当前队列属于 API 参考图批量重绘，不能交给内置 image_gen 执行');
   }
-  let validationReceipt = null;
-  if (externalRegistration) {
-    if (queue.eligibilityFingerprint !== `external:${externalRegistration.sha256}`) {
-      throw new Error('外部资产表注册指纹与出图队列不一致，请重新建立出图队列');
-    }
+  if (!usesCurrentFormalAssets) {
+    throw new Error('当前出图队列未绑定唯一正式资产文件，请重新建立出图队列');
   }
+  const currentFormal = await readCurrentFormalAssetRecords(cacheDir, [
+    '角色', '生物', '群演', '场景', '道具'
+  ]);
+  if (queue.eligibilityFingerprint !== `formal:${currentFormal.sha256}`) {
+    throw new Error('当前正式资产已变化，请重新建立出图队列');
+  }
+  const validationReceipt = null;
   if (queue.items.length === 0) {
     if (
       !isObject(queue.emptyDelivery)
@@ -276,7 +275,7 @@ export async function loadImageJobQueueContext({
       batchCandidateKeys.add(item.key);
     }
     if (!matchesAssetId(item.sheetName, cleanText(item.assetId), {
-      externalAssetSource: Boolean(externalRegistration) || usesCurrentFormalAssets
+      externalAssetSource: usesCurrentFormalAssets
     })) {
       throw new Error(`任务资产ID无效：${item.key}；请重新建立出图队列`);
     }

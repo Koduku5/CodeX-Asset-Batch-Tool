@@ -74,6 +74,7 @@ class ScreenplayStoragePaths:
     world_overview: Path
     world_pagination_progress: Path
     visual_spec_progress: Path
+    formal_assets: Path
     image_queue: Path
     image_progress: Path
     directory_redraw: Path
@@ -232,6 +233,7 @@ def _screenplay_paths(root: Path, configured: dict[str, tuple[str, ...]]) -> Scr
         world_overview=values["worldOverview"],
         world_pagination_progress=values["worldPaginationProgress"],
         visual_spec_progress=values["visualSpecProgress"],
+        formal_assets=values["formalAssets"],
         image_queue=values["imageQueue"],
         image_progress=values["imageProgress"],
         directory_redraw=values["directoryRedraw"],

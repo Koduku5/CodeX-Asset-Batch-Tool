@@ -11,6 +11,10 @@ from api_batch.file_runtime import cached_file_sha256, is_within
 from api_batch.image_validation import valid_reference_image
 from api_batch.progress_store import clean_text
 from api_batch.queue_validation import queue_operation, safe_relative_parts, valid_api_prompt_batch
+from project_storage_layout import screenplay_storage_paths
+
+
+FORMAL_ELIGIBILITY_PREFIX = "formal:"
 
 
 def external_asset_registration_valid(queue: dict) -> bool:
@@ -131,6 +135,18 @@ def queue_freshness_errors(
     errors = []
     if queue.get("registrationPendingBuild") is True:
         errors.append("外部资产表已注册，但尚未重新完成出图配置")
+    eligibility = clean_text(queue.get("eligibilityFingerprint"))
+    if eligibility.startswith(FORMAL_ELIGIBILITY_PREFIX):
+        formal_path = screenplay_storage_paths(cache_dir).formal_assets
+        try:
+            current = file_sha256(formal_path)
+        except OSError:
+            errors.append("当前正式资产不存在或无法读取")
+        else:
+            if eligibility != f"{FORMAL_ELIGIBILITY_PREFIX}{current}":
+                errors.append("当前正式资产已变化，请重新经过 Prompt Studio 生成出图队列")
+    elif not external_asset_registration_valid(queue):
+        errors.append("出图队列未绑定当前正式资产，请重新经过 Prompt Studio 生成")
 
     if valid_api_prompt_batch(queue, image_sheet_order):
         resources = queue.get("routingResourceFingerprints")

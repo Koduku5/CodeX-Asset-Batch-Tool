@@ -35,6 +35,7 @@ export const openContext = async ({ root, onlyKey = "" }) => {
   const paths = await pathsFor(root);
   const context = await loadImageJobQueueContext({
     skillRoot: root,
+    cacheDir: paths.cacheDir,
     onlyKey,
     queuePath: paths.queuePath,
     pendingPath: paths.pendingPath,
