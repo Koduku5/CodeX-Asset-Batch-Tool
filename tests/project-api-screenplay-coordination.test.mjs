@@ -305,9 +305,10 @@ test('registration route commits through the runner and coordinator then release
     registeredAt: registration.registeredAt,
     assetCount: registration.assetCount
   });
-  const queue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
-  assert.equal(queue.registrationPendingBuild, true);
-  assert.equal(queue.assetRegistration.sha256, registration.sha256);
+  const formal = JSON.parse(await readFile(storage.formalAssets, 'utf8'));
+  assert.equal(formal.kind, 'formal-assets-current');
+  assert.deepEqual(formal.assets.map(({ assetId }) => assetId), ['CHR-001-S07']);
+  await assert.rejects(readFile(storage.imageQueue, 'utf8'), { code: 'ENOENT' });
   assert.deepEqual(runner.listTasks({ projectId: 'project-a' }), []);
   assert.equal(await readPipelineLock(storage.operationLock), null);
   assert.equal(await readProjectExecutionLease(cacheDir), null);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -8,7 +8,6 @@ import test from 'node:test';
 import { transactionalCommitJson } from '../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { normalizeExternalRegistrationToFormalAssets } from '../engine/scripts/lib/formal-assets-contract.mjs';
-import { externalAssetRegistrationBinding } from '../engine/scripts/lib/image_queue_asset_source.mjs';
 import {
   createExternalAssetRegistrationService,
   ExternalAssetRegistrationServiceError
@@ -67,8 +66,16 @@ const createService = (fixture, dependencies = {}) => createExternalAssetRegistr
 });
 
 const upload = () => Readable.from([Buffer.from('xlsx-fixture')]);
+const storedRegistration = (value = registration) => ({
+  version: value.version,
+  source: value.source,
+  filename: value.filename,
+  sha256: value.sha256,
+  registeredAt: value.registeredAt,
+  assetCount: value.assetCount
+});
 
-test('external asset registration replaces asset-bound state but preserves reusable Prompt configuration', async (context) => {
+test('external asset registration only replaces current formal assets and its route marker', async (context) => {
   const fixture = await makeFixture(context);
   const previousQueue = {
     version: 4,
@@ -119,43 +126,20 @@ test('external asset registration replaces asset-bound state but preserves reusa
   assert.ok(observed[0].values instanceof Map);
   assert.equal(observed[0].values.size, 0);
   assert.deepEqual(observed[0].operations.map(({ action, target }) => ({ action, target })), [
-    { action: 'delete', target: fixture.routingPath },
     { action: 'write-json', target: fixture.formalAssetsPath },
-    { action: 'write-json', target: fixture.registrationPath },
-    { action: 'write-json', target: fixture.queuePath }
+    { action: 'write-json', target: fixture.registrationPath }
   ]);
   assert.deepEqual(await readJson(fixture.presetPath), { value: 'before-preset' });
-  assert.equal(await exists(fixture.routingPath), false);
-  const queue = await readJson(fixture.queuePath);
-  assert.deepEqual(queue.items, []);
-  assert.deepEqual(queue.customState, previousQueue.customState);
-  assert.deepEqual(queue.apiPromptBatch, previousQueue.apiPromptBatch);
-  assert.equal(Object.hasOwn(queue, 'builtinPromptBatch'), false);
-  assert.deepEqual(
-    await readJson(fixture.registrationPath),
-    externalAssetRegistrationBinding(registration)
-  );
+  assert.deepEqual(await readJson(fixture.routingPath), { value: 'before-routing' });
+  assert.deepEqual(await readJson(fixture.queuePath), previousQueue);
+  assert.deepEqual(await readJson(fixture.registrationPath), storedRegistration());
   assert.deepEqual(
     await readJson(fixture.formalAssetsPath),
     normalizeExternalRegistrationToFormalAssets(registration)
   );
-  assert.deepEqual(queue.assetRegistration, {
-    version: registration.version,
-    source: registration.source,
-    filename: registration.filename,
-    sha256: registration.sha256,
-    registeredAt: registration.registeredAt,
-    assetCount: registration.assetCount
-  });
-  assert.equal(queue.registrationPendingBuild, true);
-  for (const staleField of [
-    'validationReceipt', 'emptyDelivery', 'conditionMatching'
-  ]) {
-    assert.equal(Object.hasOwn(queue, staleField), false, staleField);
-  }
 });
 
-test('external asset registration normalizes a finalized v5 queue into a clean pending v4 queue', async (context) => {
+test('external asset registration leaves a finalized queue byte-for-byte unchanged', async (context) => {
   const fixture = await makeFixture(context);
   const previousQueue = {
     version: 5,
@@ -178,16 +162,7 @@ test('external asset registration normalizes a finalized v5 queue into a clean p
     projectId: 'project-1', filename: '导演修改版.xlsx', stream: upload()
   });
 
-  const queue = await readJson(fixture.queuePath);
-  assert.equal(queue.version, 4);
-  assert.equal(queue.registrationPendingBuild, true);
-  assert.deepEqual(queue.customState, previousQueue.customState);
-  assert.deepEqual(queue.items, []);
-  for (const staleField of [
-    'activeScope', 'operation', 'referenceRedraw', 'conditionMatching', 'builtinPromptBatch'
-  ]) {
-    assert.equal(Object.hasOwn(queue, staleField), false, staleField);
-  }
+  assert.deepEqual(await readJson(fixture.queuePath), previousQueue);
 });
 
 test('artifact-tool runtime failures are exposed as a typed 503 without changing registration state', async (context) => {
@@ -226,23 +201,16 @@ test('an internal current-formal project cannot be switched to the external Exce
   assert.equal(await exists(fixture.registrationPath), false);
 });
 
-test('registration reports an explicit capacity error before reading an oversized existing queue', async (context) => {
+test('registration does not inspect an unrelated malformed queue', async (context) => {
   const fixture = await makeFixture(context);
-  const handle = await open(fixture.queuePath, 'w');
-  try {
-    await handle.truncate((64 * 1024 * 1024) + 1);
-  } finally {
-    await handle.close();
-  }
+  await writeFile(fixture.queuePath, '{malformed', 'utf8');
   const service = createService(fixture);
 
-  await assert.rejects(
-    service.registerWorkbook({ projectId: 'project-1', filename: '导演修改版.xlsx', stream: upload() }),
-    (error) => error instanceof ExternalAssetRegistrationServiceError
-      && error.code === 'QUEUE_STATE_TOO_LARGE'
-      && error.status === 409
-  );
-  assert.equal(await exists(fixture.registrationPath), false);
+  await service.registerWorkbook({
+    projectId: 'project-1', filename: '导演修改版.xlsx', stream: upload()
+  });
+  assert.equal(await readFile(fixture.queuePath, 'utf8'), '{malformed');
+  assert.deepEqual(await readJson(fixture.registrationPath), storedRegistration());
 });
 
 test('workbook parser failure leaves all registration targets untouched', async (context) => {
@@ -277,20 +245,18 @@ test('workbook parser failure leaves all registration targets untouched', async 
   assert.deepEqual(await readJson(fixture.queuePath), before);
 });
 
-test('registration recovers a pending transaction before reading the queue', async (context) => {
+test('registration recovers a pending transaction before reading formal state', async (context) => {
   const fixture = await makeFixture(context);
-  await writeFile(fixture.queuePath, '{invalid', 'utf8');
   let recovered = false;
   const service = createService(fixture, {
     recoverTransaction: async (cacheRoot) => {
       assert.equal(cacheRoot, fixture.cacheRoot);
       recovered = true;
-      await writeJson(fixture.queuePath, { version: 4, items: [], recovered: true });
     },
     transactionalCommit: async (cacheRoot, kind, values, options) => {
       assert.equal(recovered, true);
       if (kind === 'external_asset_registration') {
-        assert.equal(options.operations[3].value.recovered, true);
+        assert.equal(options.operations.length, 2);
       }
       return transactionalCommitJson(cacheRoot, kind, values, options);
     }
@@ -338,22 +304,34 @@ test('transaction failure rolls back every target and never returns registration
   assert.equal(await exists(fixture.formalAssetsPath), false);
 });
 
-test('registration refuses to overwrite a queue changed after its read snapshot', async (context) => {
+test('registration refuses to overwrite formal assets changed after its read snapshot', async (context) => {
   const fixture = await makeFixture(context);
-  const beforeQueue = { version: 4, items: [], sentinel: 'registration-read' };
-  const concurrentQueue = { version: 4, items: [{ assetId: 'CONCURRENT-001' }], sentinel: 'concurrent' };
-  const beforeRegistration = externalAssetRegistrationBinding({
+  const beforeRegistration = storedRegistration({
     ...registration,
     filename: 'previous.xlsx',
     sha256: 'b'.repeat(64)
   });
+  const beforeFormal = normalizeExternalRegistrationToFormalAssets({
+    ...registration,
+    filename: beforeRegistration.filename,
+    sha256: beforeRegistration.sha256
+  });
+  const concurrentFormal = normalizeExternalRegistrationToFormalAssets({
+    ...registration,
+    assets: {
+      ...registration.assets,
+      '角色': [{
+        assetId: 'CHAR-002-EP1', assetName: '并发角色', productionNotes: '并发设定', rowNumber: 2
+      }]
+    }
+  });
   await Promise.all([
-    writeJson(fixture.queuePath, beforeQueue),
+    writeJson(fixture.formalAssetsPath, beforeFormal),
     writeJson(fixture.registrationPath, beforeRegistration)
   ]);
   const service = createService(fixture, {
     transactionalCommit: async (cacheRoot, kind, values, options) => {
-      await writeJson(fixture.queuePath, concurrentQueue);
+      await writeJson(fixture.formalAssetsPath, concurrentFormal);
       return transactionalCommitJson(cacheRoot, kind, values, options);
     }
   });
@@ -364,6 +342,6 @@ test('registration refuses to overwrite a queue changed after its read snapshot'
       && error.code === 'ASSET_REGISTRATION_TRANSACTION_FAILED'
       && error.status === 409
   );
-  assert.deepEqual(await readJson(fixture.queuePath), concurrentQueue);
+  assert.deepEqual(await readJson(fixture.formalAssetsPath), concurrentFormal);
   assert.deepEqual(await readJson(fixture.registrationPath), beforeRegistration);
 });

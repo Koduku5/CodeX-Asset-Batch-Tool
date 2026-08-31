@@ -15,17 +15,9 @@ import {
 } from '../../engine/scripts/lib/formal-assets-contract.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
-import {
-  externalAssetRegistrationBinding
-} from '../../engine/scripts/lib/image_queue_asset_source.mjs';
-import { MAX_IMAGE_QUEUE_BYTES } from '../../engine/scripts/lib/image_queue_limits.mjs';
-import {
-  builtinPromptBatchMatchesCatalog,
-  validateApiPromptBatch,
-  validateBuiltinPromptBatch
-} from '../../engine/scripts/lib/pipeline_runtime.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
+const MAX_EXTERNAL_ASSET_STATE_BYTES = 128 * 1024 * 1024;
 const PROJECT_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
 
 export class ExternalAssetRegistrationServiceError extends Error {
@@ -108,7 +100,12 @@ const writeUpload = async (stream, target) => {
   return size;
 };
 
-const readProjectJsonSnapshot = async ({ projectRoot, target, errors }) => {
+const readProjectJsonSnapshot = async ({
+  projectRoot,
+  target,
+  errors,
+  maxBytes = MAX_EXTERNAL_ASSET_STATE_BYTES
+}) => {
   let info;
   let canonical;
   try {
@@ -120,7 +117,7 @@ const readProjectJsonSnapshot = async ({ projectRoot, target, errors }) => {
   if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || !isInside(projectRoot, canonical)) {
     fail(errors.unsafe.code, errors.unsafe.message, { status: 409 });
   }
-  if (info.size > MAX_IMAGE_QUEUE_BYTES) {
+  if (info.size > maxBytes) {
     fail(errors.tooLarge.code, errors.tooLarge.message, { status: 409 });
   }
   const raw = await readFile(canonical);
@@ -133,25 +130,6 @@ const readProjectJsonSnapshot = async ({ projectRoot, target, errors }) => {
   } catch (cause) {
     fail(errors.invalid.code, errors.invalid.message, { status: 409, cause });
   }
-};
-
-const readExistingQueue = async (projectRoot, queuePath) => {
-  const snapshot = await readProjectJsonSnapshot({
-    projectRoot,
-    target: queuePath,
-    errors: {
-      unavailable: { code: 'QUEUE_STATE_UNAVAILABLE', message: '现有出图队列暂时无法读取' },
-      unsafe: { code: 'QUEUE_STATE_UNSAFE', message: '现有出图队列不是安全的项目文件' },
-      tooLarge: { code: 'QUEUE_STATE_TOO_LARGE', message: '现有出图队列超过 64 MiB 安全上限，请先归档或重建队列' },
-      invalid: { code: 'QUEUE_STATE_INVALID', message: '现有出图队列不是有效 JSON，已停止注册以保护原队列' }
-    }
-  });
-  if (!snapshot.exists) return snapshot;
-  if (!snapshot.value || typeof snapshot.value !== 'object' || Array.isArray(snapshot.value)
-    || ![4, 5].includes(snapshot.value.version) || !Array.isArray(snapshot.value.items)) {
-    fail('QUEUE_STATE_INVALID', '现有出图队列结构无效，已停止注册以保护原队列', { status: 409 });
-  }
-  return snapshot;
 };
 
 const readExistingFormalAssets = (projectRoot, target) => readProjectJsonSnapshot({
@@ -171,6 +149,31 @@ const publicRegistration = (registration) => Object.freeze({
   registeredAt: registration.registeredAt,
   assetCount: registration.assetCount
 });
+
+const storedRegistrationFor = (registration) => Object.freeze({
+  version: registration.version,
+  source: registration.source,
+  filename: registration.filename,
+  sha256: registration.sha256,
+  registeredAt: registration.registeredAt,
+  assetCount: registration.assetCount
+});
+
+const validStoredRegistration = (value) => value !== null
+  && typeof value === 'object'
+  && !Array.isArray(value)
+  && Object.keys(value).sort().join('\0') === [
+    'assetCount', 'filename', 'registeredAt', 'sha256', 'source', 'version'
+  ].join('\0')
+  && value.version === 1
+  && value.source === 'external-workbook'
+  && typeof value.filename === 'string'
+  && Boolean(value.filename.trim())
+  && /^[a-f0-9]{64}$/u.test(value.sha256 ?? '')
+  && Number.isFinite(Date.parse(value.registeredAt ?? ''))
+  && Number.isInteger(value.assetCount)
+  && value.assetCount >= 1
+  && value.assetCount <= 50_000;
 
 const transactionFailure = (phase, error) => {
   const conflict = error?.code === 'PIPELINE_TRANSACTION_PROTOCOL';
@@ -205,8 +208,8 @@ const parseUploadedWorkbook = async ({ parseWorkbook, filePath, filename, regist
 
 /**
  * Receives the workbook selected by the user, validates it, then atomically
- * installs its normalized registration and invalidates queue state bound to
- * specific assets while preserving reusable Prompt configuration.
+ * installs the one current formal-asset document and the external-route marker.
+ * Queue construction and Prompt configuration are separate user actions.
  */
 export const createExternalAssetRegistrationService = ({
   resolveProjectRoot,
@@ -253,9 +256,7 @@ export const createExternalAssetRegistrationService = ({
       } catch (error) {
         transactionFailure('recovery', error);
       }
-      const queuePath = storage.imageQueue;
-      const [previousQueue, previousFormalAssets, previousRegistration] = await Promise.all([
-        readExistingQueue(projectRoot, queuePath),
+      const [previousFormalAssets, previousRegistration] = await Promise.all([
         readExistingFormalAssets(projectRoot, storage.formalAssets),
         readProjectJsonSnapshot({
           projectRoot,
@@ -276,12 +277,9 @@ export const createExternalAssetRegistrationService = ({
         );
       }
       if (previousRegistration.exists) {
-        try {
-          externalAssetRegistrationBinding(previousRegistration.value);
-        } catch (cause) {
+        if (!validStoredRegistration(previousRegistration.value)) {
           fail('EXTERNAL_ASSET_ROUTE_INVALID', '外部资产路线元数据无效', {
-            status: 409,
-            cause
+            status: 409
           });
         }
       }
@@ -294,30 +292,10 @@ export const createExternalAssetRegistrationService = ({
           cause
         });
       }
-      const nextQueue = {
-        ...(previousQueue.value ?? { version: 4, items: [] }),
-        version: 4,
-        items: [],
-        assetRegistration: externalAssetRegistrationBinding(registration),
-        registrationPendingBuild: true
-      };
-      const storedRegistration = externalAssetRegistrationBinding(registration);
-      // Exact asset bindings must be rebuilt; generic and category Prompt choices remain reusable.
-      delete nextQueue.validationReceipt;
-      delete nextQueue.emptyDelivery;
-      delete nextQueue.conditionMatching;
-      if (!validateApiPromptBatch(nextQueue.apiPromptBatch)) delete nextQueue.apiPromptBatch;
-      if (!validateBuiltinPromptBatch(nextQueue.builtinPromptBatch)
-        || !builtinPromptBatchMatchesCatalog(nextQueue.builtinPromptBatch)) {
-        delete nextQueue.builtinPromptBatch;
-      }
-      delete nextQueue.activeScope;
-      delete nextQueue.operation;
-      delete nextQueue.referenceRedraw;
+      const storedRegistration = storedRegistrationFor(registration);
       try {
         await transactionalCommit(cacheRoot, 'external_asset_registration', new Map(), {
           operations: [
-            { action: 'delete', target: storage.promptBranchMatches },
             {
               action: 'write-json',
               target: storage.formalAssets,
@@ -331,13 +309,6 @@ export const createExternalAssetRegistrationService = ({
               value: storedRegistration,
               expectedBeforeExists: previousRegistration.exists,
               expectedBeforeSha256: previousRegistration.sha256
-            },
-            {
-              action: 'write-json',
-              target: queuePath,
-              value: nextQueue,
-              expectedBeforeExists: previousQueue.exists,
-              expectedBeforeSha256: previousQueue.sha256
             }
           ]
         });
