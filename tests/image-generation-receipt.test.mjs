@@ -42,6 +42,7 @@ import {
   writeImageGenerationWorkerReceipt,
 } from "../engine/scripts/lib/image-job/worker-receipt.mjs";
 import { loadImageJobQueueContext } from "../engine/scripts/lib/image-job/queue-context.mjs";
+import { createCurrentFormalAssetsDocument } from "../engine/scripts/lib/formal-assets-contract.mjs";
 import {
   configuredConcurrencyFor,
   openContext as openPooledGenerationContext,
@@ -324,6 +325,16 @@ const makeProject = async () => {
     referenceSnapshots: [],
   };
   const pendingText = "[]\n";
+  const formalAssets = createCurrentFormalAssetsDocument([{
+    assetId: item.assetId,
+    category: "characters",
+    assetName: item.assetName,
+    appearanceSetting: "",
+    appearanceCount: 1,
+    sourceOrder: 1,
+    productionNotes: item.productionNotes,
+  }]);
+  const formalAssetsText = `${JSON.stringify(formalAssets, null, 2)}\n`;
   await Promise.all([
     writeJson(path.join(cacheDir, "阅读进度.json"), { discoveredEpisodes: [] }),
     writeFile(path.join(cacheDir, "待确认记录.json"), pendingText, "utf8"),
@@ -334,7 +345,7 @@ const makeProject = async () => {
     routingConfig: "assets/图片生成/出图路由.json",
     routingFingerprint: "2".repeat(64),
     routingResourceFingerprints: {},
-    eligibilityFingerprint: sha256(pendingText),
+    eligibilityFingerprint: `formal:${sha256(formalAssetsText)}`,
     conditionMatching: {
       version: 2,
       owner: "screenplay-pipeline",
@@ -385,6 +396,7 @@ const makeProject = async () => {
   };
   await Promise.all([
     writeJson(path.join(cacheDir, ".validation_receipt.json"), validationReceipt),
+    writeFile(path.join(cacheDir, "正式资产.json"), formalAssetsText, "utf8"),
     writeJson(path.join(cacheDir, "出图队列.json"), queue),
     writeJson(path.join(cacheDir, "出图进度.json"), {
       version: 3,
@@ -475,13 +487,12 @@ const writeGeneratedEvent = async ({ projectRoot, prompt, directory = "late-code
   return { generatedImageRoot, generatedPath, sessionRoots: [sessionRoot] };
 };
 
-test("built-in queue loading accepts seasonal IDs only with a valid external registration", async (t) => {
+test("built-in queue loading accepts seasonal IDs from current formal fields and rejects stale fields", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
-  const queuePath = path.join(project.root, "cache", "出图队列.json");
-  const pendingPath = path.join(project.root, "cache", "待确认记录.json");
+  const cacheDir = path.join(project.root, "cache");
+  const queuePath = path.join(cacheDir, "出图队列.json");
   const queue = JSON.parse(await readFile(queuePath, "utf8"));
-  const originalValidationReceipt = queue.validationReceipt;
   const item = queue.items[0];
   item.key = "角色:CHR-001-S07";
   item.assetId = "CHR-001-S07";
@@ -489,36 +500,28 @@ test("built-in queue loading accepts seasonal IDs only with a valid external reg
   item.outputPath = "输出/资产图/角色/CHR-001-S07_袁基（太仆朝会礼服）.png";
   item.assetFingerprint = makeAssetFingerprint(item);
   queue.activeScope.itemKeys = [item.key];
-  const registration = {
-    version: 1,
-    source: "external-workbook",
-    filename: "最终制作资产表.xlsx",
-    sha256: "a".repeat(64),
-    registeredAt: "2026-08-21T00:00:00.000Z",
-    assetCount: 1,
-    assets: {
-      角色: [{
-        assetId: item.assetId,
-        assetName: item.assetName,
-        productionNotes: item.productionNotes,
-        rowNumber: 6,
-      }],
-      生物: [],
-      群演: [],
-      场景: [],
-      道具: [],
-    },
-  };
-  queue.assetRegistration = registration;
-  queue.eligibilityFingerprint = `external:${registration.sha256}`;
+  const formalAssets = createCurrentFormalAssetsDocument([{
+    assetId: item.assetId,
+    category: "characters",
+    assetName: item.assetName,
+    appearanceSetting: "",
+    appearanceCount: 1,
+    sourceOrder: 1,
+    productionNotes: item.productionNotes,
+  }]);
+  const formalAssetsText = `${JSON.stringify(formalAssets, null, 2)}\n`;
   delete queue.validationReceipt;
-  await writeJson(queuePath, queue);
+  queue.eligibilityFingerprint = `formal:${sha256(formalAssetsText)}`;
+  await Promise.all([
+    writeJson(queuePath, queue),
+    writeFile(path.join(cacheDir, "正式资产.json"), formalAssetsText, "utf8"),
+  ]);
 
   const loadContext = () => loadImageJobQueueContext({
     skillRoot: project.root,
+    cacheDir,
     onlyKey: "",
     queuePath,
-    pendingPath,
     builtinDefinitionPath: path.join(project.root, "assets", "图片生成", "内置imagegen字段.json"),
     builtinReferenceRoot: path.join(project.root, "cache", "内置参考图"),
     viewerReferenceRoot: path.join(project.root, ".ka", "state", "viewer-references"),
@@ -531,11 +534,8 @@ test("built-in queue loading accepts seasonal IDs only with a valid external reg
   const context = await loadContext();
   assert.equal(context.itemByKey.get(item.key)?.assetId, "CHR-001-S07");
 
-  delete queue.assetRegistration;
-  queue.validationReceipt = originalValidationReceipt;
-  queue.eligibilityFingerprint = sha256(await readFile(pendingPath, "utf8"));
-  await writeJson(queuePath, queue);
-  await assert.rejects(loadContext(), /任务资产ID无效：角色:CHR-001-S07/u);
+  await writeJson(path.join(cacheDir, "正式资产.json"), createCurrentFormalAssetsDocument([]));
+  await assert.rejects(loadContext(), /当前正式资产已变化/u);
 });
 
 test("an inactive candidate needs no final request and cannot advance the active window", async (t) => {

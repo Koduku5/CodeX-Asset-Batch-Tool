@@ -358,7 +358,7 @@ function New-ApiBatchConnectionControls {
   } elseif ($IsLegacyReferenceRedraw) {
     '正在恢复旧版参考图重绘批次；其原队列、模板和输出位置保持锁定。'
   } else {
-    '开始后将自动校验 Excel 与 Cache、建立 API Prompt 队列，并在当前窗口执行批量生成。'
+    '开始后将读取当前正式资产 JSON、建立 API Prompt 队列，并在当前窗口执行批量生成。'
   }
   $notice.ForeColor = [System.Drawing.Color]::DimGray
   $notice.Location = New-Object System.Drawing.Point(28, 434)

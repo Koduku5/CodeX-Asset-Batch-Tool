@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
-import { FormalAssetCatalog } from '../src/server/formal-asset-catalog.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 import {
   SCREENPLAY_WORLD_PROMPT_FIXTURE,
@@ -1109,9 +1108,12 @@ test('terminal receipt recovery retires the old run fence exactly once after a c
   assert.equal(turns, 2);
 });
 
-test('a committed operation rejects another operation and creates neither production notes nor catalog publication', async (context) => {
+test('a committed operation rejects another operation and leaves formal assets unchanged', async (context) => {
   const fixture = await createFixture(context);
   await completeAndSeal(fixture);
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const formalAssetsBefore = await readFile(storage.formalAssets, 'utf8');
   await fixture.supervisor.generateWorldOverview({
     projectId: fixture.projectId,
     operationId: 'world-authoritative-operation'
@@ -1122,9 +1124,10 @@ test('a committed operation rejects another operation and creates neither produc
   }), { code: 'WORLD_OVERVIEW_ALREADY_COMMITTED' });
   assert.equal(fixture.calls.run, 1);
 
-  const project = await fixture.workspace.getProject(fixture.projectId);
-  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
-  assert.equal(await new FormalAssetCatalog(storage.formalAssetCatalog).readCurrent(), null);
+  assert.equal(await readFile(storage.formalAssets, 'utf8'), formalAssetsBefore);
+  assert.equal(JSON.parse(formalAssetsBefore).assets.every((asset) => (
+    !Object.hasOwn(asset, 'productionNotes')
+  )), true);
   await assert.rejects(access(storage.visualSpecProgress), { code: 'ENOENT' });
   assert.deepEqual(JSON.parse(await readFile(storage.worldOverview, 'utf8')), {
     genre: '哥特奇幻',

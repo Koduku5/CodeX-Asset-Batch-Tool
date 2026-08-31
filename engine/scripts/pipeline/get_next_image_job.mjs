@@ -187,6 +187,7 @@ const main = async () => {
     referencePathsByKey,
   } = await loadImageJobQueueContext({
     skillRoot,
+    cacheDir,
     onlyKey,
     queuePath,
     pendingPath,

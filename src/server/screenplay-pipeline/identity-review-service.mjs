@@ -1,4 +1,3 @@
-import { FormalAssetCatalog } from '../formal-asset-catalog.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
 import {
@@ -330,15 +329,8 @@ export const undoIdentityReview = async ({
   });
 };
 
-const allocateFormalAssetIds = (plan, reservedAssetIds) => {
+const allocateFormalAssetIds = (plan) => {
   const nextByCategory = new Map(EPISODE_CANDIDATE_CATEGORIES.map((category) => [category, 1]));
-  for (const assetId of reservedAssetIds) {
-    for (const category of EPISODE_CANDIDATE_CATEGORIES) {
-      const token = EPISODE_CANDIDATE_CATEGORY_TOKENS[category];
-      const match = new RegExp(`^${token}-([0-9]+)(?:-|$)`, 'u').exec(assetId);
-      if (match) nextByCategory.set(category, Math.max(nextByCategory.get(category), Number(match[1]) + 1));
-    }
-  }
   return plan.map((asset) => {
     const ordinal = nextByCategory.get(asset.category);
     nextByCategory.set(asset.category, ordinal + 1);
@@ -389,29 +381,20 @@ const sealIdentityReviewUnderOwner = async ({
   if (plan.some(({ appearanceCount, candidateIds }) => appearanceCount < 1 || candidateIds.length < 1)) {
     fail('IDENTITY_REVIEW_SOURCE_INVALID', '封存后的每个视觉资产必须关联至少一个已验证来源候选');
   }
-  const catalog = new FormalAssetCatalog(screenplayPipelinePaths(projectRoot).formalAssetCatalog);
-  const catalogCurrent = await catalog.readCurrent();
   const planHash = jsonSha256({
     sourceRevision,
     sourcePartition: sourceReference(authority.partition),
     plan
   });
-  const revision = await catalog.withStableCurrent(
-    catalogCurrent?.reference ?? null,
-    (stableCurrent) => new IdentitySealStore(projectRoot, {
-      maybeFault: sealMaybeFault
-    }).seal({
-      sourceDraft: sourceRevision,
-      sourcePartition: sourceReference(authority.partition),
-      catalogReference: stableCurrent?.reference ?? null,
-      operationId,
-      planHash,
-      allocateAssets: () => allocateFormalAssetIds(
-        plan,
-        stableCurrent?.assets.map(({ assetId }) => assetId) ?? []
-      )
-    })
-  );
+  const revision = await new IdentitySealStore(projectRoot, {
+    maybeFault: sealMaybeFault
+  }).seal({
+    sourceDraft: sourceRevision,
+    sourcePartition: sourceReference(authority.partition),
+    operationId,
+    planHash,
+    allocateAssets: () => allocateFormalAssetIds(plan)
+  });
   return Object.freeze({
     reference: Object.freeze({ sealId: revision.sealId, sealHash: revision.sealHash }),
     sourceRevision: structuredClone(revision.sourceDraft),

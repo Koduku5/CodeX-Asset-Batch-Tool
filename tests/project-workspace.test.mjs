@@ -95,7 +95,7 @@ const snapshot = ({ active = false, warning = false, observedAt = '2026-08-04T00
     assetCounts: {
       known: true,
       mode: 'formal',
-      phase: 'published',
+      phase: 'current',
       total: assetTotal,
       byType: { characters: 1, creatures: 1, crowds: 1, scenes: 1, props: 1 },
       worldFacts: 2,

@@ -6,9 +6,9 @@ import test from 'node:test';
 
 import {
   externalAssetRegistrationBinding,
-  readExternalAssetRegistration,
   readOrderedAssetRecords
 } from '../engine/scripts/lib/image_queue_asset_source.mjs';
+import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 
 const sheets = ['角色', '生物', '群演', '场景', '道具'];
 const registration = {
@@ -24,73 +24,62 @@ const registration = {
   }
 };
 
-const writeRecords = (root, records) => writeFile(
-  path.join(root, '累计记录', '角色记录.json'),
-  `${JSON.stringify(records, null, 2)}\n`,
+const writeFormalAssets = (root, assets) => writeFile(
+  path.join(root, '正式资产.json'),
+  `${JSON.stringify(createCurrentFormalAssetsDocument(assets), null, 2)}\n`,
   'utf8'
 );
 
-test('image queue source requires bounded integer first-requirement coordinates', async (context) => {
+test('image queue source rejects invalid current formal asset fields', async (context) => {
   const cache = await mkdtemp(path.join(os.tmpdir(), 'ka-image-queue-source-'));
   context.after(() => rm(cache, { recursive: true, force: true }));
-  await mkdir(path.join(cache, '累计记录'), { recursive: true });
-  await writeRecords(cache, [{
-    assetId: 'CHAR-001-EP1',
-    firstRequiredEpisode: '1',
-    firstRequiredOrder: 1
-  }]);
+  await writeFile(path.join(cache, '正式资产.json'), JSON.stringify({
+    version: 1,
+    kind: 'formal-assets-current',
+    assets: [{
+      assetId: 'CHAR-001', category: 'characters', assetName: '林舟', appearanceSetting: '',
+      appearanceCount: 0, sourceOrder: 1
+    }]
+  }), 'utf8');
 
   await assert.rejects(
     readOrderedAssetRecords(cache, ['角色']),
-    /firstRequiredEpisode\/firstRequiredOrder/u
+    /appearanceCount/u
   );
 });
 
-test('image queue source sorts validated coordinates deterministically', async (context) => {
+test('image queue source reads only the ordered current formal asset file', async (context) => {
   const cache = await mkdtemp(path.join(os.tmpdir(), 'ka-image-queue-source-'));
   context.after(() => rm(cache, { recursive: true, force: true }));
   await mkdir(path.join(cache, '累计记录'), { recursive: true });
-  await writeRecords(cache, [
-    { assetId: 'CHAR-002-EP2', firstRequiredEpisode: 2, firstRequiredOrder: 1 },
-    { assetId: 'CHAR-001-EP1', firstRequiredEpisode: 1, firstRequiredOrder: 1 }
+  await writeFile(path.join(cache, '累计记录', '角色记录.json'), JSON.stringify([
+    { assetId: 'CHAR-999-EP1', firstRequiredEpisode: 1, firstRequiredOrder: 1 }
+  ]), 'utf8');
+  await writeFormalAssets(cache, [
+    {
+      assetId: 'CHAR-001', category: 'characters', assetName: '林舟', appearanceSetting: '',
+      appearanceCount: 2, sourceOrder: 1, productionNotes: '黑发青年，深灰常服。'
+    },
+    {
+      assetId: 'PROP-001', category: 'props', assetName: '铜钥匙', appearanceSetting: '旧铜钥匙。',
+      appearanceCount: 1, sourceOrder: 2, productionNotes: '旧铜钥匙，齿纹清楚。'
+    }
   ]);
 
-  const records = await readOrderedAssetRecords(cache, ['角色']);
+  const records = await readOrderedAssetRecords(cache, sheets);
   assert.deepEqual(records.get('角色').map((record) => record.assetId), [
-    'CHAR-001-EP1',
-    'CHAR-002-EP2'
+    'CHAR-001'
   ]);
+  assert.deepEqual(records.get('道具').map((record) => record.assetId), ['PROP-001']);
 });
 
-test('image queue source loads a compact external binding from its dedicated registration store', async (context) => {
-  const cache = await mkdtemp(path.join(os.tmpdir(), 'ka-image-queue-source-'));
-  context.after(() => rm(cache, { recursive: true, force: true }));
-  await writeFile(
-    path.join(cache, '外部资产注册.json'),
-    `${JSON.stringify(registration, null, 2)}\n`,
-    'utf8'
-  );
-
-  const loaded = await readExternalAssetRegistration(cache, {
-    assetRegistration: externalAssetRegistrationBinding(registration)
-  }, sheets);
-
-  assert.deepEqual(loaded, registration);
-});
-
-test('image queue source rejects a dedicated registration store that does not match its queue binding', async (context) => {
-  const cache = await mkdtemp(path.join(os.tmpdir(), 'ka-image-queue-source-'));
-  context.after(() => rm(cache, { recursive: true, force: true }));
-  await writeFile(
-    path.join(cache, '外部资产注册.json'),
-    `${JSON.stringify({ ...registration, sha256: 'b'.repeat(64) }, null, 2)}\n`,
-    'utf8'
-  );
-
-  await assert.rejects(
-    readExternalAssetRegistration(cache, {
-      assetRegistration: externalAssetRegistrationBinding(registration)
-    }, sheets),
-    /与出图队列绑定不一致/u
-  );
+test('image queue keeps only a compact external source binding', () => {
+  assert.deepEqual(externalAssetRegistrationBinding(registration), {
+    version: 1,
+    source: 'external-workbook',
+    filename: '资产表.xlsx',
+    sha256: 'a'.repeat(64),
+    registeredAt: '2026-08-21T01:02:03.000Z',
+    assetCount: 1
+  });
 });

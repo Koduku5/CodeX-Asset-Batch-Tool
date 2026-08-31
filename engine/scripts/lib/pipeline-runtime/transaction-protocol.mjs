@@ -371,6 +371,30 @@ export const recoverPendingTransaction = async (cacheRootValue, options = {}) =>
   );
 };
 
+/**
+ * Recovers an interrupted transaction and keeps the transaction guard while a
+ * caller captures a related read snapshot. This prevents readers from seeing
+ * the middle of a multi-file commit that starts immediately after recovery.
+ */
+export const withRecoveredPipelineTransactionSnapshot = async (
+  cacheRootValue,
+  operation,
+  options = {},
+) => {
+  if (typeof operation !== "function") {
+    throw new TypeError("Pipeline transaction snapshot operation must be a function");
+  }
+  const cacheRoot = await assertSafeCacheRoot(cacheRootValue);
+  return withPipelineTransactionGuard(
+    cacheRoot,
+    async () => {
+      await recoverPendingTransactionUnlocked(cacheRoot, options);
+      return operation(cacheRoot);
+    },
+    { onBusy: options.onGuardBusy },
+  );
+};
+
 const removeOwnStage = async (stage, createdFiles) => {
   for (const item of createdFiles) await fs.rm(item, { force: true }).catch(() => {});
   await fs.rmdir(stage).catch(() => {});

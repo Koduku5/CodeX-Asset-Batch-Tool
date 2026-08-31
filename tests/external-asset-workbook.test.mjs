@@ -390,7 +390,7 @@ test('external asset registration validates duplicate names but still rejects du
 test('image queue allows duplicate names only for explicitly enabled external sources', async () => {
   await assert.rejects(
     buildImageQueueItems(duplicateNameQueueFixture()),
-    /角色累计记录存在重复资产名称：林舟/u
+    /角色正式资产存在重复资产名称：林舟/u
   );
   const result = await buildImageQueueItems(duplicateNameQueueFixture({ externalAssetSource: true }));
   assert.deepEqual(result.items.map((item) => item.key), ['角色:CHAR-001-EP1', '角色:CHAR-002-EP1']);

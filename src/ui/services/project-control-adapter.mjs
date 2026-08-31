@@ -112,7 +112,7 @@ const screenplayDto = (value) => {
   return Object.freeze({ projectId: projectId(value.projectId), filename, size: value.size });
 };
 const externalAssetRegistrationDto = (value) => {
-  exactKeys(value, ['projectId', 'publicationReference', 'registration'], [], 'externalAssetRegistration');
+  exactKeys(value, ['projectId', 'registration'], [], 'externalAssetRegistration');
   if (!isRecord(value.registration)) fail('INVALID_RESPONSE', '资产表注册结果无效');
   exactKeys(value.registration, ['filename', 'sha256', 'registeredAt', 'assetCount'], [], 'externalAssetRegistration.registration');
   const filename = shortText(value.registration.filename, '资产表文件名', 180);
@@ -122,20 +122,8 @@ const externalAssetRegistrationDto = (value) => {
   if (!Number.isSafeInteger(value.registration.assetCount) || value.registration.assetCount < 1 || value.registration.assetCount > 50_000) {
     fail('INVALID_RESPONSE', '资产表资产数量无效');
   }
-  if (!isRecord(value.publicationReference)) fail('INVALID_RESPONSE', '正式资产 publication 引用无效');
-  exactKeys(
-    value.publicationReference,
-    ['assetsSha256', 'publicationId'],
-    [],
-    'externalAssetRegistration.publicationReference'
-  );
-  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(value.publicationReference.publicationId)
-    || !/^[a-f0-9]{64}$/u.test(value.publicationReference.assetsSha256)) {
-    fail('INVALID_RESPONSE', '正式资产 publication 引用无效');
-  }
   return Object.freeze({
     projectId: projectId(value.projectId),
-    publicationReference: Object.freeze({ ...value.publicationReference }),
     registration: Object.freeze({ ...value.registration })
   });
 };
