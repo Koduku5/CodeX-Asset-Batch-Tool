@@ -1,5 +1,3 @@
-import { validateCurrentFormalAssetsDocument } from '../../../engine/scripts/lib/formal-assets-contract.mjs';
-
 const PUBLIC_TYPES = Object.freeze(['characters', 'creatures', 'crowds', 'scenes', 'props']);
 const PROJECTION_TYPES = Object.freeze({
   characters: 'characters',
@@ -8,11 +6,15 @@ const PROJECTION_TYPES = Object.freeze({
   scenes: 'scenes',
   props: 'props'
 });
-const PROJECTION_PHASES = new Set(['observation', 'identity', 'visual', 'production']);
+const PROJECTION_PHASES = new Set(['observation', 'identity', 'visual', 'production', 'published']);
 const RUN_ID_PATTERN = /^[A-Za-z0-9._-]{1,160}$/u;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
-const FORMAL_CATEGORY_TYPES = Object.freeze({
-  characters: 'characters', creatures: 'creatures', extras: 'crowds', scenes: 'scenes', props: 'props'
+const EXTERNAL_SHEET_TYPES = Object.freeze({
+  角色: 'characters',
+  生物: 'creatures',
+  群演: 'crowds',
+  场景: 'scenes',
+  道具: 'props'
 });
 
 const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
@@ -44,8 +46,9 @@ const validateProjection = (value) => {
     || value.schemaVersion !== 1
     || !RUN_ID_PATTERN.test(value.runId)
     || !SHA256_PATTERN.test(value.sourceSha256)
-    || value.mode !== 'candidate'
+    || !['candidate', 'formal'].includes(value.mode)
     || !PROJECTION_PHASES.has(value.phase)
+    || (value.mode === 'formal') !== (value.phase === 'published')
     || !exactKeys(value.byType, ownKeys(PROJECTION_TYPES))) return null;
   const byType = {};
   for (const [projectionType, publicType] of Object.entries(PROJECTION_TYPES)) {
@@ -97,27 +100,31 @@ const candidateCounts = ({ projection, reading, warnings }) => {
   };
 };
 
-const formalCounts = ({ formalAssets, formalAssetsSource, worldRecords, reading, warnings }) => {
-  if (formalAssets === null) return unavailable();
-  try {
-    validateCurrentFormalAssetsDocument(formalAssets);
-  } catch {
-    warnings.push('CURRENT_FORMAL_ASSETS_INVALID');
-    return unavailable();
+const formalCounts = ({ recordResults, worldRecords, reading }) => {
+  const byType = {};
+  const observedTimes = [];
+  for (const { key, value, source } of recordResults) {
+    const count = countRecords(value);
+    if (count !== null) {
+      byType[key] = count;
+      if (Number.isFinite(source?.mtimeMs)) observedTimes.push(source.mtimeMs);
+    }
   }
-  const byType = Object.fromEntries(PUBLIC_TYPES.map((type) => [type, 0]));
-  for (const asset of formalAssets.assets) byType[FORMAL_CATEGORY_TYPES[asset.category]] += 1;
+  const available = ownKeys(byType).length;
+  if (available === 0) return unavailable();
+  const complete = PUBLIC_TYPES.every((key) => Object.hasOwn(byType, key));
   const worldFacts = countRecords(worldRecords);
   const runId = reading?.status === 'complete' && RUN_ID_PATTERN.test(String(reading?.assetEngineRunId ?? ''))
     ? reading.assetEngineRunId : null;
-  const updatedAt = Number.isFinite(formalAssetsSource?.mtimeMs)
-    ? new Date(formalAssetsSource.mtimeMs).toISOString() : null;
+  const updatedAt = observedTimes.length
+    ? new Date(Math.max(...observedTimes)).toISOString()
+    : null;
   return {
-    known: true,
-    mode: 'formal',
-    phase: 'current',
+    known: complete,
+    mode: complete ? 'formal' : 'partial',
+    phase: 'published',
     byType,
-    total: formalAssets.assets.length,
+    total: complete ? Object.values(byType).reduce((sum, count) => sum + count, 0) : null,
     worldFacts,
     runId,
     updatedAt
@@ -127,15 +134,47 @@ const formalCounts = ({ formalAssets, formalAssetsSource, worldRecords, reading,
 export function deriveAssetCounts({
   projection,
   reading,
-  formalAssets,
-  formalAssetsSource,
+  recordResults,
   worldRecords,
   warnings
 }) {
   if (pendingAssetEngineRun(reading)) {
     return candidateCounts({ projection, reading, warnings }) ?? unavailable();
   }
-  return formalCounts({ formalAssets, formalAssetsSource, worldRecords, reading, warnings });
+  return formalCounts({ recordResults, worldRecords, reading });
+}
+
+export function deriveExternalAssetCounts({ queue, registration, warnings }) {
+  if (!isObject(registration)
+    || !Number.isSafeInteger(registration.assetCount)
+    || registration.assetCount < 1
+    || !Array.isArray(queue?.items)
+    || queue.items.length !== registration.assetCount) {
+    warnings.push('EXTERNAL_ASSET_COUNTS_INVALID');
+    return null;
+  }
+  const byType = Object.fromEntries(PUBLIC_TYPES.map((type) => [type, 0]));
+  const keys = new Set();
+  for (const item of queue.items) {
+    const key = typeof item?.key === 'string' ? item.key.trim() : '';
+    const type = EXTERNAL_SHEET_TYPES[item?.sheetName];
+    if (!key || keys.has(key) || !type) {
+      warnings.push('EXTERNAL_ASSET_COUNTS_INVALID');
+      return null;
+    }
+    keys.add(key);
+    byType[type] += 1;
+  }
+  return {
+    known: true,
+    mode: 'formal',
+    phase: 'published',
+    byType,
+    total: registration.assetCount,
+    worldFacts: null,
+    runId: null,
+    updatedAt: safeTimestamp(registration.registeredAt)
+  };
 }
 
 export const ASSET_COUNT_MODES = Object.freeze(['unavailable', 'candidate', 'formal', 'partial']);

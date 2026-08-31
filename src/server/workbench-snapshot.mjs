@@ -4,17 +4,15 @@ import {
   classifyProjectExecutionLease,
   normalizeProjectExecutionLease
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
-import {
-  withRecoveredPipelineTransactionSnapshot
-} from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { derivePipelineContinuation } from './pipeline-task/continuation.mjs';
-import { deriveAssetCounts } from './workbench-snapshot/asset-counts.mjs';
+import { deriveAssetCounts, deriveExternalAssetCounts } from './workbench-snapshot/asset-counts.mjs';
 import { deriveAnalysisProgressSnapshot } from './workbench-snapshot/analysis-progress.mjs';
 import { statusCounts, taskFromImageLock } from './workbench-snapshot/batch-status.mjs';
 import { buildPipelineStages, deriveExternalAssetRoute, deriveSnapshotPipelinePhase, externalRegistrationSummary, idleBatchForPendingExternalRegistration } from './workbench-snapshot/pipeline-stages.mjs';
 import { createWorkbookSummaryReader } from './workbench-snapshot/workbook-summary.mjs';
 import {
   MAX_SCREENPLAY_FILES,
+  RECORD_TYPES,
   resolveWorkbenchScreenplayFile,
   WORKBENCH_FILES as FILES
 } from './workbench-snapshot/storage-layout.mjs';
@@ -52,9 +50,8 @@ const taskFromExecutionLease = (execution) => {
 };
 
 /**
- * Builds a redacted snapshot from the package's fixed progress files while the
- * transaction guard prevents a half-committed multi-file view. The only
- * mutation it may perform is deterministic recovery of an interrupted commit.
+ * Builds a read-only, redacted snapshot from the package's fixed progress files.
+ * It intentionally has no filesystem mutation, queue, lock, or retry controls.
  */
 export function createWorkbenchSnapshotReader(root, {
   now = () => new Date(),
@@ -231,7 +228,7 @@ export function createWorkbenchSnapshotReader(root, {
     };
   };
 
-  const getSnapshotUnlocked = async () => {
+  const getSnapshot = async () => {
     const warnings = [];
     const sources = {};
     const capture = async (key) => {
@@ -239,29 +236,36 @@ export function createWorkbenchSnapshotReader(root, {
       sources[key] = result.source;
       return result.value;
     };
-    const [reading, pending, pagination, overview, assetCountProjection, formalAssets, storedExternalRegistration, visualSpecs, mainQueue, mainProgress, redrawQueue, redrawProgress, worldRecords, workbookReceiptValue] = await Promise.all([
+    const [reading, pending, pagination, overview, assetCountProjection, visualSpecs, mainQueue, mainProgress, redrawQueue, redrawProgress, worldRecords, workbookReceiptValue] = await Promise.all([
       capture('reading'), capture('pending'), capture('worldPagination'), capture('worldOverview'),
       capture('assetCountProjection'),
-      capture('formalAssets'), capture('externalAssetRegistration'),
       capture('visualSpecsProgress'),
       capture('mainQueue'), capture('mainProgress'), capture('redrawQueue'), capture('redrawProgress'), capture('worldRecords'),
       capture('workbookReceipt')
     ]);
+    const recordResults = await Promise.all(RECORD_TYPES.map(async ([key]) => {
+      const value = await capture(`record_${key}`);
+      return { key, value, source: sources[`record_${key}`] };
+    }));
     const [originals, analyses, workbookSource, lockResult, executionLockResult] = await Promise.all([
       countDirectoryFiles('originals', warnings), countDirectoryFiles('analyses', warnings),
       sourceEntry('workbook', warnings), readJson('lock', warnings), readJson('executionLock', warnings)
     ]);
     const screenplay = await readScreenplays(warnings, reading?.sources);
-    const visibleMainQueue = mainQueue;
+    const publicationJournalSource = await sourceEntry('externalAssetPublicationJournal', warnings);
+    const externalPublicationRecoveryRequired = publicationJournalSource.state !== 'missing';
+    if (externalPublicationRecoveryRequired) {
+      warnings.push('EXTERNAL_ASSET_PUBLICATION_RECOVERY_REQUIRED');
+    }
+    const visibleMainQueue = externalPublicationRecoveryRequired ? null : mainQueue;
     const lockSource = lockResult.source;
     sources.screenplays = screenplay.source;
     sources.originals = originals.source; sources.analyses = analyses.source; sources.workbook = workbookSource; sources.lock = lockSource;
 
-    const assetCounts = deriveAssetCounts({
+    let assetCounts = deriveAssetCounts({
       projection: assetCountProjection,
       reading,
-      formalAssets,
-      formalAssetsSource: sources.formalAssets,
+      recordResults,
       worldRecords,
       warnings
     });
@@ -286,13 +290,16 @@ export function createWorkbenchSnapshotReader(root, {
     } else if (executionLockResult.source.state !== 'missing') {
       warnings.push('EXECUTION_LEASE_UNAVAILABLE');
     }
-    const externalAssetRoute = deriveExternalAssetRoute(
-      storedExternalRegistration,
-      visibleMainQueue,
-      cleanText
-    );
+    const externalAssetRoute = deriveExternalAssetRoute(visibleMainQueue, cleanText);
     const externalAssetRegistration = externalAssetRoute.registration;
     const externalRegistrationPendingBuild = externalAssetRoute.pendingBuild;
+    if (externalAssetRegistration && !externalRegistrationPendingBuild) {
+      assetCounts = deriveExternalAssetCounts({
+        queue: visibleMainQueue,
+        registration: externalAssetRegistration,
+        warnings
+      }) ?? assetCounts;
+    }
     let mainBatch = statusCounts(visibleMainQueue, mainProgress, 'main', warnings);
     if (externalRegistrationPendingBuild) {
       mainBatch = idleBatchForPendingExternalRegistration();
@@ -478,18 +485,6 @@ export function createWorkbenchSnapshotReader(root, {
         files: Object.fromEntries(Object.entries(sources).map(([key, value]) => [key, { state: value.state, observedAt: safeTime(value.mtimeMs) }]))
       }
     };
-  };
-  const getSnapshot = async () => {
-    const cacheRoot = await screenplayRoot();
-    let info;
-    try {
-      info = await lstat(cacheRoot);
-    } catch (error) {
-      if (error?.code === 'ENOENT') return getSnapshotUnlocked();
-      throw error;
-    }
-    if (!info.isDirectory() || info.isSymbolicLink()) return getSnapshotUnlocked();
-    return withRecoveredPipelineTransactionSnapshot(cacheRoot, getSnapshotUnlocked);
   };
   return Object.freeze({ getSnapshot });
 }

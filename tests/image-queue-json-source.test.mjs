@@ -14,8 +14,8 @@ import {
   makeBuiltinPromptSpec,
   makeBuiltinRouteFingerprintsBySheet,
   readValidatedPngInfo,
+  sha256,
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
-import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { makeGenerationGalleryReceipt } from '../engine/scripts/lib/image-job/gallery-receipt.mjs';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import {
@@ -26,6 +26,7 @@ import {
   resolvePromptTemplate,
 } from '../engine/scripts/lib/prompt_catalog.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
+import { fixedValidationInputPaths } from '../engine/scripts/lib/workbook/validation-inputs.mjs';
 import {
   validateProgress,
   validateQueue
@@ -104,7 +105,31 @@ const makeBuiltinBatch = () => {
   return batch;
 };
 
-test('image queue reads the current formal asset fields without treating Excel as a runtime database', async () => {
+const writeValidationReceipt = async (project) => {
+  const screenplayRoot = path.join(project, 'cache', 'screenplay');
+  const relativePaths = [
+    ...(await fixedValidationInputPaths(screenplayRoot)).map(
+      (target) => path.relative(project, target).split(path.sep).join('/')
+    ),
+    '剧本/source.txt'
+  ]
+    .sort((left, right) => left.localeCompare(right, 'zh-CN'));
+  const files = await Promise.all(relativePaths.map(async (relativePath) => ({
+    path: relativePath,
+    sha256: sha256(await readFile(path.join(project, ...relativePath.split('/'))))
+  })));
+  const receipt = {
+    version: 1,
+    validatorProtocolVersion: 6,
+    snapshotFingerprint: canonicalSha256({ files }),
+    files,
+    validatedAt: '2026-08-09T00:00:00Z'
+  };
+  await writeJson(path.join(project, 'cache', 'screenplay', '.validation_receipt.json'), receipt);
+  return receipt;
+};
+
+test('image queue reads cumulative JSON directly and sorts by first requirement without Excel', async () => {
   const project = await mkdtemp(path.join(os.tmpdir(), 'ka-json-queue-'));
   try {
     const cache = path.join(project, 'cache', 'screenplay');
@@ -156,30 +181,9 @@ test('image queue reads the current formal asset fields without treating Excel a
       ]),
       writeJson(path.join(records, '群演记录.json'), []),
       writeJson(path.join(records, '场景记录.json'), []),
-      writeJson(path.join(records, '道具记录.json'), []),
-      writeJson(path.join(cache, '正式资产.json'), createCurrentFormalAssetsDocument([
-        {
-          assetId: 'CHAR-001-EP1', category: 'characters', assetName: '先出现角色',
-          appearanceSetting: '', appearanceCount: 1, sourceOrder: 1,
-          productionNotes: '第一集角色制作说明'
-        },
-        {
-          assetId: 'CHAR-002-EP2', category: 'characters', assetName: '后出现角色',
-          appearanceSetting: '', appearanceCount: 1, sourceOrder: 2,
-          productionNotes: '第二集角色制作说明'
-        },
-        {
-          assetId: 'CHAR-003-EP3', category: 'characters', assetName: '候补角色',
-          appearanceSetting: '', appearanceCount: 1, sourceOrder: 3,
-          productionNotes: '第三集角色制作说明'
-        },
-        {
-          assetId: 'CREATURE-001-EP1', category: 'creatures', assetName: '首只生物',
-          appearanceSetting: '', appearanceCount: 1, sourceOrder: 4,
-          productionNotes: '第一集生物制作说明'
-        }
-      ]))
+      writeJson(path.join(records, '道具记录.json'), [])
     ]);
+    const validationReceipt = await writeValidationReceipt(project);
 
     const templates = Object.fromEntries(sheets.map((sheet) => [sheet, `${sheet}固定模板`]));
     const queueEnvironment = {
@@ -205,9 +209,7 @@ test('image queue reads the current formal asset fields without treating Excel a
     assert.equal(Object.hasOwn(queue, 'sourceWorkbook'), false);
     assert.equal(Object.hasOwn(queue, 'sourceWorkbookFingerprint'), false);
     assert.equal(queue.apiPromptBatch.version, 2);
-    assert.match(queue.eligibilityFingerprint, /^formal:[a-f0-9]{64}$/u);
-    assert.equal(Object.hasOwn(queue, 'validationReceipt'), false);
-    assert.equal(Object.hasOwn(queue, 'assetRegistration'), false);
+    assert.equal(queue.validationReceipt.snapshotFingerprint, validationReceipt.snapshotFingerprint);
     assert.equal(Object.hasOwn(queue.apiPromptBatch, 'sourceWorkbookFingerprint'), false);
 
     const storage = screenplayStoragePaths(cache);
@@ -515,7 +517,17 @@ test('image queue reads the current formal asset fields without treating Excel a
     delete candidateQueue.preparationScope;
     await writeJson(storage.imageQueue, candidateQueue);
 
-    await writeJson(storage.formalAssets, createCurrentFormalAssetsDocument([]));
+    await writeJson(path.join(records, '角色记录.json'), []);
+    await assert.rejects(
+      run(process.execPath, [queueBuilder, project, '--api-prompts-env'], {
+        env: queueEnvironment,
+        windowsHide: true
+      }),
+      /资产校验输入已变化/u
+    );
+
+    await Promise.all(sheets.map((sheet) => writeJson(path.join(records, `${sheet}记录.json`), [])));
+    await writeValidationReceipt(project);
     await run(process.execPath, [queueBuilder, project, '--api-prompts-env'], {
       env: queueEnvironment,
       windowsHide: true

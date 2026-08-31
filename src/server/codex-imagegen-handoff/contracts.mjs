@@ -30,7 +30,6 @@ const PROGRESS_STATUSES = new Set(['generating', 'completed', 'failed', 'classif
 const PROGRESS_BACKENDS = new Set(['builtin', 'api']);
 const TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
-const FORMAL_ELIGIBILITY_PATTERN = /^formal:[a-f0-9]{64}$/u;
 const RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
 
 const validExternalAssetRegistrationRecord = (registration) => isObject(registration)
@@ -119,16 +118,11 @@ const isSafeRelativePath = (value, { prefix = null } = {}) => {
 
 export const validateQueue = (queue) => {
   const externalRegistration = validExternalAssetRegistration(queue);
-  const usesCurrentFormalAssets = FORMAL_ELIGIBILITY_PATTERN.test(
-    cleanText(queue?.eligibilityFingerprint)
-  );
   if (
     ![4, QUEUE_VERSION].includes(queue.version)
     || !Number.isFinite(Date.parse(queue.builtAt))
     || !SHA256_PATTERN.test(cleanText(queue.routingFingerprint))
-    || (!externalRegistration
-      && !SHA256_PATTERN.test(cleanText(queue.eligibilityFingerprint))
-      && !FORMAL_ELIGIBILITY_PATTERN.test(cleanText(queue.eligibilityFingerprint)))
+    || (!externalRegistration && !SHA256_PATTERN.test(cleanText(queue.eligibilityFingerprint)))
     || !Array.isArray(queue.items)
     || queue.items.length > MAX_QUEUE_ITEMS
   ) {
@@ -145,7 +139,7 @@ export const validateQueue = (queue) => {
       || !SHEET_SET.has(item.sheetName)
       || !cleanText(item.assetId)
       || !matchesAssetId(item.sheetName, cleanText(item.assetId), {
-        externalAssetSource: Boolean(externalRegistration) || usesCurrentFormalAssets
+        externalAssetSource: Boolean(externalRegistration)
       })
       || typeof item.assetName !== 'string'
       || typeof item.productionNotes !== 'string'

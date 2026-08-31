@@ -10,7 +10,7 @@ import {
 } from './project-workspace-contract-primitives.mjs';
 
 const MODES = new Set(['unavailable', 'candidate', 'formal', 'partial']);
-const PHASES = new Set(['observation', 'identity', 'visual', 'production', 'current']);
+const PHASES = new Set(['observation', 'identity', 'visual', 'production', 'published']);
 const TYPES = ['characters', 'creatures', 'crowds', 'scenes', 'props'];
 const RUN_ID_PATTERN = /^[A-Za-z0-9._-]{1,160}$/u;
 
@@ -46,14 +46,14 @@ export function validateAssetCounts(value) {
     fail('INVALID_RESPONSE', '不可用资产计数不得携带来源状态');
   }
   if (value.mode === 'partial'
-    && (ownKeys(byType).length === 0 || complete || phase !== 'current' || updatedAt === null)) {
+    && (ownKeys(byType).length === 0 || complete || phase !== 'published' || updatedAt === null)) {
     fail('INVALID_RESPONSE', '部分资产计数状态无效');
   }
-  if (value.mode === 'candidate' && (!PHASES.has(phase) || phase === 'current'
+  if (value.mode === 'candidate' && (!PHASES.has(phase) || phase === 'published'
     || worldFacts !== null || runId === null || updatedAt === null)) {
     fail('INVALID_RESPONSE', '候选资产计数阶段无效');
   }
-  if (value.mode === 'formal' && (phase !== 'current' || updatedAt === null)) {
+  if (value.mode === 'formal' && (phase !== 'published' || updatedAt === null)) {
     fail('INVALID_RESPONSE', '正式资产计数阶段无效');
   }
   if (runId !== null && !RUN_ID_PATTERN.test(runId)) {

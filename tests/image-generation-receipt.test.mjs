@@ -473,7 +473,7 @@ const writeGeneratedEvent = async ({ projectRoot, prompt, directory = "late-code
   return { generatedImageRoot, generatedPath, sessionRoots: [sessionRoot] };
 };
 
-test("built-in queue loading accepts seasonal IDs from current formal fields or a legacy queue binding", async (t) => {
+test("built-in queue loading accepts seasonal IDs only with a valid external registration", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
   const queuePath = path.join(project.root, "cache", "出图队列.json");
@@ -507,8 +507,9 @@ test("built-in queue loading accepts seasonal IDs from current formal fields or 
       道具: [],
     },
   };
+  queue.assetRegistration = registration;
+  queue.eligibilityFingerprint = `external:${registration.sha256}`;
   delete queue.validationReceipt;
-  queue.eligibilityFingerprint = `formal:${"b".repeat(64)}`;
   await writeJson(queuePath, queue);
 
   const loadContext = () => loadImageJobQueueContext({
@@ -527,11 +528,6 @@ test("built-in queue loading accepts seasonal IDs from current formal fields or 
 
   const context = await loadContext();
   assert.equal(context.itemByKey.get(item.key)?.assetId, "CHR-001-S07");
-
-  queue.assetRegistration = registration;
-  queue.eligibilityFingerprint = `external:${registration.sha256}`;
-  await writeJson(queuePath, queue);
-  assert.equal((await loadContext()).itemByKey.get(item.key)?.assetId, "CHR-001-S07");
 
   delete queue.assetRegistration;
   queue.validationReceipt = originalValidationReceipt;

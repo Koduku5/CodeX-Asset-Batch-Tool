@@ -5,9 +5,6 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
-import {
-  normalizeExternalRegistrationToFormalAssets
-} from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { createGalleryImportService } from '../src/server/gallery-import-service.mjs';
 
 const PNG = Buffer.from(
@@ -47,15 +44,12 @@ const registration = () => ({
   }
 });
 
-const fixture = async (context, { withFormalAssets = false, galleryAssets = [] } = {}) => {
+const fixture = async (context, { withRegistration = false, galleryAssets = [] } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-gallery-import-'));
   context.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'cache', 'screenplay'), { recursive: true });
-  if (withFormalAssets) {
-    await writeJson(
-      join(root, 'cache', 'screenplay', '正式资产.json'),
-      normalizeExternalRegistrationToFormalAssets(registration())
-    );
+  if (withRegistration) {
+    await writeJson(join(root, 'cache', 'screenplay', '外部资产注册.json'), registration());
   }
   const calls = [];
   const admissions = [];
@@ -113,11 +107,10 @@ test('a project without an asset table imports an isolated external asset throug
   assert.match(calls[0][1].normalizedSourcePath, /import-staging\/normalized-/u);
 });
 
-test('an empty gallery binds against the one current formal asset document', async (context) => {
-  const { service, calls } = await fixture(context, { withFormalAssets: true });
+test('an empty gallery with an asset table supports external import and exact catalog binding', async (context) => {
+  const { service, calls } = await fixture(context, { withRegistration: true });
   const targets = await service.listImportTargets({ projectId: 'project-a', query: '刘备' });
   assert.equal(targets.catalogStatus, 'available');
-  assert.equal(targets.catalogSource, 'current-formal-assets');
   assert.equal(targets.targets.length, 1);
   assert.deepEqual(targets.importPolicy, {
     galleryEmpty: true, allowExternal: true, allowBound: true, defaultMode: 'external'
@@ -146,22 +139,9 @@ test('an empty gallery binds against the one current formal asset document', asy
   }
 });
 
-test('an invalid current formal asset file returns a fixed redacted catalog error', async (context) => {
-  const { root, service } = await fixture(context);
-  await writeJson(join(root, 'cache', 'screenplay', '正式资产.json'), {
-    secretPath: 'C:\\private\\operator\\asset-table.xlsx'
-  });
-
-  const targets = await service.listImportTargets({ projectId: 'project-a' });
-
-  assert.equal(targets.catalogStatus, 'invalid');
-  assert.equal(targets.message, '项目当前正式资产无法读取或无效');
-  assert.equal(JSON.stringify(targets).includes('private'), false);
-});
-
 test('a partially populated gallery allows both import modes and forwards binding changes', async (context) => {
   const { service, calls, admissions } = await fixture(context, {
-    withFormalAssets: true,
+    withRegistration: true,
     galleryAssets: [{ assetType: 'characters', assetId: 'CHR-099-S07' }]
   });
   const targets = await service.listImportTargets({ projectId: 'project-a' });

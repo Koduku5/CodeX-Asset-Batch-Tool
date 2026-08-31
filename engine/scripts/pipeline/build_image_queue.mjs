@@ -26,7 +26,9 @@ import {
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
 import {
-  readCurrentFormalAssetRecords,
+  externalAssetRegistrationBinding,
+  readExternalAssetRegistration,
+  readOrderedAssetRecords
 } from "../lib/image_queue_asset_source.mjs";
 import {
   makeApiRouteFingerprints,
@@ -52,6 +54,7 @@ import {
 import { assertImageQueueByteSize } from "../lib/image_queue_limits.mjs";
 import { recoverCompletedBuiltinProgressFromGallery } from "../lib/image_queue_gallery_recovery.mjs";
 import { validateFinalBuiltinRequest } from "../lib/image-job/final-request.mjs";
+import { requireCurrentValidationReceipt } from "../lib/validation_receipt.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
@@ -308,6 +311,7 @@ const explicitBuiltinPreset = readExplicitBuiltinPreset();
 const queuePath = storage.imageQueue;
 const progressPath = storage.imageProgress;
 const lockPath = storage.pipelineLock;
+const pendingPath = storage.pendingRecords;
 const routesPath = path.join(skillRoot, "assets", "图片生成", "出图路由.json");
 const builtinDefinitionPath = path.join(
   skillRoot,
@@ -360,8 +364,10 @@ try {
     fallback: null,
     label: "旧出图队列",
   });
-  const sheetOrder = ["角色", "生物", "群演", "场景", "道具"];
-  const formalAssetSource = await readCurrentFormalAssetRecords(cacheDir, sheetOrder);
+  const externalRegistration = await readExternalAssetRegistration(cacheDir, previousQueue, [
+    "角色", "生物", "群演", "场景", "道具"
+  ]);
+  const validationReceipt = externalRegistration ? null : await requireCurrentValidationReceipt(skillRoot);
   const previousProgress = await readJsonFile(progressPath, {
     fallback: { version: 3, items: {} },
     label: "出图进度",
@@ -412,7 +418,28 @@ try {
   }
   const routingFingerprint = sha256(routesRaw);
 
-  const eligibilityFingerprint = `formal:${formalAssetSource.sha256}`;
+  let eligibilityFingerprint;
+  if (externalRegistration) {
+    eligibilityFingerprint = `external:${externalRegistration.sha256}`;
+  } else {
+    const pendingRaw = await fs.readFile(pendingPath, "utf8");
+    const pendingRecords = parseJsonText(pendingRaw, "待确认记录");
+    if (!Array.isArray(pendingRecords)) throw new Error(`无效的待确认记录：${pendingPath}`);
+    for (const [index, record] of pendingRecords.entries()) {
+      if (!isObject(record) || !["pending", "resolved"].includes(record.status)) {
+        throw new Error(`待确认记录第 ${index + 1} 项 status 只能是 pending 或 resolved`);
+      }
+      if (record?.status === "resolved" && !cleanText(record.resolution)) {
+        throw new Error(`待确认记录第 ${index + 1} 项 status=resolved 时 resolution 不能为空`);
+      }
+    }
+    eligibilityFingerprint = sha256(pendingRaw);
+    const pendingBlockers = pendingRecords.filter((record) => record?.status === "pending"
+      || (isObject(record?.draftAsset) && !cleanText(record?.appliedAt)));
+    if (pendingBlockers.length) {
+      throw new Error(`仍有 ${pendingBlockers.length} 项资产尚未完成人工确认与正式纳入，禁止建立出图队列`);
+    }
+  }
 
   const previousBuiltinBatch = previousQueue?.builtinPromptBatch;
   const reusablePreviousBuiltinBatch =
@@ -582,10 +609,9 @@ try {
     routes: config.routes,
     promptTemplates,
   });
-  const recordsBySheet = new Map(config.sheetOrder.map((sheetName) => [
-    sheetName,
-    formalAssetSource.recordsBySheet.get(sheetName)
-  ]));
+  const recordsBySheet = await readOrderedAssetRecords(cacheDir, config.sheetOrder, {
+    externalRegistration
+  });
 
   let {
     counts,
@@ -597,7 +623,7 @@ try {
     builtinDefinition,
     conditionMatching,
     config,
-    externalAssetSource: true,
+    externalAssetSource: Boolean(externalRegistration),
     promptTemplates,
     recordsBySheet,
     referenceRedrawMode,
@@ -722,6 +748,9 @@ try {
     routingResourceFingerprints,
     eligibilityFingerprint,
     items,
+    ...(externalRegistration
+      ? { assetRegistration: externalAssetRegistrationBinding(externalRegistration) }
+      : { validationReceipt }),
   };
   if (!referenceRedrawMode && items.length === 0) {
     queue.emptyDelivery = {

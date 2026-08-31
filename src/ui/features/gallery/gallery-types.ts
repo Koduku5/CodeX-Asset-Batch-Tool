@@ -204,7 +204,7 @@ export type GalleryImportTarget = {
 export type GalleryImportTargets = {
   readonly version: 1
   readonly catalogStatus: "none" | "available" | "invalid"
-  readonly catalogSource: "current-formal-assets" | null
+  readonly catalogSource: "external-registration" | "cumulative-records" | null
   readonly message: string | null
   readonly targets: readonly GalleryImportTarget[]
   readonly page: GalleryPage["page"]

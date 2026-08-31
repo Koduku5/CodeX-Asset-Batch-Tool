@@ -26,12 +26,12 @@ const ASSET_COUNT_COPY: Record<string, { description: string; badge: string; var
     variant: "info",
   },
   formal: {
-    description: "当前项目正式资产中的真实数量",
+    description: "当前项目正式累计记录中的真实数量",
     badge: "正式",
     variant: "success",
   },
   partial: {
-    description: "部分正式资产数据不可用；有效类别仍继续显示",
+    description: "部分累计记录不可用；有效类别仍继续显示",
     badge: "部分可用",
     variant: "warning",
   },

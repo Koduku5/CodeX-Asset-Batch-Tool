@@ -549,16 +549,13 @@ test('malformed pending external workbook placeholders still fail closed', async
   );
 });
 
-test('handoff validates seasonal IDs from current formal fields or a legacy queue binding', () => {
+test('handoff validates seasonal IDs only when the queue carries a valid external registration', () => {
   const queue = makeQueue(makePreset());
   const selected = queue.items[0];
   selected.key = '角色:CHR-001-S07';
   selected.assetId = 'CHR-001-S07';
   selected.outputPath = '输出/资产图/角色/CHR-001-S07_PRIVATE.png';
   queue.activeScope.itemKeys = [selected.key];
-  queue.eligibilityFingerprint = `formal:${hex('b')}`;
-  assert.equal(validateQueue(queue).keys.has(selected.key), true);
-
   queue.assetRegistration = {
     version: 1,
     source: 'external-workbook',

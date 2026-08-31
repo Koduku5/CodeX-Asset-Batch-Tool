@@ -16,6 +16,10 @@ const task = {
   finishedAt: null, exitCode: null, log: { text: '正在切分', truncated: false }
 };
 const envelope = (data) => ({ ok: true, data });
+const publicationReference = {
+  publicationId: '12345678-1234-4234-8234-123456789abc',
+  assetsSha256: 'a'.repeat(64)
+};
 
 test('project control exposes every fixed script-backed and Agent pipeline action', () => {
   assert.deepEqual(PROJECT_CONTROL_ACTIONS, [
@@ -180,10 +184,11 @@ test('stage timings use one strict project Cache API contract', async () => {
   );
 });
 
-test('external workbook registration returns only the selected workbook registration', async () => {
+test('external workbook registration returns the validated formal publication reference', async () => {
   const requests = [];
   const registration = {
     projectId: 'alpha',
+    publicationReference,
     registration: {
       filename: 'final.xlsx',
       sha256: 'b'.repeat(64),
@@ -202,7 +207,7 @@ test('external workbook registration returns only the selected workbook registra
 
   const result = await adapter.registerExternalAssetWorkbook({ projectId: 'alpha', file });
 
-  assert.deepEqual(result, registration);
+  assert.deepEqual(result.publicationReference, publicationReference);
   assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
     ['/api/projects/alpha/asset-queue-registration', 'PUT']
   ]);

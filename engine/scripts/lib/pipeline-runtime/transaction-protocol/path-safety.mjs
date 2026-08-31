@@ -86,20 +86,18 @@ export const createTransactionPathSafety = ({
 
   const targetFromInput = async (cacheRoot, value) => {
     if (typeof value !== "string" || !value.trim()) fail("Transaction target is required");
-    let cursor = path.resolve(value);
-    const missing = [];
-    let target;
-    while (target === undefined) {
-      try {
-        const canonical = await fs.realpath(cursor);
-        target = path.join(canonical, ...missing.reverse());
-      } catch (error) {
-        if (error?.code !== "ENOENT") throw error;
-        const parent = path.dirname(cursor);
-        if (parent === cursor) fail(`Transaction target has no existing ancestor: ${value}`);
-        missing.push(path.basename(cursor));
-        cursor = parent;
-      }
+    let target = path.resolve(value);
+    const existing = await fs.realpath(target).catch((error) => {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing) target = existing;
+    else {
+      const parent = await fs.realpath(path.dirname(target)).catch((error) => {
+        if (error?.code === "ENOENT") return null;
+        throw error;
+      });
+      if (parent) target = path.join(parent, path.basename(target));
     }
     const relative = path.relative(cacheRoot, target);
     if (!relative || relative.startsWith(`..${path.sep}`) || relative === ".." || path.isAbsolute(relative)) {

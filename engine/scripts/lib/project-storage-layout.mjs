@@ -46,6 +46,8 @@ export const REQUIRED_SCREENPLAY_DIRECTORIES = Object.freeze(
     segments(value, `requiredScreenplayDirectories[${index}]`)
   ))
 );
+export const FORMAL_ASSET_CATALOG_SEGMENTS = screenplaySegments.formalAssetCatalog;
+
 export const projectOwnerPath = (projectRoot, owner) => {
   const configured = ownerSegments[owner];
   if (!configured) throw new TypeError(`unknown project storage owner: ${owner}`);

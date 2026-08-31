@@ -40,7 +40,7 @@ export const validateImportTargets = (value) => {
     fail('INVALID_RESPONSE', '图库导入目标分页无效');
   }
   if ((value.catalogSource !== null
-    && value.catalogSource !== 'current-formal-assets')
+    && !['external-registration', 'cumulative-records'].includes(value.catalogSource))
     || (value.message !== null && typeof value.message !== 'string')
     || !['galleryEmpty', 'allowExternal', 'allowBound'].every(
       (key) => typeof value.importPolicy[key] === 'boolean'

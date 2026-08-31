@@ -19,16 +19,20 @@ import {
   parseJsonText,
   readJsonFile,
   readValidatedReferenceImageInfo,
+  sha256,
   validateBuiltinPromptBatch,
   validateBuiltinPromptDefinition
 } from '../pipeline_runtime.mjs';
 import { imageQueueScopeIsValid } from '../image_queue_item_builder.mjs';
 import { validateFinalBuiltinRequest } from './final-request.mjs';
+import {
+  queueValidationReceiptMatches,
+  requireCurrentValidationReceipt
+} from '../validation_receipt.mjs';
 import { externalAssetRegistrationBindingFromQueue } from '../image_queue_asset_source.mjs';
 
 const VIEWER_SAFE_REFERENCE_MAX_BYTES = 3 * 1024 * 1024;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
-const CURRENT_FORMAL_FINGERPRINT_PATTERN = /^formal:[a-f0-9]{64}$/u;
 const NORMALIZER_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..', '..', 'pipeline', 'normalize_reference_image.py'
@@ -101,6 +105,7 @@ export async function loadImageJobQueueContext({
   skillRoot,
   onlyKey,
   queuePath,
+  pendingPath,
   builtinDefinitionPath,
   builtinReferenceRoot,
   viewerReferenceRoot,
@@ -119,9 +124,6 @@ export async function loadImageJobQueueContext({
   const externalRegistration = externalAssetRegistrationBindingFromQueue(queue, [
     '角色', '生物', '群演', '场景', '道具'
   ]);
-  const usesCurrentFormalAssets = CURRENT_FORMAL_FINGERPRINT_PATTERN.test(
-    cleanText(queue?.eligibilityFingerprint)
-  );
   if (
     !isObject(queue)
     || ![4, 5].includes(queue.version)
@@ -139,6 +141,18 @@ export async function loadImageJobQueueContext({
   if (externalRegistration) {
     if (queue.eligibilityFingerprint !== `external:${externalRegistration.sha256}`) {
       throw new Error('外部资产表注册指纹与出图队列不一致，请重新建立出图队列');
+    }
+  } else {
+    const pendingRaw = await fs.readFile(pendingPath, 'utf8');
+    const pendingRecords = parseJsonText(pendingRaw, '待确认记录');
+    if (!Array.isArray(pendingRecords)) throw new Error('待确认记录顶层必须是数组');
+    const eligibilityFingerprint = sha256(pendingRaw);
+    if (queue.eligibilityFingerprint !== eligibilityFingerprint) {
+      throw new Error('待确认记录已变化，资产出图资格需要重新计算，请重新建立出图队列');
+    }
+    validationReceipt = await requireCurrentValidationReceipt(skillRoot);
+    if (!queueValidationReceiptMatches(queue, validationReceipt)) {
+      throw new Error('资产正式校验回执与出图队列不一致，请重新建立出图队列');
     }
   }
   if (queue.items.length === 0) {
@@ -276,7 +290,7 @@ export async function loadImageJobQueueContext({
       batchCandidateKeys.add(item.key);
     }
     if (!matchesAssetId(item.sheetName, cleanText(item.assetId), {
-      externalAssetSource: Boolean(externalRegistration) || usesCurrentFormalAssets
+      externalAssetSource: Boolean(externalRegistration)
     })) {
       throw new Error(`任务资产ID无效：${item.key}；请重新建立出图队列`);
     }

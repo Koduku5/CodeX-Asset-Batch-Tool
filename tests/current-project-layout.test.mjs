@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import {
-  currentScreenplayStoragePaths,
   PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
   PROJECT_STORAGE_LAYOUT_VERSION
 } from '../engine/scripts/lib/project-storage-layout.mjs';
@@ -50,11 +49,6 @@ test('new projects publish only the current v4 layout and required directories',
       null
     );
   }
-  const storage = currentScreenplayStoragePaths(screenplayRoot);
-  assert.equal(storage.formalAssets, join(screenplayRoot, '正式资产.json'));
-  assert.equal(Object.hasOwn(storage, 'formalAssetCatalog'), false);
-  assert.equal(Object.hasOwn(storage, 'externalAssetPublicationJournal'), false);
-  assert.equal(await lstat(join(screenplayRoot, '正式资产目录')).catch(() => null), null);
   assert.equal((await inspectCurrentProjectLayoutV4(root)).state, 'current');
   await assertCurrentProjectLayoutV4(root);
 });

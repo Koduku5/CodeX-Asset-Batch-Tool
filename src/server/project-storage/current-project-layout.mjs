@@ -2,6 +2,7 @@ import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/pr
 import { join, resolve } from 'node:path';
 
 import {
+  FORMAL_ASSET_CATALOG_SEGMENTS,
   PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
   PROJECT_STORAGE_LAYOUT_VERSION
 } from '../../../engine/scripts/lib/project-storage-layout.mjs';
@@ -15,8 +16,8 @@ export const CURRENT_PROJECT_LAYOUT_DIRECTORIES = Object.freeze([
   Object.freeze(['出图', '批量重绘']),
   Object.freeze(['出图', '内置出图']),
   Object.freeze(['交付']),
+  FORMAL_ASSET_CATALOG_SEGMENTS,
   Object.freeze(['.runtime', 'locks']),
-  Object.freeze(['.runtime', 'formal-assets-operations']),
   Object.freeze(['.runtime', 'transactions']),
   Object.freeze(['.runtime', 'staging']),
   Object.freeze(['.runtime', 'staging', 'prompt-branch-classification'])
