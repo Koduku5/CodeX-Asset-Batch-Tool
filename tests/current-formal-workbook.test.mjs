@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
+import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
+import { buildCurrentFormalWorkbook } from '../engine/scripts/lib/workbook/current-formal-workbook.mjs';
+
+const writeJson = (target, value) => writeFile(
+  target,
+  `${JSON.stringify(value, null, 2)}\n`,
+  'utf8'
+);
+
+const makeProject = async (context, assets) => {
+  const projectRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-current-formal-workbook-'));
+  context.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const cacheRoot = path.join(projectRoot, 'cache', 'screenplay');
+  await mkdir(path.join(cacheRoot, '世界观'), { recursive: true });
+  await Promise.all([
+    writeJson(path.join(cacheRoot, '正式资产.json'), createCurrentFormalAssetsDocument(assets)),
+    writeJson(path.join(cacheRoot, '世界观', '总览.json'), {
+      genre: '末日求生奇幻',
+      content: '白天相对安全，黑夜由怪物支配。'
+    })
+  ]);
+  return projectRoot;
+};
+
+test('final workbook reads only current formal JSON and exposes the five delivery fields', async (context) => {
+  const projectRoot = await makeProject(context, [
+    {
+      assetId: 'CHAR-001', category: 'characters', assetName: '陆沉',
+      appearanceSetting: '', appearanceCount: 3, sourceOrder: 1,
+      productionNotes: '黑色短发，穿深灰分层保暖服。'
+    },
+    {
+      assetId: 'SCENE-001', category: 'scenes', assetName: '女仆咖啡厅',
+      appearanceSetting: '粉红色木屋，门口悬挂霓虹灯牌。', appearanceCount: 3, sourceOrder: 2,
+      productionNotes: '冻土荒原中的粉红色木屋式女仆咖啡厅。'
+    }
+  ]);
+
+  const result = await buildCurrentFormalWorkbook({ projectRoot });
+
+  assert.equal(result.assetCount, 2);
+  assert.equal(result.workbookPath, path.join(projectRoot, '输出', '剧本资产制表.xlsx'));
+  const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
+  const workbook = await SpreadsheetFile.importXlsx(await FileBlob.load(result.workbookPath));
+  assert.deepEqual(
+    workbook.worksheets.items.map(({ name }) => name),
+    ['剧本解析', '角色', '生物', '群演', '场景', '道具']
+  );
+  assert.deepEqual(
+    workbook.worksheets.getItem('角色').getRange('A1:K2').values,
+    [
+      ['资产ID', '资产名称', '制作说明', '外观设定', '出场次数', '自动化', '负责人', '精修', '状态', '最终确认', '返修意见'],
+      ['CHAR-001', '陆沉', '黑色短发，穿深灰分层保暖服。', '无详细设定', 3, null, null, null, null, null, null]
+    ]
+  );
+  assert.deepEqual(
+    workbook.worksheets.getItem('场景').getRange('A1:K2').values,
+    [
+      ['资产ID', '资产名称', '制作说明', '外观设定', '出场次数', '自动化', '负责人', '精修', '审核', '最终确认', '返修建议'],
+      ['SCENE-001', '女仆咖啡厅', '冻土荒原中的粉红色木屋式女仆咖啡厅。', '粉红色木屋，门口悬挂霓虹灯牌。', 3, null, null, null, null, null, null]
+    ]
+  );
+  assert.deepEqual(
+    workbook.worksheets.getItem('剧本解析').getRange('A1:B3').values,
+    [['解析项', '内容'], ['题材', '末日求生奇幻'], ['世界观总览', '白天相对安全，黑夜由怪物支配。']]
+  );
+  const serialized = JSON.stringify(
+    workbook.worksheets.items.map((sheet) => sheet.getUsedRange(true)?.values ?? [])
+  );
+  for (const forbidden of ['candidateIds', 'quote', 'publicationId', 'assetsSha256']) {
+    assert.doesNotMatch(serialized, new RegExp(forbidden, 'u'));
+  }
+});
+
+test('final workbook refuses incomplete production notes without creating an output', async (context) => {
+  const projectRoot = await makeProject(context, [{
+    assetId: 'PROP-001', category: 'props', assetName: '铸铁手斧',
+    appearanceSetting: '深灰金属斧头。', appearanceCount: 1, sourceOrder: 1
+  }]);
+  const workbookPath = path.join(projectRoot, '输出', '剧本资产制表.xlsx');
+
+  await assert.rejects(
+    buildCurrentFormalWorkbook({ projectRoot }),
+    /制作说明/u
+  );
+  await assert.rejects(access(workbookPath), { code: 'ENOENT' });
+});
+
+test('rebuilding final workbook preserves workflow cells by asset ID and backs up the old file', async (context) => {
+  const projectRoot = await makeProject(context, [{
+    assetId: 'CHAR-001', category: 'characters', assetName: '陆沉',
+    appearanceSetting: '', appearanceCount: 3, sourceOrder: 1,
+    productionNotes: '黑色短发，穿深灰分层保暖服。'
+  }]);
+  const first = await buildCurrentFormalWorkbook({ projectRoot });
+  const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
+  const edited = await SpreadsheetFile.importXlsx(await FileBlob.load(first.workbookPath));
+  edited.worksheets.getItem('角色').getRange('G2').values = [['美术甲']];
+  await writeFile(first.workbookPath, (await SpreadsheetFile.exportXlsx(edited)).data);
+
+  const rebuilt = await buildCurrentFormalWorkbook({ projectRoot });
+
+  assert.ok(rebuilt.backupPath);
+  await access(rebuilt.backupPath);
+  const delivered = await SpreadsheetFile.importXlsx(await FileBlob.load(rebuilt.workbookPath));
+  assert.equal(delivered.worksheets.getItem('角色').getRange('G2').values[0][0], '美术甲');
+});

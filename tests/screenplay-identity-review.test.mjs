@@ -600,9 +600,11 @@ test('seal allocates project-local IDs, permits namesakes, and de-duplicates app
     operationId: 'seal-host-ids'
   });
 
-  assert.deepEqual(sealed.assets.map(({ assetId, assetName }) => ({ assetId, assetName })), [
-    { assetId: 'CHAR-001', assetName: '林舟' },
-    { assetId: 'CHAR-002', assetName: '林舟' }
+  assert.deepEqual(sealed.assets.map(({ assetId, assetName, appearanceSetting }) => ({
+    assetId, assetName, appearanceSetting
+  })), [
+    { assetId: 'CHAR-001', assetName: '林舟', appearanceSetting: '工作服' },
+    { assetId: 'CHAR-002', assetName: '林舟', appearanceSetting: '旧铜钥匙' }
   ]);
   assert.equal(sealed.assets.find(({ draftAssetId }) => draftAssetId === character.draftAssetId).appearanceCount, 2);
   assert.equal(sealed.assets.find(({ draftAssetId }) => draftAssetId === prop.draftAssetId).appearanceCount, 1);
@@ -614,7 +616,7 @@ test('seal allocates project-local IDs, permits namesakes, and de-duplicates app
       assetId: asset.assetId,
       category: asset.category,
       assetName: asset.assetName,
-      appearanceSetting: '',
+      appearanceSetting: asset.appearanceSetting,
       appearanceCount: asset.appearanceCount,
       sourceOrder: asset.sourceOrder
     })))
@@ -732,7 +734,7 @@ test('seal recovery closes precommit and commit crash windows without duplicate 
         assetId: asset.assetId,
         category: asset.category,
         assetName: asset.assetName,
-        appearanceSetting: '',
+        appearanceSetting: asset.appearanceSetting,
         appearanceCount: asset.appearanceCount,
         sourceOrder: asset.sourceOrder
       })))

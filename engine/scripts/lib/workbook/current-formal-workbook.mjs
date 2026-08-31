@@ -1,0 +1,352 @@
+import { constants as fsConstants } from 'node:fs';
+import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+
+import {
+  formalAssetsDocumentBySheet,
+  readCurrentFormalAssetsFile
+} from '../formal-assets-contract.mjs';
+import { loadArtifactTool } from '../load_artifact_tool.mjs';
+import {
+  acquirePipelineLock,
+  assertExcelCellValue,
+  assertSafeOutputPath,
+  readStableFileSnapshot,
+  releasePipelineLock
+} from '../pipeline_runtime.mjs';
+import { currentScreenplayStoragePaths } from '../project-storage-layout.mjs';
+import {
+  commitPreparedWorkbookDelivery,
+  prepareWorkbookDelivery,
+  recoverWorkbookDelivery
+} from './delivery-transaction.mjs';
+import { createWorkbookScopeReceipt } from './scope-receipt.mjs';
+
+const SHEET_SPECS = Object.freeze([
+  Object.freeze({
+    sheetName: '角色', tableName: 'CharacterAssets',
+    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '状态', '最终确认', '返修意见'])
+  }),
+  Object.freeze({
+    sheetName: '生物', tableName: 'CreatureAssets',
+    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '状态', '最终确认', '返修意见'])
+  }),
+  Object.freeze({
+    sheetName: '群演', tableName: 'ExtraAssets',
+    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '审核', '返修建议'])
+  }),
+  Object.freeze({
+    sheetName: '场景', tableName: 'SceneAssets',
+    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '审核', '最终确认', '返修建议'])
+  }),
+  Object.freeze({
+    sheetName: '道具', tableName: 'PropAssets',
+    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '状态', '最终确认', '返修建议'])
+  })
+]);
+const DELIVERY_SHEET_NAMES = Object.freeze(['剧本解析', ...SHEET_SPECS.map(({ sheetName }) => sheetName)]);
+const CORE_HEADERS = Object.freeze(['资产ID', '资产名称', '制作说明', '外观设定', '出场次数']);
+const CORE_COLUMN_WIDTHS = Object.freeze([18, 24, 54, 48, 12]);
+const MAX_WORLD_OVERVIEW_BYTES = 5 * 1024 * 1024;
+
+const cleanText = (value) => typeof value === 'string' ? value.normalize('NFC').trim() : '';
+const cellHasValue = (value) => value !== null && value !== undefined
+  && (typeof value !== 'string' || Boolean(value.trim()));
+const columnName = (zeroBasedIndex) => {
+  let current = zeroBasedIndex + 1;
+  let output = '';
+  while (current > 0) {
+    current -= 1;
+    output = String.fromCharCode(65 + (current % 26)) + output;
+    current = Math.floor(current / 26);
+  }
+  return output;
+};
+const snapshotsMatch = (left, right) => left.exists === right.exists
+  && (!left.exists || (left.size === right.size && left.sha256 === right.sha256));
+
+const readWorldOverview = async (target) => {
+  const before = await readStableFileSnapshot(target);
+  if (!before.exists || before.size < 1 || before.size > MAX_WORLD_OVERVIEW_BYTES) {
+    throw new Error('世界观总览不存在、为空或超过 5 MiB 上限');
+  }
+  let value;
+  try {
+    value = JSON.parse((await fs.readFile(target, 'utf8')).replace(/^\uFEFF/u, ''));
+  } catch (cause) {
+    throw new Error('世界观总览不是有效 JSON', { cause });
+  }
+  const after = await readStableFileSnapshot(target);
+  if (!snapshotsMatch(before, after)) throw new Error('世界观总览在读取期间发生变化');
+  const genre = cleanText(value?.genre);
+  const content = cleanText(value?.content);
+  if (!genre || !content) throw new Error('世界观总览必须包含非空题材和正文');
+  return Object.freeze({ genre, content, sha256: before.sha256 });
+};
+
+const assertReadyFormalAssets = (document) => {
+  const missing = document.assets.filter(({ productionNotes }) => !cleanText(productionNotes));
+  if (missing.length) {
+    throw new Error(`仍有 ${missing.length} 个正式资产缺少制作说明，禁止生成最终 Excel`);
+  }
+};
+
+const outputHeadersFor = (spec) => [...CORE_HEADERS, ...spec.workflowHeaders];
+const assetRow = (asset) => [
+  asset.assetId,
+  asset.assetName,
+  asset.productionNotes,
+  cleanText(asset.appearanceSetting) || '无详细设定',
+  asset.appearanceCount
+];
+
+const readPreservedWorkflow = async ({ FileBlob, SpreadsheetFile, workbookPath, specs }) => {
+  const workbook = await SpreadsheetFile.importXlsx(await FileBlob.load(workbookPath));
+  const actualSheetNames = workbook.worksheets.items.map(({ name }) => name);
+  if (JSON.stringify(actualSheetNames) !== JSON.stringify(DELIVERY_SHEET_NAMES)) {
+    throw new Error(`现有最终 Excel 的 Sheet 结构异常，应依次为：${DELIVERY_SHEET_NAMES.join('、')}`);
+  }
+  const preserved = new Map();
+  for (const spec of specs) {
+    const headers = outputHeadersFor(spec);
+    const rows = workbook.worksheets.getItem(spec.sheetName).getUsedRange(true)?.values ?? [];
+    const actualHeaders = (rows[0] ?? []).slice(0, headers.length).map((value) => cleanText(String(value ?? '')));
+    if (JSON.stringify(actualHeaders) !== JSON.stringify(headers)) {
+      throw new Error(`现有最终 Excel 的 ${spec.sheetName} 表头异常，已停止覆盖以保护人工数据`);
+    }
+    if (rows.some((row) => (row ?? []).slice(headers.length).some(cellHasValue))) {
+      throw new Error(`现有最终 Excel 的 ${spec.sheetName} 含固定表头之外的人工列，已停止覆盖`);
+    }
+    const byAssetId = new Map();
+    for (let rowIndex = 1; rowIndex < rows.length; rowIndex += 1) {
+      const row = rows[rowIndex] ?? [];
+      const assetId = cleanText(row[0]);
+      const hasContent = row.some(cellHasValue);
+      if (!hasContent) continue;
+      if (!assetId) throw new Error(`现有最终 Excel ${spec.sheetName}!A${rowIndex + 1} 缺少资产ID`);
+      if (byAssetId.has(assetId)) throw new Error(`现有最终 Excel ${spec.sheetName} 存在重复资产ID：${assetId}`);
+      byAssetId.set(assetId, Array.from(
+        { length: spec.workflowHeaders.length },
+        (_, index) => assertExcelCellValue(
+          row[CORE_HEADERS.length + index] ?? null,
+          `${spec.sheetName}!${columnName(CORE_HEADERS.length + index)}${rowIndex + 1}`
+        )
+      ));
+    }
+    preserved.set(spec.sheetName, byAssetId);
+  }
+  return preserved;
+};
+
+const formatSheet = ({ sheet, headers, rows, tableName, columnWidths }) => {
+  const lastColumn = columnName(headers.length - 1);
+  const bodyRows = rows.length ? rows : [Array.from({ length: headers.length }, () => null)];
+  const lastRow = bodyRows.length + 1;
+  sheet.getRange(`A1:${lastColumn}${lastRow}`).values = [headers, ...bodyRows];
+  sheet.freezePanes.freezeRows(1);
+  sheet.showGridLines = false;
+  const headerRange = sheet.getRange(`A1:${lastColumn}1`);
+  headerRange.format = {
+    fill: '#1F4E79',
+    font: { name: 'Microsoft YaHei', size: 11, bold: true, color: '#FFFFFF' },
+    horizontalAlignment: 'center', verticalAlignment: 'center', wrapText: false,
+    borders: { preset: 'all', style: 'thin', color: '#4F81BD' }
+  };
+  headerRange.format.rowHeight = 30;
+  if (rows.length) {
+    const bodyRange = sheet.getRange(`A2:${lastColumn}${lastRow}`);
+    bodyRange.format = {
+      font: { name: 'Microsoft YaHei', size: 11 },
+      horizontalAlignment: 'center', verticalAlignment: 'center', wrapText: true
+    };
+    rows.forEach((row, rowIndex) => {
+      const estimatedLines = Math.max(...row.map((value, columnIndex) => {
+        const textLength = String(value ?? '').length;
+        const estimatedCharactersPerLine = Math.max(8, Math.floor(columnWidths[columnIndex] * 0.72));
+        return Math.max(1, Math.ceil(textLength / estimatedCharactersPerLine));
+      }));
+      sheet.getRange(`A${rowIndex + 2}:${lastColumn}${rowIndex + 2}`).format.rowHeight = Math.min(
+        180,
+        Math.max(36, estimatedLines * 18 + 12)
+      );
+    });
+  }
+  columnWidths.forEach((width, index) => {
+    const column = columnName(index);
+    sheet.getRange(`${column}1:${column}${lastRow}`).format.columnWidth = width;
+  });
+  const table = sheet.tables.add(`A1:${lastColumn}${lastRow}`, true, tableName);
+  table.style = 'TableStyleMedium2';
+  table.showFilterButton = true;
+};
+
+const createWorkbook = async ({ document, world, preserved }) => {
+  const { Workbook, SpreadsheetFile } = await loadArtifactTool();
+  const workbook = Workbook.create();
+  const analysis = workbook.worksheets.add('剧本解析');
+  formatSheet({
+    sheet: analysis,
+    headers: ['解析项', '内容'],
+    rows: [['题材', world.genre], ['世界观总览', world.content]],
+    tableName: 'ScriptAnalysis',
+    columnWidths: [22, 90]
+  });
+  analysis.getRange('B2:B3').format = {
+    font: { name: 'Microsoft YaHei', size: 11 },
+    horizontalAlignment: 'left', verticalAlignment: 'top', wrapText: true
+  };
+  const bySheet = formalAssetsDocumentBySheet(document);
+  for (const spec of SHEET_SPECS) {
+    const headers = outputHeadersFor(spec);
+    const existingById = preserved.get(spec.sheetName) ?? new Map();
+    const rows = bySheet.get(spec.sheetName).map((asset, rowIndex) => [
+      ...assetRow(asset),
+      ...(existingById.get(asset.assetId)
+        ?? Array.from({ length: spec.workflowHeaders.length }, () => null))
+    ].map((value, columnIndex) => assertExcelCellValue(
+      value,
+      `${spec.sheetName}!${columnName(columnIndex)}${rowIndex + 2}`
+    )));
+    const sheet = workbook.worksheets.add(spec.sheetName);
+    formatSheet({
+      sheet,
+      headers,
+      rows,
+      tableName: spec.tableName,
+      columnWidths: [...CORE_COLUMN_WIDTHS, ...spec.workflowHeaders.map(() => 16)]
+    });
+  }
+  return Object.freeze({ workbook, SpreadsheetFile });
+};
+
+const backupExistingWorkbook = async ({ projectRoot, workbookPath, expectedSnapshot }) => {
+  const backupRoot = path.join(projectRoot, '备份');
+  await assertSafeOutputPath(projectRoot, backupRoot);
+  await fs.mkdir(backupRoot, { recursive: true });
+  const timestamp = new Date().toISOString().replace(/[:.]/gu, '-');
+  const backupPath = path.join(backupRoot, `剧本资产制表_${timestamp}_${randomUUID()}.xlsx`);
+  await assertSafeOutputPath(backupRoot, backupPath);
+  await fs.copyFile(workbookPath, backupPath, fsConstants.COPYFILE_EXCL);
+  const [source, backup] = await Promise.all([
+    readStableFileSnapshot(workbookPath),
+    readStableFileSnapshot(backupPath)
+  ]);
+  if (!snapshotsMatch(source, expectedSnapshot) || !snapshotsMatch(backup, expectedSnapshot)) {
+    await fs.rm(backupPath, { force: true }).catch(() => {});
+    throw new Error('现有最终 Excel 备份校验失败，已停止覆盖');
+  }
+  return backupPath;
+};
+
+export const buildCurrentFormalWorkbook = async ({ projectRoot } = {}) => {
+  if (typeof projectRoot !== 'string' || !projectRoot.trim()) {
+    throw new TypeError('projectRoot must be a non-empty path');
+  }
+  const root = path.resolve(projectRoot);
+  const cacheRoot = path.join(root, 'cache', 'screenplay');
+  const storage = currentScreenplayStoragePaths(cacheRoot);
+  const workbookPath = path.join(root, '输出', '剧本资产制表.xlsx');
+  const outputRoot = path.dirname(workbookPath);
+  const lock = await acquirePipelineLock(storage.pipelineLock, {
+    kind: 'workbook_build', key: 'current-formal', leaseMode: 'transient'
+  });
+  let tempPath = null;
+  try {
+    await Promise.all([
+      assertSafeOutputPath(root, workbookPath),
+      assertSafeOutputPath(root, storage.workbookScope),
+      assertSafeOutputPath(root, storage.workbookDeliveryTransaction)
+    ]);
+    await recoverWorkbookDelivery({
+      journalPath: storage.workbookDeliveryTransaction,
+      workbookPath,
+      receiptPath: storage.workbookScope
+    });
+    const [formal, world, existingWorkbookSnapshot] = await Promise.all([
+      readCurrentFormalAssetsFile(storage.formalAssets, { optional: false }),
+      readWorldOverview(storage.worldOverview),
+      readStableFileSnapshot(workbookPath)
+    ]);
+    assertReadyFormalAssets(formal.document);
+    const artifactTool = await loadArtifactTool();
+    const preserved = existingWorkbookSnapshot.exists
+      ? await readPreservedWorkflow({ ...artifactTool, workbookPath, specs: SHEET_SPECS })
+      : new Map();
+    if (existingWorkbookSnapshot.exists) {
+      const afterRead = await readStableFileSnapshot(workbookPath);
+      if (!snapshotsMatch(existingWorkbookSnapshot, afterRead)) {
+        throw new Error('现有最终 Excel 在读取期间发生变化，已停止覆盖');
+      }
+    }
+    const { workbook, SpreadsheetFile } = await createWorkbook({
+      document: formal.document, world, preserved
+    });
+    await fs.mkdir(outputRoot, { recursive: true });
+    await assertSafeOutputPath(root, outputRoot, { targetMayBeMissing: false });
+    const output = await SpreadsheetFile.exportXlsx(workbook);
+    tempPath = `${workbookPath}.${process.pid}.${randomUUID()}.tmp`;
+    await assertSafeOutputPath(outputRoot, tempPath);
+    const handle = await fs.open(tempPath, 'wx', 0o600);
+    try {
+      await handle.writeFile(output.data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    const [formalAfter, worldAfter, outputAfter] = await Promise.all([
+      readCurrentFormalAssetsFile(storage.formalAssets, { optional: false }),
+      readWorldOverview(storage.worldOverview),
+      readStableFileSnapshot(workbookPath)
+    ]);
+    if (formalAfter.sha256 !== formal.sha256 || worldAfter.sha256 !== world.sha256) {
+      throw new Error('正式资产或世界观在最终 Excel 生成期间发生变化，已停止交付');
+    }
+    if (!snapshotsMatch(existingWorkbookSnapshot, outputAfter)) {
+      throw new Error('现有最终 Excel 在生成期间发生变化，已停止覆盖');
+    }
+    const tempSnapshot = await readStableFileSnapshot(tempPath);
+    if (!tempSnapshot.exists) throw new Error('最终 Excel 临时文件写入失败');
+    let backupPath = null;
+    if (existingWorkbookSnapshot.exists) {
+      backupPath = await backupExistingWorkbook({
+        projectRoot: root, workbookPath, expectedSnapshot: existingWorkbookSnapshot
+      });
+    }
+    const receipt = createWorkbookScopeReceipt({
+      scope: null,
+      sourceFingerprint: formal.sha256,
+      validationFingerprint: world.sha256,
+      workbookSha256: tempSnapshot.sha256
+    });
+    const prepared = await prepareWorkbookDelivery({
+      journalPath: storage.workbookDeliveryTransaction,
+      tempWorkbookPath: tempPath,
+      workbookPath,
+      receiptPath: storage.workbookScope,
+      nextReceipt: receipt,
+      expectedPreviousWorkbookSnapshot: existingWorkbookSnapshot
+    });
+    await commitPreparedWorkbookDelivery({
+      journalPath: storage.workbookDeliveryTransaction,
+      tempWorkbookPath: tempPath,
+      workbookPath,
+      receiptPath: storage.workbookScope,
+      token: prepared.token
+    });
+    tempPath = null;
+    return Object.freeze({
+      workbookPath,
+      assetCount: formal.document.assets.length,
+      formalAssetsSha256: formal.sha256,
+      worldOverviewSha256: world.sha256,
+      workbookSha256: tempSnapshot.sha256,
+      backupPath
+    });
+  } finally {
+    if (tempPath !== null) await fs.rm(tempPath, { force: true }).catch(() => {});
+    await releasePipelineLock(storage.pipelineLock, {
+      kind: 'workbook_build', key: 'current-formal', token: lock.token
+    });
+  }
+};

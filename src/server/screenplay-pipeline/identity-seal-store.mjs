@@ -30,8 +30,8 @@ const REFERENCE_KEYS = ['sealHash', 'sealId'];
 const DRAFT_REFERENCE_KEYS = ['draftHash', 'revisionId'];
 const PARTITION_REFERENCE_KEYS = ['partitionHash', 'revisionId'];
 const ASSET_KEYS = [
-  'appearanceCount', 'assetId', 'assetName', 'candidateIds', 'category', 'draftAssetId',
-  'sourceOrder'
+  'appearanceCount', 'appearanceSetting', 'assetId', 'assetName', 'candidateIds', 'category',
+  'draftAssetId', 'sourceOrder'
 ];
 const REVISION_KEYS = [
   'assets', 'kind', 'operationId', 'planHash', 'sealHash', 'sealId', 'sourceDraft',
@@ -57,7 +57,7 @@ const formalAssetsForRevision = (revision) => createCurrentFormalAssetsDocument(
     assetId: asset.assetId,
     category: asset.category,
     assetName: asset.assetName,
-    appearanceSetting: '',
+    appearanceSetting: asset.appearanceSetting,
     appearanceCount: asset.appearanceCount,
     sourceOrder: asset.sourceOrder
   }))
@@ -105,6 +105,7 @@ const validateRevision = (value, expectedReference = null) => {
     if (!exactKeys(asset, ASSET_KEYS)
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || typeof asset.assetName !== 'string' || !asset.assetName.trim()
+      || typeof asset.appearanceSetting !== 'string'
       || !token || !new RegExp(`^${token}-[0-9]{3,}$`, 'u').test(asset.assetId ?? '')
       || seenIds.has(asset.assetId)
       || asset.sourceOrder !== offset + 1

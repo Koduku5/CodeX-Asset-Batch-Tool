@@ -341,6 +341,19 @@ const allocateFormalAssetIds = (plan) => {
   });
 };
 
+const appearanceSettingForAsset = (asset, partition, candidateById) => {
+  const candidateIds = new Set(asset.candidateIds);
+  const sourceGroup = partition.groups.find((group) => (
+    group.candidateIds.length === candidateIds.size
+    && group.candidateIds.every((candidateId) => candidateIds.has(candidateId))
+  ));
+  const candidates = asset.candidateIds.map((candidateId) => candidateById.get(candidateId));
+  const reference = sourceGroup === undefined
+    ? candidates.find(({ appearanceSetting }) => appearanceSetting) ?? candidates[0]
+    : candidateById.get(sourceGroup.referenceCandidateId);
+  return reference.appearanceSetting;
+};
+
 const sealIdentityReviewUnderOwner = async ({
   projectRoot, document, sourceRevision, operationId, reviewMaybeFault, sealMaybeFault
 }) => {
@@ -373,6 +386,11 @@ const sealIdentityReviewUnderOwner = async ({
     category: asset.category,
     assetName: asset.assetName,
     candidateIds: [...asset.candidateIds],
+    appearanceSetting: appearanceSettingForAsset(
+      asset,
+      authority.partition,
+      authority.candidateById
+    ),
     appearanceCount: new Set(asset.candidateIds.map((candidateId) => (
       authority.candidateById.get(candidateId)?.episodeIndex
     ))).size,
