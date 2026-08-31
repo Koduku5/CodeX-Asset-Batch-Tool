@@ -8,11 +8,14 @@ export const recoverGalleryMutationJournals = async ({
   currentVersionFault,
   lifecycleFault
 }) => {
-  await recoverTrashPurge({ projectRoot, paths, beforeWrite, lifecycleFault });
+  const purgeRecovery = await recoverTrashPurge({
+    projectRoot, paths, beforeWrite, lifecycleFault
+  });
   await recoverCurrentVersionPublication({
     projectRoot,
     paths,
     beforeWrite,
     maybeFault: currentVersionFault
   });
+  return purgeRecovery;
 };

@@ -757,6 +757,33 @@ test('permanent purge keeps every required receipt namespace bound through trash
     });
   });
 
+test('completed purge journal permanently suppresses a recreated required receipt', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const { rootImageId } = await initialIdentity(fixture);
+  const storedReceiptPath = receiptPath(fixture, rootImageId);
+  const receiptBytes = await readFile(storedReceiptPath);
+  const receipt = JSON.parse(receiptBytes.toString('utf8'));
+  const blobAbsolute = join(fixture.root, ...receipt.blobPath.split('/'));
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: rootImageId,
+    scope: 'asset'
+  });
+  await fixture.service.permanentlyDeleteTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  });
+  await writeFile(storedReceiptPath, receiptBytes);
+  await writePng(fixture.root, receipt.blobPath, PRIMARY_PNG);
+
+  const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets.some((asset) => asset.assetId === ASSET_ID), false);
+  assert.deepEqual((await fixture.createService().listTrash({ projectId: PROJECT_ID })).entries, []);
+  assert.deepEqual(await readFile(storedReceiptPath), receiptBytes);
+  assert.deepEqual(await readFile(blobAbsolute), PRIMARY_PNG);
+});
+
 test('permanent purge replays a source unlink completed before its restart checkpoint', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));

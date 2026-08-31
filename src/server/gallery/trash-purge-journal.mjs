@@ -1,6 +1,7 @@
 import { lstat, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
+import { IMAGE_ID_PATTERN } from './constants.mjs';
 import { unlinkFileExact } from './exclusive-move.mjs';
 import { fail } from './errors.mjs';
 import { GALLERY_DELETION_ID_PATTERN } from './identity-contracts.mjs';
@@ -46,11 +47,17 @@ const normalizeJournal = (value) => {
     || !GALLERY_DELETION_ID_PATTERN.test(value.deletionId)) {
     fail('GALLERY_TRASH_PURGE_INVALID', '回收站永久清理日志无效', { status: 409 });
   }
+  const receiptTargets = normalizeTargets(value.receiptTargets, true);
+  const purgedImageIds = receiptTargets.map((target) => basename(target.path, '.json'));
+  if (purgedImageIds.some((imageId) => !IMAGE_ID_PATTERN.test(imageId))) {
+    fail('GALLERY_TRASH_PURGE_INVALID', '回收站永久清理回执路径无效', { status: 409 });
+  }
   return Object.freeze({
     version: 1,
     kind: 'gallery-trash-purge',
     deletionId: value.deletionId,
-    receiptTargets: normalizeTargets(value.receiptTargets, true),
+    receiptTargets,
+    purgedImageIds: Object.freeze(purgedImageIds),
     blobTargets: normalizeTargets(value.blobTargets, false),
     sourceTargets: normalizeTargets(value.sourceTargets, false),
     nextBindings: normalizeBindingState(value.nextBindings),
@@ -165,6 +172,9 @@ export const recoverTrashPurge = async ({
   lifecycleFault = async () => {}
 }) => {
   const journals = await readJournals(projectRoot, paths);
+  const purgedImageIds = Object.freeze([...new Set(journals.flatMap((journal) => (
+    journal.purgedImageIds
+  )))]);
   let trash = normalizeTrashState(await readSafeJson(projectRoot, paths.trash, { optional: true }));
   let recovered = null;
   for (const journal of journals) {
@@ -209,5 +219,5 @@ export const recoverTrashPurge = async ({
     await lifecycleFault('after_trash_purge_state_commit');
     recovered = journal;
   }
-  return recovered;
+  return Object.freeze({ recovered, purgedImageIds });
 };

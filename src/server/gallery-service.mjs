@@ -30,6 +30,10 @@ import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
 import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
 import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
 import { recoverGalleryMutationJournals } from './gallery/mutation-recovery.mjs';
+import {
+  createPurgeTombstoneProjection,
+  createRawReceiptLoader,
+} from './gallery/purge-tombstone-projection.mjs';
 import { createGalleryCurrentOperations } from './gallery/service-current-operations.mjs';
 import { readDerivedGroupOrder } from './gallery/derived-group-order.mjs';
 import { completeLifecyclePublication, readLifecyclePublication } from './gallery/lifecycle-publication.mjs';
@@ -108,9 +112,10 @@ export function createGalleryService({
     await checkpoint();
     const paths = await prepareGalleryStorage(projectRoot, { beforeWrite: checkpoint });
     await checkpoint();
-    await recoverGalleryMutationJournals({
+    const purgeRecovery = await recoverGalleryMutationJournals({
       projectRoot, paths, beforeWrite: checkpoint, currentVersionFault, lifecycleFault
     });
+    const purgeTombstones = createPurgeTombstoneProjection(purgeRecovery);
     await checkpoint();
     const lifecycle = await loadGalleryLifecycleState(projectRoot, paths);
     let lifecyclePublication = await readLifecyclePublication(projectRoot, paths);
@@ -131,14 +136,16 @@ export function createGalleryService({
     if (allowStored && !lifecyclePublication) {
       const stored = await loadFreshStoredIndex(projectRoot, paths);
       await checkpoint();
-      if (stored) {
+      if (stored && purgeTombstones.excludesStored(stored)) {
         const context = {
-          id, projectRoot, rootIdentity, paths, lifecycle, derivedOrderByImageId, index: stored
+          id, projectRoot, rootIdentity, paths, lifecycle, purgeTombstones,
+          derivedOrderByImageId, index: stored
         };
         return context;
       }
     }
     const receipts = await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint });
+    purgeTombstones.exclude(receipts);
     await checkpoint();
     const currentState = applyRestorePublicationState({
       currentState: await readCurrentState(projectRoot, paths),
@@ -159,7 +166,7 @@ export function createGalleryService({
     await checkpoint();
     const coveredGenerationSources = generationCoverage(receipts);
     for (const imported of historical) {
-      if (receipts.has(imported.imageId)) continue;
+      if (purgeTombstones.has(imported.imageId) || receipts.has(imported.imageId)) continue;
       if (outputMainPaths.has(imported.source.path)) continue;
       if (coveredGenerationSources.has(sourceCoverageKey(imported))) continue;
       await storeImmutableReceipt(projectRoot, paths, imported, { beforeWrite: checkpoint });
@@ -180,7 +187,7 @@ export function createGalleryService({
     );
     await checkpoint();
     let context = {
-      id, projectRoot, rootIdentity, paths, lifecycle, derivedOrderByImageId, index
+      id, projectRoot, rootIdentity, paths, lifecycle, purgeTombstones, derivedOrderByImageId, index
     };
     await completeLifecycleRecovery({
       context,
@@ -277,16 +284,10 @@ export function createGalleryService({
     }
   };
 
-  const loadAllRawReceipts = async (context, { includeOwnership = false } = {}) => {
-    const checkpoint = () => assertRootIdentityUnchanged(context);
-    await checkpoint();
-    const receipts = await loadReceiptsImpl(context.projectRoot, context.paths, {
-      beforeWrite: checkpoint,
-      includeOwnership
-    });
-    await checkpoint();
-    return receipts;
-  };
+  const loadAllRawReceipts = createRawReceiptLoader({
+    loadReceipts: loadReceiptsImpl,
+    assertRootIdentityUnchanged
+  });
 
   const contextWithLifecycle = (context, lifecycle) => Object.freeze({
     ...context,
