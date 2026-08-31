@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
 import {
   access,
   lstat,
@@ -24,8 +25,11 @@ import {
 import { assertSafeOutputPath } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import {
   captureFileIdentity,
+  createPrivateDirectoryNoReplace,
   moveDirectoryNoReplace,
+  replacePrivateFileContentsExact,
   removeDirectoryExact,
+  reservePrivateFileNoReplace,
 } from '../engine/scripts/lib/exact-namespace.mjs';
 import {
   moveFileNoReplace,
@@ -354,6 +358,31 @@ test('Windows exact unlink retries bounded transient sharing failures', async ()
     waitForRetry: async (delay) => delays.push(delay),
     retryDelays: [5, 10, 20]
   });
+  assert.equal(attempts, 3);
+  assert.deepEqual(delays, [5, 10]);
+});
+
+test('Windows exact private rewrite retries bounded transient sharing failures', async () => {
+  const delays = [];
+  let attempts = 0;
+  const identity = await replacePrivateFileContentsExact({
+    root: 'root',
+    parentPath: 'parent',
+    entryName: 'candidate.png',
+    expectedIdentity: { token: 'candidate' },
+    sourcePath: 'source.png',
+    expectedSourceIdentity: { token: 'source' }
+  }, {
+    platform: 'win32',
+    replaceWindows: async () => {
+      attempts += 1;
+      if (attempts < 3) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return { token: 'written' };
+    },
+    waitForRetry: async (delay) => delays.push(delay),
+    retryDelays: [5, 10, 20]
+  });
+  assert.deepEqual(identity, { token: 'written' });
   assert.equal(attempts, 3);
   assert.deepEqual(delays, [5, 10]);
 });
@@ -688,6 +717,301 @@ test('Windows exact move never replaces an occupied destination', {
 
   assert.equal(await readFile(source, 'utf8'), 'candidate');
   assert.equal(await readFile(target, 'utf8'), 'external');
+});
+
+test('Windows exact move holds its target parent through the native identity handoff', {
+  skip: process.platform !== 'win32'
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-exact-parent-handoff-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const targetParent = join(root, 'delivery');
+  const renamedParent = join(root, 'delivery-away');
+  const source = join(targetParent, '.owned', 'candidate.png');
+  const target = join(targetParent, 'stable.png');
+  await mkdir(dirname(source), { recursive: true });
+  await writeFile(source, 'owned candidate');
+  const expectedIdentity = fileIdentity(await lstat(source, { bigint: true }));
+
+  const moving = moveFileNoReplace(source, target, {
+    expectedIdentity,
+    root
+  });
+  const deadline = Date.now() + 5_000;
+  const poll = new Int32Array(new SharedArrayBuffer(4));
+  while (!existsSync(target) && Date.now() < deadline) {
+    Atomics.wait(poll, 0, 0, 1);
+  }
+  assert.equal(existsSync(target), true, 'native move never exposed its target namespace');
+  let renameResult = 'renamed';
+  try {
+    renameSync(targetParent, renamedParent);
+  } catch (error) {
+    renameResult = error?.code ?? error?.message;
+  }
+  const movedIdentity = await moving;
+
+  assert.notEqual(renameResult, 'renamed',
+    'the target parent was renamed before the native identity reached the caller');
+  assert.ok(['EACCES', 'EBUSY', 'EPERM'].includes(renameResult), renameResult);
+  assert.equal(
+    sameFileAcrossPublicationRename(
+      expectedIdentity,
+      movedIdentity ?? fileIdentity(await lstat(target, { bigint: true }))
+    ),
+    true
+  );
+  assert.equal(await readFile(target, 'utf8'), 'owned candidate');
+  await assert.rejects(access(source), { code: 'ENOENT' });
+  await assert.rejects(access(join(renamedParent, 'stable.png')), { code: 'ENOENT' });
+});
+
+test('Windows exact private directory creation holds its parent through creator identity handoff', {
+  skip: process.platform !== 'win32'
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-private-parent-handoff-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const parent = join(root, 'owned');
+  const renamedParent = join(root, 'owned-away');
+  const container = join(parent, 'container');
+  await mkdir(parent);
+  const expectedParentIdentity = fileIdentity(await lstat(parent, { bigint: true }));
+
+  const creating = createPrivateDirectoryNoReplace(parent, 'container', {
+    root,
+    expectedParentIdentity
+  });
+  const deadline = Date.now() + 5_000;
+  const poll = new Int32Array(new SharedArrayBuffer(4));
+  while (!existsSync(container) && Date.now() < deadline) {
+    Atomics.wait(poll, 0, 0, 1);
+  }
+  assert.equal(existsSync(container), true,
+    'native private creation never exposed its creator namespace');
+  let renameResult = 'renamed';
+  try {
+    renameSync(parent, renamedParent);
+  } catch (error) {
+    renameResult = error?.code ?? error?.message;
+  }
+  const creatorIdentity = await creating;
+
+  assert.notEqual(renameResult, 'renamed',
+    'the private parent was renamed before creator identity reached the caller');
+  assert.ok(['EACCES', 'EBUSY', 'EPERM'].includes(renameResult), renameResult);
+  assert.equal(
+    sameFileIdentity(creatorIdentity, fileIdentity(await lstat(container, { bigint: true }))),
+    true
+  );
+  await assert.rejects(access(join(renamedParent, 'container')), { code: 'ENOENT' });
+});
+
+test('Windows exact private file creation holds its parent through creator identity handoff', {
+  skip: process.platform !== 'win32'
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-private-file-handoff-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const parent = join(root, 'owned');
+  const renamedParent = join(root, 'owned-away');
+  const candidate = join(parent, 'candidate.png');
+  await mkdir(parent);
+  const expectedParentIdentity = fileIdentity(await lstat(parent, { bigint: true }));
+
+  const creating = reservePrivateFileNoReplace(parent, 'candidate.png', {
+    root,
+    expectedParentIdentity
+  });
+  const deadline = Date.now() + 5_000;
+  const poll = new Int32Array(new SharedArrayBuffer(4));
+  while (!existsSync(candidate) && Date.now() < deadline) {
+    Atomics.wait(poll, 0, 0, 1);
+  }
+  assert.equal(existsSync(candidate), true,
+    'native private file creation never exposed its creator namespace');
+  let renameResult = 'renamed';
+  try {
+    renameSync(parent, renamedParent);
+  } catch (error) {
+    renameResult = error?.code ?? error?.message;
+  }
+  const creatorIdentity = await creating;
+
+  assert.notEqual(renameResult, 'renamed',
+    'the private file parent was renamed before creator identity reached the caller');
+  assert.ok(['EACCES', 'EBUSY', 'EPERM'].includes(renameResult), renameResult);
+  assert.equal(
+    sameFileIdentity(creatorIdentity, fileIdentity(await lstat(candidate, { bigint: true }))),
+    true
+  );
+  assert.equal((await lstat(candidate)).size, 0);
+  await assert.rejects(access(join(renamedParent, 'candidate.png')), { code: 'ENOENT' });
+});
+
+test('Windows exact private rewrite holds parent, candidate, and source ownership through handoff', {
+  skip: process.platform !== 'win32'
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-private-rewrite-handoff-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const parent = join(root, 'owned');
+  const renamedParent = join(root, 'owned-away');
+  const candidate = join(parent, 'candidate.png');
+  const source = join(root, 'blob.png');
+  const replacementBytes = 'replacement candidate bytes';
+  await mkdir(parent);
+  await writeFile(source, replacementBytes);
+  const expectedParentIdentity = fileIdentity(await lstat(parent, { bigint: true }));
+  const expectedIdentity = await reservePrivateFileNoReplace(parent, 'candidate.png', {
+    root,
+    expectedParentIdentity
+  });
+  const expectedSourceIdentity = fileIdentity(await lstat(source, { bigint: true }));
+
+  const replacing = replacePrivateFileContentsExact({
+    root,
+    parentPath: parent,
+    entryName: 'candidate.png',
+    expectedParentIdentity,
+    expectedIdentity,
+    sourcePath: source,
+    expectedSourceIdentity
+  });
+  const deadline = Date.now() + 5_000;
+  const poll = new Int32Array(new SharedArrayBuffer(4));
+  while (Date.now() < deadline) {
+    try {
+      if (readFileSync(candidate, 'utf8') === replacementBytes) break;
+    } catch {}
+    Atomics.wait(poll, 0, 0, 1);
+  }
+  if (readFileSync(candidate, 'utf8') !== replacementBytes) await replacing;
+  assert.equal(readFileSync(candidate, 'utf8'), replacementBytes,
+    'native private rewrite never exposed the completed candidate bytes');
+  let renameResult = 'renamed';
+  try {
+    renameSync(parent, renamedParent);
+  } catch (error) {
+    renameResult = error?.code ?? error?.message;
+  }
+  const writtenIdentity = await replacing;
+
+  assert.notEqual(renameResult, 'renamed',
+    'the private parent was renamed before written identity reached the caller');
+  assert.ok(['EACCES', 'EBUSY', 'EPERM'].includes(renameResult), renameResult);
+  assert.equal(
+    sameFileIdentity(writtenIdentity, fileIdentity(await lstat(candidate, { bigint: true }))),
+    true
+  );
+  assert.equal(await readFile(candidate, 'utf8'), replacementBytes);
+  await assert.rejects(access(join(renamedParent, 'candidate.png')), { code: 'ENOENT' });
+});
+
+test('Windows exact private rewrite preserves same-bytes candidate and source replacements', {
+  skip: process.platform !== 'win32'
+}, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'gallery-private-rewrite-replacement-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const parent = join(root, 'owned');
+  const candidate = join(parent, 'candidate.png');
+  const source = join(root, 'blob.png');
+  const sourceReplacement = join(root, 'blob-replacement.png');
+  const candidateReplacement = join(parent, 'candidate-replacement.png');
+  const bytes = Buffer.from('same source bytes');
+  await mkdir(parent);
+  await writeFile(source, bytes);
+  const expectedParentIdentity = fileIdentity(await lstat(parent, { bigint: true }));
+  const expectedIdentity = await reservePrivateFileNoReplace(parent, 'candidate.png', {
+    root,
+    expectedParentIdentity
+  });
+  const expectedSourceIdentity = fileIdentity(await lstat(source, { bigint: true }));
+
+  await writeFile(candidateReplacement, Buffer.alloc(0));
+  const externalCandidateIdentity = fileIdentity(
+    await lstat(candidateReplacement, { bigint: true })
+  );
+  await rm(candidate);
+  await rename(candidateReplacement, candidate);
+  await assert.rejects(replacePrivateFileContentsExact({
+    root,
+    parentPath: parent,
+    entryName: 'candidate.png',
+    expectedParentIdentity,
+    expectedIdentity,
+    sourcePath: source,
+    expectedSourceIdentity
+  }), { code: 'ESOURCECHANGED' });
+  const retainedCandidateIdentity = fileIdentity(await lstat(candidate, { bigint: true }));
+  assert.equal(retainedCandidateIdentity.dev, externalCandidateIdentity.dev);
+  assert.equal(retainedCandidateIdentity.inoExact, externalCandidateIdentity.inoExact);
+  assert.equal((await lstat(candidate)).size, 0);
+
+  await rm(candidate);
+  const freshIdentity = await reservePrivateFileNoReplace(parent, 'candidate.png', {
+    root,
+    expectedParentIdentity
+  });
+  await writeFile(sourceReplacement, bytes);
+  const externalSourceIdentity = fileIdentity(await lstat(sourceReplacement, { bigint: true }));
+  await rm(source);
+  await rename(sourceReplacement, source);
+  await assert.rejects(replacePrivateFileContentsExact({
+    root,
+    parentPath: parent,
+    entryName: 'candidate.png',
+    expectedParentIdentity,
+    expectedIdentity: freshIdentity,
+    sourcePath: source,
+    expectedSourceIdentity
+  }), { code: 'ESOURCECHANGED' });
+  const retainedSourceIdentity = fileIdentity(await lstat(source, { bigint: true }));
+  assert.equal(retainedSourceIdentity.dev, externalSourceIdentity.dev);
+  assert.equal(retainedSourceIdentity.inoExact, externalSourceIdentity.inoExact);
+  assert.deepEqual(await readFile(source), bytes);
+  assert.equal((await lstat(candidate)).size, 0);
+});
+
+test('Windows exact private rewrite never follows a parent junction outside its root', {
+  skip: process.platform !== 'win32'
+}, async (context) => {
+  const base = await mkdtemp(join(tmpdir(), 'gallery-private-rewrite-junction-'));
+  context.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, 'root');
+  const outside = join(base, 'outside');
+  const parent = join(root, 'owned');
+  const originalParent = join(root, 'owned-original');
+  const source = join(root, 'blob.png');
+  const outsideCandidate = join(outside, 'candidate.png');
+  await mkdir(parent, { recursive: true });
+  await mkdir(outside);
+  await writeFile(source, 'owned bytes');
+  await writeFile(outsideCandidate, 'external bytes');
+  const expectedParentIdentity = fileIdentity(await lstat(parent, { bigint: true }));
+  const expectedIdentity = await reservePrivateFileNoReplace(parent, 'candidate.png', {
+    root,
+    expectedParentIdentity
+  });
+  const expectedSourceIdentity = fileIdentity(await lstat(source, { bigint: true }));
+  try {
+    await rename(parent, originalParent);
+    await symlink(outside, parent, 'junction');
+  } catch (error) {
+    if (['EACCES', 'EPERM', 'UNKNOWN'].includes(error?.code)) {
+      context.skip('Windows policy does not permit creating a directory junction');
+      return;
+    }
+    throw error;
+  }
+
+  await assert.rejects(replacePrivateFileContentsExact({
+    root,
+    parentPath: parent,
+    entryName: 'candidate.png',
+    expectedParentIdentity,
+    expectedIdentity,
+    sourcePath: source,
+    expectedSourceIdentity
+  }), { code: 'ESAFEPATH' });
+  assert.equal(await readFile(outsideCandidate, 'utf8'), 'external bytes');
+  assert.equal((await lstat(join(originalParent, 'candidate.png'))).size, 0);
 });
 
 test('exclusive publication cannot escape through a target-parent junction swapped after revalidation', {

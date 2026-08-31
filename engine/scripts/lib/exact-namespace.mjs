@@ -9,6 +9,9 @@ import {
 import {
   createPrivateNamespaceEntryWithWindowsFileApi
 } from './exact-private-namespace-windows.mjs';
+import {
+  replacePrivateFileContentsWithWindowsFileApi
+} from './exact-private-file-windows.mjs';
 
 const wait = (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs));
 const WINDOWS_RETRY_DELAYS_MS = Object.freeze([15, 30, 60]);
@@ -168,6 +171,42 @@ export const reservePrivateFileNoReplace = (parentPath, entryName, options = {})
     directory: false,
   })
 );
+
+export const replacePrivateFileContentsExact = async ({
+  root,
+  parentPath,
+  entryName,
+  expectedParentIdentity,
+  expectedIdentity,
+  sourcePath,
+  expectedSourceIdentity,
+}, {
+  platform = process.platform,
+  replaceWindows = replacePrivateFileContentsWithWindowsFileApi,
+  waitForRetry = wait,
+  retryDelays = WINDOWS_RETRY_DELAYS_MS,
+} = {}) => {
+  if (platform !== 'win32') {
+    throw codedMoveError('当前平台不支持父目录绑定的精确私有文件写入', 'ENOTSUP');
+  }
+  const operation = {
+    root,
+    parentPath,
+    entryName: privateEntryName(entryName),
+    expectedParentIdentity,
+    expectedIdentity,
+    sourcePath,
+    expectedSourceIdentity,
+  };
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await replaceWindows(operation);
+    } catch (error) {
+      if (!WINDOWS_RETRYABLE_CODES.has(error?.code) || attempt >= retryDelays.length) throw error;
+      await waitForRetry(retryDelays[attempt]);
+    }
+  }
+};
 
 const pythonExecutable = () => String(process.env.KA_PYTHON_RUNTIME ?? '').trim() || 'python3';
 

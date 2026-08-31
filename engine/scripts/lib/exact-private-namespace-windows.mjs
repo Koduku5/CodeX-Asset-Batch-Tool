@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { runWindowsNativeHandoff } from "./windows-native-handoff.mjs";
 
-const WINDOWS_PRIVATE_NAMESPACE_SOURCE = String.raw`
+export const WINDOWS_PRIVATE_NAMESPACE_SOURCE = String.raw`
 using System;
 using System.ComponentModel;
 using System.IO;
@@ -10,6 +10,7 @@ using Microsoft.Win32.SafeHandles;
 
 public sealed class ExactParentIdentityException : Exception {}
 public sealed class ExactPrivatePathException : Exception {}
+public sealed class ExactPrivateFileIdentityException : Exception {}
 
 public static class ExactPrivateNamespace {
   [StructLayout(LayoutKind.Sequential)]
@@ -65,6 +66,27 @@ public static class ExactPrivateNamespace {
   );
 
   [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool ReadFile(
+    SafeFileHandle handle, byte[] buffer, uint requested, out uint read, IntPtr overlapped
+  );
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool WriteFile(
+    SafeFileHandle handle, byte[] buffer, uint requested, out uint written, IntPtr overlapped
+  );
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool SetFilePointerEx(
+    SafeFileHandle handle, long distance, out long position, uint method
+  );
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool SetEndOfFile(SafeFileHandle handle);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern bool FlushFileBuffers(SafeFileHandle handle);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
   private static extern bool GetFileInformationByHandle(
     SafeFileHandle handle, out ByHandleFileInformation information
   );
@@ -99,6 +121,8 @@ public static class ExactPrivateNamespace {
   private static extern uint RtlNtStatusToDosError(int status);
 
   private const uint ReadAttributes = 0x00000080;
+  private const uint ReadData = 0x00000001;
+  private const uint WriteData = 0x00000002;
   private const uint ListDirectory = 0x00000001;
   private const uint Synchronize = 0x00100000;
   private const uint ShareRead = 0x00000001;
@@ -111,6 +135,7 @@ public static class ExactPrivateNamespace {
   private const uint NormalFileAttribute = 0x00000080;
   private const uint ObjectCaseInsensitive = 0x00000040;
   private const uint FileCreate = 2;
+  private const uint FileOpen = 1;
   private const uint DirectoryFile = 0x00000001;
   private const uint SynchronousIoNonAlert = 0x00000020;
   private const uint NonDirectoryFile = 0x00000040;
@@ -118,7 +143,7 @@ public static class ExactPrivateNamespace {
   private static SafeFileHandle OpenDirectory(string directory) {
     SafeFileHandle handle = CreateFile(
       directory, ReadAttributes | ListDirectory | Synchronize,
-      ShareRead | ShareWrite | ShareDelete,
+      ShareRead | ShareWrite,
       IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero
     );
     if (handle.IsInvalid) {
@@ -176,8 +201,12 @@ public static class ExactPrivateNamespace {
   private static void AssertHandleAtExpectedRootPath(
     SafeFileHandle handle,
     string root,
-    string lexicalPath
+    string lexicalPath,
+    SafeFileHandle rootHandle
   ) {
+    if (rootHandle == null || rootHandle.IsInvalid) {
+      throw new ExactPrivatePathException();
+    }
     string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar);
     string fullPath = Path.GetFullPath(lexicalPath).TrimEnd(Path.DirectorySeparatorChar);
     string prefix = fullRoot + Path.DirectorySeparatorChar;
@@ -185,17 +214,14 @@ public static class ExactPrivateNamespace {
     if (!isRoot && !fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
       throw new ExactPrivatePathException();
     }
-    using (SafeFileHandle rootHandle = OpenDirectory(fullRoot)) {
-      AssertNotReparsePoint(rootHandle);
-      string relative = isRoot ? String.Empty : fullPath.Substring(prefix.Length);
-      string expected = isRoot ? FinalPath(rootHandle) : Path.Combine(FinalPath(rootHandle), relative);
-      if (!String.Equals(
-        Path.GetFullPath(FinalPath(handle)).TrimEnd(Path.DirectorySeparatorChar),
-        Path.GetFullPath(expected).TrimEnd(Path.DirectorySeparatorChar),
-        StringComparison.OrdinalIgnoreCase
-      )) {
-        throw new ExactPrivatePathException();
-      }
+    string relative = isRoot ? String.Empty : fullPath.Substring(prefix.Length);
+    string expected = isRoot ? FinalPath(rootHandle) : Path.Combine(FinalPath(rootHandle), relative);
+    if (!String.Equals(
+      Path.GetFullPath(FinalPath(handle)).TrimEnd(Path.DirectorySeparatorChar),
+      Path.GetFullPath(expected).TrimEnd(Path.DirectorySeparatorChar),
+      StringComparison.OrdinalIgnoreCase
+    )) {
+      throw new ExactPrivatePathException();
     }
   }
 
@@ -215,6 +241,51 @@ public static class ExactPrivateNamespace {
       || FileId(information) != expectedInode) {
       throw new ExactParentIdentityException();
     }
+  }
+
+  private static void AssertFileIdentity(
+    SafeFileHandle handle,
+    ulong expectedDevice,
+    ulong expectedInode,
+    ulong expectedSize,
+    double expectedLastWriteMs,
+    double expectedChangeMs
+  ) {
+    ByHandleFileInformation file = FileInformation(handle);
+    FileBasicInformation basic = BasicInformation(handle);
+    ulong size = ((ulong)file.FileSizeHigh << 32) | file.FileSizeLow;
+    const long UnixEpochFileTime = 116444736000000000L;
+    double lastWriteMs = (basic.LastWriteTime - UnixEpochFileTime) / 10000.0;
+    double changeMs = (basic.ChangeTime - UnixEpochFileTime) / 10000.0;
+    const double FileTimeToleranceMs = 0.0005;
+    if ((ulong)file.VolumeSerialNumber != expectedDevice
+      || FileId(file) != expectedInode
+      || size != expectedSize
+      || Math.Abs(lastWriteMs - expectedLastWriteMs) > FileTimeToleranceMs
+      || Math.Abs(changeMs - expectedChangeMs) > FileTimeToleranceMs) {
+      throw new ExactPrivateFileIdentityException();
+    }
+  }
+
+  private static void CopyContents(SafeFileHandle source, SafeFileHandle target) {
+    long position;
+    if (!SetFilePointerEx(target, 0, out position, 0) || !SetEndOfFile(target)) {
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+    byte[] buffer = new byte[1024 * 1024];
+    while (true) {
+      uint bytesRead;
+      if (!ReadFile(source, buffer, (uint)buffer.Length, out bytesRead, IntPtr.Zero)) {
+        throw new Win32Exception(Marshal.GetLastWin32Error());
+      }
+      if (bytesRead == 0) break;
+      uint bytesWritten;
+      if (!WriteFile(target, buffer, bytesRead, out bytesWritten, IntPtr.Zero)
+        || bytesWritten != bytesRead) {
+        throw new Win32Exception(Marshal.GetLastWin32Error());
+      }
+    }
+    if (!FlushFileBuffers(target)) throw new Win32Exception(Marshal.GetLastWin32Error());
   }
 
   private static double UnixMilliseconds(long fileTime) {
@@ -240,7 +311,56 @@ public static class ExactPrivateNamespace {
     });
   }
 
-  public static string CreateChild(
+  private static void CompleteIdentityHandoff(SafeFileHandle handle) {
+    Console.Out.WriteLine("KA_IDENTITY|" + Identity(handle));
+    Console.Out.Flush();
+    Console.In.ReadLine();
+  }
+
+  private static SafeFileHandle OpenRelative(
+    SafeFileHandle parentHandle,
+    string childName,
+    uint desiredAccess,
+    uint shareAccess,
+    uint disposition,
+    bool directory
+  ) {
+    IntPtr nameBuffer = Marshal.StringToHGlobalUni(childName);
+    IntPtr unicodePointer = IntPtr.Zero;
+    try {
+      UnicodeString unicode = new UnicodeString {
+        Length = (ushort)(childName.Length * sizeof(char)),
+        MaximumLength = (ushort)((childName.Length + 1) * sizeof(char)),
+        Buffer = nameBuffer
+      };
+      unicodePointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
+      Marshal.StructureToPtr(unicode, unicodePointer, false);
+      ObjectAttributes attributes = new ObjectAttributes {
+        Length = Marshal.SizeOf(typeof(ObjectAttributes)),
+        RootDirectory = parentHandle.DangerousGetHandle(),
+        ObjectName = unicodePointer,
+        Attributes = ObjectCaseInsensitive
+      };
+      IoStatusBlock statusBlock;
+      SafeFileHandle childHandle;
+      int status = NtCreateFile(
+        out childHandle, desiredAccess, ref attributes, out statusBlock,
+        IntPtr.Zero, directory ? 0u : NormalFileAttribute, shareAccess,
+        disposition, SynchronousIoNonAlert | (directory ? DirectoryFile : NonDirectoryFile),
+        IntPtr.Zero, 0
+      );
+      if (status < 0) {
+        if (childHandle != null) childHandle.Dispose();
+        throw new Win32Exception((int)RtlNtStatusToDosError(status));
+      }
+      return childHandle;
+    } finally {
+      if (unicodePointer != IntPtr.Zero) Marshal.FreeHGlobal(unicodePointer);
+      Marshal.FreeHGlobal(nameBuffer);
+    }
+  }
+
+  public static void CreateChild(
     string parent,
     string childName,
     string root,
@@ -255,65 +375,80 @@ public static class ExactPrivateNamespace {
       || childName.IndexOf(Path.AltDirectorySeparatorChar) >= 0) {
       throw new ExactPrivatePathException();
     }
-    using (SafeFileHandle parentHandle = OpenDirectory(parent)) {
-      AssertNotReparsePoint(parentHandle);
-      AssertHandleAtExpectedRootPath(parentHandle, root, parent);
-      AssertParentIdentity(
-        parentHandle,
-        hasExpectedParentIdentity,
-        expectedParentDevice,
-        expectedParentInode
-      );
-      IntPtr nameBuffer = Marshal.StringToHGlobalUni(childName);
-      IntPtr unicodePointer = IntPtr.Zero;
-      try {
-        UnicodeString unicode = new UnicodeString {
-          Length = (ushort)(childName.Length * sizeof(char)),
-          MaximumLength = (ushort)((childName.Length + 1) * sizeof(char)),
-          Buffer = nameBuffer
-        };
-        unicodePointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
-        Marshal.StructureToPtr(unicode, unicodePointer, false);
-        ObjectAttributes attributes = new ObjectAttributes {
-          Length = Marshal.SizeOf(typeof(ObjectAttributes)),
-          RootDirectory = parentHandle.DangerousGetHandle(),
-          ObjectName = unicodePointer,
-          Attributes = ObjectCaseInsensitive,
-          SecurityDescriptor = IntPtr.Zero,
-          SecurityQualityOfService = IntPtr.Zero
-        };
-        IoStatusBlock statusBlock;
-        SafeFileHandle childHandle;
-        uint options = SynchronousIoNonAlert | (directory ? DirectoryFile : NonDirectoryFile);
-        int status = NtCreateFile(
-          out childHandle,
-          ReadAttributes | Synchronize,
-          ref attributes,
-          out statusBlock,
-          IntPtr.Zero,
-          directory ? 0u : NormalFileAttribute,
-          ShareRead | ShareWrite | ShareDelete,
-          FileCreate,
-          options,
-          IntPtr.Zero,
-          0
+    using (SafeFileHandle rootHandle = OpenDirectory(Path.GetFullPath(root))) {
+      AssertNotReparsePoint(rootHandle);
+      using (SafeFileHandle parentHandle = OpenDirectory(parent)) {
+        AssertNotReparsePoint(parentHandle);
+        AssertHandleAtExpectedRootPath(parentHandle, root, parent, rootHandle);
+        AssertParentIdentity(
+          parentHandle,
+          hasExpectedParentIdentity,
+          expectedParentDevice,
+          expectedParentInode
         );
-        if (status < 0) {
-          if (childHandle != null) childHandle.Dispose();
-          throw new Win32Exception((int)RtlNtStatusToDosError(status));
-        }
-        using (childHandle) {
+        using (SafeFileHandle childHandle = OpenRelative(
+          parentHandle, childName, ReadAttributes | Synchronize,
+          ShareRead, FileCreate, directory
+        )) {
           AssertNotReparsePoint(childHandle);
           AssertHandleAtExpectedRootPath(
-            childHandle,
-            root,
-            Path.Combine(parent, childName)
+            childHandle, root, Path.Combine(parent, childName), rootHandle
           );
-          return Identity(childHandle);
+          CompleteIdentityHandoff(childHandle);
         }
-      } finally {
-        if (unicodePointer != IntPtr.Zero) Marshal.FreeHGlobal(unicodePointer);
-        Marshal.FreeHGlobal(nameBuffer);
+      }
+    }
+  }
+
+  public static void ReplaceChildContents(
+    string parent, string childName, string source, string root,
+    bool hasExpectedParentIdentity, ulong expectedParentDevice, ulong expectedParentInode,
+    ulong childDevice, ulong childInode, ulong childSize,
+    double childLastWriteMs, double childChangeMs,
+    ulong sourceDevice, ulong sourceInode, ulong sourceSize,
+    double sourceLastWriteMs, double sourceChangeMs
+  ) {
+    using (SafeFileHandle rootHandle = OpenDirectory(Path.GetFullPath(root))) {
+      AssertNotReparsePoint(rootHandle);
+      using (SafeFileHandle parentHandle = OpenDirectory(parent)) {
+        AssertNotReparsePoint(parentHandle);
+        AssertHandleAtExpectedRootPath(parentHandle, root, parent, rootHandle);
+        AssertParentIdentity(
+          parentHandle, hasExpectedParentIdentity, expectedParentDevice, expectedParentInode
+        );
+        using (SafeFileHandle sourceHandle = CreateFile(
+          source, ReadData | ReadAttributes | Synchronize, ShareRead,
+          IntPtr.Zero, OpenExisting, 0, IntPtr.Zero
+        )) {
+          if (sourceHandle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+          AssertNotReparsePoint(sourceHandle);
+          AssertHandleAtExpectedRootPath(sourceHandle, root, source, rootHandle);
+          AssertFileIdentity(
+            sourceHandle, sourceDevice, sourceInode, sourceSize,
+            sourceLastWriteMs, sourceChangeMs
+          );
+          using (SafeFileHandle childHandle = OpenRelative(
+            parentHandle, childName, WriteData | ReadAttributes | Synchronize,
+            ShareRead, FileOpen, false
+          )) {
+            AssertNotReparsePoint(childHandle);
+            AssertHandleAtExpectedRootPath(
+              childHandle, root, Path.Combine(parent, childName), rootHandle
+            );
+            AssertFileIdentity(
+              childHandle, childDevice, childInode, childSize,
+              childLastWriteMs, childChangeMs
+            );
+            ByHandleFileInformation sourceInfo = FileInformation(sourceHandle);
+            ByHandleFileInformation childInfo = FileInformation(childHandle);
+            if (sourceInfo.VolumeSerialNumber == childInfo.VolumeSerialNumber
+              && FileId(sourceInfo) == FileId(childInfo)) {
+              throw new ExactPrivateFileIdentityException();
+            }
+            CopyContents(sourceHandle, childHandle);
+            CompleteIdentityHandoff(childHandle);
+          }
+        }
       }
     }
   }
@@ -323,7 +458,7 @@ public static class ExactPrivateNamespace {
 const WINDOWS_PRIVATE_NAMESPACE_SCRIPT = String.raw`
 Add-Type -TypeDefinition $env:KA_PRIVATE_NAMESPACE_SOURCE_CODE | Out-Null
 try {
-  $identity = [ExactPrivateNamespace]::CreateChild(
+  [ExactPrivateNamespace]::CreateChild(
     $env:KA_PRIVATE_NAMESPACE_PARENT,
     $env:KA_PRIVATE_NAMESPACE_NAME,
     $env:KA_PRIVATE_NAMESPACE_ROOT,
@@ -332,7 +467,6 @@ try {
     [UInt64]::Parse($env:KA_PRIVATE_NAMESPACE_PARENT_DEVICE),
     [UInt64]::Parse($env:KA_PRIVATE_NAMESPACE_PARENT_INODE)
   )
-  [Console]::Out.Write($identity)
   exit 0
 } catch {
   $failure = $_.Exception
@@ -369,33 +503,21 @@ export const createPrivateNamespaceEntryWithWindowsFileApi = async ({
     throw codedError("Windows private namespace requires a lossless parent file id", "ESOURCEIDENTITYUNSAFE");
   }
   const encoded = Buffer.from(WINDOWS_PRIVATE_NAMESPACE_SCRIPT, "utf16le").toString("base64");
-  const result = await new Promise((resolve, reject) => {
-    const child = spawn("powershell.exe", [
-      "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded,
-    ], {
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        KA_PRIVATE_NAMESPACE_SOURCE_CODE: WINDOWS_PRIVATE_NAMESPACE_SOURCE,
-        KA_PRIVATE_NAMESPACE_PARENT: parentPath,
-        KA_PRIVATE_NAMESPACE_NAME: entryName,
-        KA_PRIVATE_NAMESPACE_ROOT: root,
-        KA_PRIVATE_NAMESPACE_DIRECTORY: directory ? "1" : "0",
-        KA_PRIVATE_NAMESPACE_HAS_PARENT_IDENTITY: expectedParentIdentity === null ? "0" : "1",
-        KA_PRIVATE_NAMESPACE_PARENT_DEVICE: expectedParentIdentity?.devExact
-          ?? String(expectedParentIdentity?.dev ?? 0),
-        KA_PRIVATE_NAMESPACE_PARENT_INODE: parentInode,
-      },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.once("error", reject);
-    child.once("close", (exitCode) => resolve({ exitCode, stdout, stderr }));
+  const result = await runWindowsNativeHandoff({
+    encodedCommand: encoded,
+    expectsIdentity: true,
+    env: {
+      ...process.env,
+      KA_PRIVATE_NAMESPACE_SOURCE_CODE: WINDOWS_PRIVATE_NAMESPACE_SOURCE,
+      KA_PRIVATE_NAMESPACE_PARENT: parentPath,
+      KA_PRIVATE_NAMESPACE_NAME: entryName,
+      KA_PRIVATE_NAMESPACE_ROOT: root,
+      KA_PRIVATE_NAMESPACE_DIRECTORY: directory ? "1" : "0",
+      KA_PRIVATE_NAMESPACE_HAS_PARENT_IDENTITY: expectedParentIdentity === null ? "0" : "1",
+      KA_PRIVATE_NAMESPACE_PARENT_DEVICE: expectedParentIdentity?.devExact
+        ?? String(expectedParentIdentity?.dev ?? 0),
+      KA_PRIVATE_NAMESPACE_PARENT_INODE: parentInode,
+    },
   });
   if (result.exitCode !== 0) {
     const code = new Map([
@@ -412,20 +534,8 @@ export const createPrivateNamespaceEntryWithWindowsFileApi = async ({
       result.stderr.trim(),
     );
   }
-  const [devExact, inoExact, sizeExact, birthtimeMs, ctimeMs, mtimeMs] = result.stdout.split("|");
-  if (![devExact, inoExact, sizeExact, birthtimeMs, ctimeMs, mtimeMs]
-    .every((value) => typeof value === "string" && value.length > 0)) {
+  if (result.identity === null) {
     throw codedError("Windows private namespace returned an invalid identity", "EIO");
   }
-  return Object.freeze({
-    dev: Number(devExact),
-    devExact,
-    ino: Number(inoExact),
-    inoExact,
-    size: Number(sizeExact),
-    sizeExact,
-    birthtimeMs: Number(birthtimeMs),
-    ctimeMs: Number(ctimeMs),
-    mtimeMs: Number(mtimeMs),
-  });
+  return result.identity;
 };
