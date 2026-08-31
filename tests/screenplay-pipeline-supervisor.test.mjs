@@ -12,6 +12,7 @@ import {
 } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
+import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agent-prompts.mjs';
 
 const MAX_NORMALIZED_SCREENPLAY_BYTES = 5 * 1024 * 1024;
 
@@ -78,12 +79,8 @@ const createFixture = async (context, {
   context.after(() => rm(root, { recursive: true, force: true }));
   const engineRoot = join(root, 'engine');
   const softwareRoot = join(root, 'software');
-  const candidatePromptRoot = join(engineRoot, 'assets', '剧本资产分析', '候选提取');
-  await mkdir(candidatePromptRoot, { recursive: true });
+  await installScreenplayAgentPromptFixtures(engineRoot);
   await writeFile(join(engineRoot, 'assets', 'catalog.json'), '{}\n', 'utf8');
-  await Promise.all(['characters', 'extras', 'scenes', 'props', 'creatures'].map((category) => (
-    writeFile(join(candidatePromptRoot, `${category}.md`), `${category} test prompt\n`, 'utf8')
-  )));
   const workspace = createSoftwareWorkspace({ softwareRoot, engineRoot });
   const controlledRunCategoryTurn = runCategoryTurn && (async (invocation) => {
     const identity = categoryAttemptIdentity?.(invocation) ?? {
@@ -392,6 +389,17 @@ test('successor merge binds the persisted predecessor revision and extends the i
   }, {
     blockId: 'block-002', members: [7], predecessor
   }]);
+  assert.deepEqual(
+    mergeInvocations.map(({ episodeCandidateResults }) => (
+      episodeCandidateResults.map(({ episodeIndex }) => episodeIndex)
+    )),
+    [[1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6, 7]]
+  );
+  assert.equal(mergeInvocations.every(({ episodeCandidateResults }) => (
+    episodeCandidateResults.every(({ episode }) => (
+      typeof episode.text === 'string' && episode.text.includes('走进场景。')
+    ))
+  )), true);
   assert.equal(second.status, 'committed');
   assert.deepEqual(second.predecessor, predecessor);
   const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
@@ -497,7 +505,7 @@ test('successor merges extend a persisted identity through the full predecessor 
   const contentTamperingPeer = createScreenplayPipelineSupervisor({
     workspace: fixture.workspace,
     runMergeTurn: async (invocation) => {
-      invocation.candidates[0].proposedName = '触发调用后完整性拒绝';
+      invocation.episodeCandidateResults[0].candidates[0].proposedName = '触发调用后完整性拒绝';
       return { operations: [] };
     }
   });
@@ -760,15 +768,26 @@ test('first merge invocation binds successful receipts and confirmed failed memb
     rules: frozen.mergeBlocks[0].rules,
     sourceFingerprint: frozen.sourceFingerprint,
     inputFingerprint: invocations[0]?.inputFingerprint,
-    candidates: invocations[0]?.candidates,
-    predecessorGroups: []
+    episodeCandidateResults: invocations[0]?.episodeCandidateResults,
+    predecessorGroups: [],
+    prompt: 'merge test prompt\n'
   });
-  assert.deepEqual(invocations[0].candidates.map((candidate) => ({
+  assert.equal('candidates' in invocations[0], false);
+  assert.equal(invocations[0].episodeCandidateResults.length, 1);
+  assert.equal(invocations[0].episodeCandidateResults[0].episodeIndex, 1);
+  assert.equal(invocations[0].episodeCandidateResults[0].episode.text, [
+    '第1集 剧集1',
+    '第1场 场景1',
+    '角色1走进场景。',
+    ''
+  ].join('\n'));
+  assert.deepEqual(invocations[0].episodeCandidateResults.flatMap(({ candidates }) => candidates)
+    .map((candidate) => ({
     candidateId: candidate.candidateId,
     category: candidate.category,
     proposedName: candidate.proposedName,
     appearanceSetting: candidate.appearanceSetting
-  })), [{
+    })), [{
     candidateId: 'CAND-EP0001-CHAR-0001',
     category: 'characters',
     proposedName: '角色1',
@@ -800,6 +819,92 @@ test('first merge invocation binds successful receipts and confirmed failed memb
     '.runtime', 'staging', 'first-merge-partition'
   ));
   assert.deepEqual((await readdir(storage.coreferencePartitions)).sort(), ['CURRENT', 'revisions']);
+});
+
+test('merge rereads the editable prompt for every retry without persisting prompt bindings', async (context) => {
+  const screenplay = screenplayEpisodes(1);
+  const candidateText = '角色1';
+  const candidateStart = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(candidateText)));
+  const prompts = [];
+  let fixture;
+  fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => ({
+      output: {
+        episodeIndex: invocation.episodeIndex,
+        category: invocation.category,
+        sourceFingerprint: invocation.sourceFingerprint,
+        candidates: invocation.category === 'characters' ? [{
+          proposedName: '角色1',
+          appearanceSetting: '',
+          evidence: [{
+            sceneIndex: 1,
+            startByte: candidateStart,
+            endByte: candidateStart + Buffer.byteLength(candidateText),
+            text: candidateText
+          }]
+        }] : []
+      },
+      toolCalls: []
+    }),
+    runMergeTurn: async (invocation) => {
+      prompts.push(invocation.prompt);
+      if (prompts.length === 1) {
+        await writeFile(
+          join(fixture.workspace.sharedAssetsRoot, '剧本资产分析', '归并.md'),
+          'merge prompt changed before retry\n',
+          'utf8'
+        );
+        throw new Error('controlled first merge attempt failure');
+      }
+      return {
+        operations: [{
+          type: 'group',
+          category: 'characters',
+          candidateIds: ['CAND-EP0001-CHAR-0001'],
+          referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+          inputFingerprint: invocation.inputFingerprint,
+          rulesFingerprint: invocation.rules.fingerprint
+        }]
+      };
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '实时归并提示',
+    screenplay: { filename: 'one-episode.txt', buffer: Buffer.from(screenplay) }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: created.projectId });
+  await writeFile(
+    join(fixture.workspace.sharedAssetsRoot, '剧本资产分析', '归并.md'),
+    'merge prompt before retry\n',
+    'utf8'
+  );
+  await fixture.supervisor.extractEpisode({
+    projectId: created.projectId, episodeIndex: 1, operationId: 'extract-for-live-merge-prompt'
+  });
+
+  const merged = await fixture.supervisor.mergeFirstBlock({
+    projectId: created.projectId,
+    operationId: 'merge-with-live-prompt',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
+  });
+
+  assert.equal(merged.status, 'committed');
+  assert.deepEqual(prompts, [
+    'merge prompt before retry\n',
+    'merge prompt changed before retry\n'
+  ]);
+  const partition = await fixture.supervisor.getPartition({
+    projectId: created.projectId,
+    partitionRevision: merged.partitionRevision
+  });
+  assert.equal(Object.hasOwn(partition, 'prompt'), false);
+  assert.equal(Object.hasOwn(partition, 'promptHash'), false);
+  assert.equal(Object.hasOwn(partition, 'promptRevision'), false);
+  assert.doesNotMatch(
+    JSON.stringify(partition),
+    /merge prompt before retry|merge prompt changed before retry/u
+  );
 });
 
 const createReadyMergeFixture = async (context, responseForInvocation, options = {}) => {

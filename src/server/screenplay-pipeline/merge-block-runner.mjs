@@ -120,7 +120,7 @@ export const createMergeBlockRunner = ({ runMergeTurn = null, partitionMaybeFaul
       while (attempts < 3) {
         const agentInvocation = createAgentMergeInvocation(
           prepared.invocation,
-          prepared.candidates,
+          prepared.episodeCandidateResults,
           prepared.predecessorGroups
         );
         try {
@@ -132,7 +132,7 @@ export const createMergeBlockRunner = ({ runMergeTurn = null, partitionMaybeFaul
           assertAgentMergeInvocationIntact(
             agentInvocation,
             prepared.invocation,
-            prepared.candidates,
+            prepared.episodeCandidateResults,
             prepared.predecessorGroups
           );
           reduced = reduceMergeOperations({
