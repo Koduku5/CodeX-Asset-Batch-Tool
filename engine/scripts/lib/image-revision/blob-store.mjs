@@ -421,6 +421,7 @@ export const installPreparedGalleryBlob = async (prepared, {
       ...details,
     }),
     platform,
+    publicationMode: platform === "win32" ? "move" : "link",
     linkFile,
     copyFile,
     lstat: (targetPath) => fs.lstat(targetPath, { bigint: true }),

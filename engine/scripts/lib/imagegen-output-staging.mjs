@@ -473,6 +473,7 @@ export const installPreparedImagegenOutput = async (prepared, {
       ...details,
     }),
     platform,
+    publicationMode: platform === "win32" ? "move" : "link",
     linkFile,
     copyFile,
     lstat: (target) => fs.lstat(target, { bigint: true }),

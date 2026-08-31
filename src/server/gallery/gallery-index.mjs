@@ -46,6 +46,7 @@ export const galleryPaths = (projectRoot) => Object.freeze({
   currentOperations: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'current-operations'),
   bindings: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'binding-state.v1.json'),
   trash: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'trash-state.v1.json'),
+  trashPurge: join(projectRoot, ...GALLERY_RELATIVE_ROOT, 'trash-purge.v1.json'),
   lifecyclePublication: join(
     projectRoot, ...GALLERY_RELATIVE_ROOT, 'lifecycle-publication.v1.json'
   ),

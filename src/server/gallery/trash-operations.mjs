@@ -1,13 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
 
 import { fail } from './errors.mjs';
 import { preserveCurrentState, readCurrentState } from './gallery-index.mjs';
 import { GALLERY_DELETION_ID_PATTERN } from './identity-contracts.mjs';
 import {
   assertTrashRestoreRelationships,
-  writeBindingState,
   writeTrashState,
   projectGalleryReceipts
 } from './lifecycle-state.mjs';
@@ -22,17 +19,15 @@ import {
   mergeRestoreDeliveryState,
   planTrashRestoreState
 } from './lifecycle-restore-state.mjs';
-import { assertSafePath, projectPath } from './path-safety.mjs';
 import { trashEntryDto } from './trash-dto.mjs';
 import { createTrashDeliveryInspector } from './trash-delivery-state.mjs';
 import {
   coveredHistoricalAliasImageIds,
   deletedVersionIdentities,
-  deletionClosure,
-  permanentDeletionClosure
+  deletionClosure
 } from './trash-delete-selection.mjs';
 import { publishDeletedAssetOutputs } from './trash-output-publication.mjs';
-import { galleryNamespaceKey } from './stable-output-paths.mjs';
+import { createTrashPurgeOperation } from './trash-purge-operation.mjs';
 import {
   assertImageId,
   assertProjectId,
@@ -219,94 +214,17 @@ export const createGalleryTrashOperations = ({
     }, { invalidateOnError: true });
   };
 
-  const permanentlyDeleteTrash = async ({ projectId, deletionId } = {}) => {
-    const id = assertProjectId(projectId);
-    assertDeletionId(deletionId);
-    return serializeWithCacheSafety(id, async (prepared) => {
-      invalidateChangedRoot(id, prepared);
-      let context = await reconcileAndCache(prepared, { allowStored: true });
-      return runWithRootCheckpoint(context, async () => {
-        const entry = context.lifecycle.trash.entries.find((item) => item.deletionId === deletionId);
-        if (!entry) fail('GALLERY_TRASH_NOT_FOUND', '回收站项目不存在', { status: 404 });
-        const rawReceipts = await loadAllRawReceipts(context);
-        const permanentlyRemovedImageIds = permanentDeletionClosure(rawReceipts, entry.imageIds);
-        const permanentlyRemoved = new Set(permanentlyRemovedImageIds);
-        const removed = permanentlyRemovedImageIds
-          .map((imageId) => rawReceipts.get(imageId)).filter(Boolean);
-        const remaining = new Map([...rawReceipts].filter(([imageId]) => (
-          !permanentlyRemoved.has(imageId)
-        )));
-        for (const receipt of removed) {
-          const receiptPath = join(context.paths.receipts, `${receipt.imageId}.json`);
-          await assertSafePath(context.projectRoot, receiptPath, { type: 'file' }).catch((error) => {
-            if (error?.code !== 'GALLERY_PATH_MISSING') throw error;
-          });
-          await rm(receiptPath, { force: true });
-        }
-        const remainingSources = new Set([...remaining.values()].map((receipt) => (
-          galleryNamespaceKey(receipt.source.path)
-        )));
-        const remainingBlobs = new Set([...remaining.values()].map((receipt) => receipt.blobPath));
-        for (const receipt of removed) {
-          const version = entry.versions.find((item) => item.imageId === receipt.imageId);
-          if (!remainingSources.has(galleryNamespaceKey(receipt.source.path))
-            && version?.sourceIdentity) {
-            try {
-              await removeOwnedPng(
-                context, receipt.source.path, receipt.source, version.sourceIdentity
-              );
-            } catch (error) {
-              if (![
-                'ENOENT', 'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
-                'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'
-              ].includes(error?.code)) throw error;
-            }
-          }
-          if (remainingBlobs.has(receipt.blobPath)) continue;
-          try {
-            await readVerifiedPng(context.projectRoot, receipt.blobPath, {
-              expected: receipt.source
-            });
-            await rm(projectPath(context.projectRoot, receipt.blobPath).absolute, { force: true });
-          } catch (error) {
-            if (!['GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) throw error;
-          }
-        }
-        const nowIso = normalizeClock(clock);
-        const emptiedExternalAssetKeys = new Set(removed
-          .filter((receipt) => receipt.assetType === 'external')
-          .map((receipt) => receipt.assetKey)
-          .filter((assetKey) => ![...remaining.values()].some((receipt) => receipt.assetKey === assetKey)));
-        let bindings = context.lifecycle.bindings;
-        if (emptiedExternalAssetKeys.size) {
-          bindings = await writeBindingState(context.projectRoot, context.paths, {
-            version: 1,
-            updatedAt: nowIso,
-            bindings: context.lifecycle.bindings.bindings.filter((binding) => (
-              !emptiedExternalAssetKeys.has(binding.externalAssetKey)
-            ))
-          }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
-        }
-        const trash = await writeTrashState(context.projectRoot, context.paths, {
-          version: 1,
-          updatedAt: nowIso,
-          entries: context.lifecycle.trash.entries.filter((item) => item.deletionId !== deletionId)
-        }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
-        context = contextWithLifecycle(context, Object.freeze({
-          ...context.lifecycle,
-          bindings,
-          trash
-        }));
-        await rebuildAndCache(context, remaining, nowIso);
-        return Object.freeze({
-          version: 1,
-          projectId: id,
-          deletionId,
-          purgedCount: entry.imageIds.length
-        });
-      });
-    }, { invalidateOnError: true });
-  };
+  const permanentlyDeleteTrash = createTrashPurgeOperation({
+    serializeWithCacheSafety,
+    invalidateChangedRoot,
+    reconcileAndCache,
+    runWithRootCheckpoint,
+    loadAllRawReceipts,
+    clock,
+    assertRootIdentityUnchanged,
+    captureOwnedPng,
+    lifecycleFault
+  });
 
   const listTrash = async ({ projectId } = {}) => {
     const id = assertProjectId(projectId);

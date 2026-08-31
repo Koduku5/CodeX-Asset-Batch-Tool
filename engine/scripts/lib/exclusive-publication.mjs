@@ -27,7 +27,8 @@ const syncRegularFile = async (target) => {
  * Publish one prepared file into a previously absent namespace entry.
  * Callers may publish an already-journaled private candidate with a no-replace
  * move when crash recovery must prove the exact object across namespace install.
- * Other callers retain exclusive-copy or single-inode hard-link publication.
+ * The publication mode is literal: copy uses COPYFILE_EXCL, move installs the
+ * exact prepared object, and link creates a single-inode hard-link namespace.
  */
 export const installExclusivePublication = async ({
   root,
@@ -83,7 +84,7 @@ export const installExclusivePublication = async ({
   }
   const copyPublication = publicationMode === "copy";
   const movePublication = publicationMode === "move";
-  const exactMovePublication = movePublication || (copyPublication && platform === "win32");
+  const exactMovePublication = movePublication;
   if (exactMovePublication && (typeof moveFileNoReplace !== "function"
     || typeof sameFileAcrossPublicationRename !== "function")) {
     throw new TypeError("move publication dependencies must be functions");

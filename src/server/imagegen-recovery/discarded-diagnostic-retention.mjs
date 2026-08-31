@@ -247,6 +247,7 @@ const retainExactPng = async ({
     conflict,
     maybeFault,
     platform: process.platform,
+    publicationMode: process.platform === 'win32' ? 'move' : 'link',
     lstat: (target) => lstat(target, { bigint: true }),
     syncPublishedFile: syncFile
   });

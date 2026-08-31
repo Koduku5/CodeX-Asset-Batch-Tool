@@ -404,6 +404,125 @@ test('permanent purge removes only exact covered aliases and preserves reference
   assert.deepEqual(await readFile(join(fixture.root, ...formal.outputPath.split('/'))), PRIMARY_PNG);
 });
 
+test('permanent purge replays every receipt blob and trash commit crash window', async (t) => {
+  const stages = [
+    'after_trash_purge_receipt_delete',
+    'before_trash_purge_blob_unlink',
+    'after_trash_purge_blob_delete',
+    'before_trash_purge_state_commit',
+    'after_trash_purge_state_commit'
+  ];
+  for (const stage of stages) {
+    await t.test(stage, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const { rootImageId } = await initialIdentity(fixture);
+      const receipt = await readJson(receiptPath(fixture, rootImageId));
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: rootImageId,
+        scope: 'asset'
+      });
+      let injected = false;
+      const crashing = fixture.createService({
+        lifecycleFault: async (candidate) => {
+          if (candidate !== stage || injected) return;
+          injected = true;
+          const error = new Error(`crash:${stage}`);
+          error.simulateProcessCrash = true;
+          throw error;
+        }
+      });
+      await assert.rejects(crashing.permanentlyDeleteTrash({
+        projectId: PROJECT_ID,
+        deletionId: deleted.deletionId
+      }), new RegExp(`crash:${stage}`, 'u'));
+
+      const restarted = fixture.createService();
+      const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+      assert.equal(gallery.assets.some((asset) => asset.assetId === ASSET_ID), false);
+      assert.deepEqual((await restarted.listTrash({ projectId: PROJECT_ID })).entries, []);
+      await assert.rejects(access(receiptPath(fixture, rootImageId)), { code: 'ENOENT' });
+      await assert.rejects(
+        access(join(fixture.root, ...receipt.blobPath.split('/'))),
+        { code: 'ENOENT' }
+      );
+      await assert.rejects(access(galleryPath(fixture, 'trash-purge.v1.json')), {
+        code: 'ENOENT'
+      });
+    });
+  }
+});
+
+test('purge preserves a same-byte external blob replacement across restart', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const { rootImageId } = await initialIdentity(fixture);
+  const receipt = await readJson(receiptPath(fixture, rootImageId));
+  const blobAbsolute = join(fixture.root, ...receipt.blobPath.split('/'));
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: rootImageId,
+    scope: 'asset'
+  });
+  let injected = false;
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'before_trash_purge_blob_unlink' || injected) return;
+      injected = true;
+      const error = new Error('crash:replace-purge-blob');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.permanentlyDeleteTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  }), /crash:replace-purge-blob/u);
+  await rm(blobAbsolute, { force: true });
+  await writePng(fixture.root, receipt.blobPath, PRIMARY_PNG);
+
+  const restarted = fixture.createService();
+  const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets.some((asset) => asset.assetId === ASSET_ID), false);
+  assert.deepEqual((await restarted.listTrash({ projectId: PROJECT_ID })).entries, []);
+  assert.deepEqual(await readFile(blobAbsolute), PRIMARY_PNG);
+});
+
+test('purge fails closed without deleting a same-byte external receipt replacement', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const { rootImageId } = await initialIdentity(fixture);
+  const storedReceiptPath = receiptPath(fixture, rootImageId);
+  const originalReceipt = await readFile(storedReceiptPath);
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: rootImageId,
+    scope: 'asset'
+  });
+  const crashing = fixture.createService({
+    lifecycleFault: async (stage) => {
+      if (stage !== 'before_trash_purge_receipt_unlink') return;
+      const error = new Error('crash:replace-purge-receipt');
+      error.simulateProcessCrash = true;
+      throw error;
+    }
+  });
+  await assert.rejects(crashing.permanentlyDeleteTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  }), /crash:replace-purge-receipt/u);
+  await rm(storedReceiptPath, { force: true });
+  await writeFile(storedReceiptPath, originalReceipt);
+
+  await assert.rejects(fixture.createService().list({
+    projectId: PROJECT_ID,
+    refresh: true
+  }), { code: 'GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT' });
+  assert.deepEqual(await readFile(storedReceiptPath), originalReceipt);
+  await access(galleryPath(fixture, 'trash-purge.v1.json'));
+});
+
 test('restore preserves explicit approval across normal, whole-asset, and crash replay paths',
   async (t) => {
     const scenarios = [

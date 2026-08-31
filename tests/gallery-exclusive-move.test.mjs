@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import {
   access,
+  copyFile,
   lstat,
   mkdir,
   mkdtemp,
@@ -41,6 +42,54 @@ import {
   sameFileIdentity,
   sameFileAcrossPublicationRename
 } from '../src/server/gallery/publication-identity.mjs';
+
+test('Windows copy publication performs an exclusive copy instead of an implicit move',
+  async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'gallery-exclusive-copy-contract-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const sourcePath = join(root, 'candidate.png');
+    const targetPath = join(root, 'published.png');
+    await writeFile(sourcePath, 'copy contract');
+    const preparedIdentity = fileIdentity(await lstat(sourcePath, { bigint: true }));
+    let copyAttempts = 0;
+    let moveAttempts = 0;
+
+    await installExclusivePublication({
+      root,
+      sourcePath,
+      targetPath,
+      preparedIdentity,
+      expected: { content: 'copy contract' },
+      assertSafePath: assertSafeOutputPath,
+      readSnapshot: async (target) => ({ content: await readFile(target, 'utf8') }),
+      snapshotsMatch: (left, right) => left?.content === right?.content,
+      fileIdentity,
+      sameFileIdentity,
+      sameFileAcrossPublicationRename,
+      preparedIdentitySurvivesHardLink,
+      unlinkSourceAnchored: async ({ sourcePath: owned }) => rm(owned),
+      syncDirectory: async () => {},
+      conflict: (message) => Object.assign(new Error(message), { code: 'EPUBLISH' }),
+      retractPublishedTarget: async ({ targetPath: owned }) => rm(owned, { force: true }),
+      platform: 'win32',
+      publicationMode: 'copy',
+      copyFile: async (source, target, mode) => {
+        copyAttempts += 1;
+        await copyFile(source, target, mode);
+      },
+      moveFileNoReplace: async () => {
+        moveAttempts += 1;
+        throw new Error('copy mode must not move');
+      },
+      lstat: (target) => lstat(target, { bigint: true }),
+      syncPublishedFile: async () => {}
+    });
+
+    assert.equal(copyAttempts, 1);
+    assert.equal(moveAttempts, 0);
+    assert.equal(await readFile(targetPath, 'utf8'), 'copy contract');
+    await assert.rejects(access(sourcePath), { code: 'ENOENT' });
+  });
 
 test('owned candidate creation never binds a same-bytes replacement between copy and identity read', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'gallery-owned-candidate-bind-'));

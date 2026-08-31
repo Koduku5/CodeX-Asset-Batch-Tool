@@ -29,7 +29,7 @@ import { createGalleryMutationGuard } from './gallery/mutation-guards.mjs';
 import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
 import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
 import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
-import { recoverCurrentVersionPublication } from './gallery/current-version-publication.mjs';
+import { recoverGalleryMutationJournals } from './gallery/mutation-recovery.mjs';
 import { createGalleryCurrentOperations } from './gallery/service-current-operations.mjs';
 import { readDerivedGroupOrder } from './gallery/derived-group-order.mjs';
 import { completeLifecyclePublication, readLifecyclePublication } from './gallery/lifecycle-publication.mjs';
@@ -108,8 +108,8 @@ export function createGalleryService({
     await checkpoint();
     const paths = await prepareGalleryStorage(projectRoot, { beforeWrite: checkpoint });
     await checkpoint();
-    await recoverCurrentVersionPublication({
-      projectRoot, paths, beforeWrite: checkpoint, maybeFault: currentVersionFault
+    await recoverGalleryMutationJournals({
+      projectRoot, paths, beforeWrite: checkpoint, currentVersionFault, lifecycleFault
     });
     await checkpoint();
     const lifecycle = await loadGalleryLifecycleState(projectRoot, paths);
