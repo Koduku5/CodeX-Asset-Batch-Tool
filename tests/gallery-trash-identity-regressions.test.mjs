@@ -838,6 +838,8 @@ test('permanent purge tombstones the historical alias derived from a formal rece
       createdAt: '2026-08-30T02:06:00.000Z'
     }
   });
+  const formalReceipt = await readJson(receiptPath(fixture, formalImageId));
+  const formalBlobAbsolute = join(fixture.root, ...formalReceipt.blobPath.split('/'));
   await writeJson(join(fixture.root, 'cache', '出图进度.json'), {
     version: 3,
     items: {
@@ -859,10 +861,53 @@ test('permanent purge tombstones the historical alias derived from a formal rece
     projectId: PROJECT_ID,
     deletionId: deleted.deletionId
   });
+  await assert.rejects(access(formalBlobAbsolute), { code: 'ENOENT' });
   await writePng(fixture.root, stagedPath, OTHER_PNG);
 
   const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
   assert.equal(gallery.assets.some((asset) => asset.assetId === assetId), false);
+  await assert.rejects(access(formalBlobAbsolute), { code: 'ENOENT' });
+
+  await writePng(fixture.root, formalReceipt.blobPath, PRIMARY_PNG);
+  const externalBlobIdentity = fileIdentity(await lstat(formalBlobAbsolute, { bigint: true }));
+  const restarted = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(restarted.assets.some((asset) => asset.assetId === assetId), false);
+  assert.deepEqual(
+    fileIdentity(await lstat(formalBlobAbsolute, { bigint: true })),
+    externalBlobIdentity
+  );
+  assert.deepEqual(await readFile(formalBlobAbsolute), PRIMARY_PNG);
+
+  const replacementAssetId = 'CHAR-010-EP1';
+  await writeJson(join(fixture.root, 'cache', '出图队列.json'), {
+    version: 4,
+    items: [{
+      key: `角色:${replacementAssetId}`,
+      sheetName: '角色',
+      assetId: replacementAssetId,
+      assetName: '路径复用',
+      prompt: '永久删除后复用 delivery path',
+      outputPath: stagedPath,
+      inputFingerprint: 'replacement-historical-import'
+    }]
+  });
+  await writeJson(join(fixture.root, 'cache', '出图进度.json'), {
+    version: 3,
+    items: {
+      [`角色:${replacementAssetId}`]: {
+        status: 'completed',
+        backend: 'builtin',
+        outputPath: stagedPath,
+        inputFingerprint: 'replacement-historical-import',
+        updatedAt: '2026-08-30T02:08:00.000Z'
+      }
+    }
+  });
+  await writePng(fixture.root, stagedPath, PRIMARY_PNG);
+  const reused = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(reused.assets.some((asset) => asset.assetId === assetId), false);
+  assert.equal(reused.assets.some((asset) => asset.assetId === replacementAssetId), true);
+  assert.deepEqual(await readFile(formalBlobAbsolute), PRIMARY_PNG);
   const purgeJournalPath = galleryPath(fixture, 'trash-purges', `${deleted.deletionId}.json`);
   const legacyJournal = await readJson(purgeJournalPath);
   delete legacyJournal.tombstoneProjectionVersion;

@@ -95,7 +95,12 @@ const fallbackAsset = ({ type, filename, relativePath }) => {
 
 export const scanHistoricalImages = async (
   projectRoot,
-  { beforeWrite = null, trashEntries = [], suppressedOutputPaths = new Set() } = {}
+  {
+    beforeWrite = null,
+    trashEntries = [],
+    suppressedOutputPaths = new Set(),
+    isImageIdSuppressed = () => false
+  } = {}
 ) => {
   const generationByPath = await loadGenerationMetadata(projectRoot);
   const trashedReceipts = new Map();
@@ -160,6 +165,11 @@ export const scanHistoricalImages = async (
       if (['INVALID_GALLERY_IMAGE', 'GALLERY_IMAGE_CHANGED'].includes(error?.code)) return null;
       throw error;
     }
+    const historicalImageId = makeImportedImageId({
+      assetKey,
+      sha256: verified.snapshot.sha256
+    });
+    if (isImageIdSuppressed(historicalImageId)) return null;
     const blob = await installGalleryBlob(
       projectRoot,
       sourcePath,
@@ -168,7 +178,7 @@ export const scanHistoricalImages = async (
     );
     return normalizeReceipt({
       version: 2,
-      imageId: makeImportedImageId({ assetKey, sha256: verified.snapshot.sha256 }),
+      imageId: historicalImageId,
       ...asset,
       assetType,
       parentImageId: null,

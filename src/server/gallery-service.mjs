@@ -38,7 +38,6 @@ import { completeLifecycleRecovery } from './gallery/lifecycle-recovery.mjs';
 import { applyRestorePublicationState } from './gallery/lifecycle-restore-state.mjs';
 import { makeGallerySerializer } from './gallery/serialization.mjs';
 import { createGalleryMutationSerializer } from './gallery/mutation-serialization.mjs';
-
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
   GALLERY_TYPES,
@@ -159,7 +158,8 @@ export function createGalleryService({
       : await scanHistoricalImagesImpl(projectRoot, {
         beforeWrite: checkpoint,
         trashEntries: lifecycle.trash.entries,
-        suppressedOutputPaths: outputMainPaths
+        suppressedOutputPaths: outputMainPaths,
+        isImageIdSuppressed: purgeTombstones.has
       });
     await checkpoint();
     const coveredGenerationSources = generationCoverage(receipts);
