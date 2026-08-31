@@ -19,6 +19,8 @@ const promptPath = (sharedAssetsRoot, task, category = null) => {
     segments = ['剧本资产分析', '归并.md'];
   } else if (task === 'production_note' && category === null) {
     segments = ['剧本资产分析', '制作说明.md'];
+  } else if (task === 'world' && category === null) {
+    segments = ['剧本资产分析', '世界观.md'];
   } else {
     fail('SCREENPLAY_AGENT_PROMPT_INVALID', '剧本 Agent 提示资源类型无效');
   }

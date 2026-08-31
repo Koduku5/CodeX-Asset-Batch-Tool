@@ -63,6 +63,7 @@ import {
   settleScreenplayCall,
   withScreenplayNewWork
 } from './screenplay-pipeline/run-control.mjs';
+import { generateWorldOverview } from './screenplay-pipeline/world-overview-service.mjs';
 
 export { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
 
@@ -88,7 +89,14 @@ export const createScreenplayPipelineSupervisor = ({
   mergeMaybeFault = null,
   partitionMaybeFault = null,
   reviewMaybeFault = null,
-  sealMaybeFault = null
+  sealMaybeFault = null,
+  worldTargetModel = null,
+  resolveWorldModelCapability = null,
+  measureWorldInvocation = null,
+  runWorldTurn = null,
+  reconcileWorldOperation = null,
+  reconcileWorldTurn = null,
+  worldMaybeFault = null
 } = {}) => {
   if (!workspace || typeof workspace.createProjectFromScreenplay !== 'function'
     || typeof workspace.getProject !== 'function'
@@ -113,6 +121,10 @@ export const createScreenplayPipelineSupervisor = ({
   const promptedMergeTurn = runMergeTurn === null ? null : async (invocation, control) => (
     runMergeTurn(await withAgentPrompt(invocation, { task: 'merge' }), control)
   );
+  const readWorldPrompt = () => readScreenplayAgentPrompt({
+    sharedAssetsRoot: workspace.sharedAssetsRoot,
+    task: 'world'
+  });
   const activeExtractions = activeExtractionsFor(workspace);
   const runMergeBlock = createMergeBlockRunner({
     runMergeTurn: promptedMergeTurn,
@@ -152,7 +164,9 @@ export const createScreenplayPipelineSupervisor = ({
     let document;
     let status;
     if (persisted.document.phase === 'frozen') {
-      if (prepared.document.sourceFingerprint !== persisted.document.sourceFingerprint) {
+      if (prepared.document.sourceFingerprint !== persisted.document.sourceFingerprint
+        || prepared.document.normalizedByteLength !== persisted.document.normalizedByteLength
+        || prepared.document.normalizedText !== persisted.document.normalizedText) {
         fail('SCREENPLAY_SOURCE_CHANGED', '检测到剧本内容换稿；请新建项目，不能继续写入旧项目');
       }
       document = persisted.document;
@@ -613,6 +627,22 @@ export const createScreenplayPipelineSupervisor = ({
         operationId,
         reviewMaybeFault: reviewMaybeFault ?? undefined,
         sealMaybeFault: sealMaybeFault ?? undefined
+      }));
+    },
+
+    async generateWorldOverview({ projectId, operationId } = {}) {
+      return withFrozenProjectSource(projectId, ({ project, document }) => generateWorldOverview({
+        projectRoot: project.projectRoot,
+        document,
+        operationId,
+        readWorldPrompt,
+        worldTargetModel,
+        resolveWorldModelCapability,
+        measureWorldInvocation,
+        runWorldTurn,
+        reconcileWorldOperation,
+        reconcileWorldTurn,
+        worldMaybeFault: worldMaybeFault ?? undefined
       }));
     },
 
