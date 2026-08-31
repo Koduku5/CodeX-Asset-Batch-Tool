@@ -1,3 +1,5 @@
+import { fail } from './errors.mjs';
+
 export const createPurgeTombstoneProjection = (recovery) => {
   const imageIds = new Set(recovery.purgedImageIds);
   const exclude = (loaded) => {
@@ -10,6 +12,12 @@ export const createPurgeTombstoneProjection = (recovery) => {
     excludesStored: (stored) => !stored.receipts.some((receipt) => (
       imageIds.has(receipt.imageId)
     )),
+    assertMutable: (imageId) => {
+      if (imageIds.has(imageId)) {
+        fail('GALLERY_IMAGE_PERMANENTLY_DELETED',
+          `图库版本已被永久清理：${imageId}`, { status: 409 });
+      }
+    },
     has: (imageId) => imageIds.has(imageId)
   });
 };

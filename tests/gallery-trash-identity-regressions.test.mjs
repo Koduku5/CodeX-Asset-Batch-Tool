@@ -784,6 +784,70 @@ test('completed purge journal permanently suppresses a recreated required receip
   assert.deepEqual(await readFile(blobAbsolute), PRIMARY_PNG);
 });
 
+test('permanent purge tombstones reject normal receipt and external import replays',
+  async (t) => {
+    await t.test('receipt registration', async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const { rootImageId } = await initialIdentity(fixture);
+      const receipt = await readJson(receiptPath(fixture, rootImageId));
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: rootImageId,
+        scope: 'asset'
+      });
+      await fixture.service.permanentlyDeleteTrash({
+        projectId: PROJECT_ID,
+        deletionId: deleted.deletionId
+      });
+      await writePng(fixture.root, receipt.source.path, PRIMARY_PNG);
+
+      await assert.rejects(fixture.service.registerReceipt({
+        projectId: PROJECT_ID,
+        receipt
+      }), { code: 'GALLERY_IMAGE_PERMANENTLY_DELETED' });
+      assert.equal((await fixture.service.list({ projectId: PROJECT_ID })).assets
+        .some((asset) => asset.assetId === ASSET_ID), false);
+      assert.equal((await fixture.createService().list({ projectId: PROJECT_ID, refresh: true })).assets
+        .some((asset) => asset.assetId === ASSET_ID), false);
+    });
+
+    await t.test('external import replay', async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      await initialIdentity(fixture);
+      const importId = '1234567890abcdef1234567890abcdef';
+      const stagedPath = '.ka/state/gallery/import-staging/purge-replay.png';
+      await writePng(fixture.root, stagedPath, OTHER_PNG);
+      const imported = await fixture.service.importExternalImage({
+        projectId: PROJECT_ID,
+        importId,
+        sourceName: 'purge-replay.png',
+        normalizedSourcePath: stagedPath
+      });
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: imported.imageId,
+        scope: 'asset'
+      });
+      await fixture.service.permanentlyDeleteTrash({
+        projectId: PROJECT_ID,
+        deletionId: deleted.deletionId
+      });
+
+      await assert.rejects(fixture.service.importExternalImage({
+        projectId: PROJECT_ID,
+        importId,
+        sourceName: 'purge-replay.png',
+        normalizedSourcePath: stagedPath
+      }), { code: 'GALLERY_IMAGE_PERMANENTLY_DELETED' });
+      assert.equal((await fixture.service.list({ projectId: PROJECT_ID })).assets
+        .some((asset) => asset.assetId === `external-${importId}`), false);
+      assert.equal((await fixture.createService().list({ projectId: PROJECT_ID, refresh: true })).assets
+        .some((asset) => asset.assetId === `external-${importId}`), false);
+    });
+  });
+
 test('permanent purge replays a source unlink completed before its restart checkpoint', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));

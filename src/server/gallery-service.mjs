@@ -30,10 +30,7 @@ import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
 import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
 import { createGalleryTrashOperations } from './gallery/trash-operations.mjs';
 import { recoverGalleryMutationJournals } from './gallery/mutation-recovery.mjs';
-import {
-  createPurgeTombstoneProjection,
-  createRawReceiptLoader,
-} from './gallery/purge-tombstone-projection.mjs';
+import { createPurgeTombstoneProjection, createRawReceiptLoader } from './gallery/purge-tombstone-projection.mjs';
 import { createGalleryCurrentOperations } from './gallery/service-current-operations.mjs';
 import { readDerivedGroupOrder } from './gallery/derived-group-order.mjs';
 import { completeLifecyclePublication, readLifecyclePublication } from './gallery/lifecycle-publication.mjs';
@@ -270,7 +267,7 @@ export function createGalleryService({
       const index = await buildAndStoreIndexImpl(
         context.projectRoot,
         context.paths,
-        projectGalleryReceipts(receipts, context.lifecycle),
+        projectGalleryReceipts(context.purgeTombstones.exclude(receipts), context.lifecycle),
         nowIso,
         { beforeWrite: checkpoint, derivedOrderByImageId: context.derivedOrderByImageId, ...buildOptions }
       );
@@ -373,6 +370,7 @@ export function createGalleryService({
         await registrationFault('after_blob_install');
         const context = await reconcileAndCache(prepared, { allowStored: true });
         await assertRootIdentityUnchanged(context);
+        context.purgeTombstones.assertMutable(normalized.imageId);
         if (normalized.parentImageId) {
           const parent = findReceipt(context.index, normalized.parentImageId);
           if (![parent.storageAssetKey, parent.assetKey].includes(normalized.assetKey)) {

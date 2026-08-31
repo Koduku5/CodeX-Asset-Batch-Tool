@@ -97,6 +97,12 @@ export const createGalleryExternalAssetOperations = ({
           });
         }
 
+        const importedImageId = makeImportedImageId({
+          assetKey,
+          sha256: staged.snapshot.sha256
+        });
+        context.purgeTombstones.assertMutable(importedImageId);
+
         const targetRelative = [
           ...IMAGE_OUTPUT_RELATIVE_ROOT,
           TYPE_DIRECTORIES.external,
@@ -120,7 +126,7 @@ export const createGalleryExternalAssetOperations = ({
         ));
         const rawReceipt = normalizeReceipt({
           version: 3,
-          imageId: makeImportedImageId({ assetKey, sha256: published.snapshot.sha256 }),
+          imageId: importedImageId,
           assetKey,
           assetId: externalAssetId,
           assetName: normalizedName.replace(/\.[^.]+$/u, '') || normalizedName,
