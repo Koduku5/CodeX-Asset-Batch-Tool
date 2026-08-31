@@ -54,6 +54,10 @@ const canonicalResult = ({ response, invocation, outputSchema }) => {
   if (response?.threadId !== invocation.threadId || response?.turnId !== invocation.turnId) {
     fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_CONFLICT', '世界观响应不属于已持久化 exact thread/turn');
   }
+  if (!['completed', 'failed', 'blocked', 'cancelled', 'incomplete'].includes(response.status)) {
+    fail('WORLD_OVERVIEW_INVOCATION_OUTCOME_UNKNOWN',
+      '世界观 turn 尚无可信终态，必须对账 exact thread/turn，禁止启动重试');
+  }
   if (response.status !== 'completed') {
     fail('WORLD_OVERVIEW_TURN_NOT_COMPLETED', 'blocked、cancelled 或 incomplete 世界观 turn 不得提交');
   }
@@ -328,8 +332,8 @@ export const generateWorldOverview = async ({
         outputSchema
       });
     } catch (error) {
-      const retryable = [
-        'WORLD_OVERVIEW_TURN_NOT_COMPLETED',
+      const retryable = (error?.code === 'WORLD_OVERVIEW_TURN_NOT_COMPLETED'
+        && response?.status === 'failed') || [
         'WORLD_OVERVIEW_AGENT_TOOL_CALL_REJECTED',
         'WORLD_OVERVIEW_AGENT_OUTPUT_INVALID'
       ].includes(error?.code);

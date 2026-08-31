@@ -88,7 +88,7 @@
 - 图库索引/回执：`src/server/gallery/`；返修编排与 native 交接分别位于 `gallery-revision-service.mjs` 和 `gallery-revision-handoff*`，HTTP 只负责固定路由与错误映射。
 - 图片返修执行：`engine/scripts/lib/image-revision/`；生产领取与结算仅由 App Server 三 lane 全局 scheduler 调用 pooled worker。旧 `get_next_image*_job.mjs` 和 `update_image*_progress.mjs` 仅保留为源码级历史测试夹具，并从桌面 Release 精确排除。
 - 新流水线动作：`engine/scripts/`，由 `src/server/pipeline-task-runner.mjs` 固定注册；禁止接受网页传入任意命令或路径。
-- 新提示词资源：`engine/assets/图片生成/prompts/`，继续遵守 Catalog schema、版本、指纹和迁移契约。
+- 新图片生成提示词资源：`engine/assets/图片生成/prompts/`，继续遵守 Catalog schema、版本、指纹和迁移契约。剧本分析 Agent 的可编辑任务提示词统一归 `engine/assets/剧本资产分析/`，由服务端固定任务映射安全读取；完整剧本、候选或归并输入必须作为独立 task data 传递，不得写入提示词文件。
 - 新的跨崩溃写入：通用单文件 JSON 复用 `src/server/storage/atomic-json-file.mjs`；多文件业务必须在所属领域增加 journal、恢复入口和故障注入测试，不把通用 storage helper 扩成业务层。
 - 新的前端异步请求：在对应 feature hook 中绑定项目 ID、请求 generation 和服务端 revision/job ID；可复用的小型状态判定放入 `src/ui/services/`，不得让旧响应覆盖新项目或新编辑。
 

@@ -127,6 +127,25 @@ const validateTransaction = (value) => {
   return structuredClone(value);
 };
 
+const createDispatchTransaction = (request, priorInvocations) => validateTransaction({
+  version: 1,
+  kind: 'screenplay-world-overview-dispatch',
+  phase: 'dispatching',
+  attempt: request.attempt,
+  threadMode: request.threadMode,
+  operationId: request.operationId,
+  sourceFingerprint: request.sourceFingerprint,
+  sourceSeal: request.sourceSeal,
+  templateRevision: request.templateRevision,
+  model: request.model,
+  capabilityFingerprint: request.capabilityFingerprint,
+  capacity: request.capacity,
+  inputFingerprint: request.inputFingerprint,
+  priorInvocations,
+  prompt: request.prompt,
+  invocation: null
+});
+
 const readBoundedJson = (target) => readBoundedImmutableJson(target, {
   errorCode: 'WORLD_OVERVIEW_STATE_INVALID',
   label: '世界观持久文件'
@@ -288,24 +307,7 @@ export class WorldOverviewStore {
         fail('WORLD_OVERVIEW_INVOCATION_OUTCOME_UNKNOWN',
           '世界观 turn 已进入 dispatching 但缺少 exact identity，禁止猜测重试');
       }
-      const transaction = validateTransaction({
-        version: 1,
-        kind: 'screenplay-world-overview-dispatch',
-        phase: 'dispatching',
-        attempt: request.attempt,
-        threadMode: request.threadMode,
-        operationId: request.operationId,
-        sourceFingerprint: request.sourceFingerprint,
-        sourceSeal: request.sourceSeal,
-        templateRevision: request.templateRevision,
-        model: request.model,
-        capabilityFingerprint: request.capabilityFingerprint,
-        capacity: request.capacity,
-        inputFingerprint: request.inputFingerprint,
-        priorInvocations: [],
-        prompt: request.prompt,
-        invocation: null
-      });
+      const transaction = createDispatchTransaction(request, []);
       await writeJsonFileAtomic(this.transactionPath, transaction);
       await syncDirectoryBestEffort(dirname(this.transactionPath));
       await this.maybeFault('after_world_dispatch_persisted');
@@ -327,24 +329,7 @@ export class WorldOverviewStore {
         || request.model !== transaction.model) {
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '未启动世界观 dispatch 已被其他调用替换');
       }
-      const replacement = validateTransaction({
-        version: 1,
-        kind: 'screenplay-world-overview-dispatch',
-        phase: 'dispatching',
-        attempt: request.attempt,
-        threadMode: request.threadMode,
-        operationId: request.operationId,
-        sourceFingerprint: request.sourceFingerprint,
-        sourceSeal: request.sourceSeal,
-        templateRevision: request.templateRevision,
-        model: request.model,
-        capabilityFingerprint: request.capabilityFingerprint,
-        capacity: request.capacity,
-        inputFingerprint: request.inputFingerprint,
-        priorInvocations: transaction.priorInvocations,
-        prompt: request.prompt,
-        invocation: null
-      });
+      const replacement = createDispatchTransaction(request, transaction.priorInvocations);
       await writeJsonFileAtomic(this.transactionPath, replacement);
       await syncDirectoryBestEffort(dirname(this.transactionPath));
       return replacement;
@@ -366,24 +351,9 @@ export class WorldOverviewStore {
         || request.model !== transaction.model) {
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观重试不属于已知失败的 exact turn');
       }
-      const retry = validateTransaction({
-        version: 1,
-        kind: 'screenplay-world-overview-dispatch',
-        phase: 'dispatching',
-        attempt: request.attempt,
-        threadMode: request.threadMode,
-        operationId: request.operationId,
-        sourceFingerprint: request.sourceFingerprint,
-        sourceSeal: request.sourceSeal,
-        templateRevision: request.templateRevision,
-        model: request.model,
-        capabilityFingerprint: request.capabilityFingerprint,
-        capacity: request.capacity,
-        inputFingerprint: request.inputFingerprint,
-        priorInvocations: [...transaction.priorInvocations, transaction.invocation],
-        prompt: request.prompt,
-        invocation: null
-      });
+      const retry = createDispatchTransaction(request, [
+        ...transaction.priorInvocations, transaction.invocation
+      ]);
       await writeJsonFileAtomic(this.transactionPath, retry);
       await syncDirectoryBestEffort(dirname(this.transactionPath));
       return retry;

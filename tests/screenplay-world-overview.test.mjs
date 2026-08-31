@@ -634,6 +634,46 @@ test('an exact turn with an unknown outcome is reconciled but never blindly repl
   assert.equal(runCalls, 1);
 });
 
+test('a returned unknown status requires exact reconciliation without a retry turn', async (context) => {
+  let runCalls = 0;
+  let reconcileCalls = 0;
+  const fixture = await createFixture(context, {
+    runWorldTurn: async (invocation) => {
+      runCalls += 1;
+      const identity = { threadId: 'world-returned-unknown-thread', turnId: 'world-returned-unknown-turn' };
+      await invocation.recordInvocationIdentity(identity);
+      return { status: 'unknown', ...identity };
+    },
+    reconcileWorldTurn: async (request) => {
+      reconcileCalls += 1;
+      return {
+        status: 'completed',
+        threadId: request.threadId,
+        turnId: request.turnId,
+        output: { genre: '科幻', content: '由 exact turn 对账恢复。' },
+        toolCalls: []
+      };
+    }
+  });
+  await completeAndSeal(fixture);
+  const request = {
+    projectId: fixture.projectId,
+    operationId: 'world-returned-unknown-reconcile'
+  };
+
+  await assert.rejects(fixture.supervisor.generateWorldOverview(request), {
+    code: 'WORLD_OVERVIEW_INVOCATION_OUTCOME_UNKNOWN'
+  });
+  assert.equal(runCalls, 1);
+
+  const restarted = createScreenplayPipelineSupervisor(fixture.supervisorOptions);
+  assert.deepEqual(await restarted.generateWorldOverview(request), {
+    genre: '科幻', content: '由 exact turn 对账恢复。'
+  });
+  assert.equal(runCalls, 1);
+  assert.equal(reconcileCalls, 1);
+});
+
 test('recovery after dispatch persistence proves no turn started and resumes the same operation once', async (context) => {
   let injected = false;
   let operationReconciliations = 0;
@@ -830,7 +870,7 @@ test('strict host validation rejects missing, extra, mistyped, and tool-using Ag
   }
 });
 
-test('blocked, cancelled, and incomplete turns are rejected without a partial world revision', async (context) => {
+test('blocked, cancelled, and incomplete turns stop without retry or a partial world revision', async (context) => {
   for (const status of ['blocked', 'cancelled', 'incomplete']) {
     await context.test(status, async () => {
       let turns = 0;
@@ -855,7 +895,7 @@ test('blocked, cancelled, and incomplete turns are rejected without a partial wo
       const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
       assert.deepEqual(await readdir(storage.worldOverviewRevisions), []);
       await assert.rejects(access(storage.worldOverviewCurrent), { code: 'ENOENT' });
-      assert.equal(turns, 3);
+      assert.equal(turns, 1);
     });
   }
 });
