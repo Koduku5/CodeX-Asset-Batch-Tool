@@ -124,6 +124,16 @@ export const generateWorldOverview = async ({
     }
     return Object.freeze({ genre: committed.genre, content: committed.content });
   }
+  const retired = await store.readTerminalForOperation({
+    operationId,
+    sourceFingerprint: document.sourceFingerprint,
+    sourceSeal,
+    model: worldTargetModel
+  });
+  if (retired !== null) {
+    fail(retired.errorCode,
+      `世界观 operation 已以 ${retired.status} 可信终态结束，不得重复调用 Agent`);
+  }
   if (typeof worldTargetModel !== 'string' || !worldTargetModel.trim()) {
     fail('WORLD_OVERVIEW_MODEL_CAPABILITY_UNVERIFIED', '世界观目标模型运行配置缺失');
   }
@@ -182,7 +192,7 @@ export const generateWorldOverview = async ({
     return {
       operationId,
       attempt,
-      threadMode: attempt === 1 ? 'initial' : 'new_thread',
+      threadMode: 'new_thread',
       sourceFingerprint: document.sourceFingerprint,
       sourceSeal: sealReference,
       templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
@@ -214,11 +224,18 @@ export const generateWorldOverview = async ({
       if (!worldIdentifierIsValid(identity?.threadId) || !worldIdentifierIsValid(identity?.turnId)) {
         fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_INVALID', '世界观调用缺少 exact thread/turn');
       }
+      if (identity.threadMode !== 'new_thread') {
+        fail('WORLD_OVERVIEW_THREAD_NOT_CREATED', '世界观每次 attempt 必须由 Agent 端口证明创建新 thread');
+      }
       if (registeredIdentity && (registeredIdentity.threadId !== identity.threadId
         || registeredIdentity.turnId !== identity.turnId)) {
         fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_CONFLICT', '世界观调用 identity 不能重新绑定');
       }
-      const exactIdentity = Object.freeze({ threadId: identity.threadId, turnId: identity.turnId });
+      const exactIdentity = Object.freeze({
+        threadId: identity.threadId,
+        turnId: identity.turnId,
+        threadMode: identity.threadMode
+      });
       activeTransaction = await store.recordInvocation(binding, exactIdentity);
       registeredIdentity ??= exactIdentity;
     };
@@ -284,12 +301,17 @@ export const generateWorldOverview = async ({
         transaction = await store.replaceUnstartedDispatch(transaction, refreshed);
         ({ response, transaction, terminalError } = await runBoundTurn(transaction));
       } else if (operationState?.status === 'started'
-        && operationKeys === 'status\0threadId\0turnId'
+        && operationState.threadMode !== 'new_thread') {
+        fail('WORLD_OVERVIEW_THREAD_NOT_CREATED',
+          'App Server ledger 未证明世界观 attempt 创建了新 thread');
+      } else if (operationState?.status === 'started'
+        && operationKeys === 'status\0threadId\0threadMode\0turnId'
         && worldIdentifierIsValid(operationState.threadId)
         && worldIdentifierIsValid(operationState.turnId)) {
         transaction = await store.recordInvocation(transaction, {
           threadId: operationState.threadId,
-          turnId: operationState.turnId
+          turnId: operationState.turnId,
+          threadMode: operationState.threadMode
         });
       } else {
         fail('WORLD_OVERVIEW_INVOCATION_OUTCOME_UNKNOWN',
@@ -337,7 +359,19 @@ export const generateWorldOverview = async ({
         'WORLD_OVERVIEW_AGENT_TOOL_CALL_REJECTED',
         'WORLD_OVERVIEW_AGENT_OUTPUT_INVALID'
       ].includes(error?.code);
-      if (!retryable || transaction.attempt >= 3) throw terminalError ?? error;
+      if (!retryable || transaction.attempt >= 3) {
+        const finalError = terminalError ?? error;
+        if (['WORLD_OVERVIEW_TURN_NOT_COMPLETED',
+          'WORLD_OVERVIEW_AGENT_TOOL_CALL_REJECTED',
+          'WORLD_OVERVIEW_AGENT_OUTPUT_INVALID'].includes(error?.code)) {
+          await store.retireTerminal({
+            ...transaction,
+            status: response.status,
+            errorCode: worldIdentifierIsValid(finalError?.code) ? finalError.code : error.code
+          });
+        }
+        throw finalError;
+      }
       const retry = await prepareAttempt(transaction.attempt + 1);
       transaction = await store.beginRetry(transaction, retry);
       ({ response, transaction, terminalError } = await runBoundTurn(transaction));

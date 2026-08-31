@@ -96,7 +96,7 @@ const createFixture = async (context, overrides = {}) => {
       calls.run += 1;
       invocations.push(invocation);
       await invocation.recordInvocationIdentity({
-        threadId: 'world-thread-1', turnId: 'world-turn-1'
+        threadId: 'world-thread-1', turnId: 'world-turn-1', threadMode: 'new_thread'
       });
       return {
         status: 'completed',
@@ -214,6 +214,34 @@ test('world overview stays behind the formal identity seal and binds the complet
   });
 });
 
+test('the first world attempt rejects a port that reuses an existing thread', async (context) => {
+  let requestedMode = null;
+  const fixture = await createFixture(context, {
+    runWorldTurn: async (invocation) => {
+      requestedMode = invocation.threadMode;
+      await invocation.recordInvocationIdentity({
+        threadId: 'preexisting-world-thread',
+        turnId: 'world-first-turn',
+        threadMode: 'existing_thread'
+      });
+      return {
+        status: 'completed',
+        threadId: 'preexisting-world-thread',
+        turnId: 'world-first-turn',
+        output: { genre: '错误', content: '污染了已有 thread。' },
+        toolCalls: []
+      };
+    }
+  });
+  await completeAndSeal(fixture);
+
+  await assert.rejects(fixture.supervisor.generateWorldOverview({
+    projectId: fixture.projectId,
+    operationId: 'world-first-thread-must-be-new'
+  }), { code: 'WORLD_OVERVIEW_THREAD_NOT_CREATED' });
+  assert.equal(requestedMode, 'new_thread');
+});
+
 test('each of at most three world turns uses a new thread and the current editable prompt', async (context) => {
   const seen = [];
   let editablePromptPath;
@@ -222,7 +250,7 @@ test('each of at most three world turns uses a new thread and the current editab
       seen.push(invocation);
       const threadId = `world-thread-${invocation.attempt}`;
       const turnId = `world-turn-${invocation.attempt}`;
-      await invocation.recordInvocationIdentity({ threadId, turnId });
+      await invocation.recordInvocationIdentity({ threadId, turnId, threadMode: 'new_thread' });
       if (invocation.attempt < 3) {
         await writeFile(editablePromptPath, `world retry ${invocation.attempt} prompt\n`, 'utf8');
         return { status: 'failed', threadId, turnId, output: null, toolCalls: [] };
@@ -249,7 +277,7 @@ test('each of at most three world turns uses a new thread and the current editab
     attempt, threadMode, prompt
   })), [{
     attempt: 1,
-    threadMode: 'initial',
+    threadMode: 'new_thread',
     prompt: SCREENPLAY_WORLD_PROMPT_FIXTURE
   }, {
     attempt: 2,
@@ -277,7 +305,8 @@ test('a trustworthy terminal turn error retries in a new thread while outcome-un
       seen.push({ attempt: invocation.attempt, threadMode: invocation.threadMode });
       const identity = {
         threadId: `known-failure-thread-${invocation.attempt}`,
-        turnId: `known-failure-turn-${invocation.attempt}`
+        turnId: `known-failure-turn-${invocation.attempt}`,
+        threadMode: 'new_thread'
       };
       await invocation.recordInvocationIdentity(identity);
       if (invocation.attempt === 1) {
@@ -302,7 +331,7 @@ test('a trustworthy terminal turn error retries in a new thread while outcome-un
     operationId: 'world-known-terminal-retry'
   }), { genre: '悬疑', content: '已在新 thread 恢复。' });
   assert.deepEqual(seen, [
-    { attempt: 1, threadMode: 'initial' },
+    { attempt: 1, threadMode: 'new_thread' },
     { attempt: 2, threadMode: 'new_thread' }
   ]);
 });
@@ -312,7 +341,8 @@ test('a world retry cannot reuse an earlier thread identity', async (context) =>
     runWorldTurn: async (invocation) => {
       const identity = {
         threadId: 'reused-world-thread',
-        turnId: `world-turn-${invocation.attempt}`
+        turnId: `world-turn-${invocation.attempt}`,
+        threadMode: 'new_thread'
       };
       await invocation.recordInvocationIdentity(identity);
       return invocation.attempt === 1
@@ -420,7 +450,7 @@ test('Agent output cannot forge genre and content through inherited external sta
       const threadId = `world-prototype-thread-${invocation.attempt}`;
       const turnId = `world-prototype-turn-${invocation.attempt}`;
       await invocation.recordInvocationIdentity({
-        threadId, turnId
+        threadId, turnId, threadMode: 'new_thread'
       });
       return {
         status: 'completed',
@@ -443,7 +473,7 @@ test('the Agent port cannot mutate the bound screenplay schema invocation before
   const fixture = await createFixture(context, {
     runWorldTurn: async (invocation) => {
       await invocation.recordInvocationIdentity({
-        threadId: 'world-tamper-thread', turnId: 'world-tamper-turn'
+        threadId: 'world-tamper-thread', turnId: 'world-tamper-turn', threadMode: 'new_thread'
       });
       invocation.outputSchema.properties.content.maxLength = 1;
       return {
@@ -604,7 +634,11 @@ test('an exact turn with an unknown outcome is reconciled but never blindly repl
     runWorldTurn: async (invocation) => {
       runCalls += 1;
       if (runCalls > 1) throw new Error('must not blindly replay an outcome-unknown turn');
-      const identity = { threadId: 'world-unknown-thread', turnId: 'world-unknown-turn' };
+      const identity = {
+        threadId: 'world-unknown-thread',
+        turnId: 'world-unknown-turn',
+        threadMode: 'new_thread'
+      };
       await invocation.recordInvocationIdentity(identity);
       throw Object.assign(new Error('transport ended without a trustworthy terminal event'), {
         code: 'WORLD_TRANSPORT_OUTCOME_UNKNOWN',
@@ -640,7 +674,11 @@ test('a returned unknown status requires exact reconciliation without a retry tu
   const fixture = await createFixture(context, {
     runWorldTurn: async (invocation) => {
       runCalls += 1;
-      const identity = { threadId: 'world-returned-unknown-thread', turnId: 'world-returned-unknown-turn' };
+      const identity = {
+        threadId: 'world-returned-unknown-thread',
+        turnId: 'world-returned-unknown-turn',
+        threadMode: 'new_thread'
+      };
       await invocation.recordInvocationIdentity(identity);
       return { status: 'unknown', ...identity };
     },
@@ -711,6 +749,38 @@ test('recovery after dispatch persistence proves no turn started and resumes the
   assert.equal(fixture.calls.resolve, 2);
   assert.equal(fixture.calls.measure, 2);
   assert.equal(fixture.invocations[0].prompt, 'prompt after ledger proves not started\n');
+});
+
+test('dispatch recovery rejects a ledger identity that does not prove a new thread', async (context) => {
+  let injected = false;
+  const fixture = await createFixture(context, {
+    reconcileWorldOperation: async () => ({
+      status: 'started',
+      threadId: 'preexisting-ledger-thread',
+      turnId: 'ledger-world-turn',
+      threadMode: 'existing_thread'
+    }),
+    worldMaybeFault: async (point) => {
+      if (!injected && point === 'after_world_dispatch_persisted') {
+        injected = true;
+        throw Object.assign(new Error(`injected ${point}`), { code: 'INJECTED_WORLD_CRASH' });
+      }
+    }
+  });
+  await completeAndSeal(fixture);
+  const request = {
+    projectId: fixture.projectId,
+    operationId: 'world-ledger-thread-must-be-new'
+  };
+  await assert.rejects(fixture.supervisor.generateWorldOverview(request), {
+    code: 'INJECTED_WORLD_CRASH'
+  });
+
+  const restarted = createScreenplayPipelineSupervisor(fixture.supervisorOptions);
+  await assert.rejects(restarted.generateWorldOverview(request), {
+    code: 'WORLD_OVERVIEW_THREAD_NOT_CREATED'
+  });
+  assert.equal(fixture.calls.run, 0);
 });
 
 test('not-started dispatch recovery remeasures the live model contract before any Agent call', async (context) => {
@@ -856,7 +926,9 @@ test('strict host validation rejects missing, extra, mistyped, and tool-using Ag
           turns += 1;
           const threadId = `world-${label}-thread-${invocation.attempt}`;
           const turnId = `world-${label}-turn-${invocation.attempt}`;
-          await invocation.recordInvocationIdentity({ threadId, turnId });
+          await invocation.recordInvocationIdentity({
+            threadId, turnId, threadMode: 'new_thread'
+          });
           return { status: 'completed', threadId, turnId, output, toolCalls };
         }
       });
@@ -874,12 +946,19 @@ test('blocked, cancelled, and incomplete turns stop without retry or a partial w
   for (const status of ['blocked', 'cancelled', 'incomplete']) {
     await context.test(status, async () => {
       let turns = 0;
+      let lateIdentityRegistration = null;
+      let firstIdentity = null;
       const fixture = await createFixture(context, {
         runWorldTurn: async (invocation) => {
           turns += 1;
           const threadId = `world-${status}-thread-${invocation.attempt}`;
           const turnId = `world-${status}-turn-${invocation.attempt}`;
-          await invocation.recordInvocationIdentity({ threadId, turnId });
+          const identity = { threadId, turnId, threadMode: 'new_thread' };
+          await invocation.recordInvocationIdentity(identity);
+          if (turns === 1) {
+            lateIdentityRegistration = invocation.recordInvocationIdentity;
+            firstIdentity = identity;
+          }
           return {
             status, threadId, turnId,
             output: { genre: '不得提交', content: '不得提交' }, toolCalls: []
@@ -896,8 +975,74 @@ test('blocked, cancelled, and incomplete turns stop without retry or a partial w
       assert.deepEqual(await readdir(storage.worldOverviewRevisions), []);
       await assert.rejects(access(storage.worldOverviewCurrent), { code: 'ENOENT' });
       assert.equal(turns, 1);
+      await assert.rejects(fixture.supervisor.generateWorldOverview({
+        projectId: fixture.projectId,
+        operationId: `world-${status}`
+      }), { code: 'WORLD_OVERVIEW_TURN_NOT_COMPLETED' });
+      assert.equal(turns, 1);
+      assert.equal(fixture.calls.reconcile, 0);
+      await assert.rejects(lateIdentityRegistration(firstIdentity), {
+        code: 'WORLD_OVERVIEW_OPERATION_RETIRED'
+      });
+      await assert.rejects(fixture.supervisor.generateWorldOverview({
+        projectId: fixture.projectId,
+        operationId: `world-${status}-replacement`
+      }), { code: 'WORLD_OVERVIEW_TURN_NOT_COMPLETED' });
+      assert.equal(turns, 2);
     });
   }
+});
+
+test('terminal receipt recovery retires the old run fence exactly once after a crash', async (context) => {
+  let injected = false;
+  let turns = 0;
+  const fixture = await createFixture(context, {
+    runWorldTurn: async (invocation) => {
+      turns += 1;
+      const identity = {
+        threadId: `world-terminal-crash-thread-${turns}`,
+        turnId: `world-terminal-crash-turn-${turns}`,
+        threadMode: 'new_thread'
+      };
+      await invocation.recordInvocationIdentity(identity);
+      if (invocation.operationId === 'world-terminal-crash') {
+        return { status: 'cancelled', ...identity, output: null, toolCalls: [] };
+      }
+      return {
+        status: 'completed',
+        ...identity,
+        output: { genre: '奇幻', content: '新 operation 正常完成。' },
+        toolCalls: []
+      };
+    },
+    worldMaybeFault: async (point) => {
+      if (!injected && point === 'after_world_terminal_persisted') {
+        injected = true;
+        throw Object.assign(new Error(`injected ${point}`), { code: 'INJECTED_WORLD_CRASH' });
+      }
+    }
+  });
+  await completeAndSeal(fixture);
+  const oldRequest = {
+    projectId: fixture.projectId,
+    operationId: 'world-terminal-crash'
+  };
+  await assert.rejects(fixture.supervisor.generateWorldOverview(oldRequest), {
+    code: 'INJECTED_WORLD_CRASH'
+  });
+  assert.equal(turns, 1);
+
+  const restarted = createScreenplayPipelineSupervisor(fixture.supervisorOptions);
+  await assert.rejects(restarted.generateWorldOverview(oldRequest), {
+    code: 'WORLD_OVERVIEW_TURN_NOT_COMPLETED'
+  });
+  assert.equal(turns, 1);
+  assert.equal(fixture.calls.reconcile, 0);
+  assert.deepEqual(await restarted.generateWorldOverview({
+    projectId: fixture.projectId,
+    operationId: 'world-after-terminal-crash'
+  }), { genre: '奇幻', content: '新 operation 正常完成。' });
+  assert.equal(turns, 2);
 });
 
 test('a committed operation rejects another operation and creates neither production notes nor catalog publication', async (context) => {

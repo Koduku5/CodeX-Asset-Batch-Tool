@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -19,6 +19,10 @@ import {
   worldCapacityEnvelopeIsValid,
   worldIdentifierIsValid
 } from './world-overview-contracts.mjs';
+import {
+  createWorldTerminal,
+  validateWorldTerminal
+} from './world-overview-terminal-contracts.mjs';
 
 const REFERENCE_KEYS = ['worldHash', 'worldId'];
 const SEAL_REFERENCE_KEYS = ['sealHash', 'sealId'];
@@ -26,7 +30,7 @@ const CAPACITY_KEYS = [
   'contextWindowTokens', 'inputTokensUpperBound', 'outputReservationTokens'
 ];
 const MAX_WORLD_PROMPT_BYTES = 256 * 1024;
-const INVOCATION_KEYS = ['threadId', 'turnId'];
+const INVOCATION_KEYS = ['threadId', 'threadMode', 'turnId'];
 const REVISION_KEYS = [
   'capabilityFingerprint', 'capacity', 'content', 'genre', 'invocation', 'kind', 'model',
   'operationId', 'sourceFingerprint', 'sourceSeal', 'worldHash', 'worldId'
@@ -90,19 +94,21 @@ const validateRevision = (value, expectedReference = null) => {
 const validateTransaction = (value) => {
   const invocationValid = value?.invocation === null || (exactKeys(value.invocation, INVOCATION_KEYS)
     && worldIdentifierIsValid(value.invocation.threadId)
-    && worldIdentifierIsValid(value.invocation.turnId));
+    && worldIdentifierIsValid(value.invocation.turnId)
+    && value.invocation.threadMode === 'new_thread');
   const priorInvocationsValid = Array.isArray(value?.priorInvocations)
     && value.priorInvocations.length === value.attempt - 1
     && value.priorInvocations.every((invocation) => exactKeys(invocation, INVOCATION_KEYS)
       && worldIdentifierIsValid(invocation.threadId)
-      && worldIdentifierIsValid(invocation.turnId))
+      && worldIdentifierIsValid(invocation.turnId)
+      && invocation.threadMode === 'new_thread')
     && new Set(value.priorInvocations.map(({ threadId }) => threadId)).size
       === value.priorInvocations.length;
   if (!exactKeys(value, TRANSACTION_KEYS)
     || value.version !== 1 || value.kind !== 'screenplay-world-overview-dispatch'
     || !['dispatching', 'running'].includes(value.phase)
     || !Number.isInteger(value.attempt) || value.attempt < 1 || value.attempt > 3
-    || value.threadMode !== (value.attempt === 1 ? 'initial' : 'new_thread')
+    || value.threadMode !== 'new_thread'
     || !worldIdentifierIsValid(value.operationId)
     || !SHA256_PATTERN.test(value.sourceFingerprint ?? '')
     || !exactKeys(value.sourceSeal, SEAL_REFERENCE_KEYS)
@@ -189,11 +195,21 @@ export class WorldOverviewStore {
     this.overviewPath = paths.worldOverview;
     this.lockPath = paths.worldOverviewLock;
     this.transactionPath = paths.worldOverviewTransaction;
+    this.terminalsRoot = paths.worldOverviewTerminals;
     this.maybeFault = maybeFault;
   }
 
-  async #ensureStorage() { await mkdir(this.revisionsRoot, { recursive: true }); }
+  async #ensureStorage() {
+    await Promise.all([
+      mkdir(this.revisionsRoot, { recursive: true }),
+      mkdir(this.terminalsRoot, { recursive: true })
+    ]);
+  }
   #revisionPath(worldId) { return join(this.revisionsRoot, `${worldId}.json`); }
+  #terminalPath(operationId) {
+    const operationHash = createHash('sha256').update(operationId, 'utf8').digest('hex');
+    return join(this.terminalsRoot, `${operationHash}.json`);
+  }
 
   async #readReference() {
     try { return validateReference(await readBoundedJson(this.currentPath)); } catch (error) {
@@ -214,6 +230,33 @@ export class WorldOverviewStore {
       if (error?.code === 'ENOENT') return null;
       throw error;
     }
+  }
+
+  async #readTerminal(operationId) {
+    try {
+      const terminal = validateWorldTerminal(await readBoundedJson(this.#terminalPath(operationId)));
+      if (terminal.operationId !== operationId) {
+        fail('WORLD_OVERVIEW_STATE_INVALID', '世界观可信终态 receipt operation 冲突');
+      }
+      return terminal;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async #retireCoveredTransaction() {
+    const transaction = await this.#readTransaction();
+    if (transaction === null) return;
+    const terminal = await this.#readTerminal(transaction.operationId);
+    if (terminal === null) return;
+    if (!sameOperationBinding(transaction, terminal)
+      || terminal.attempt !== transaction.attempt
+      || !sameJson(terminal.invocation, transaction.invocation)) {
+      fail('WORLD_OVERVIEW_STATE_INVALID', '世界观可信终态与活动 transaction 冲突');
+    }
+    await rm(this.transactionPath, { force: true });
+    await syncDirectoryBestEffort(dirname(this.transactionPath));
   }
 
   async #clearMatchingTransaction(operationId) {
@@ -301,6 +344,19 @@ export class WorldOverviewStore {
     });
   }
 
+  async readTerminalForOperation({ operationId, sourceFingerprint, sourceSeal, model }) {
+    await this.#ensureStorage();
+    return withWorldOverviewPublication(this.lockPath, async () => {
+      await this.#retireCoveredTransaction();
+      const terminal = await this.#readTerminal(operationId);
+      if (terminal === null) return null;
+      if (!sameOperationBinding(terminal, { operationId, sourceFingerprint, sourceSeal, model })) {
+        fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观可信终态已绑定其他调用');
+      }
+      return terminal;
+    });
+  }
+
   async beginDispatch(request) {
     await this.#ensureStorage();
     return withWorldOverviewPublication(this.lockPath, async () => {
@@ -365,6 +421,9 @@ export class WorldOverviewStore {
     return withWorldOverviewPublication(this.lockPath, async () => {
       const transaction = await this.#readTransaction();
       if (transaction === null || !transactionMatches(transaction, request)) {
+        if (await this.#readTerminal(request.operationId) !== null) {
+          fail('WORLD_OVERVIEW_OPERATION_RETIRED', '世界观 operation 已进入可信终态，拒绝迟到回调');
+        }
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观 invocation 不属于活动 transaction');
       }
       if (transaction.phase === 'running') {
@@ -381,6 +440,31 @@ export class WorldOverviewStore {
       await syncDirectoryBestEffort(dirname(this.transactionPath));
       await this.maybeFault('after_world_invocation_identity_persisted');
       return running;
+    });
+  }
+
+  async retireTerminal(request) {
+    await this.#ensureStorage();
+    return withWorldOverviewPublication(this.lockPath, async () => {
+      const transaction = await this.#readTransaction();
+      if (transaction === null || transaction.phase !== 'running'
+        || !transactionMatches(transaction, request)
+        || !sameJson(transaction.invocation, request.invocation)) {
+        fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观可信终态不属于活动 exact invocation');
+      }
+      const terminal = createWorldTerminal(request);
+      const existing = await this.#readTerminal(request.operationId);
+      if (existing === null) {
+        await publishJsonExclusive(this.#terminalPath(request.operationId), terminal);
+        await syncDirectoryBestEffort(this.terminalsRoot);
+      } else if (!sameJson(existing, terminal)) {
+        fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观 operation 已绑定其他可信终态');
+      }
+      await this.maybeFault('after_world_terminal_persisted');
+      await rm(this.transactionPath, { force: true });
+      await syncDirectoryBestEffort(dirname(this.transactionPath));
+      await this.maybeFault('after_world_transaction_retired');
+      return terminal;
     });
   }
 
