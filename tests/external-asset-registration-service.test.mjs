@@ -98,7 +98,7 @@ test('external asset import is rejected when Gallery already contains an image',
   assert.equal(await exists(fixture.registrationPath), false);
 });
 
-test('external asset import stays rejected after every Gallery image is permanently purged', async (context) => {
+test('external asset import is allowed when Gallery and recycle bin are empty even if purge tombstones remain', async (context) => {
   const fixture = await makeFixture(context);
   const purgeDirectory = join(fixture.projectRoot, '.ka', 'state', 'gallery', 'trash-purges');
   await mkdir(purgeDirectory, { recursive: true });
@@ -109,15 +109,15 @@ test('external asset import stays rejected after every Gallery image is permanen
   });
 
   const service = createService(fixture);
-  await assert.rejects(
-    service.registerWorkbook({ projectId: 'project-1', filename: '资产表.xlsx', stream: upload() }),
-    (error) => error instanceof ExternalAssetRegistrationServiceError
-      && error.code === 'EXTERNAL_ASSET_IMPORT_GALLERY_NOT_EMPTY'
-      && error.status === 409
-  );
+  await service.registerWorkbook({
+    projectId: 'project-1', filename: '资产表.xlsx', stream: upload()
+  });
 
-  assert.equal(await exists(fixture.registrationPath), false);
-  assert.equal(await exists(fixture.formalAssetsPath), false);
+  assert.deepEqual(await readJson(fixture.registrationPath), storedRegistration());
+  assert.deepEqual(
+    await readJson(fixture.formalAssetsPath),
+    normalizeExternalRegistrationToFormalAssets(registration)
+  );
 });
 
 test('external asset registration only replaces current formal assets and its route marker', async (context) => {
