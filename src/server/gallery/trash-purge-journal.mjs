@@ -60,6 +60,7 @@ const normalizeJournal = (value) => {
     version: 1,
     kind: 'gallery-trash-purge',
     deletionId: value.deletionId,
+    tombstoneProjectionVersion: value.tombstoneProjectionVersion === 1 ? 1 : null,
     receiptTargets,
     purgedImageIds: Object.freeze([...purgedImageIds]),
     blobTargets: normalizeTargets(value.blobTargets, false),
@@ -176,6 +177,13 @@ export const recoverTrashPurge = async ({
   lifecycleFault = async () => {}
 }) => {
   const journals = await readJournals(projectRoot, paths);
+  const incompleteTombstones = journals.find((journal) => (
+    journal.tombstoneProjectionVersion !== 1
+  ));
+  if (incompleteTombstones) {
+    fail('GALLERY_TRASH_PURGE_TOMBSTONE_INCOMPLETE',
+      `永久清理记录缺少完整版本墓碑：${incompleteTombstones.deletionId}`, { status: 409 });
+  }
   const purgedImageIds = Object.freeze([...new Set(journals.flatMap((journal) => (
     journal.purgedImageIds
   )))]);

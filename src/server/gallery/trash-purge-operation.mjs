@@ -159,6 +159,7 @@ export const createTrashPurgeOperation = ({
       };
       await beginTrashPurge(context.projectRoot, context.paths, {
         deletionId,
+        tombstoneProjectionVersion: 1,
         purgedImageIds: purgeTombstoneImageIds(entry, removedImageIds),
         receiptTargets,
         blobTargets,

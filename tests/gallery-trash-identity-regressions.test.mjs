@@ -863,6 +863,16 @@ test('permanent purge tombstones the historical alias derived from a formal rece
 
   const gallery = await fixture.createService().list({ projectId: PROJECT_ID, refresh: true });
   assert.equal(gallery.assets.some((asset) => asset.assetId === assetId), false);
+  const purgeJournalPath = galleryPath(fixture, 'trash-purges', `${deleted.deletionId}.json`);
+  const legacyJournal = await readJson(purgeJournalPath);
+  delete legacyJournal.tombstoneProjectionVersion;
+  legacyJournal.purgedImageIds = [formalImageId];
+  await writeJson(purgeJournalPath, legacyJournal);
+  await rm(galleryPath(fixture, 'index.json'), { force: true });
+  await assert.rejects(fixture.createService().list({
+    projectId: PROJECT_ID,
+    refresh: true
+  }), { code: 'GALLERY_TRASH_PURGE_TOMBSTONE_INCOMPLETE' });
 });
 
 test('permanent purge tombstones reject normal receipt and external import replays',
