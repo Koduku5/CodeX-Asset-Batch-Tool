@@ -107,7 +107,7 @@ export const recoverCurrentVersionPublication = async ({
       beforeWrite,
       maybeFault
     });
-    await removeJournal(projectRoot, paths, journal.operationId);
+    await removeJournal(projectRoot, paths, journal.operationId, { maybeFault });
     return Object.freeze({ status: 'committed', operationId: journal.operationId });
   }
   if (currentVersionId !== journal.previous.imageId) {
@@ -362,7 +362,7 @@ export const publishCurrentVersion = async ({
       journal,
       label: 'current 清理完成后的输出主图'
     });
-    await removeJournal(projectRoot, paths, operationId);
+    await removeJournal(projectRoot, paths, operationId, { maybeFault });
     return result;
   } catch (error) {
     if (error?.simulateProcessCrash === true) throw error;

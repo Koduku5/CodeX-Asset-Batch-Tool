@@ -89,6 +89,9 @@ export const cleanupCurrentOwnedFile = async ({
           cleanup.expectedIdentity,
           fileIdentity(discardInfo)
         )) {
+        const sourceStillOwned = sourceInfo?.isFile() && !sourceInfo.isSymbolicLink()
+          && sameFileIdentity(fileIdentity(sourceInfo), cleanup.expectedIdentity);
+        if (!sourceStillOwned) return clearCleanup(journal, writeJournal);
         fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图清理命名空间被占用', {
           status: 409
         });

@@ -14,7 +14,7 @@ import {
   writeFile
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -1924,6 +1924,101 @@ test('recovery claims an exact current candidate moved before target identity jo
   assert.deepEqual(await readFile(outputMainPath), PNG_A);
 });
 
+test('recovery ignores a recreated candidate path when the installed target is still exact', async (t) => {
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage) => {
+        if (stage !== 'after_current_output_namespace_install_before_target_identity_capture') return;
+        const error = new Error('simulated crash before current target identity capture');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-recreated-candidate-after-install',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:05:15.000Z'
+  });
+  const requestId = operationId('current-recreated-candidate-after-install');
+  const paths = galleryPaths(fixture.root);
+  const output = join(fixture.root, ...fixture.characterPath.split('/'));
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  }), /before current target identity capture/u);
+  const journal = JSON.parse(await readFile(paths.currentPublication, 'utf8'));
+  assert.equal(journal.phase, 'output_installing');
+  assert.equal(journal.publishedIdentity, null);
+  const candidate = join(fixture.root, ...journal.candidatePath.split('/'));
+  await writeFile(candidate, PNG_B);
+  const externalIdentity = await lstat(candidate, { bigint: true });
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+
+  assert.equal(recovered.assets[0].currentImageId, original);
+  assert.deepEqual(await readFile(output), PNG_A);
+  const retained = await lstat(candidate, { bigint: true });
+  assert.equal(retained.dev, externalIdentity.dev);
+  assert.equal(retained.ino, externalIdentity.ino);
+  assert.deepEqual(await readFile(candidate), PNG_B);
+  await assert.rejects(readFile(paths.currentPublication), { code: 'ENOENT' });
+});
+
+test('recovery preserves an invalid file recreated at an emptied candidate path', async (t) => {
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage) => {
+        if (stage !== 'after_current_output_namespace_install_before_target_identity_capture') return;
+        const error = new Error('simulated crash before invalid candidate-path recreation');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-invalid-recreated-candidate-after-install',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:05:20.000Z'
+  });
+  const requestId = operationId('current-invalid-recreated-candidate-after-install');
+  const paths = galleryPaths(fixture.root);
+  const output = join(fixture.root, ...fixture.characterPath.split('/'));
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  }), /invalid candidate-path recreation/u);
+  const journal = JSON.parse(await readFile(paths.currentPublication, 'utf8'));
+  const candidate = join(fixture.root, ...journal.candidatePath.split('/'));
+  const invalid = Buffer.from('external invalid candidate');
+  await writeFile(candidate, invalid);
+  const externalIdentity = await lstat(candidate, { bigint: true });
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+
+  assert.equal(recovered.assets[0].currentImageId, original);
+  assert.deepEqual(await readFile(output), PNG_A);
+  const retained = await lstat(candidate, { bigint: true });
+  assert.equal(retained.dev, externalIdentity.dev);
+  assert.equal(retained.ino, externalIdentity.ino);
+  assert.deepEqual(await readFile(candidate), invalid);
+  await assert.rejects(readFile(paths.currentPublication), { code: 'ENOENT' });
+});
+
 test('current publication preserves an external target replaced after namespace install', async (t) => {
   let output = null;
   let externalIdentity = null;
@@ -2023,6 +2118,54 @@ test('recovery refreshes the exact target identity after a hard-link candidate a
     await readFile(join(fixture.root, ...fixture.characterPath.split('/'))),
     PNG_A
   );
+  await assert.rejects(readFile(paths.currentPublication), { code: 'ENOENT' });
+});
+
+test('retire identity recovery ignores a replacement at the former candidate path', async (t) => {
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage) => {
+        if (stage !== 'after_current_output_target_identity_journaled') return;
+        const error = new Error('simulated crash before candidate retire identity refresh');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-retire-identity-recreated-candidate',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:06:15.000Z'
+  });
+  const requestId = operationId('current-retire-identity-recreated-candidate');
+  const paths = galleryPaths(fixture.root);
+  const output = join(fixture.root, ...fixture.characterPath.split('/'));
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  }), /candidate retire identity refresh/u);
+  const journal = JSON.parse(await readFile(paths.currentPublication, 'utf8'));
+  const candidate = join(fixture.root, ...journal.candidatePath.split('/'));
+  await writeFile(candidate, PNG_B);
+  const externalIdentity = await lstat(candidate, { bigint: true });
+  journal.publishedIdentity.ctimeMs -= 1;
+  await writeFile(paths.currentPublication, `${JSON.stringify(journal)}\n`);
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+
+  assert.equal(recovered.assets[0].currentImageId, original);
+  assert.deepEqual(await readFile(output), PNG_A);
+  const retained = await lstat(candidate, { bigint: true });
+  assert.equal(retained.dev, externalIdentity.dev);
+  assert.equal(retained.ino, externalIdentity.ino);
+  assert.deepEqual(await readFile(candidate), PNG_B);
   await assert.rejects(readFile(paths.currentPublication), { code: 'ENOENT' });
 });
 
@@ -3009,6 +3152,62 @@ test('recovery recognizes an exact current backup restored before its identity j
   assert.deepEqual(await readFile(output), PNG_A);
 });
 
+test('recovery preserves a recreated backup after the exact prior output was restored', async (t) => {
+  let backup = null;
+  let externalIdentity = null;
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage, payload) => {
+        if (stage === 'before_current_persist') {
+          throw new Error('trigger rollback before backup recreation');
+        }
+        if (stage === 'before_current_output_backup_restore_move') {
+          backup = payload.backupPath;
+          return;
+        }
+        if (stage !== 'after_current_output_backup_restore_move_before_identity_journal') return;
+        await writeFile(backup, PNG_A);
+        externalIdentity = await lstat(backup, { bigint: true });
+        const error = new Error('simulated crash after exact restore and backup recreation');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-backup-recreated-after-restore',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:31:35.000Z'
+  });
+  const requestId = operationId('current-backup-recreated-after-restore');
+  const paths = galleryPaths(fixture.root);
+  const output = join(fixture.root, ...fixture.characterPath.split('/'));
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  }), /exact restore and backup recreation/u);
+  assert.ok(backup);
+  assert.ok(externalIdentity);
+  assert.deepEqual(await readFile(output), PNG_A);
+  assert.deepEqual(await readFile(backup), PNG_A);
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+
+  assert.equal(recovered.assets[0].currentImageId, original);
+  assert.deepEqual(await readFile(output), PNG_A);
+  const retained = await lstat(backup, { bigint: true });
+  assert.equal(retained.dev, externalIdentity.dev);
+  assert.equal(retained.ino, externalIdentity.ino);
+  await assert.rejects(readFile(paths.currentPublication), { code: 'ENOENT' });
+});
+
 test('current rollback never restores a backup through a swapped output directory junction', async (t) => {
   if (process.platform !== 'win32') {
     t.skip('Windows junction semantics only');
@@ -3637,6 +3836,61 @@ test('current cleanup replays an exact backup moved before its cleanup identity 
   await assert.rejects(readFile(paths.currentPublication), { code: 'ENOENT' });
 });
 
+test('current cleanup preserves a recreated discard after the exact source transfer', async (t) => {
+  let discard = null;
+  let externalIdentity = null;
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage, payload) => {
+        if (stage !== 'after_current_cleanup_move_before_identity_journal'
+          || payload.kind !== 'backup') return;
+        discard = payload.discardPath;
+        const replacement = `${discard}.external`;
+        await writeFile(replacement, PNG_A);
+        await unlink(discard);
+        await rename(replacement, discard);
+        externalIdentity = await lstat(discard, { bigint: true });
+        const error = new Error('simulated crash after exact cleanup transfer and discard recreation');
+        error.simulateProcessCrash = true;
+        throw error;
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-discard-recreated-after-transfer',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:41:35.000Z'
+  });
+  const requestId = operationId('current-discard-recreated-after-transfer');
+  const paths = galleryPaths(fixture.root);
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  }), /cleanup transfer and discard recreation/u);
+  assert.ok(discard);
+  assert.ok(externalIdentity);
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  const replay = await restarted.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  });
+
+  assert.equal(replay.currentImageId, revisedId);
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(recovered.assets[0].currentImageId, revisedId);
+  const retained = await lstat(discard, { bigint: true });
+  assert.equal(retained.dev, externalIdentity.dev);
+  assert.equal(retained.ino, externalIdentity.ino);
+  assert.deepEqual(await readFile(discard), PNG_A);
+  await assert.rejects(readFile(paths.currentPublication), { code: 'ENOENT' });
+});
+
 test('current cleanup replay clears a moved phase after exact deletion beat its journal write', async (t) => {
   const fixture = await makeProject({
     dependencies: {
@@ -3888,6 +4142,124 @@ test('current cleanup never deletes a private file through a swapped output dire
     await readFile(join(escapedDirectory, fixture.characterPath.split('/').at(-1))),
     PNG_B
   );
+});
+
+test('current journal deletion preserves a same-bytes replacement after ownership validation', async (t) => {
+  let replaced = false;
+  let externalIdentity = null;
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage, payload) => {
+        if (stage !== 'before_current_publication_journal_exact_delete' || replaced) return;
+        replaced = true;
+        const bytes = await readFile(payload.journalPath);
+        const replacement = `${payload.journalPath}.external`;
+        await writeFile(replacement, bytes);
+        await unlink(payload.journalPath);
+        await rename(replacement, payload.journalPath);
+        externalIdentity = await lstat(payload.journalPath, { bigint: true });
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-journal-external-replacement',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:41:55.000Z'
+  });
+
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId,
+    operationId: operationId('current-journal-external-replacement')
+  }), 'GALLERY_CURRENT_RECOVERY_REQUIRED');
+
+  assert.equal(replaced, true);
+  assert.ok(externalIdentity);
+  const journalPath = galleryPaths(fixture.root).currentPublication;
+  const retained = await lstat(journalPath, { bigint: true });
+  assert.equal(retained.dev, externalIdentity.dev);
+  assert.equal(retained.ino, externalIdentity.ino);
+});
+
+test('current journal deletion converges when the validated journal is already absent', async (t) => {
+  let removed = false;
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage, payload) => {
+        if (stage !== 'before_current_publication_journal_exact_delete' || removed) return;
+        removed = true;
+        await unlink(payload.journalPath);
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-journal-already-absent',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:41:56.000Z'
+  });
+
+  const selected = await fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId,
+    operationId: operationId('current-journal-already-absent')
+  });
+
+  assert.equal(removed, true);
+  assert.equal(selected.currentImageId, revisedId);
+  assert.deepEqual(
+    await readFile(join(fixture.root, ...fixture.characterPath.split('/'))),
+    PNG_B
+  );
+  await assert.rejects(readFile(galleryPaths(fixture.root).currentPublication), { code: 'ENOENT' });
+});
+
+test('current journal deletion never follows a swapped gallery-state junction', async (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows junction semantics only');
+    return;
+  }
+  const outside = await mkdtemp(join(tmpdir(), 'ka-current-journal-delete-outside-'));
+  let escapedDirectory = null;
+  let swapped = false;
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage, payload) => {
+        if (stage !== 'before_current_publication_journal_exact_delete' || swapped) return;
+        swapped = true;
+        const galleryStateDirectory = dirname(payload.journalPath);
+        escapedDirectory = join(outside, 'escaped-gallery-state');
+        await rename(galleryStateDirectory, escapedDirectory);
+        await symlink(escapedDirectory, galleryStateDirectory, 'junction');
+      }
+    }
+  });
+  t.after(() => Promise.all([
+    rm(fixture.root, { recursive: true, force: true }),
+    rm(outside, { recursive: true, force: true })
+  ]));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-journal-directory-junction-swap',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:41:58.000Z'
+  });
+
+  await expectCode(fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId,
+    operationId: operationId('current-journal-directory-junction-swap')
+  }), 'GALLERY_CURRENT_RECOVERY_REQUIRED');
+
+  assert.equal(swapped, true);
+  assert.ok(escapedDirectory);
+  await lstat(join(escapedDirectory, 'current-publication.json'));
 });
 
 test('current recovery rejects an impossible journal before mutating publication files', async (t) => {

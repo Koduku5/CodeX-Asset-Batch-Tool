@@ -118,16 +118,15 @@ export const rollbackCurrentPublication = async ({
       ].includes(error.code)) throw error;
     }
     if (current && pngSnapshotsMatch(current.snapshot, journal.next.snapshot)) {
-      const candidateInfo = await optionalCurrentFileInfo(candidate);
       if (!journal.publishedIdentity) {
-        const exactMove = !candidateInfo
-          && sameFileAcrossPublicationRename(journal.candidateIdentity, current.identity);
-        const exactLink = candidateInfo
-          && preparedIdentitySurvivesHardLink(
-            journal.candidateIdentity,
-            fileIdentity(candidateInfo)
-          )
-          && preparedIdentitySurvivesHardLink(fileIdentity(candidateInfo), current.identity);
+        const exactMove = sameFileAcrossPublicationRename(
+          journal.candidateIdentity,
+          current.identity
+        );
+        const exactLink = preparedIdentitySurvivesHardLink(
+          journal.candidateIdentity,
+          current.identity
+        );
         if (!exactMove && !exactLink) {
           current = null;
         } else {
@@ -139,9 +138,9 @@ export const rollbackCurrentPublication = async ({
           await writeCurrentPublicationJournal(projectRoot, paths, journal, beforeWrite);
         }
       } else if (!sameFileIdentity(journal.publishedIdentity, current.identity)
-        && !candidateInfo
         && preparedIdentitySurvivesHardLink(journal.publishedIdentity, current.identity)
-        && sameFileAcrossPublicationRename(journal.candidateIdentity, current.identity)) {
+        && (sameFileAcrossPublicationRename(journal.candidateIdentity, current.identity)
+          || preparedIdentitySurvivesHardLink(journal.candidateIdentity, current.identity))) {
         journal = {
           ...journal,
           phase: 'output_installed',
@@ -176,7 +175,9 @@ export const rollbackCurrentPublication = async ({
     await persistRolledBackOutputOwnership(
       projectRoot, paths, journal, beforeWrite, maybeFault
     );
-    await removeCurrentPublicationJournal(projectRoot, paths, journal.operationId);
+    await removeCurrentPublicationJournal(
+      projectRoot, paths, journal.operationId, { maybeFault }
+    );
     return;
   }
   if (!await optionalCurrentFileInfo(target)) {
@@ -191,7 +192,9 @@ export const rollbackCurrentPublication = async ({
       await persistRolledBackOutputOwnership(
         projectRoot, paths, journal, beforeWrite, maybeFault
       );
-      await removeCurrentPublicationJournal(projectRoot, paths, journal.operationId);
+      await removeCurrentPublicationJournal(
+        projectRoot, paths, journal.operationId, { maybeFault }
+      );
       return;
     }
     const restored = await assertExpectedCurrentPng(
@@ -226,20 +229,24 @@ export const rollbackCurrentPublication = async ({
     }
     journal = { ...journal, phase: 'backup_restored' };
     await writeCurrentPublicationJournal(projectRoot, paths, journal, beforeWrite);
-  } else if (await optionalCurrentFileInfo(backup)) {
-    const redundant = await assertExpectedCurrentPng(
-      projectRoot, backup, journal.previous.snapshot, '冗余输出主图备份'
-    );
-    if (!matchesPreviousCurrentIdentity(journal, redundant.identity)) {
-      fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '冗余输出主图备份身份不一致', { status: 409 });
+  } else {
+    const redundantInfo = await optionalCurrentFileInfo(backup);
+    const redundantIdentity = redundantInfo && redundantInfo.isFile()
+      && !redundantInfo.isSymbolicLink()
+      ? fileIdentity(redundantInfo)
+      : null;
+    if (redundantIdentity && matchesPreviousCurrentIdentity(journal, redundantIdentity)) {
+      const redundant = await assertExpectedCurrentPng(
+        projectRoot, backup, journal.previous.snapshot, '冗余输出主图备份'
+      );
+      journal = await runCurrentPublicationCleanup(projectRoot, paths, journal, {
+        kind: 'backup',
+        sourceRelativePath: journal.backupPath,
+        expectedIdentity: redundant.identity,
+        beforeWrite,
+        maybeFault
+      });
     }
-    journal = await runCurrentPublicationCleanup(projectRoot, paths, journal, {
-      kind: 'backup',
-      sourceRelativePath: journal.backupPath,
-      expectedIdentity: redundant.identity,
-      beforeWrite,
-      maybeFault
-    });
   }
   journal = await runCurrentPublicationCleanup(projectRoot, paths, journal, {
     kind: 'candidate',
@@ -251,5 +258,7 @@ export const rollbackCurrentPublication = async ({
   await persistRolledBackOutputOwnership(
     projectRoot, paths, journal, beforeWrite, maybeFault
   );
-  await removeCurrentPublicationJournal(projectRoot, paths, journal.operationId);
+  await removeCurrentPublicationJournal(
+    projectRoot, paths, journal.operationId, { maybeFault }
+  );
 };

@@ -1,11 +1,16 @@
-import { rm } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { validCurrentCandidateOwnership } from './current-publication-candidate.mjs';
 import { validCurrentCleanup } from './current-publication-cleanup.mjs';
+import { unlinkFileExact } from './exclusive-move.mjs';
 import { fail } from './errors.mjs';
 import { syncGalleryDirectory, writeJsonAtomic } from './persistence.mjs';
-import { validFileIdentity } from './publication-identity.mjs';
+import {
+  fileIdentity,
+  sameFileIdentity,
+  validFileIdentity
+} from './publication-identity.mjs';
 import { readSafeJson } from './path-safety.mjs';
 
 const CURRENT_PUBLICATION_PHASES = new Set([
@@ -97,14 +102,43 @@ export const readCurrentPublicationJournal = async (projectRoot, paths) => {
 export const removeCurrentPublicationJournal = async (
   projectRoot,
   paths,
-  operationId
+  operationId,
+  { maybeFault = async () => {} } = {}
 ) => {
+  const before = await lstat(paths.currentPublication, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink()) {
+    fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图事务日志不是安全普通文件', {
+      status: 409
+    });
+  }
   const current = await readCurrentPublicationJournal(projectRoot, paths);
+  const after = await lstat(paths.currentPublication, { bigint: true });
+  if (!after.isFile() || after.isSymbolicLink()
+    || !sameFileIdentity(fileIdentity(before), fileIdentity(after))) {
+    fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图事务日志在读取期间发生变化', {
+      status: 409
+    });
+  }
   if (current?.operationId !== operationId) {
     fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图事务日志所有权不一致', {
       status: 409
     });
   }
-  await rm(paths.currentPublication, { force: true });
+  await maybeFault('before_current_publication_journal_exact_delete', {
+    journalPath: paths.currentPublication
+  });
+  try {
+    await unlinkFileExact(paths.currentPublication, {
+      expectedIdentity: fileIdentity(after),
+      root: projectRoot
+    });
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图事务日志无法按精确所有权删除', {
+        status: 409,
+        cause: error
+      });
+    }
+  }
   await syncGalleryDirectory(dirname(paths.currentPublication));
 };
