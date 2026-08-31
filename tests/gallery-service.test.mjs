@@ -3208,6 +3208,128 @@ test('recovery preserves a recreated backup after the exact prior output was res
   await assert.rejects(readFile(paths.currentPublication), { code: 'ENOENT' });
 });
 
+test('current rollback preserves a same-bytes backup replaced after ownership capture', async (t) => {
+  let output = null;
+  let backup = null;
+  let externalBackupIdentity = null;
+  let replacedAfterCapture = false;
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage, payload) => {
+        if (stage === 'before_current_persist') {
+          const externalOutput = `${output}.external`;
+          await writeFile(externalOutput, PNG_A);
+          await unlink(output);
+          await rename(externalOutput, output);
+          throw new Error('trigger rollback with an externally occupied current output');
+        }
+        if (stage !== 'after_current_redundant_backup_identity_capture_before_cleanup') return;
+        replacedAfterCapture = true;
+        backup = payload.backupPath;
+        const replacement = `${backup}.external`;
+        await writeFile(replacement, PNG_A);
+        await unlink(backup);
+        await rename(replacement, backup);
+        externalBackupIdentity = await lstat(backup, { bigint: true });
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-backup-replaced-after-ownership-capture',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:31:40.000Z'
+  });
+  output = join(fixture.root, ...fixture.characterPath.split('/'));
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: revisedId,
+    operationId: operationId('current-backup-replaced-after-ownership-capture')
+  }), /externally occupied current output/u);
+
+  assert.equal(replacedAfterCapture, true);
+  assert.ok(backup);
+  assert.ok(externalBackupIdentity);
+  assert.deepEqual(await readFile(output), PNG_A);
+  const retained = await lstat(backup, { bigint: true });
+  assert.equal(retained.dev, externalBackupIdentity.dev);
+  assert.equal(retained.ino, externalBackupIdentity.ino);
+  assert.deepEqual(await readFile(backup), PNG_A);
+  await assert.rejects(readFile(galleryPaths(fixture.root).currentPublication), { code: 'ENOENT' });
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(recovered.assets[0].currentImageId, original);
+  assert.deepEqual(await readFile(output), PNG_A);
+  assert.deepEqual(await readFile(backup), PNG_A);
+});
+
+test('current rollback preserves an invalid backup replaced after ownership capture', async (t) => {
+  let output = null;
+  let backup = null;
+  let externalBackupIdentity = null;
+  const invalidBackup = Buffer.from('external invalid current backup');
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage, payload) => {
+        if (stage === 'before_current_persist') {
+          const externalOutput = `${output}.external`;
+          await writeFile(externalOutput, PNG_A);
+          await unlink(output);
+          await rename(externalOutput, output);
+          throw new Error('trigger rollback before invalid backup replacement');
+        }
+        if (stage !== 'after_current_redundant_backup_identity_capture_before_cleanup') return;
+        backup = payload.backupPath;
+        const replacement = `${backup}.external`;
+        await writeFile(replacement, invalidBackup);
+        await unlink(backup);
+        await rename(replacement, backup);
+        externalBackupIdentity = await lstat(backup, { bigint: true });
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-invalid-backup-after-ownership-capture',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:31:45.000Z'
+  });
+  output = join(fixture.root, ...fixture.characterPath.split('/'));
+
+  await assert.rejects(fixture.service.setCurrent({
+    projectId: 'project-a',
+    imageId: revisedId,
+    operationId: operationId('current-invalid-backup-after-ownership-capture')
+  }), /rollback before invalid backup replacement/u);
+
+  assert.ok(backup);
+  assert.ok(externalBackupIdentity);
+  assert.deepEqual(await readFile(output), PNG_A);
+  const retained = await lstat(backup, { bigint: true });
+  assert.equal(retained.dev, externalBackupIdentity.dev);
+  assert.equal(retained.ino, externalBackupIdentity.ino);
+  assert.deepEqual(await readFile(backup), invalidBackup);
+  await assert.rejects(readFile(galleryPaths(fixture.root).currentPublication), { code: 'ENOENT' });
+
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(recovered.assets[0].currentImageId, original);
+  assert.deepEqual(await readFile(output), PNG_A);
+  assert.deepEqual(await readFile(backup), invalidBackup);
+});
+
 test('current rollback never restores a backup through a swapped output directory junction', async (t) => {
   if (process.platform !== 'win32') {
     t.skip('Windows junction semantics only');
@@ -4142,6 +4264,95 @@ test('current cleanup never deletes a private file through a swapped output dire
     await readFile(join(escapedDirectory, fixture.characterPath.split('/').at(-1))),
     PNG_B
   );
+});
+
+test('current journal removal converges when it disappears after the first identity capture',
+  async (t) => {
+    let removed = false;
+    const fixture = await makeProject({
+      dependencies: {
+        currentVersionFault: async (stage, payload) => {
+          if (stage !== 'after_current_publication_journal_identity_capture_before_read'
+            || removed) return;
+          removed = true;
+          await unlink(payload.journalPath);
+        }
+      }
+    });
+    t.after(() => rm(fixture.root, { recursive: true, force: true }));
+    const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+    const original = before.assets[0].currentImageId;
+    const { revisedId } = await registerPrimaryRevision(fixture, {
+      label: 'current-journal-missing-after-first-identity',
+      original,
+      bytes: PNG_B,
+      createdAt: '2026-08-09T04:41:53.000Z'
+    });
+    const requestId = operationId('current-journal-missing-after-first-identity');
+
+    const selected = await fixture.service.setCurrent({
+      projectId: 'project-a', imageId: revisedId, operationId: requestId
+    });
+
+    assert.equal(removed, true);
+    assert.equal(selected.currentImageId, revisedId);
+    await assert.rejects(
+      readFile(galleryPaths(fixture.root).currentPublication),
+      { code: 'ENOENT' }
+    );
+    const restarted = createGalleryService({
+      resolveProjectRoot: async () => ({ rootPath: fixture.root })
+    });
+    const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+    assert.equal(recovered.assets[0].currentImageId, revisedId);
+    const replay = await restarted.setCurrent({
+      projectId: 'project-a', imageId: revisedId, operationId: requestId
+    });
+    assert.deepEqual(replay, selected);
+  });
+
+test('current journal removal converges when it disappears after its stable read', async (t) => {
+  let removed = false;
+  const fixture = await makeProject({
+    dependencies: {
+      currentVersionFault: async (stage, payload) => {
+        if (stage !== 'after_current_publication_journal_read_before_identity_revalidation'
+          || removed) return;
+        removed = true;
+        await unlink(payload.journalPath);
+      }
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
+  const original = before.assets[0].currentImageId;
+  const { revisedId } = await registerPrimaryRevision(fixture, {
+    label: 'current-journal-missing-after-stable-read',
+    original,
+    bytes: PNG_B,
+    createdAt: '2026-08-09T04:41:54.000Z'
+  });
+  const requestId = operationId('current-journal-missing-after-stable-read');
+
+  const selected = await fixture.service.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  });
+
+  assert.equal(removed, true);
+  assert.equal(selected.currentImageId, revisedId);
+  await assert.rejects(
+    readFile(galleryPaths(fixture.root).currentPublication),
+    { code: 'ENOENT' }
+  );
+  const restarted = createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: fixture.root })
+  });
+  const recovered = await restarted.list({ projectId: 'project-a', types: ['characters'] });
+  assert.equal(recovered.assets[0].currentImageId, revisedId);
+  const replay = await restarted.setCurrent({
+    projectId: 'project-a', imageId: revisedId, operationId: requestId
+  });
+  assert.deepEqual(replay, selected);
 });
 
 test('current journal deletion preserves a same-bytes replacement after ownership validation', async (t) => {

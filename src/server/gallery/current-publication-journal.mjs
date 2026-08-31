@@ -111,8 +111,27 @@ export const removeCurrentPublicationJournal = async (
       status: 409
     });
   }
+  await maybeFault('after_current_publication_journal_identity_capture_before_read', {
+    journalPath: paths.currentPublication,
+    journalIdentity: fileIdentity(before)
+  });
   const current = await readCurrentPublicationJournal(projectRoot, paths);
-  const after = await lstat(paths.currentPublication, { bigint: true });
+  if (current === null) {
+    await syncGalleryDirectory(dirname(paths.currentPublication));
+    return;
+  }
+  await maybeFault('after_current_publication_journal_read_before_identity_revalidation', {
+    journalPath: paths.currentPublication,
+    journalIdentity: fileIdentity(before)
+  });
+  let after;
+  try {
+    after = await lstat(paths.currentPublication, { bigint: true });
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    await syncGalleryDirectory(dirname(paths.currentPublication));
+    return;
+  }
   if (!after.isFile() || after.isSymbolicLink()
     || !sameFileIdentity(fileIdentity(before), fileIdentity(after))) {
     fail('GALLERY_CURRENT_RECOVERY_REQUIRED', '设置当前主图事务日志在读取期间发生变化', {

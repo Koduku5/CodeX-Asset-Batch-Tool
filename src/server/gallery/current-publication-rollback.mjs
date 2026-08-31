@@ -236,16 +236,32 @@ export const rollbackCurrentPublication = async ({
       ? fileIdentity(redundantInfo)
       : null;
     if (redundantIdentity && matchesPreviousCurrentIdentity(journal, redundantIdentity)) {
-      const redundant = await assertExpectedCurrentPng(
-        projectRoot, backup, journal.previous.snapshot, '冗余输出主图备份'
-      );
-      journal = await runCurrentPublicationCleanup(projectRoot, paths, journal, {
-        kind: 'backup',
-        sourceRelativePath: journal.backupPath,
-        expectedIdentity: redundant.identity,
-        beforeWrite,
-        maybeFault
+      await maybeFault('after_current_redundant_backup_identity_capture_before_cleanup', {
+        backupPath: backup,
+        backupIdentity: redundantIdentity
       });
+      let redundant = null;
+      try {
+        redundant = await assertExpectedCurrentPng(
+          projectRoot, backup, journal.previous.snapshot, '冗余输出主图备份'
+        );
+      } catch (error) {
+        if (!(error instanceof GalleryServiceError) || ![
+          'GALLERY_CURRENT_OUTPUT_CONFLICT',
+          'GALLERY_PATH_MISSING',
+          'GALLERY_PATH_UNSAFE',
+          'INVALID_GALLERY_IMAGE'
+        ].includes(error.code)) throw error;
+      }
+      if (redundant && sameFileIdentity(redundantIdentity, redundant.identity)) {
+        journal = await runCurrentPublicationCleanup(projectRoot, paths, journal, {
+          kind: 'backup',
+          sourceRelativePath: journal.backupPath,
+          expectedIdentity: redundantIdentity,
+          beforeWrite,
+          maybeFault
+        });
+      }
     }
   }
   journal = await runCurrentPublicationCleanup(projectRoot, paths, journal, {
