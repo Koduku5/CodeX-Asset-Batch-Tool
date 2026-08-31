@@ -5,6 +5,8 @@ const CANDIDATE_CATEGORIES = Object.freeze([
   'characters', 'extras', 'scenes', 'props', 'creatures'
 ]);
 
+export const SCREENPLAY_WORLD_PROMPT_FIXTURE = 'world test prompt\n';
+
 export const installScreenplayAgentPromptFixtures = async (engineRoot) => {
   const analysisRoot = join(engineRoot, 'assets', '剧本资产分析');
   const candidateRoot = join(analysisRoot, '候选提取');
@@ -13,4 +15,5 @@ export const installScreenplayAgentPromptFixtures = async (engineRoot) => {
     writeFile(join(candidateRoot, `${category}.md`), `${category} test prompt\n`, 'utf8')
   )));
   await writeFile(join(analysisRoot, '归并.md'), 'merge test prompt\n', 'utf8');
+  await writeFile(join(analysisRoot, '世界观.md'), SCREENPLAY_WORLD_PROMPT_FIXTURE, 'utf8');
 };

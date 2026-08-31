@@ -25,30 +25,28 @@ const SEAL_REFERENCE_KEYS = ['sealHash', 'sealId'];
 const CAPACITY_KEYS = [
   'contextWindowTokens', 'inputTokensUpperBound', 'outputReservationTokens'
 ];
+const MAX_WORLD_PROMPT_BYTES = 256 * 1024;
 const INVOCATION_KEYS = ['threadId', 'turnId'];
 const REVISION_KEYS = [
-  'capabilityFingerprint', 'capacity', 'content', 'genre', 'inputFingerprint', 'invocation',
-  'kind', 'model', 'operationId', 'sourceFingerprint', 'sourceSeal', 'templateRevision',
-  'version', 'worldHash', 'worldId'
+  'capabilityFingerprint', 'capacity', 'content', 'genre', 'invocation', 'kind', 'model',
+  'operationId', 'sourceFingerprint', 'sourceSeal', 'worldHash', 'worldId'
 ];
 const TRANSACTION_KEYS = [
-  'capabilityFingerprint', 'capacity', 'inputFingerprint', 'invocation', 'kind', 'model',
-  'operationId', 'phase', 'sourceFingerprint', 'sourceSeal', 'templateRevision', 'version'
+  'attempt', 'capabilityFingerprint', 'capacity', 'inputFingerprint', 'invocation', 'kind',
+  'model', 'operationId', 'phase', 'priorInvocations', 'prompt', 'sourceFingerprint',
+  'sourceSeal', 'templateRevision', 'threadMode', 'version'
 ];
 
 const revisionPayload = (value) => ({
-  version: value.version,
   kind: value.kind,
   worldId: value.worldId,
   operationId: value.operationId,
   sourceFingerprint: value.sourceFingerprint,
   sourceSeal: value.sourceSeal,
-  templateRevision: value.templateRevision,
   model: value.model,
   capabilityFingerprint: value.capabilityFingerprint,
   capacity: value.capacity,
   invocation: value.invocation,
-  inputFingerprint: value.inputFingerprint,
   genre: value.genre,
   content: value.content
 });
@@ -63,14 +61,13 @@ const validateReference = (value) => {
 
 const validateRevision = (value, expectedReference = null) => {
   if (!exactKeys(value, REVISION_KEYS)
-    || value.version !== 1 || value.kind !== 'screenplay-world-overview'
+    || value.kind !== 'screenplay-world-overview'
     || !UUID_PATTERN.test(value.worldId ?? '') || !SHA256_PATTERN.test(value.worldHash ?? '')
     || !worldIdentifierIsValid(value.operationId)
     || !SHA256_PATTERN.test(value.sourceFingerprint ?? '')
     || !exactKeys(value.sourceSeal, SEAL_REFERENCE_KEYS)
     || !UUID_PATTERN.test(value.sourceSeal.sealId ?? '')
     || !SHA256_PATTERN.test(value.sourceSeal.sealHash ?? '')
-    || typeof value.templateRevision !== 'string' || !value.templateRevision
     || typeof value.model !== 'string' || !value.model
     || !SHA256_PATTERN.test(value.capabilityFingerprint ?? '')
     || !exactKeys(value.capacity, CAPACITY_KEYS)
@@ -78,7 +75,6 @@ const validateRevision = (value, expectedReference = null) => {
     || !exactKeys(value.invocation, INVOCATION_KEYS)
     || !worldIdentifierIsValid(value.invocation.threadId)
     || !worldIdentifierIsValid(value.invocation.turnId)
-    || !SHA256_PATTERN.test(value.inputFingerprint ?? '')
     || typeof value.genre !== 'string' || !value.genre
     || typeof value.content !== 'string' || !value.content
     || value.worldHash !== jsonSha256(revisionPayload(value))) {
@@ -95,9 +91,18 @@ const validateTransaction = (value) => {
   const invocationValid = value?.invocation === null || (exactKeys(value.invocation, INVOCATION_KEYS)
     && worldIdentifierIsValid(value.invocation.threadId)
     && worldIdentifierIsValid(value.invocation.turnId));
+  const priorInvocationsValid = Array.isArray(value?.priorInvocations)
+    && value.priorInvocations.length === value.attempt - 1
+    && value.priorInvocations.every((invocation) => exactKeys(invocation, INVOCATION_KEYS)
+      && worldIdentifierIsValid(invocation.threadId)
+      && worldIdentifierIsValid(invocation.turnId))
+    && new Set(value.priorInvocations.map(({ threadId }) => threadId)).size
+      === value.priorInvocations.length;
   if (!exactKeys(value, TRANSACTION_KEYS)
     || value.version !== 1 || value.kind !== 'screenplay-world-overview-dispatch'
     || !['dispatching', 'running'].includes(value.phase)
+    || !Number.isInteger(value.attempt) || value.attempt < 1 || value.attempt > 3
+    || value.threadMode !== (value.attempt === 1 ? 'initial' : 'new_thread')
     || !worldIdentifierIsValid(value.operationId)
     || !SHA256_PATTERN.test(value.sourceFingerprint ?? '')
     || !exactKeys(value.sourceSeal, SEAL_REFERENCE_KEYS)
@@ -109,7 +114,12 @@ const validateTransaction = (value) => {
     || !exactKeys(value.capacity, CAPACITY_KEYS)
     || !worldCapacityEnvelopeIsValid(value.capacity)
     || !SHA256_PATTERN.test(value.inputFingerprint ?? '')
+    || typeof value.prompt !== 'string' || !value.prompt.trim()
+    || Buffer.byteLength(value.prompt, 'utf8') > MAX_WORLD_PROMPT_BYTES
+    || !priorInvocationsValid
     || !invocationValid
+    || (value.invocation !== null
+      && value.priorInvocations.some(({ threadId }) => threadId === value.invocation.threadId))
     || (value.phase === 'dispatching' && value.invocation !== null)
     || (value.phase === 'running' && value.invocation === null)) {
     fail('WORLD_OVERVIEW_STATE_INVALID', '世界观 dispatch transaction 无效');
@@ -125,22 +135,24 @@ const readBoundedJson = (target) => readBoundedImmutableJson(target, {
 const requestMatches = (revision, request) => revision.operationId === request.operationId
   && revision.sourceFingerprint === request.sourceFingerprint
   && sameJson(revision.sourceSeal, request.sourceSeal)
-  && revision.templateRevision === request.templateRevision
   && revision.model === request.model
   && revision.capabilityFingerprint === request.capabilityFingerprint
   && sameJson(revision.capacity, request.capacity)
   && sameJson(revision.invocation, request.invocation)
-  && revision.inputFingerprint === request.inputFingerprint
   && revision.genre === request.genre && revision.content === request.content;
 
 const transactionMatches = (transaction, request) => transaction.operationId === request.operationId
+  && transaction.attempt === request.attempt
+  && transaction.threadMode === request.threadMode
   && transaction.sourceFingerprint === request.sourceFingerprint
   && sameJson(transaction.sourceSeal, request.sourceSeal)
   && transaction.templateRevision === request.templateRevision
   && transaction.model === request.model
   && transaction.capabilityFingerprint === request.capabilityFingerprint
   && sameJson(transaction.capacity, request.capacity)
-  && transaction.inputFingerprint === request.inputFingerprint;
+  && transaction.inputFingerprint === request.inputFingerprint
+  && transaction.prompt === request.prompt
+  && sameJson(transaction.priorInvocations, request.priorInvocations ?? []);
 
 export class WorldOverviewStore {
   constructor(projectRoot, { maybeFault = async () => {} } = {}) {
@@ -280,6 +292,8 @@ export class WorldOverviewStore {
         version: 1,
         kind: 'screenplay-world-overview-dispatch',
         phase: 'dispatching',
+        attempt: request.attempt,
+        threadMode: request.threadMode,
         operationId: request.operationId,
         sourceFingerprint: request.sourceFingerprint,
         sourceSeal: request.sourceSeal,
@@ -288,12 +302,91 @@ export class WorldOverviewStore {
         capabilityFingerprint: request.capabilityFingerprint,
         capacity: request.capacity,
         inputFingerprint: request.inputFingerprint,
+        priorInvocations: [],
+        prompt: request.prompt,
         invocation: null
       });
       await writeJsonFileAtomic(this.transactionPath, transaction);
       await syncDirectoryBestEffort(dirname(this.transactionPath));
       await this.maybeFault('after_world_dispatch_persisted');
       return transaction;
+    });
+  }
+
+  async replaceUnstartedDispatch(previous, request) {
+    await this.#ensureStorage();
+    return withWorldOverviewPublication(this.lockPath, async () => {
+      const transaction = await this.#readTransaction();
+      if (transaction === null || transaction.phase !== 'dispatching'
+        || !transactionMatches(transaction, previous)
+        || request.attempt !== transaction.attempt
+        || request.threadMode !== transaction.threadMode
+        || request.operationId !== transaction.operationId
+        || request.sourceFingerprint !== transaction.sourceFingerprint
+        || !sameJson(request.sourceSeal, transaction.sourceSeal)
+        || request.model !== transaction.model) {
+        fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '未启动世界观 dispatch 已被其他调用替换');
+      }
+      const replacement = validateTransaction({
+        version: 1,
+        kind: 'screenplay-world-overview-dispatch',
+        phase: 'dispatching',
+        attempt: request.attempt,
+        threadMode: request.threadMode,
+        operationId: request.operationId,
+        sourceFingerprint: request.sourceFingerprint,
+        sourceSeal: request.sourceSeal,
+        templateRevision: request.templateRevision,
+        model: request.model,
+        capabilityFingerprint: request.capabilityFingerprint,
+        capacity: request.capacity,
+        inputFingerprint: request.inputFingerprint,
+        priorInvocations: transaction.priorInvocations,
+        prompt: request.prompt,
+        invocation: null
+      });
+      await writeJsonFileAtomic(this.transactionPath, replacement);
+      await syncDirectoryBestEffort(dirname(this.transactionPath));
+      return replacement;
+    });
+  }
+
+  async beginRetry(previous, request) {
+    await this.#ensureStorage();
+    return withWorldOverviewPublication(this.lockPath, async () => {
+      const transaction = await this.#readTransaction();
+      if (transaction === null || transaction.phase !== 'running'
+        || !transactionMatches(transaction, previous)
+        || !sameJson(transaction.invocation, previous.invocation)
+        || request.attempt !== transaction.attempt + 1
+        || request.threadMode !== 'new_thread'
+        || request.operationId !== transaction.operationId
+        || request.sourceFingerprint !== transaction.sourceFingerprint
+        || !sameJson(request.sourceSeal, transaction.sourceSeal)
+        || request.model !== transaction.model) {
+        fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观重试不属于已知失败的 exact turn');
+      }
+      const retry = validateTransaction({
+        version: 1,
+        kind: 'screenplay-world-overview-dispatch',
+        phase: 'dispatching',
+        attempt: request.attempt,
+        threadMode: request.threadMode,
+        operationId: request.operationId,
+        sourceFingerprint: request.sourceFingerprint,
+        sourceSeal: request.sourceSeal,
+        templateRevision: request.templateRevision,
+        model: request.model,
+        capabilityFingerprint: request.capabilityFingerprint,
+        capacity: request.capacity,
+        inputFingerprint: request.inputFingerprint,
+        priorInvocations: [...transaction.priorInvocations, transaction.invocation],
+        prompt: request.prompt,
+        invocation: null
+      });
+      await writeJsonFileAtomic(this.transactionPath, retry);
+      await syncDirectoryBestEffort(dirname(this.transactionPath));
+      return retry;
     });
   }
 
@@ -309,6 +402,9 @@ export class WorldOverviewStore {
           fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_CONFLICT', '世界观 identity 不能重新绑定');
         }
         return transaction;
+      }
+      if (transaction.priorInvocations.some(({ threadId }) => threadId === invocation.threadId)) {
+        fail('WORLD_OVERVIEW_THREAD_REUSED', '世界观 retry 必须创建新 thread');
       }
       const running = validateTransaction({ ...transaction, phase: 'running', invocation });
       await writeJsonFileAtomic(this.transactionPath, running);
@@ -340,18 +436,15 @@ export class WorldOverviewStore {
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观结果不属于已持久化 exact invocation');
       }
       const payload = {
-        version: 1,
         kind: 'screenplay-world-overview',
         worldId: randomUUID(),
         operationId: request.operationId,
         sourceFingerprint: request.sourceFingerprint,
         sourceSeal: request.sourceSeal,
-        templateRevision: request.templateRevision,
         model: request.model,
         capabilityFingerprint: request.capabilityFingerprint,
         capacity: request.capacity,
         invocation: request.invocation,
-        inputFingerprint: request.inputFingerprint,
         genre: request.genre,
         content: request.content
       };

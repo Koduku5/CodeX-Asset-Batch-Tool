@@ -38,16 +38,8 @@ export const worldOverviewOutputSchema = () => ({
   required: ['genre', 'content']
 });
 
-export const worldOverviewPrompt = (normalizedText) => [
-  '你是剧本题材与世界观分析 Agent。只依据下面完整规范化剧本，在一次 turn 中返回题材 genre 与大致世界观 content。',
-  '禁止省略、摘要输入、抽样、截断、分块或请求后续 turn；不得生成制作说明、资产目录或其他字段。',
-  '<normalized-screenplay>',
-  normalizedText,
-  '</normalized-screenplay>'
-].join('\n');
-
 export const worldOverviewInputFingerprint = ({
-  sourceFingerprint, sealReference, model, capabilityFingerprint, prompt, outputSchema
+  sourceFingerprint, sealReference, model, capabilityFingerprint, prompt, taskData, outputSchema
 }) => createHash('sha256').update(JSON.stringify({
   templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
   sourceFingerprint,
@@ -55,6 +47,7 @@ export const worldOverviewInputFingerprint = ({
   model,
   capabilityFingerprint,
   prompt,
+  taskData,
   outputSchema
 }), 'utf8').digest('hex');
 

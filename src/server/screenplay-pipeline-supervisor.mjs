@@ -95,6 +95,10 @@ export const createScreenplayPipelineSupervisor = ({
   const promptedMergeTurn = runMergeTurn === null ? null : async (invocation, control) => (
     runMergeTurn(await withAgentPrompt(invocation, { task: 'merge' }), control)
   );
+  const readWorldPrompt = () => readScreenplayAgentPrompt({
+    sharedAssetsRoot: workspace.sharedAssetsRoot,
+    task: 'world'
+  });
   const activeExtractions = activeExtractionsFor(workspace);
   const runMergeBlock = createMergeBlockRunner({
     runMergeTurn: promptedMergeTurn,
@@ -384,6 +388,7 @@ export const createScreenplayPipelineSupervisor = ({
         projectRoot: project.projectRoot,
         document,
         operationId,
+        readWorldPrompt,
         worldTargetModel,
         resolveWorldModelCapability,
         measureWorldInvocation,

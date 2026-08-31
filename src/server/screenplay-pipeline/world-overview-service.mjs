@@ -8,8 +8,7 @@ import {
   assertWorldModelCapability,
   worldIdentifierIsValid,
   worldOverviewInputFingerprint,
-  worldOverviewOutputSchema,
-  worldOverviewPrompt
+  worldOverviewOutputSchema
 } from './world-overview-contracts.mjs';
 import { WorldOverviewStore } from './world-overview-store.mjs';
 
@@ -22,6 +21,7 @@ const assertInvocationIntact = (invocation, expectedFingerprint) => {
       model: invocation.model,
       capabilityFingerprint: invocation.capabilityFingerprint,
       prompt: invocation.prompt,
+      taskData: invocation.taskData,
       outputSchema: invocation.outputSchema
     });
   } catch (error) {
@@ -32,8 +32,10 @@ const assertInvocationIntact = (invocation, expectedFingerprint) => {
   }
 };
 
-const worldInvocationEnvelope = (binding, prompt, outputSchema) => ({
+const worldInvocationEnvelope = (binding, taskData, outputSchema) => ({
   operationId: binding.operationId,
+  attempt: binding.attempt,
+  threadMode: binding.threadMode,
   model: binding.model,
   capabilityFingerprint: binding.capabilityFingerprint,
   contextWindowTokens: binding.capacity.contextWindowTokens,
@@ -43,16 +45,17 @@ const worldInvocationEnvelope = (binding, prompt, outputSchema) => ({
   sealReference: binding.sourceSeal,
   templateRevision: binding.templateRevision,
   inputFingerprint: binding.inputFingerprint,
-  prompt,
+  prompt: binding.prompt,
+  taskData: structuredClone(taskData),
   outputSchema: structuredClone(outputSchema)
 });
 
 const canonicalResult = ({ response, invocation, outputSchema }) => {
-  if (response?.status !== 'completed') {
-    fail('WORLD_OVERVIEW_TURN_NOT_COMPLETED', 'blocked、cancelled 或 incomplete 世界观 turn 不得提交');
-  }
-  if (response.threadId !== invocation.threadId || response.turnId !== invocation.turnId) {
+  if (response?.threadId !== invocation.threadId || response?.turnId !== invocation.turnId) {
     fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_CONFLICT', '世界观响应不属于已持久化 exact thread/turn');
+  }
+  if (response.status !== 'completed') {
+    fail('WORLD_OVERVIEW_TURN_NOT_COMPLETED', 'blocked、cancelled 或 incomplete 世界观 turn 不得提交');
   }
   if (!Array.isArray(response.toolCalls) || response.toolCalls.length > 0) {
     fail('WORLD_OVERVIEW_AGENT_TOOL_CALL_REJECTED', '世界观 Agent 不得调用工具');
@@ -81,6 +84,7 @@ export const generateWorldOverview = async ({
   projectRoot,
   document,
   operationId,
+  readWorldPrompt,
   worldTargetModel,
   resolveWorldModelCapability,
   measureWorldInvocation,
@@ -119,7 +123,10 @@ export const generateWorldOverview = async ({
   if (typeof worldTargetModel !== 'string' || !worldTargetModel.trim()) {
     fail('WORLD_OVERVIEW_MODEL_CAPABILITY_UNVERIFIED', '世界观目标模型运行配置缺失');
   }
-  const prompt = worldOverviewPrompt(document.normalizedText);
+  if (typeof readWorldPrompt !== 'function') {
+    fail('WORLD_OVERVIEW_AGENT_UNAVAILABLE', '世界观提示资源端口尚未配置');
+  }
+  const taskData = Object.freeze({ normalizedScreenplay: document.normalizedText });
   const outputSchema = worldOverviewOutputSchema();
   const sealReference = sourceSeal;
   const resolveVerifiedCapability = async () => {
@@ -138,6 +145,53 @@ export const generateWorldOverview = async ({
       fail('WORLD_OVERVIEW_MODEL_CAPABILITY_MISMATCH', '模型能力合同不属于实际目标模型');
     }
     return capability;
+  };
+  const prepareAttempt = async (attempt) => {
+    if (typeof measureWorldInvocation !== 'function' || typeof runWorldTurn !== 'function') {
+      fail('WORLD_OVERVIEW_AGENT_UNAVAILABLE', '世界观 Agent 与模型容量端口尚未配置');
+    }
+    const prompt = await readWorldPrompt();
+    const capability = await resolveVerifiedCapability();
+    let rawMeasurement;
+    try {
+      rawMeasurement = await measureWorldInvocation(Object.freeze({
+        model: capability.model,
+        capabilityFingerprint: capability.capabilityFingerprint,
+        prompt,
+        taskData: structuredClone(taskData),
+        outputSchema: structuredClone(outputSchema)
+      }));
+    } catch (error) {
+      fail('WORLD_OVERVIEW_CAPACITY_UNCERTAIN',
+        '无法证明完整世界观调用的 token 上界', error);
+    }
+    const measurement = assertWorldCapacityMeasurement(rawMeasurement, capability);
+    const inputFingerprint = worldOverviewInputFingerprint({
+      sourceFingerprint: document.sourceFingerprint,
+      sealReference,
+      model: capability.model,
+      capabilityFingerprint: capability.capabilityFingerprint,
+      prompt,
+      taskData,
+      outputSchema
+    });
+    return {
+      operationId,
+      attempt,
+      threadMode: attempt === 1 ? 'initial' : 'new_thread',
+      sourceFingerprint: document.sourceFingerprint,
+      sourceSeal: sealReference,
+      templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
+      model: capability.model,
+      capabilityFingerprint: capability.capabilityFingerprint,
+      capacity: {
+        contextWindowTokens: capability.contextWindowTokens,
+        outputReservationTokens: capability.outputReservationTokens,
+        inputTokensUpperBound: measurement.inputTokensUpperBound
+      },
+      inputFingerprint,
+      prompt
+    };
   };
   let transaction = await store.readPending({
     operationId,
@@ -165,24 +219,45 @@ export const generateWorldOverview = async ({
       registeredIdentity ??= exactIdentity;
     };
     const agentInvocation = Object.freeze({
-      ...worldInvocationEnvelope(binding, prompt, outputSchema),
+      ...worldInvocationEnvelope(binding, taskData, outputSchema),
       recordInvocationIdentity
     });
-    const turnResponse = await runWorldTurn(agentInvocation);
+    let turnResponse;
+    let terminalError = null;
+    try {
+      turnResponse = await runWorldTurn(agentInvocation);
+    } catch (error) {
+      assertInvocationIntact(agentInvocation, binding.inputFingerprint);
+      const knownTerminal = error?.outcomeUnknown === false
+        && registeredIdentity !== null
+        && error.threadId === registeredIdentity.threadId
+        && error.turnId === registeredIdentity.turnId;
+      if (!knownTerminal) throw error;
+      terminalError = error;
+      turnResponse = {
+        status: 'failed',
+        threadId: registeredIdentity.threadId,
+        turnId: registeredIdentity.turnId,
+        output: null,
+        toolCalls: []
+      };
+    }
     assertInvocationIntact(agentInvocation, binding.inputFingerprint);
     if (!registeredIdentity) {
       fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_NOT_PERSISTED',
         '世界观 turn 返回前未持久化 exact thread/turn');
     }
-    return { response: turnResponse, transaction: activeTransaction };
+    return { response: turnResponse, transaction: activeTransaction, terminalError };
   };
+  let terminalError = null;
   if (transaction !== null) {
     const recoveredFingerprint = worldOverviewInputFingerprint({
       sourceFingerprint: document.sourceFingerprint,
       sealReference,
       model: transaction.model,
       capabilityFingerprint: transaction.capabilityFingerprint,
-      prompt,
+      prompt: transaction.prompt,
+      taskData,
       outputSchema
     });
     if (recoveredFingerprint !== transaction.inputFingerprint) {
@@ -194,19 +269,16 @@ export const generateWorldOverview = async ({
           'dispatching 世界观 operation 必须通过 App Server ledger 对账');
       }
       const operationInvocation = Object.freeze(
-        worldInvocationEnvelope(transaction, prompt, outputSchema)
+        worldInvocationEnvelope(transaction, taskData, outputSchema)
       );
       const operationState = await reconcileWorldOperation(operationInvocation);
       assertInvocationIntact(operationInvocation, transaction.inputFingerprint);
       const operationKeys = operationState && typeof operationState === 'object'
         && !Array.isArray(operationState) ? Object.keys(operationState).sort().join('\0') : '';
       if (operationState?.status === 'not_started' && operationKeys === 'status') {
-        const currentCapability = await resolveVerifiedCapability();
-        if (currentCapability.capabilityFingerprint !== transaction.capabilityFingerprint) {
-          fail('WORLD_OVERVIEW_MODEL_CAPABILITY_CHANGED',
-            '目标模型容量合同已变化，旧 preflight 不再证明完整 invocation 可容纳');
-        }
-        ({ response, transaction } = await runBoundTurn(transaction));
+        const refreshed = await prepareAttempt(transaction.attempt);
+        transaction = await store.replaceUnstartedDispatch(transaction, refreshed);
+        ({ response, transaction, terminalError } = await runBoundTurn(transaction));
       } else if (operationState?.status === 'started'
         && operationKeys === 'status\0threadId\0turnId'
         && worldIdentifierIsValid(operationState.threadId)
@@ -229,64 +301,49 @@ export const generateWorldOverview = async ({
           '世界观 exact turn 必须通过 App Server 端口对账');
       }
       const reconcileInvocation = Object.freeze({
-        ...worldInvocationEnvelope(transaction, prompt, outputSchema),
+        ...worldInvocationEnvelope(transaction, taskData, outputSchema),
         threadId: transaction.invocation.threadId,
         turnId: transaction.invocation.turnId
       });
       response = await reconcileWorldTurn(reconcileInvocation);
       assertInvocationIntact(reconcileInvocation, transaction.inputFingerprint);
+      if (!['completed', 'failed', 'blocked', 'cancelled', 'incomplete'].includes(
+        response?.status
+      )) {
+        fail('WORLD_OVERVIEW_INVOCATION_OUTCOME_UNKNOWN',
+          'exact 世界观 turn 对账未能证明可信终态，禁止启动新 turn');
+      }
     }
   } else {
-    if (typeof resolveWorldModelCapability !== 'function'
-      || typeof measureWorldInvocation !== 'function' || typeof runWorldTurn !== 'function') {
-      fail('WORLD_OVERVIEW_AGENT_UNAVAILABLE', '世界观 Agent 与模型容量端口尚未配置');
-    }
-    const capability = await resolveVerifiedCapability();
-    let rawMeasurement;
-    try {
-      rawMeasurement = await measureWorldInvocation(Object.freeze({
-        model: capability.model,
-        capabilityFingerprint: capability.capabilityFingerprint,
-        prompt,
-        outputSchema: structuredClone(outputSchema)
-      }));
-    } catch (error) {
-      fail('WORLD_OVERVIEW_CAPACITY_UNCERTAIN',
-        '无法证明完整世界观调用的 token 上界', error);
-    }
-    const measurement = assertWorldCapacityMeasurement(rawMeasurement, capability);
-    const inputFingerprint = worldOverviewInputFingerprint({
-      sourceFingerprint: document.sourceFingerprint,
-      sealReference,
-      model: capability.model,
-      capabilityFingerprint: capability.capabilityFingerprint,
-      prompt,
-      outputSchema
-    });
-    const binding = {
-      operationId,
-      sourceFingerprint: document.sourceFingerprint,
-      sourceSeal: sealReference,
-      templateRevision: WORLD_OVERVIEW_TEMPLATE_REVISION,
-      model: capability.model,
-      capabilityFingerprint: capability.capabilityFingerprint,
-      capacity: {
-        contextWindowTokens: capability.contextWindowTokens,
-        outputReservationTokens: capability.outputReservationTokens,
-        inputTokensUpperBound: measurement.inputTokensUpperBound
-      },
-      inputFingerprint
-    };
+    const binding = await prepareAttempt(1);
     transaction = await store.beginDispatch(binding);
-    ({ response, transaction } = await runBoundTurn(transaction));
+    ({ response, transaction, terminalError } = await runBoundTurn(transaction));
   }
-  const result = canonicalResult({
-    response,
-    invocation: transaction.invocation,
-    outputSchema
-  });
+  let result;
+  while (result === undefined) {
+    try {
+      result = canonicalResult({
+        response,
+        invocation: transaction.invocation,
+        outputSchema
+      });
+    } catch (error) {
+      const retryable = [
+        'WORLD_OVERVIEW_TURN_NOT_COMPLETED',
+        'WORLD_OVERVIEW_AGENT_TOOL_CALL_REJECTED',
+        'WORLD_OVERVIEW_AGENT_OUTPUT_INVALID'
+      ].includes(error?.code);
+      if (!retryable || transaction.attempt >= 3) throw terminalError ?? error;
+      const retry = await prepareAttempt(transaction.attempt + 1);
+      transaction = await store.beginRetry(transaction, retry);
+      ({ response, transaction, terminalError } = await runBoundTurn(transaction));
+    }
+  }
   const revision = await store.publish({
     operationId: transaction.operationId,
+    attempt: transaction.attempt,
+    threadMode: transaction.threadMode,
+    priorInvocations: transaction.priorInvocations,
     sourceFingerprint: transaction.sourceFingerprint,
     sourceSeal: transaction.sourceSeal,
     templateRevision: transaction.templateRevision,
@@ -295,6 +352,7 @@ export const generateWorldOverview = async ({
     capacity: transaction.capacity,
     invocation: transaction.invocation,
     inputFingerprint: transaction.inputFingerprint,
+    prompt: transaction.prompt,
     genre: result.genre,
     content: result.content
   });
