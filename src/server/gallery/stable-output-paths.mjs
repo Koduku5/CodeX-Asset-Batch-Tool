@@ -19,6 +19,21 @@ const exactSourceKey = (receipt) => [
   sourceNamespaceKey(receipt)
 ].join('\0');
 
+const formalLegacyAliasKey = (receipt) => [
+  sourceNamespaceKey(receipt),
+  `${receipt.assetId}_${receipt.assetName}`
+].join('\0');
+
+const storedLegacyAliasKey = (receipt) => [
+  sourceNamespaceKey(receipt),
+  receipt.assetName
+].join('\0');
+
+const isExplicitLegacyAliasFor = (alias, receipt) => (
+  /^legacy-[a-f0-9]{16}$/u.test(alias.assetId)
+  && storedLegacyAliasKey(alias) === formalLegacyAliasKey(receipt)
+);
+
 const isFormalPrimaryGeneration = (receipt) => receipt.originKind === 'generation'
   && receipt.parentImageId === null
   && (receipt.outputPurpose ?? 'primary') === 'primary';
@@ -26,15 +41,19 @@ const isFormalPrimaryGeneration = (receipt) => receipt.originKind === 'generatio
 export const historicalAliasCoveredByReceipt = (alias, receipt) => (
   alias?.originKind === 'historical_import'
   && isFormalPrimaryGeneration(receipt)
-  && exactSourceKey(alias) === exactSourceKey(receipt)
+  && (exactSourceKey(alias) === exactSourceKey(receipt)
+    || isExplicitLegacyAliasFor(alias, receipt))
 );
 
 export const omitCoveredHistoricalAliases = (receipts) => {
   const formalReceipts = [...receipts.values()].filter(isFormalPrimaryGeneration);
   const formalSources = new Set(formalReceipts.map(exactSourceKey));
+  const formalLegacyAliases = new Set(formalReceipts.map(formalLegacyAliasKey));
   return new Map([...receipts].filter(([, receipt]) => (
     receipt.originKind !== 'historical_import'
-    || !formalSources.has(exactSourceKey(receipt))
+    || (!formalSources.has(exactSourceKey(receipt))
+      && (!/^legacy-[a-f0-9]{16}$/u.test(receipt.assetId)
+        || !formalLegacyAliases.has(storedLegacyAliasKey(receipt))))
   )));
 };
 
