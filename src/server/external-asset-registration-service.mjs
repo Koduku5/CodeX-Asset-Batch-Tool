@@ -15,6 +15,7 @@ import {
 } from '../../engine/scripts/lib/formal-assets-contract.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import { assertGalleryEmptyForExternalAssetImport } from './external-asset-gallery-admission.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const MAX_EXTERNAL_ASSET_STATE_BYTES = 128 * 1024 * 1024;
@@ -217,7 +218,8 @@ export const createExternalAssetRegistrationService = ({
   now = () => new Date(),
   parseWorkbook = parseExternalAssetWorkbook,
   transactionalCommit = transactionalCommitJson,
-  recoverTransaction = recoverPendingTransaction
+  recoverTransaction = recoverPendingTransaction,
+  assertGalleryEmpty = assertGalleryEmptyForExternalAssetImport
 } = {}) => {
   if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
     throw new TypeError('resolveProjectRoot and materializeProjectRuntime are required');
@@ -225,8 +227,9 @@ export const createExternalAssetRegistrationService = ({
   if (typeof now !== 'function') throw new TypeError('now must be a function');
   if (typeof parseWorkbook !== 'function'
     || typeof transactionalCommit !== 'function'
-    || typeof recoverTransaction !== 'function') {
-    throw new TypeError('parseWorkbook, transactionalCommit, and recoverTransaction must be functions');
+    || typeof recoverTransaction !== 'function'
+    || typeof assertGalleryEmpty !== 'function') {
+    throw new TypeError('parseWorkbook, transactionalCommit, recoverTransaction, and assertGalleryEmpty must be functions');
   }
 
   const registerWorkbook = async ({ projectId, filename, stream }) => {
@@ -256,6 +259,7 @@ export const createExternalAssetRegistrationService = ({
       } catch (error) {
         transactionFailure('recovery', error);
       }
+      await assertGalleryEmpty({ projectRoot, fail });
       const [previousFormalAssets, previousRegistration] = await Promise.all([
         readExistingFormalAssets(projectRoot, storage.formalAssets),
         readProjectJsonSnapshot({
