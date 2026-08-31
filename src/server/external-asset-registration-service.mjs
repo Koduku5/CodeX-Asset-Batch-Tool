@@ -23,6 +23,7 @@ import {
   createExternalAssetPublicationJournal,
   validateExternalAssetPublicationJournal
 } from './external-asset-publication-journal.mjs';
+import { assertGalleryEmptyForExternalAssetImport } from './external-asset-gallery-admission.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const PROJECT_ID = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
@@ -258,7 +259,8 @@ export const createExternalAssetRegistrationService = ({
   now = () => new Date(),
   parseWorkbook = parseExternalAssetWorkbook,
   transactionalCommit = transactionalCommitJson,
-  recoverTransaction = recoverPendingTransaction
+  recoverTransaction = recoverPendingTransaction,
+  assertGalleryEmpty = assertGalleryEmptyForExternalAssetImport
 } = {}) => {
   if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
     throw new TypeError('resolveProjectRoot and materializeProjectRuntime are required');
@@ -266,8 +268,9 @@ export const createExternalAssetRegistrationService = ({
   if (typeof now !== 'function') throw new TypeError('now must be a function');
   if (typeof parseWorkbook !== 'function'
     || typeof transactionalCommit !== 'function'
-    || typeof recoverTransaction !== 'function') {
-    throw new TypeError('parseWorkbook, transactionalCommit, and recoverTransaction must be functions');
+    || typeof recoverTransaction !== 'function'
+    || typeof assertGalleryEmpty !== 'function') {
+    throw new TypeError('parseWorkbook, transactionalCommit, recoverTransaction, and assertGalleryEmpty must be functions');
   }
 
   const clearPublicationJournal = async (cacheRoot, journalPath, journalSha256) => {
@@ -407,6 +410,7 @@ export const createExternalAssetRegistrationService = ({
         transactionFailure('recovery', error);
       }
       await recoverExternalPublication({ projectRoot, cacheRoot, storage });
+      await assertGalleryEmpty({ projectRoot, fail });
       const queuePath = storage.imageQueue;
       const previousQueue = await readExistingQueue(projectRoot, queuePath);
       const [previousPreset, previousRouting, previousRegistration] = await Promise.all([

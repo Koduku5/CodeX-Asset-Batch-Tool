@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -61,6 +61,29 @@ const createService = (fixture, dependencies = {}) => createExternalAssetRegistr
 });
 
 const upload = () => Readable.from([Buffer.from('xlsx-fixture')]);
+
+test('external asset import is rejected when Gallery already contains an image', async (context) => {
+  const fixture = await makeFixture(context);
+  const previousQueue = { version: 4, items: [], sentinel: 'unchanged' };
+  const receiptDirectory = join(fixture.projectRoot, '.ka', 'state', 'gallery', 'receipts');
+  await mkdir(receiptDirectory, { recursive: true });
+  await Promise.all([
+    writeJson(fixture.queuePath, previousQueue),
+    writeJson(join(receiptDirectory, `img-${'c'.repeat(64)}.json`), { kind: 'gallery-image-receipt' })
+  ]);
+
+  const service = createService(fixture);
+  await assert.rejects(
+    service.registerWorkbook({ projectId: 'project-1', filename: '资产表.xlsx', stream: upload() }),
+    (error) => error instanceof ExternalAssetRegistrationServiceError
+      && error.code === 'EXTERNAL_ASSET_IMPORT_GALLERY_NOT_EMPTY'
+      && error.status === 409
+      && error.message === '图库已有图片，不能导入外部资产表；请新建项目'
+  );
+
+  assert.deepEqual(await readJson(fixture.queuePath), previousQueue);
+  assert.equal(await exists(fixture.registrationPath), false);
+});
 
 test('external asset registration atomically deletes stale configuration before publishing the queue', async (context) => {
   const fixture = await makeFixture(context);
