@@ -9,6 +9,10 @@ import {
   projectOwnerPath
 } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
+import {
+  readCurrentFormalAssets,
+  writeCurrentFormalAssets
+} from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 
@@ -611,12 +615,39 @@ test('seal allocates project-local IDs, permits namesakes, and de-duplicates app
       sourceOrder: asset.sourceOrder
     })))
   );
+  const currentFormal = await readCurrentFormalAssets(project.projectRoot);
+  await writeCurrentFormalAssets(project.projectRoot, {
+    expectedSha256: currentFormal.sha256,
+    operationId: 'add-production-notes-after-seal',
+    assets: currentFormal.document.assets.map((asset) => ({
+      ...asset,
+      productionNotes: `${asset.assetName}的制作说明。`
+    }))
+  });
+  assert.deepEqual(await fixture.supervisor.sealReview({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-host-ids'
+  }), sealed);
   await assert.rejects(fixture.supervisor.applyReviewCommand({
     projectId: fixture.projectId,
     sourceRevision: review.draft.reference,
     operationId: 'cannot-edit-after-seal',
     command: { type: 'rename', draftAssetId: character.draftAssetId, assetName: '试图修改正式身份' }
   }), { code: 'IDENTITY_REVIEW_ALREADY_SEALED' });
+  const notedFormal = await readCurrentFormalAssets(project.projectRoot);
+  await writeCurrentFormalAssets(project.projectRoot, {
+    expectedSha256: notedFormal.sha256,
+    operationId: 'tamper-sealed-identity',
+    assets: notedFormal.document.assets.map((asset, index) => (
+      index === 0 ? { ...asset, assetName: '被篡改的正式身份' } : asset
+    ))
+  });
+  await assert.rejects(fixture.supervisor.sealReview({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-host-ids'
+  }), { code: 'IDENTITY_SEAL_STATE_INVALID' });
 });
 
 test('draft recovery closes staging, journal, revision, and CURRENT crash windows exactly once', async (context) => {

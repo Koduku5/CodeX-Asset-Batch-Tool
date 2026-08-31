@@ -63,6 +63,22 @@ const formalAssetsForRevision = (revision) => createCurrentFormalAssetsDocument(
   }))
 );
 
+const formalIdentityProjection = (document) => createCurrentFormalAssetsDocument(
+  document.assets.map((asset) => ({
+    assetId: asset.assetId,
+    category: asset.category,
+    assetName: asset.assetName,
+    appearanceSetting: asset.appearanceSetting,
+    appearanceCount: asset.appearanceCount,
+    sourceOrder: asset.sourceOrder
+  }))
+);
+
+const formalIdentityMatchesRevision = (document, revision) => sameJson(
+  formalIdentityProjection(document),
+  formalAssetsForRevision(revision)
+);
+
 const validateReference = (value) => {
   if (!exactKeys(value, REFERENCE_KEYS)
     || !UUID_PATTERN.test(value.sealId ?? '') || !SHA256_PATTERN.test(value.sealHash ?? '')) {
@@ -192,7 +208,7 @@ export class IdentitySealStore {
       fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 current 与 seal revision 不一致');
     }
     const formal = await readCurrentFormalAssetsFile(this.formalAssetsPath, { optional: false });
-    if (!sameJson(formal.document, formalAssetsForRevision(revision))) {
+    if (!formalIdentityMatchesRevision(formal.document, revision)) {
       fail('IDENTITY_SEAL_STATE_INVALID', '当前正式资产与身份封存结果不一致');
     }
     return reference;
@@ -206,7 +222,7 @@ export class IdentitySealStore {
     }
     const formalDocument = formalAssetsForRevision(revision);
     const formal = await readCurrentFormalAssetsFile(this.formalAssetsPath);
-    if (formal !== null && !sameJson(formal.document, formalDocument)) {
+    if (formal !== null && !formalIdentityMatchesRevision(formal.document, revision)) {
       fail('IDENTITY_SEAL_ALREADY_COMMITTED', '当前正式资产已经由其他流程写入');
     }
     const operations = [];
