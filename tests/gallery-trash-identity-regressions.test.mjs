@@ -662,6 +662,101 @@ test('logical delete binds purge ownership to the receipt and blob verification 
   assert.deepEqual((await fixture.createService().listTrash({ projectId: PROJECT_ID })).entries, []);
 });
 
+test('logical delete rejects a selected receipt omitted during ownership loading', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const { rootImageId } = await initialIdentity(fixture);
+  const storedReceiptPath = receiptPath(fixture, rootImageId);
+  const receiptBytes = await readFile(storedReceiptPath);
+  let replaced = false;
+  const service = fixture.createService({
+    loadReceipts: async (projectRoot, paths, options) => {
+      if (!options?.includeOwnership || replaced) {
+        return loadReceipts(projectRoot, paths, options);
+      }
+      await rm(storedReceiptPath, { force: true });
+      const loaded = await loadReceipts(projectRoot, paths, options);
+      await writeFile(storedReceiptPath, receiptBytes);
+      replaced = true;
+      return loaded;
+    }
+  });
+
+  await assert.rejects(service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: rootImageId,
+    scope: 'asset'
+  }), { code: 'GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT' });
+  assert.equal(replaced, true);
+  assert.deepEqual(await readFile(storedReceiptPath), receiptBytes);
+  assert.deepEqual((await fixture.createService().listTrash({ projectId: PROJECT_ID })).entries, []);
+});
+
+test('permanent purge keeps every required receipt namespace bound through trash commit',
+  async (t) => {
+    await t.test('receipt omitted during raw load', async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const { rootImageId } = await initialIdentity(fixture);
+      const storedReceiptPath = receiptPath(fixture, rootImageId);
+      const receiptBytes = await readFile(storedReceiptPath);
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: rootImageId,
+        scope: 'asset'
+      });
+      let replaced = false;
+      const service = fixture.createService({
+        loadReceipts: async (projectRoot, paths, options) => {
+          if (!Object.hasOwn(options ?? {}, 'includeOwnership') || replaced) {
+            return loadReceipts(projectRoot, paths, options);
+          }
+          await rm(storedReceiptPath, { force: true });
+          const loaded = await loadReceipts(projectRoot, paths, options);
+          await writeFile(storedReceiptPath, receiptBytes);
+          replaced = true;
+          return loaded;
+        }
+      });
+
+      await assert.rejects(service.permanentlyDeleteTrash({
+        projectId: PROJECT_ID,
+        deletionId: deleted.deletionId
+      }), { code: 'GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT' });
+      assert.deepEqual(await readFile(storedReceiptPath), receiptBytes);
+      assert.equal((await readJson(galleryPath(fixture, 'trash-state.v1.json'))).entries.length, 1);
+    });
+
+    await t.test('receipt recreated after exact unlink', async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const { rootImageId } = await initialIdentity(fixture);
+      const storedReceiptPath = receiptPath(fixture, rootImageId);
+      const receiptBytes = await readFile(storedReceiptPath);
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: rootImageId,
+        scope: 'asset'
+      });
+      let recreated = false;
+      const service = fixture.createService({
+        lifecycleFault: async (stage) => {
+          if (stage !== 'after_trash_purge_receipt_delete' || recreated) return;
+          recreated = true;
+          await writeFile(storedReceiptPath, receiptBytes);
+        }
+      });
+
+      await assert.rejects(service.permanentlyDeleteTrash({
+        projectId: PROJECT_ID,
+        deletionId: deleted.deletionId
+      }), { code: 'GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT' });
+      assert.equal(recreated, true);
+      assert.deepEqual(await readFile(storedReceiptPath), receiptBytes);
+      assert.equal((await readJson(galleryPath(fixture, 'trash-state.v1.json'))).entries.length, 1);
+    });
+  });
+
 test('permanent purge replays a source unlink completed before its restart checkpoint', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));

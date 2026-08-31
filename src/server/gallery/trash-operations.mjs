@@ -84,6 +84,13 @@ export const createGalleryTrashOperations = ({
         await assertImagesNotReferencedByActiveWork(context, selectedImageIds);
         const loadedReceipts = await loadAllRawReceipts(context, { includeOwnership: true });
         const rawReceipts = loadedReceipts.receipts;
+        const missingSelectedOwnership = selectedImageIds.find((candidate) => (
+          !rawReceipts.has(candidate) || !loadedReceipts.ownershipByImageId[candidate]
+        ));
+        if (missingSelectedOwnership) {
+          fail('GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT',
+            `图库删除无法确认所选回执所有权：${missingSelectedOwnership}`, { status: 409 });
+        }
         const coveredAliasImageIds = coveredHistoricalAliasImageIds(
           rawReceipts, selectedImageIds
         );

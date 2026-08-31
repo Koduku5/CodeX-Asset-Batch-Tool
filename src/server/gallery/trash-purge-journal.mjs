@@ -143,6 +143,21 @@ const removeTarget = async ({
   return true;
 };
 
+const assertRequiredTargetsAbsent = async (projectRoot, targets) => {
+  for (const target of targets) {
+    const location = projectPath(projectRoot, target.path);
+    await assertSafePath(projectRoot, location.absolute, { mayBeMissing: true });
+    try {
+      await lstat(location.absolute, { bigint: true });
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      throw error;
+    }
+    fail('GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT',
+      `回收站永久清理后回执命名空间被重新占用：${target.path}`, { status: 409 });
+  }
+};
+
 export const recoverTrashPurge = async ({
   projectRoot,
   paths,
@@ -182,10 +197,12 @@ export const recoverTrashPurge = async ({
       });
     }
     await lifecycleFault('before_trash_purge_state_commit');
+    await assertRequiredTargetsAbsent(projectRoot, journal.receiptTargets);
     await rm(paths.index, { force: true });
     await syncGalleryDirectory(dirname(paths.index));
     await writeBindingState(projectRoot, paths, journal.nextBindings, { beforeWrite });
     await lifecycleFault('after_trash_purge_binding_commit');
+    await assertRequiredTargetsAbsent(projectRoot, journal.receiptTargets);
     await writeTrashState(projectRoot, paths, journal.nextTrash, { beforeWrite });
     trash = journal.nextTrash;
     await lifecycleFault('after_trash_purge_trash_commit');

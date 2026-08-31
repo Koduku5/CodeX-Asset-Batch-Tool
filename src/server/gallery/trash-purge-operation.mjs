@@ -86,16 +86,16 @@ export const createTrashPurgeOperation = ({
       const remaining = new Map([...rawReceipts].filter(([imageId]) => !removedSet.has(imageId)));
 
       const receiptTargets = [];
-      for (const receipt of removed) {
-        const ownership = entry.purgeOwnershipByImageId[receipt.imageId];
+      for (const imageId of removedImageIds) {
+        const ownership = entry.purgeOwnershipByImageId[imageId];
         if (!ownership) {
           fail('GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT',
-            `回收站缺少回执永久清理所有权：${receipt.imageId}`, { status: 409 });
+            `回收站缺少回执永久清理所有权：${imageId}`, { status: 409 });
         }
         receiptTargets.push({
           path: relativePath(
             context.projectRoot,
-            join(context.paths.receipts, `${receipt.imageId}.json`)
+            join(context.paths.receipts, `${imageId}.json`)
           ),
           identity: ownership.receiptIdentity
         });
