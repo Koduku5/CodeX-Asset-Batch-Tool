@@ -1,5 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 
@@ -7,7 +8,7 @@ import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORIES,
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
-  EPISODE_CANDIDATE_TEMPLATE_REVISION,
+  episodeCandidateContext,
   episodeCandidateInputFingerprint,
   episodeCandidateOutputSchema,
   jsonSha256
@@ -44,8 +45,8 @@ const evidenceMatchesDocument = (value, episode, normalizedText) => {
 
 const validCandidate = (value, result, document, episode, expectedSourceOrder) => {
   if (!exactKeys(value, [
-    'candidateId', 'category', 'episodeIndex', 'evidence', 'proposedName', 'sourceFingerprint',
-    'sourceOrder', 'visualForm'
+    'appearanceSetting', 'candidateId', 'category', 'episodeIndex', 'evidence', 'proposedName',
+    'sourceFingerprint', 'sourceOrder'
   ])
     || value.episodeIndex !== result.episodeIndex
     || !EPISODE_CANDIDATE_CATEGORIES.includes(value.category)
@@ -54,8 +55,9 @@ const validCandidate = (value, result, document, episode, expectedSourceOrder) =
     || value.candidateId !== `CAND-EP${String(result.episodeIndex).padStart(4, '0')}-${EPISODE_CANDIDATE_CATEGORY_TOKENS[value.category]}-${String(expectedSourceOrder).padStart(4, '0')}`
     || typeof value.proposedName !== 'string' || value.proposedName !== value.proposedName.trim()
     || !value.proposedName
-    || typeof value.visualForm !== 'string' || value.visualForm !== value.visualForm.trim()
-    || !value.visualForm
+    || typeof value.appearanceSetting !== 'string'
+    || value.appearanceSetting !== value.appearanceSetting.trim()
+    || [...value.appearanceSetting].length > 4000
     || !Array.isArray(value.evidence) || value.evidence.length === 0
     || !value.evidence.every((evidence) => evidenceMatchesDocument(
       evidence, episode, document.normalizedText
@@ -76,7 +78,7 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
   });
   return exactKeys(value, [
     'candidateCount', 'category', 'inputFingerprint', 'operationId', 'schemaId', 'schemaSha256',
-    'sourceFingerprint', 'status', 'templateRevision'
+    'sourceFingerprint', 'status'
   ])
     && value.category === category
     && value.status === 'succeeded'
@@ -85,7 +87,6 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     && value.candidateCount === candidateCount
     && value.schemaId === outputSchema.$id
     && value.schemaSha256 === jsonSha256(outputSchema)
-    && value.templateRevision === EPISODE_CANDIDATE_TEMPLATE_REVISION
     && value.inputFingerprint === episodeCandidateInputFingerprint({
       sourceFingerprint: document.sourceFingerprint,
       episode,
@@ -98,12 +99,17 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
   const episode = document?.episodes?.find(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex);
   if (!episode
     || !exactKeys(value, [
-      'candidates', 'checkpoints', 'episodeIndex', 'operationId', 'sourceFingerprint', 'status'
+      'candidates', 'checkpoints', 'episode', 'episodeIndex', 'operationId', 'sourceFingerprint',
+      'status'
     ])
     || value.status !== 'succeeded'
     || value.episodeIndex !== expectedEpisodeIndex
     || !episodeOperationIdIsValid(value.operationId)
     || value.sourceFingerprint !== document.sourceFingerprint
+    || !isDeepStrictEqual(
+      value.episode,
+      episodeCandidateContext({ episode, normalizedText: document.normalizedText })
+    )
     || !Array.isArray(value.checkpoints)
     || value.checkpoints.length !== EPISODE_CANDIDATE_CATEGORIES.length
     || !Array.isArray(value.candidates)) {

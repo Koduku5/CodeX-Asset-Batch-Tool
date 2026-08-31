@@ -1,5 +1,8 @@
 import { fail } from './contracts.mjs';
-import { EPISODE_CANDIDATE_CATEGORIES } from './episode-candidate-schema.mjs';
+import {
+  EPISODE_CANDIDATE_CATEGORIES,
+  episodeCandidateContext
+} from './episode-candidate-schema.mjs';
 import {
   readEpisodeCandidateResult,
   writeEpisodeCandidateResult
@@ -296,6 +299,7 @@ export const extractEpisodeCandidates = async ({
     operationId,
     episodeIndex,
     sourceFingerprint: document.sourceFingerprint,
+    episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
     checkpoints: categoryResults.map(({ checkpoint }) => checkpoint),
     candidates: categoryResults.flatMap(({ candidates }) => candidates)
   }), document);

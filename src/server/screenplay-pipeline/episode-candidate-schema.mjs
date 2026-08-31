@@ -6,7 +6,6 @@ export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
 export const EPISODE_CANDIDATE_CATEGORY_TOKENS = Object.freeze({
   characters: 'CHAR', extras: 'CROWD', scenes: 'SCENE', props: 'PROP', creatures: 'CREATURE'
 });
-export const EPISODE_CANDIDATE_TEMPLATE_REVISION = 'episode-visual-form-candidates-v1';
 
 const evidenceSchema = Object.freeze({
   type: 'object',
@@ -22,7 +21,7 @@ const evidenceSchema = Object.freeze({
 
 export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFingerprint }) => ({
   $schema: 'https://json-schema.org/draft/2020-12/schema',
-  $id: `https://ka.local/schemas/episode-visual-form-candidates/${category}/v1`,
+  $id: `https://ka.local/schemas/episode-visual-form-candidates/${category}/v2`,
   type: 'object',
   additionalProperties: false,
   properties: {
@@ -37,7 +36,7 @@ export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFin
         additionalProperties: false,
         properties: {
           proposedName: { type: 'string', minLength: 1, maxLength: 200, pattern: '\\S' },
-          visualForm: { type: 'string', minLength: 1, maxLength: 1000, pattern: '\\S' },
+          appearanceSetting: { type: 'string', maxLength: 4000 },
           evidence: {
             type: 'array',
             minItems: 1,
@@ -45,7 +44,7 @@ export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFin
             items: evidenceSchema
           }
         },
-        required: ['proposedName', 'visualForm', 'evidence']
+        required: ['proposedName', 'appearanceSetting', 'evidence']
       }
     }
   },
@@ -56,6 +55,16 @@ export const jsonSha256 = (value) => createHash('sha256')
   .update(JSON.stringify(value), 'utf8')
   .digest('hex');
 
+export const episodeCandidateContext = ({ episode, normalizedText }) => Object.freeze({
+  ...structuredClone(episode),
+  text: new TextDecoder('utf-8', { fatal: true }).decode(
+    Buffer.from(normalizedText, 'utf8').subarray(
+      episode.sourceSpan.startByte,
+      episode.sourceSpan.endByte
+    )
+  )
+});
+
 export const episodeCandidateInputFingerprint = ({
   sourceFingerprint, episode, category, normalizedText
 }) => createHash('sha256')
@@ -64,12 +73,6 @@ export const episodeCandidateInputFingerprint = ({
     sourceFingerprint,
     episodeIndex: episode.episodeIndex,
     category,
-    sourceSpan: episode.sourceSpan,
-    text: new TextDecoder('utf-8', { fatal: true }).decode(
-      Buffer.from(normalizedText, 'utf8').subarray(
-        episode.sourceSpan.startByte,
-        episode.sourceSpan.endByte
-      )
-    )
+    episode: episodeCandidateContext({ episode, normalizedText })
   }), 'utf8')
   .digest('hex');

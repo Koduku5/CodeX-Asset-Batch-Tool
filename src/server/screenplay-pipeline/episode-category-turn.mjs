@@ -3,7 +3,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import { fail } from './contracts.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
-  EPISODE_CANDIDATE_TEMPLATE_REVISION,
+  episodeCandidateContext,
   episodeCandidateInputFingerprint,
   episodeCandidateOutputSchema,
   jsonSha256
@@ -41,9 +41,9 @@ const canonicalCandidates = ({ output, category, episode, document }) => {
   const grouped = new Map();
   for (const candidate of output.candidates) {
     const proposedName = candidate.proposedName.trim();
-    const visualForm = candidate.visualForm.trim();
-    const key = `${proposedName}\0${visualForm}`;
-    const group = grouped.get(key) ?? { proposedName, visualForm, evidence: new Map() };
+    const appearanceSetting = candidate.appearanceSetting.trim();
+    const key = `${proposedName}\0${appearanceSetting}`;
+    const group = grouped.get(key) ?? { proposedName, appearanceSetting, evidence: new Map() };
     for (const rawEvidence of candidate.evidence) {
       const evidence = canonicalEvidence(rawEvidence, episode, document.normalizedText);
       group.evidence.set(
@@ -63,14 +63,14 @@ const canonicalCandidates = ({ output, category, episode, document }) => {
   })).sort((left, right) => (
     left.evidence[0].sourceSpan.startByte - right.evidence[0].sourceSpan.startByte
     || compareText(left.proposedName, right.proposedName)
-    || compareText(left.visualForm, right.visualForm)
+    || compareText(left.appearanceSetting, right.appearanceSetting)
   ));
   return ordered.map((candidate, offset) => Object.freeze({
     candidateId: `CAND-EP${String(episode.episodeIndex).padStart(4, '0')}-${EPISODE_CANDIDATE_CATEGORY_TOKENS[category]}-${String(offset + 1).padStart(4, '0')}`,
     episodeIndex: episode.episodeIndex,
     category,
     proposedName: candidate.proposedName,
-    visualForm: candidate.visualForm,
+    appearanceSetting: candidate.appearanceSetting,
     sourceFingerprint: document.sourceFingerprint,
     sourceOrder: offset + 1,
     evidence: candidate.evidence
@@ -124,16 +124,10 @@ export const runEpisodeCategoryTurn = async ({
       episodeIndex: episode.episodeIndex,
       category,
       sourceFingerprint: document.sourceFingerprint,
-      episode: Object.freeze({
-        originalLabel: episode.originalLabel,
-        sourceSpan: structuredClone(episode.sourceSpan),
-        scenes: structuredClone(episode.scenes),
-        text: sourceSlice(document.normalizedText, episode.sourceSpan.startByte, episode.sourceSpan.endByte)
-      }),
+      episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
       outputSchema,
       schemaId,
       schemaSha256,
-      templateRevision: EPISODE_CANDIDATE_TEMPLATE_REVISION,
       inputFingerprint,
       recordAttemptIdentity: registerIdentity
     }));
@@ -199,7 +193,6 @@ export const runEpisodeCategoryTurn = async ({
       candidateCount: candidates.length,
       schemaId,
       schemaSha256,
-      templateRevision: EPISODE_CANDIDATE_TEMPLATE_REVISION,
       inputFingerprint
     }),
     candidates

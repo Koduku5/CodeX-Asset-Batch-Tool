@@ -19,8 +19,12 @@ const createFixture = async (context, {
   context.after(() => rm(root, { recursive: true, force: true }));
   const engineRoot = join(root, 'engine');
   const softwareRoot = join(root, 'software');
-  await mkdir(join(engineRoot, 'assets'), { recursive: true });
+  const candidatePromptRoot = join(engineRoot, 'assets', '剧本资产分析', '候选提取');
+  await mkdir(candidatePromptRoot, { recursive: true });
   await writeFile(join(engineRoot, 'assets', 'catalog.json'), '{}\n', 'utf8');
+  await Promise.all(['characters', 'extras', 'scenes', 'props', 'creatures'].map((category) => (
+    writeFile(join(candidatePromptRoot, `${category}.md`), `${category} test prompt\n`, 'utf8')
+  )));
   const workspace = createSoftwareWorkspace({
     softwareRoot,
     engineRoot
@@ -87,11 +91,11 @@ const createCommittedReviewFixture = async (context, {
     await invocation.recordAttemptIdentity({ threadId, turnId });
     const candidates = invocation.category === 'characters'
       ? [
-          { proposedName: '林舟', visualForm: '灰色工作服', evidence: [evidenceFor('林舟')] },
-          { proposedName: '林川', visualForm: '灰色工作服', evidence: [evidenceFor('林川')] }
+          { proposedName: '林舟', appearanceSetting: '灰色工作服', evidence: [evidenceFor('林舟')] },
+          { proposedName: '林川', appearanceSetting: '灰色工作服', evidence: [evidenceFor('林川')] }
         ]
       : invocation.category === 'props'
-        ? [{ proposedName: propName, visualForm: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
+        ? [{ proposedName: propName, appearanceSetting: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
         : [];
     return {
       threadId,
@@ -154,19 +158,19 @@ const createAppearanceReviewFixture = async (context, {
     let candidates = [];
     if (invocation.category === 'characters' && invocation.episodeIndex === 1) {
       candidates = [
-        { proposedName: '林舟', visualForm: '工作服', evidence: [{ sceneIndex: 1, ...evidenceFor('林舟') }] },
-        { proposedName: '林川', visualForm: '工作服', evidence: [{ sceneIndex: 1, ...evidenceFor('林川') }] }
+        { proposedName: '林舟', appearanceSetting: '工作服', evidence: [{ sceneIndex: 1, ...evidenceFor('林舟') }] },
+        { proposedName: '林川', appearanceSetting: '工作服', evidence: [{ sceneIndex: 1, ...evidenceFor('林川') }] }
       ];
     } else if (invocation.category === 'characters' && invocation.episodeIndex === 2) {
       candidates = [{
         proposedName: '林舟',
-        visualForm: '工作服',
+        appearanceSetting: '工作服',
         evidence: [{ sceneIndex: 2, ...evidenceFor('林舟', screenplay.indexOf('第二集')) }]
       }];
     } else if (invocation.category === 'props' && invocation.episodeIndex === 1) {
       candidates = [{
         proposedName: '铜钥匙',
-        visualForm: '旧铜钥匙',
+        appearanceSetting: '旧铜钥匙',
         evidence: [{ sceneIndex: 1, ...evidenceFor('铜钥匙') }]
       }];
     }
