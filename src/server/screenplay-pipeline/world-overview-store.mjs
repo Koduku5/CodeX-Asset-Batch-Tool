@@ -76,6 +76,7 @@ const validateRevision = (value, expectedReference = null) => {
     || !exactKeys(value.invocation, INVOCATION_KEYS)
     || !worldIdentifierIsValid(value.invocation.threadId)
     || !worldIdentifierIsValid(value.invocation.turnId)
+    || value.invocation.threadMode !== 'new_thread'
     || typeof value.genre !== 'string' || !value.genre
     || typeof value.content !== 'string' || !value.content
     || value.worldHash !== jsonSha256(revisionPayload(value))) {

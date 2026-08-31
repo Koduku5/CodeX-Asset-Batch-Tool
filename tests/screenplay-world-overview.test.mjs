@@ -407,6 +407,33 @@ test('committed world data excludes prompt binding metadata and survives later p
   assert.deepEqual(fixture.calls, callsAfterCommit);
 });
 
+test('a committed revision cannot forge new-thread proof even with a recomputed hash', async (context) => {
+  const fixture = await createFixture(context);
+  await completeAndSeal(fixture);
+  const request = {
+    projectId: fixture.projectId,
+    operationId: 'world-revision-thread-proof'
+  };
+  await fixture.supervisor.generateWorldOverview(request);
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const [revisionName] = await readdir(storage.worldOverviewRevisions);
+  const revisionPath = join(storage.worldOverviewRevisions, revisionName);
+  const revision = JSON.parse(await readFile(revisionPath, 'utf8'));
+  revision.invocation.threadMode = 'existing_thread';
+  const { worldHash: _discardedHash, ...payload } = revision;
+  revision.worldHash = createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
+  await writeFile(revisionPath, `${JSON.stringify(revision, null, 2)}\n`, 'utf8');
+  const current = JSON.parse(await readFile(storage.worldOverviewCurrent, 'utf8'));
+  current.worldHash = revision.worldHash;
+  await writeFile(storage.worldOverviewCurrent, `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+
+  const restarted = createScreenplayPipelineSupervisor(fixture.supervisorOptions);
+  await assert.rejects(restarted.generateWorldOverview(request), {
+    code: 'WORLD_OVERVIEW_STATE_INVALID'
+  });
+});
+
 test('persisted normalized text cannot be forged independently of the frozen source bytes', async (context) => {
   const fixture = await createFixture(context);
   await completeAndSeal(fixture);
@@ -991,6 +1018,36 @@ test('blocked, cancelled, and incomplete turns stop without retry or a partial w
       assert.equal(turns, 2);
     });
   }
+});
+
+test('inherited Agent response state cannot forge a trusted terminal receipt', async (context) => {
+  const fixture = await createFixture(context, {
+    runWorldTurn: async (invocation) => {
+      const identity = {
+        threadId: 'world-inherited-response-thread',
+        turnId: 'world-inherited-response-turn',
+        threadMode: 'new_thread'
+      };
+      await invocation.recordInvocationIdentity(identity);
+      return Object.create({
+        status: 'cancelled',
+        threadId: identity.threadId,
+        turnId: identity.turnId,
+        output: null,
+        toolCalls: []
+      });
+    }
+  });
+  await completeAndSeal(fixture);
+  await assert.rejects(fixture.supervisor.generateWorldOverview({
+    projectId: fixture.projectId,
+    operationId: 'world-inherited-terminal-response'
+  }), { code: 'WORLD_OVERVIEW_AGENT_RESPONSE_INVALID' });
+
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  assert.deepEqual(await readdir(storage.worldOverviewTerminals), []);
+  await access(storage.worldOverviewTransaction);
 });
 
 test('terminal receipt recovery retires the old run fence exactly once after a crash', async (context) => {

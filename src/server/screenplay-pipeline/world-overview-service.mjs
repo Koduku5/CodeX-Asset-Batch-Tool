@@ -50,8 +50,44 @@ const worldInvocationEnvelope = (binding, taskData, outputSchema) => ({
   outputSchema: structuredClone(outputSchema)
 });
 
+const trustedWorldResponse = (response, expectedThreadMode) => {
+  const responseIsRecord = response !== null && typeof response === 'object'
+    && !Array.isArray(response);
+  const prototype = responseIsRecord ? Object.getPrototypeOf(response) : undefined;
+  const descriptors = responseIsRecord ? Object.getOwnPropertyDescriptors(response) : {};
+  const status = descriptors.status?.value;
+  const terminal = ['completed', 'failed', 'blocked', 'cancelled', 'incomplete'].includes(status);
+  const baseKeys = terminal
+    ? ['output', 'status', 'threadId', 'toolCalls', 'turnId']
+    : ['status', 'threadId', 'turnId'];
+  const echoedKeys = [...baseKeys, 'threadMode'].sort();
+  const keys = Object.keys(descriptors).sort();
+  const keysMatch = keys.join('\0') === baseKeys.join('\0')
+    || keys.join('\0') === echoedKeys.join('\0');
+  const ownDataProperties = keys.every((key) => (
+    Object.hasOwn(descriptors[key], 'value')
+    && descriptors[key].get === undefined
+    && descriptors[key].set === undefined
+  ));
+  if (!responseIsRecord || (prototype !== Object.prototype && prototype !== null)
+    || !keysMatch || !ownDataProperties
+    || expectedThreadMode !== 'new_thread'
+    || (Object.hasOwn(descriptors, 'threadMode')
+      && descriptors.threadMode.value !== expectedThreadMode)) {
+    fail('WORLD_OVERVIEW_AGENT_RESPONSE_INVALID',
+      '世界观 Agent response 必须是仅含可信自有数据字段的普通对象');
+  }
+  return Object.freeze({
+    ...Object.fromEntries(baseKeys.map((key) => [key, descriptors[key].value])),
+    threadMode: expectedThreadMode
+  });
+};
+
 const canonicalResult = ({ response, invocation, outputSchema }) => {
-  if (response?.threadId !== invocation.threadId || response?.turnId !== invocation.turnId) {
+  if (response?.threadId !== invocation.threadId
+    || response?.turnId !== invocation.turnId
+    || response?.threadMode !== invocation.threadMode
+    || response?.threadMode !== 'new_thread') {
     fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_CONFLICT', '世界观响应不属于已持久化 exact thread/turn');
   }
   if (!['completed', 'failed', 'blocked', 'cancelled', 'incomplete'].includes(response.status)) {
@@ -259,6 +295,7 @@ export const generateWorldOverview = async ({
         status: 'failed',
         threadId: registeredIdentity.threadId,
         turnId: registeredIdentity.turnId,
+        threadMode: registeredIdentity.threadMode,
         output: null,
         toolCalls: []
       };
@@ -348,6 +385,7 @@ export const generateWorldOverview = async ({
   let result;
   while (result === undefined) {
     try {
+      response = trustedWorldResponse(response, transaction.invocation.threadMode);
       result = canonicalResult({
         response,
         invocation: transaction.invocation,
