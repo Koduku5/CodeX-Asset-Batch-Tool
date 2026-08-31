@@ -1,3 +1,6 @@
+import { fail } from './errors.mjs';
+import { galleryNamespaceKey } from './stable-output-paths.mjs';
+
 export const mergeRestoreDeliveryState = ({
   currentState,
   outputIdentityByGroup = {},
@@ -63,6 +66,19 @@ export const planTrashRestoreState = async ({
   const outputByGroup = Object.fromEntries(Object.entries(previousCurrentByGroup)
     .filter(([groupId, imageId]) => imageId && entry.outputByGroup[groupId])
     .map(([groupId]) => [groupId, entry.outputByGroup[groupId]]));
+  for (const [groupId, outputPath] of Object.entries(outputByGroup)) {
+    const outputNamespace = galleryNamespaceKey(outputPath);
+    const conflictingGroupId = Object.entries(currentIndex.outputByGroup ?? {})
+      .find(([existingGroupId, existingPath]) => (
+        existingGroupId !== groupId
+        && galleryNamespaceKey(existingPath) === outputNamespace
+      ))?.[0];
+    if (conflictingGroupId) {
+      fail('GALLERY_OUTPUT_PATH_CONFLICT', '恢复的主图稳定输出已由其他图片组占用', {
+        status: 409
+      });
+    }
+  }
   const restoredHistoryImageIds = entry.versions
     .filter((version) => previousCurrentByGroup[version.groupId] !== version.imageId)
     .map((version) => version.imageId);
@@ -94,7 +110,11 @@ export const planTrashRestoreState = async ({
     unownedSourceImageIds: [...new Set([
       ...(currentIndex.unownedSourceImageIds ?? []),
       ...entry.imageIds
-    ])].sort()
+    ])].sort(),
+    approvedImageIds: entry.versions
+      .filter((version) => version.wasApproved)
+      .map((version) => version.imageId)
+      .sort()
   });
 };
 
@@ -130,6 +150,10 @@ export const applyRestorePublicationState = ({
   });
   const sourceIdentityByImageId = { ...(currentState?.sourceIdentityByImageId ?? {}) };
   const unownedSourceImageIds = new Set(currentState?.unownedSourceImageIds ?? []);
+  const approvedImageIds = new Set(currentState?.approvedImageIds ?? []);
+  for (const imageId of publication.restore.approvedImageIds ?? []) {
+    approvedImageIds.add(imageId);
+  }
   for (const imageId of publication.restore.unownedSourceImageIds ?? []) {
     delete sourceIdentityByImageId[imageId];
     unownedSourceImageIds.add(imageId);
@@ -142,6 +166,7 @@ export const applyRestorePublicationState = ({
     ...deliveryState,
     sourceIdentityByImageId,
     unownedSourceImageIds: [...unownedSourceImageIds],
+    approvedImageIds: [...approvedImageIds],
     restoredHistoryImageIds: [...restoredHistoryImageIds]
   };
 };

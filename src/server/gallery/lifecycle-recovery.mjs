@@ -1,4 +1,5 @@
 import { completeLifecyclePublication } from './lifecycle-publication.mjs';
+import { galleryNamespaceKey } from './stable-output-paths.mjs';
 
 export const cleanupDeletedSources = async ({
   context,
@@ -8,10 +9,14 @@ export const cleanupDeletedSources = async ({
   removeOwnedPng
 }) => {
   if (!entry) return;
-  const liveSourcePaths = new Set(context.index.receipts.map((receipt) => receipt.source.path));
+  const liveSourcePaths = new Set(context.index.receipts.map((receipt) => (
+    galleryNamespaceKey(receipt.source.path)
+  )));
   for (const version of entry.versions) {
     const receipt = receipts.get(version.imageId);
-    if (!receipt || liveSourcePaths.has(receipt.source.path) || !version.sourceIdentity) continue;
+    if (!receipt
+      || liveSourcePaths.has(galleryNamespaceKey(receipt.source.path))
+      || !version.sourceIdentity) continue;
     try {
       await removeOwnedPng(context, receipt.source.path, receipt.source, version.sourceIdentity);
       await checkpoint();

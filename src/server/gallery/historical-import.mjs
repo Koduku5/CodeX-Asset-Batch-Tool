@@ -3,6 +3,7 @@ import { extname, join, relative, sep } from 'node:path';
 
 import {
   IMAGE_OUTPUT_RELATIVE_ROOT,
+  RECEIPTS_RELATIVE_ROOT,
   SHEET_TO_TYPE,
   TYPE_DIRECTORIES,
   galleryAssetIdMatchesType
@@ -16,6 +17,7 @@ import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
 import { galleryNamespaceKey } from './stable-output-paths.mjs';
+import { trashOutputOrigins } from './lifecycle-state.mjs';
 
 const toRelativePath = (projectRoot, target) => relative(projectRoot, target).split(sep).join('/');
 
@@ -96,6 +98,22 @@ export const scanHistoricalImages = async (
   { beforeWrite = null, trashEntries = [], suppressedOutputPaths = new Set() } = {}
 ) => {
   const generationByPath = await loadGenerationMetadata(projectRoot);
+  const trashedReceipts = new Map();
+  for (const entry of trashEntries) {
+    if (Object.values(entry.outputByGroup ?? {}).length || (entry.versions?.length ?? 0)) continue;
+    for (const imageId of entry.imageIds) {
+      const raw = await readSafeJson(
+        projectRoot,
+        join(projectRoot, ...RECEIPTS_RELATIVE_ROOT, `${imageId}.json`),
+        { optional: true }
+      );
+      if (raw !== null) trashedReceipts.set(imageId, normalizeReceipt(raw));
+    }
+  }
+  const trashOriginNamespaces = trashEntries.map((entry) => ({
+    assetKey: entry.assetKey,
+    namespaces: new Set(trashOutputOrigins(entry, trashedReceipts).map(galleryNamespaceKey))
+  }));
   const suppressedNamespaces = new Set(
     [...suppressedOutputPaths].map(galleryNamespaceKey)
   );
@@ -131,11 +149,8 @@ export const scanHistoricalImages = async (
       relativePath: sourcePath
     });
     const assetKey = makeAssetKey(assetType, asset.assetId);
-    const suppressedByTrash = trashEntries.some((entry) => (
-      entry.assetKey === assetKey
-      && Object.values(entry.outputByGroup).some((outputPath) => (
-        galleryNamespaceKey(outputPath) === sourceNamespace
-      ))
+    const suppressedByTrash = trashOriginNamespaces.some((entry) => (
+      entry.assetKey === assetKey && entry.namespaces.has(sourceNamespace)
     ));
     if (suppressedByTrash || suppressedNamespaces.has(sourceNamespace)) return null;
     let verified;

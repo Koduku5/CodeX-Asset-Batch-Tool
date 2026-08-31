@@ -1968,9 +1968,13 @@ test('restore fails closed when another active primary group claimed its stable 
     deletionId: deleted.deletionId
   }), { code: 'GALLERY_OUTPUT_PATH_CONFLICT' });
   const restarted = fixture.createService();
-  await assert.rejects(restarted.list({ projectId: PROJECT_ID, refresh: true }), {
-    code: 'GALLERY_OUTPUT_PATH_CONFLICT'
-  });
+  const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+  assert.equal(gallery.assets.some((asset) => asset.assetId === ASSET_ID), false);
+  assert.equal(
+    gallery.assets.find((asset) => asset.assetId === SECOND_ASSET_ID)?.currentImageId,
+    replacementImageId
+  );
+  assert.equal((await restarted.listTrash({ projectId: PROJECT_ID })).entries.length, 1);
   assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
 });
 

@@ -1,0 +1,524 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import {
+  access, mkdir, mkdtemp, readFile, readdir, rm, writeFile
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+
+import { createGalleryService } from '../src/server/gallery-service.mjs';
+
+const PRIMARY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
+const OTHER_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+  'base64'
+);
+const PROJECT_ID = 'gallery-trash-identity-regressions';
+const ASSET_ID = 'CHAR-001-EP1';
+const ASSET_NAME = '赵婉';
+const ASSET_KEY = `characters:${ASSET_ID}`;
+const PRIMARY_PATH = `输出/资产图/角色/${ASSET_ID}_${ASSET_NAME}.png`;
+const STATE_ROOT = ['.ka', 'state', 'gallery'];
+
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const imageId = (seed) => `img-${sha256(Buffer.from(seed))}`;
+
+const writeJson = async (target, value) => {
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+};
+
+const writePng = async (root, relativePath, bytes) => {
+  const target = join(root, ...relativePath.split('/'));
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, bytes);
+  return target;
+};
+
+const makeProject = async ({ lifecycleFault } = {}) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-gallery-trash-identity-'));
+  const primaryAbsolute = await writePng(root, PRIMARY_PATH, PRIMARY_PNG);
+  await Promise.all([
+    writeJson(join(root, 'cache', '出图队列.json'), {
+      version: 4,
+      items: [{
+        key: `角色:${ASSET_ID}`,
+        sheetName: '角色',
+        assetId: ASSET_ID,
+        assetName: ASSET_NAME,
+        prompt: '普通主图',
+        outputPath: PRIMARY_PATH,
+        inputFingerprint: 'trash-identity-primary'
+      }]
+    }),
+    writeJson(join(root, 'cache', '出图进度.json'), {
+      version: 3,
+      items: {
+        [`角色:${ASSET_ID}`]: {
+          status: 'completed',
+          backend: 'builtin',
+          outputPath: PRIMARY_PATH,
+          inputFingerprint: 'trash-identity-primary',
+          updatedAt: '2026-08-30T01:00:00.000Z'
+        }
+      }
+    })
+  ]);
+  const createService = (extra = {}) => createGalleryService({
+    resolveProjectRoot: async () => ({ rootPath: root }),
+    clock: () => new Date('2026-08-30T02:00:00.000Z'),
+    dependencies: { ...(lifecycleFault ? { lifecycleFault } : {}), ...extra }
+  });
+  return { root, primaryAbsolute, service: createService(), createService };
+};
+
+const readJson = async (target) => JSON.parse(await readFile(target, 'utf8'));
+const galleryPath = (fixture, ...parts) => join(fixture.root, ...STATE_ROOT, ...parts);
+const receiptPath = (fixture, id) => galleryPath(fixture, 'receipts', `${id}.json`);
+
+const initialIdentity = async (fixture) => {
+  const gallery = await fixture.service.list({ projectId: PROJECT_ID, refresh: true });
+  const rootImageId = gallery.assets[0].currentImageId;
+  const groups = await fixture.service.listImageGroups({
+    projectId: PROJECT_ID,
+    assetId: ASSET_ID
+  });
+  return {
+    rootImageId,
+    primaryGroupId: groups.groups.find((group) => group.groupType === 'primary').groupId
+  };
+};
+
+const primaryRevisionRequest = ({ parentImageId, childImageId, outputPath, bytes = OTHER_PNG }) => ({
+  version: 1,
+  imageId: childImageId,
+  assetKey: ASSET_KEY,
+  assetId: ASSET_ID,
+  assetName: ASSET_NAME,
+  assetType: 'characters',
+  parentImageId,
+  backend: 'builtin',
+  status: 'pending_review',
+  outputPath,
+  usedPrompt: '主图返修',
+  promptSource: 'exact',
+  revisionInstruction: '修正主图',
+  inputFingerprint: sha256(Buffer.from(childImageId)),
+  sourceFile: {
+    path: PRIMARY_PATH,
+    sha256: sha256(PRIMARY_PNG),
+    size: PRIMARY_PNG.length
+  },
+  file: { sha256: sha256(bytes), size: bytes.length, width: 1, height: 1 },
+  createdAt: '2026-08-30T02:01:00.000Z'
+});
+
+const registerOrdinaryPrimary = async (fixture, {
+  assetId, assetName, bytes = OTHER_PNG, seed = assetId
+}) => {
+  const outputPath = `输出/资产图/角色/${assetId}_${assetName}.png`;
+  await writePng(fixture.root, outputPath, bytes);
+  const id = imageId(seed);
+  const registered = await fixture.service.registerReceipt({
+    projectId: PROJECT_ID,
+    receipt: {
+      version: 1,
+      imageId: id,
+      assetKey: `characters:${assetId}`,
+      assetId,
+      assetName,
+      assetType: 'characters',
+      parentImageId: null,
+      backend: 'builtin',
+      status: 'current',
+      outputPath,
+      usedPrompt: '普通出图',
+      promptSource: 'exact',
+      revisionInstruction: '',
+      inputFingerprint: sha256(Buffer.from(id)),
+      file: { sha256: sha256(bytes), size: bytes.length, width: 1, height: 1 },
+      createdAt: '2026-08-30T02:05:00.000Z'
+    }
+  });
+  return { imageId: id, outputPath, registered };
+};
+
+const findStoredReceipts = async (fixture) => {
+  const directory = galleryPath(fixture, 'receipts');
+  return Promise.all((await readdir(directory))
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => readJson(join(directory, name))));
+};
+
+test('Windows casing aliases never let history deletion or purge remove a live source',
+  { skip: process.platform !== 'win32' }, async (t) => {
+    await t.test('primary history delete preserves the current stable output', async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const { rootImageId } = await initialIdentity(fixture);
+      const childImageId = imageId('primary-case-only-history');
+      const casingAlias = PRIMARY_PATH.toLowerCase();
+      await fixture.service.registerReceipt({
+        projectId: PROJECT_ID,
+        receipt: primaryRevisionRequest({
+          parentImageId: rootImageId,
+          childImageId,
+          outputPath: casingAlias,
+          bytes: PRIMARY_PNG
+        })
+      });
+
+      await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: childImageId,
+        scope: 'branch'
+      });
+
+      assert.deepEqual(await readFile(fixture.primaryAbsolute), PRIMARY_PNG);
+      assert.equal((await fixture.createService().list({ projectId: PROJECT_ID, refresh: true }))
+        .assets[0].currentImageId, rootImageId);
+    });
+
+    await t.test('derived history purge preserves the casing-aliased live current source',
+      async (context) => {
+        const fixture = await makeProject();
+        context.after(() => rm(fixture.root, { recursive: true, force: true }));
+        const { rootImageId } = await initialIdentity(fixture);
+        const firstImageId = imageId('derived-case-history');
+        const secondImageId = imageId('derived-case-current');
+        const firstPath = `输出/资产图/返修/角色/${ASSET_ID}/Case-Alias.png`;
+        const secondPath = firstPath.toLowerCase();
+        await writePng(fixture.root, firstPath, OTHER_PNG);
+        const makeDerived = (id, sourcePath, createdAt) => ({
+          version: 3,
+          kind: 'gallery-image-receipt',
+          imageId: id,
+          assetKey: ASSET_KEY,
+          assetId: ASSET_ID,
+          assetName: ASSET_NAME,
+          assetType: 'characters',
+          parentImageId: rootImageId,
+          derivation: {
+            presetId: 'character-turnaround',
+            presetVersion: 2,
+            presetTitle: '角色三视图',
+            outputPurpose: 'turnaround'
+          },
+          backend: 'builtin',
+          originKind: 'derivation',
+          prompt: '角色三视图',
+          promptSource: 'exact',
+          revisionInstruction: '',
+          storedStatus: 'pending',
+          inputFingerprint: sha256(Buffer.from(id)),
+          source: {
+            path: sourcePath,
+            sha256: sha256(OTHER_PNG),
+            size: OTHER_PNG.length,
+            width: 1,
+            height: 1
+          },
+          createdAt
+        });
+        const first = await fixture.service.registerReceipt({
+          projectId: PROJECT_ID,
+          receipt: makeDerived(firstImageId, firstPath, '2026-08-30T02:01:00.000Z')
+        });
+        await fixture.service.registerReceipt({
+          projectId: PROJECT_ID,
+          receipt: makeDerived(secondImageId, secondPath, '2026-08-30T02:02:00.000Z')
+        });
+        const currentState = await readJson(galleryPath(fixture, 'current.json'));
+        const firstReceipt = await readJson(receiptPath(fixture, firstImageId));
+        await writeJson(galleryPath(fixture, 'trash-state.v1.json'), {
+          version: 1,
+          updatedAt: '2026-08-30T02:03:00.000Z',
+          entries: [{
+            deletionId: `gallery-delete-${'a'.repeat(32)}`,
+            scope: 'branch',
+            imageIds: [firstImageId],
+            assetKey: ASSET_KEY,
+            assetId: ASSET_ID,
+            assetName: ASSET_NAME,
+            assetType: 'characters',
+            previousCurrentImageId: rootImageId,
+            previousCurrentByGroup: { [first.groupId]: secondImageId },
+            versions: [{
+              imageId: firstImageId,
+              versionId: firstImageId,
+              assetKey: ASSET_KEY,
+              groupId: first.groupId,
+              purpose: 'turnaround',
+              parentImageId: rootImageId,
+              sourceImageId: rootImageId,
+              wasCurrent: false,
+              sourceIdentity: currentState.sourceIdentityByImageId[firstImageId]
+            }],
+            outputByGroup: {},
+            outputOwnershipByGroup: {},
+            deletedAt: '2026-08-30T02:03:00.000Z',
+            purgeAt: '2026-09-06T02:03:00.000Z'
+          }]
+        });
+        assert.equal(firstReceipt.source.path, firstPath);
+
+        await fixture.createService().permanentlyDeleteTrash({
+          projectId: PROJECT_ID,
+          deletionId: `gallery-delete-${'a'.repeat(32)}`
+        });
+
+        assert.deepEqual(await readFile(join(fixture.root, ...secondPath.split('/'))), OTHER_PNG);
+        const group = await fixture.createService().getImageGroup({
+          projectId: PROJECT_ID,
+          groupId: first.groupId
+        });
+        assert.equal(group.currentVersionId, secondImageId);
+      });
+  });
+
+test('legacy trash without version or output maps suppresses its original delivery origin', async (t) => {
+  for (const state of ['same', 'different', 'invalid', 'missing']) {
+    await t.test(state, async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const { rootImageId } = await initialIdentity(fixture);
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: rootImageId,
+        scope: 'asset'
+      });
+      const trashPath = galleryPath(fixture, 'trash-state.v1.json');
+      const trash = await readJson(trashPath);
+      delete trash.entries[0].versions;
+      delete trash.entries[0].outputByGroup;
+      delete trash.entries[0].outputOwnershipByGroup;
+      await writeJson(trashPath, trash);
+      if (state === 'same') await writePng(fixture.root, PRIMARY_PATH, PRIMARY_PNG);
+      if (state === 'different') await writePng(fixture.root, PRIMARY_PATH, OTHER_PNG);
+      if (state === 'invalid') await writePng(fixture.root, PRIMARY_PATH, Buffer.from('not png'));
+
+      const restarted = fixture.createService();
+      const gallery = await restarted.list({
+        projectId: PROJECT_ID,
+        refresh: true,
+        limit: 100,
+        offset: 0
+      });
+      assert.equal(gallery.assets.some((asset) => asset.assetId === ASSET_ID), false);
+      const [entry] = (await restarted.listTrash({ projectId: PROJECT_ID })).entries;
+      assert.equal(entry.deletionId, deleted.deletionId);
+      assert.equal(entry.canRestore, false);
+
+      const replay = await fixture.createService().list({
+        projectId: PROJECT_ID,
+        refresh: true,
+        limit: 100,
+        offset: 0
+      });
+      assert.equal(replay.assets.some((asset) => asset.assetId === ASSET_ID), false);
+    });
+  }
+});
+
+test('permanent purge removes only exact covered aliases and preserves referenced blobs', async (t) => {
+  const fixture = await makeProject();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await initialIdentity(fixture);
+  const formal = await registerOrdinaryPrimary(fixture, {
+    assetId: 'CHAR-003-EP1', assetName: '回收别名', seed: 'formal-covered-alias'
+  });
+  const keeper = await registerOrdinaryPrimary(fixture, {
+    assetId: 'CHAR-004-EP1', assetName: '共享存储', seed: 'keeper-shared-blob'
+  });
+  const stored = await findStoredReceipts(fixture);
+  const alias = stored.find((receipt) => (
+    receipt.originKind === 'historical_import'
+    && receipt.source.path === formal.outputPath
+    && receipt.imageId !== formal.imageId
+  ));
+  assert.ok(alias);
+  const formalReceipt = await readJson(receiptPath(fixture, formal.imageId));
+  const keeperReceipt = await readJson(receiptPath(fixture, keeper.imageId));
+  assert.equal(formalReceipt.blobPath, keeperReceipt.blobPath);
+
+  const deleted = await fixture.service.deleteImages({
+    projectId: PROJECT_ID,
+    imageId: formal.imageId,
+    scope: 'asset'
+  });
+  await writePng(fixture.root, formal.outputPath, PRIMARY_PNG);
+  const replacementId = imageId('replacement-owner-after-alias-trash');
+  await fixture.service.registerReceipt({
+    projectId: PROJECT_ID,
+    receipt: {
+      version: 1,
+      imageId: replacementId,
+      assetKey: 'characters:CHAR-005-EP1',
+      assetId: 'CHAR-005-EP1',
+      assetName: '新主人',
+      assetType: 'characters',
+      parentImageId: null,
+      backend: 'builtin',
+      status: 'current',
+      outputPath: formal.outputPath,
+      usedPrompt: '复用已释放输出路径',
+      promptSource: 'exact',
+      revisionInstruction: '',
+      inputFingerprint: sha256(Buffer.from(replacementId)),
+      file: {
+        sha256: sha256(PRIMARY_PNG),
+        size: PRIMARY_PNG.length,
+        width: 1,
+        height: 1
+      },
+      createdAt: '2026-08-30T02:06:00.000Z'
+    }
+  });
+  await assert.rejects(fixture.service.restoreTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  }), { code: 'GALLERY_OUTPUT_PATH_CONFLICT' });
+  await fixture.service.permanentlyDeleteTrash({
+    projectId: PROJECT_ID,
+    deletionId: deleted.deletionId
+  });
+
+  await assert.rejects(access(receiptPath(fixture, alias.imageId)), { code: 'ENOENT' });
+  await access(join(fixture.root, ...keeperReceipt.blobPath.split('/')));
+  for (const service of [fixture.service, fixture.createService()]) {
+    const gallery = await service.list({
+      projectId: PROJECT_ID,
+      refresh: true,
+      limit: 100,
+      offset: 0
+    });
+    assert.equal(gallery.assets.flatMap((asset) => asset.versions)
+      .some((version) => [formal.imageId, alias.imageId].includes(version.imageId)), false);
+    assert.equal(gallery.assets.some((asset) => asset.currentImageId === keeper.imageId), true);
+    assert.equal(gallery.assets.some((asset) => asset.currentImageId === replacementId), true);
+  }
+  assert.deepEqual(await readFile(join(fixture.root, ...formal.outputPath.split('/'))), PRIMARY_PNG);
+});
+
+test('restore preserves explicit approval across normal, whole-asset, and crash replay paths',
+  async (t) => {
+    const scenarios = [
+      { name: 'existing group', wholeAsset: false, crash: false },
+      { name: 'whole asset', wholeAsset: true, crash: false },
+      { name: 'after trash persist replay', wholeAsset: false, crash: true }
+    ];
+    for (const scenario of scenarios) {
+      await t.test(scenario.name, async (context) => {
+        const fixture = await makeProject();
+        context.after(() => rm(fixture.root, { recursive: true, force: true }));
+        const { rootImageId } = await initialIdentity(fixture);
+        const revisionImageId = imageId(`approved-${scenario.name}`);
+        const revisionPath = `输出/资产图/返修/角色/${ASSET_ID}/${revisionImageId}.png`;
+        await writePng(fixture.root, revisionPath, OTHER_PNG);
+        const registered = await fixture.service.registerReceipt({
+          projectId: PROJECT_ID,
+          receipt: primaryRevisionRequest({
+            parentImageId: rootImageId,
+            childImageId: revisionImageId,
+            outputPath: revisionPath
+          })
+        });
+        await fixture.service.setCurrent({
+          projectId: PROJECT_ID,
+          imageId: revisionImageId,
+          operationId: sha256(Buffer.from(`approve-${scenario.name}`)).slice(0, 32)
+        });
+        if (!scenario.wholeAsset) {
+          await fixture.service.setCurrent({
+            projectId: PROJECT_ID,
+            imageId: rootImageId,
+            operationId: sha256(Buffer.from(`demote-${scenario.name}`)).slice(0, 32)
+          });
+        }
+        const deleted = await fixture.service.deleteImages({
+          projectId: PROJECT_ID,
+          imageId: scenario.wholeAsset ? rootImageId : revisionImageId,
+          scope: scenario.wholeAsset ? 'asset' : 'branch'
+        });
+        if (scenario.wholeAsset) {
+          await writePng(fixture.root, PRIMARY_PATH, OTHER_PNG);
+        }
+        if (scenario.crash) {
+          const crashing = fixture.createService({
+            lifecycleFault: async (stage) => {
+              if (stage !== 'after_restore_trash_persist') return;
+              const error = new Error('crash:approval-restore');
+              error.simulateProcessCrash = true;
+              throw error;
+            }
+          });
+          await assert.rejects(crashing.restoreTrash({
+            projectId: PROJECT_ID,
+            deletionId: deleted.deletionId
+          }), /crash:approval-restore/u);
+        } else {
+          await fixture.service.restoreTrash({
+            projectId: PROJECT_ID,
+            deletionId: deleted.deletionId
+          });
+        }
+        const restarted = fixture.createService();
+        if (scenario.wholeAsset) {
+          const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+          assert.equal(gallery.assets.find((asset) => asset.assetId === ASSET_ID).currentImageId,
+            revisionImageId);
+          const currentState = await readJson(galleryPath(fixture, 'current.json'));
+          assert.equal(currentState.approvedImageIds.includes(revisionImageId), true);
+        } else {
+          const group = await restarted.getImageGroup({
+            projectId: PROJECT_ID,
+            groupId: registered.groupId
+          });
+          assert.equal(group.historyVersions.find((version) => (
+            version.imageId === revisionImageId
+          ))?.reviewStatus, 'history');
+          const gallery = await restarted.list({ projectId: PROJECT_ID, refresh: true });
+          assert.equal(gallery.assets.find((asset) => asset.assetId === ASSET_ID)
+            .pendingReviewCount, 0);
+        }
+      });
+    }
+
+    await t.test('unapproved pending revision remains pending after restore', async (context) => {
+      const fixture = await makeProject();
+      context.after(() => rm(fixture.root, { recursive: true, force: true }));
+      const { rootImageId } = await initialIdentity(fixture);
+      const revisionImageId = imageId('unapproved-restore');
+      const revisionPath = `输出/资产图/返修/角色/${ASSET_ID}/${revisionImageId}.png`;
+      await writePng(fixture.root, revisionPath, OTHER_PNG);
+      const registered = await fixture.service.registerReceipt({
+        projectId: PROJECT_ID,
+        receipt: primaryRevisionRequest({
+          parentImageId: rootImageId,
+          childImageId: revisionImageId,
+          outputPath: revisionPath
+        })
+      });
+      const deleted = await fixture.service.deleteImages({
+        projectId: PROJECT_ID,
+        imageId: revisionImageId,
+        scope: 'branch'
+      });
+      await fixture.service.restoreTrash({
+        projectId: PROJECT_ID,
+        deletionId: deleted.deletionId
+      });
+
+      const group = await fixture.createService().getImageGroup({
+        projectId: PROJECT_ID,
+        groupId: registered.groupId
+      });
+      assert.equal(group.historyVersions.find((version) => (
+        version.imageId === revisionImageId
+      ))?.reviewStatus, 'pending');
+    });
+  });

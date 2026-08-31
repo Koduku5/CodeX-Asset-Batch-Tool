@@ -225,6 +225,7 @@ const normalizeJournal = (value) => {
   const restoreUnownedOutputs = restore?.unownedOutputByGroup ?? {};
   const restoreMissingOutputs = restore?.missingOutputByGroup ?? {};
   const restoreUnownedSources = restore?.unownedSourceImageIds ?? [];
+  const restoreApprovedImages = restore?.approvedImageIds ?? [];
   if (!outputOwnershipByGroup || typeof outputOwnershipByGroup !== 'object'
     || Array.isArray(outputOwnershipByGroup)
     || Object.entries(outputOwnershipByGroup).some(([groupId, ownership]) => (
@@ -275,6 +276,10 @@ const normalizeJournal = (value) => {
       || !Array.isArray(restoreUnownedSources)
       || restoreUnownedSources.some((imageId) => !IMAGE_ID_PATTERN.test(imageId ?? ''))
       || new Set(restoreUnownedSources).size !== restoreUnownedSources.length
+      || !Array.isArray(restoreApprovedImages)
+      || restoreApprovedImages.some((imageId) => !IMAGE_ID_PATTERN.test(imageId ?? ''))
+      || new Set(restoreApprovedImages).size !== restoreApprovedImages.length
+      || restoreApprovedImages.some((imageId) => !restoreUnownedSources.includes(imageId))
       || Object.entries(restore.previousCurrentByGroup).some(([groupId, imageId]) => (
         !IMAGE_GROUP_ID_PATTERN.test(groupId)
         || (imageId !== null && !IMAGE_ID_PATTERN.test(imageId ?? ''))
@@ -296,7 +301,8 @@ const normalizeJournal = (value) => {
       outputIdentityByGroup: Object.freeze({ ...restoreOutputIdentities }),
       unownedOutputByGroup: Object.freeze({ ...restoreUnownedOutputs }),
       missingOutputByGroup: Object.freeze({ ...restoreMissingOutputs }),
-      unownedSourceImageIds: Object.freeze([...restoreUnownedSources])
+      unownedSourceImageIds: Object.freeze([...restoreUnownedSources]),
+      approvedImageIds: Object.freeze([...restoreApprovedImages])
     }),
     ownedRemoval: ownedRemoval === null ? null : Object.freeze({
       phase: ownedRemoval.phase,

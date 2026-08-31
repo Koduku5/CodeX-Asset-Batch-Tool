@@ -5,7 +5,10 @@ import { validFileIdentity } from './publication-identity.mjs';
 import { readSafeJson } from './path-safety.mjs';
 import { writeJsonAtomic } from './persistence.mjs';
 import { cleanText, isObject, makeAssetKey } from './receipt-contracts.mjs';
-import { omitCoveredHistoricalAliases } from './stable-output-paths.mjs';
+import {
+  galleryNamespaceKey,
+  omitCoveredHistoricalAliases
+} from './stable-output-paths.mjs';
 
 const FORMAL_TYPES = new Set(GALLERY_TYPES.filter((type) => type !== 'external'));
 const EXTERNAL_ASSET_KEY = /^external:external-[a-f0-9]{32}$/u;
@@ -82,7 +85,19 @@ const normalizeTrashEntry = (value) => {
     fail('GALLERY_TRASH_STATE_INVALID', '图库回收站原图片组 current 状态无效', { status: 409 });
   }
   const versions = value.versions === undefined ? [] : value.versions;
-  if (!Array.isArray(versions) || versions.length !== 0 && versions.length !== value.imageIds.length) {
+  const coveredAliasImageIds = value.coveredAliasImageIds === undefined
+    ? []
+    : value.coveredAliasImageIds;
+  if (!Array.isArray(coveredAliasImageIds)
+    || new Set(coveredAliasImageIds).size !== coveredAliasImageIds.length
+    || coveredAliasImageIds.some((imageId) => (
+      !IMAGE_ID_PATTERN.test(imageId) || !value.imageIds.includes(imageId)
+    ))) {
+    fail('GALLERY_TRASH_STATE_INVALID', '图库回收站隐藏别名清单无效', { status: 409 });
+  }
+  const expectedVersionCount = value.imageIds.length - coveredAliasImageIds.length;
+  if (!Array.isArray(versions)
+    || versions.length !== 0 && versions.length !== expectedVersionCount) {
     fail('GALLERY_TRASH_STATE_INVALID', '图库回收站版本身份清单无效', { status: 409 });
   }
   const normalizedVersions = versions.map((version) => {
@@ -98,6 +113,7 @@ const normalizeTrashEntry = (value) => {
         && !IMAGE_ID_PATTERN.test(cleanText(version.sourceImageId)))
       || version.sourceImageId !== version.parentImageId
       || typeof version.wasCurrent !== 'boolean'
+      || (version.wasApproved !== undefined && typeof version.wasApproved !== 'boolean')
       || (version.sourceIdentity !== undefined
         && version.sourceIdentity !== null
         && !validFileIdentity(version.sourceIdentity))) {
@@ -112,12 +128,14 @@ const normalizeTrashEntry = (value) => {
       parentImageId: version.parentImageId === null ? null : cleanText(version.parentImageId),
       sourceImageId: version.sourceImageId === null ? null : cleanText(version.sourceImageId),
       wasCurrent: version.wasCurrent,
+      wasApproved: version.wasApproved === true,
       sourceIdentity: version.sourceIdentity ?? null
     });
   });
   if (normalizedVersions.length && (
     new Set(normalizedVersions.map((version) => version.imageId)).size !== normalizedVersions.length
-    || normalizedVersions.some((version) => !value.imageIds.includes(version.imageId))
+    || normalizedVersions.some((version) => !value.imageIds.includes(version.imageId)
+      || coveredAliasImageIds.includes(version.imageId))
   )) {
     fail('GALLERY_TRASH_STATE_INVALID', '图库回收站版本身份与图片清单不一致', { status: 409 });
   }
@@ -151,6 +169,7 @@ const normalizeTrashEntry = (value) => {
     previousCurrentImageId,
     previousCurrentByGroup: Object.freeze({ ...previousCurrentByGroup }),
     versions: Object.freeze(normalizedVersions),
+    coveredAliasImageIds: Object.freeze([...coveredAliasImageIds]),
     outputByGroup: Object.freeze({ ...outputByGroup }),
     outputOwnershipByGroup: Object.freeze({ ...outputOwnershipByGroup }),
     deletedAt: new Date(value.deletedAt).toISOString(),
@@ -328,12 +347,29 @@ export const activeTrashedImageIds = (trashState) => new Set(
   trashState.entries.flatMap((entry) => entry.imageIds)
 );
 
+export const trashOutputOrigins = (entry, receipts) => {
+  const explicit = Object.values(entry.outputByGroup ?? {});
+  if (explicit.length || (entry.versions?.length ?? 0) > 0) return explicit;
+  return entry.imageIds
+    .map((imageId) => receipts.get(imageId))
+    .filter((receipt) => receipt && (receipt.outputPurpose ?? 'primary') === 'primary')
+    .map((receipt) => receipt.source.path);
+};
+
 export const projectGalleryReceipts = (receipts, lifecycle) => {
   const bindings = new Map(lifecycle.bindings.bindings.map((item) => [item.externalAssetKey, item]));
   const trashed = activeTrashedImageIds(lifecycle.trash);
+  const legacySuppressedOrigins = lifecycle.trash.entries.map((entry) => ({
+    entry,
+    namespaces: new Set(trashOutputOrigins(entry, receipts).map(galleryNamespaceKey))
+  }));
   const projected = new Map();
   for (const [imageId, receipt] of omitCoveredHistoricalAliases(receipts)) {
     if (trashed.has(imageId)) continue;
+    if (receipt.originKind === 'historical_import' && legacySuppressedOrigins.some((item) => (
+      item.entry.assetKey === receipt.assetKey
+      && item.namespaces.has(galleryNamespaceKey(receipt.source.path))
+    ))) continue;
     const binding = bindings.get(receipt.assetKey);
     if (!binding) {
       projected.set(imageId, Object.freeze({
