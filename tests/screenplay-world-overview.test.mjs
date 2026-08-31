@@ -996,6 +996,8 @@ test('blocked, cancelled, and incomplete turns stop without retry or a partial w
 test('terminal receipt recovery retires the old run fence exactly once after a crash', async (context) => {
   let injected = false;
   let turns = 0;
+  let lateIdentityRegistration = null;
+  let firstIdentity = null;
   const fixture = await createFixture(context, {
     runWorldTurn: async (invocation) => {
       turns += 1;
@@ -1006,6 +1008,8 @@ test('terminal receipt recovery retires the old run fence exactly once after a c
       };
       await invocation.recordInvocationIdentity(identity);
       if (invocation.operationId === 'world-terminal-crash') {
+        lateIdentityRegistration = invocation.recordInvocationIdentity;
+        firstIdentity = identity;
         return { status: 'cancelled', ...identity, output: null, toolCalls: [] };
       }
       return {
@@ -1031,6 +1035,9 @@ test('terminal receipt recovery retires the old run fence exactly once after a c
     code: 'INJECTED_WORLD_CRASH'
   });
   assert.equal(turns, 1);
+  await assert.rejects(lateIdentityRegistration(firstIdentity), {
+    code: 'WORLD_OVERVIEW_OPERATION_RETIRED'
+  });
 
   const restarted = createScreenplayPipelineSupervisor(fixture.supervisorOptions);
   await assert.rejects(restarted.generateWorldOverview(oldRequest), {

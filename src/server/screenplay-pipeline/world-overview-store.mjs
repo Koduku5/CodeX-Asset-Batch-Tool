@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -19,10 +19,7 @@ import {
   worldCapacityEnvelopeIsValid,
   worldIdentifierIsValid
 } from './world-overview-contracts.mjs';
-import {
-  createWorldTerminal,
-  validateWorldTerminal
-} from './world-overview-terminal-contracts.mjs';
+import { WorldOverviewTerminalStorage } from './world-overview-terminal-storage.mjs';
 
 const REFERENCE_KEYS = ['worldHash', 'worldId'];
 const SEAL_REFERENCE_KEYS = ['sealHash', 'sealId'];
@@ -195,21 +192,21 @@ export class WorldOverviewStore {
     this.overviewPath = paths.worldOverview;
     this.lockPath = paths.worldOverviewLock;
     this.transactionPath = paths.worldOverviewTransaction;
-    this.terminalsRoot = paths.worldOverviewTerminals;
     this.maybeFault = maybeFault;
+    this.terminalStorage = new WorldOverviewTerminalStorage({
+      terminalsRoot: paths.worldOverviewTerminals,
+      transactionPath: this.transactionPath,
+      maybeFault
+    });
   }
 
   async #ensureStorage() {
     await Promise.all([
       mkdir(this.revisionsRoot, { recursive: true }),
-      mkdir(this.terminalsRoot, { recursive: true })
+      this.terminalStorage.ensureStorage()
     ]);
   }
   #revisionPath(worldId) { return join(this.revisionsRoot, `${worldId}.json`); }
-  #terminalPath(operationId) {
-    const operationHash = createHash('sha256').update(operationId, 'utf8').digest('hex');
-    return join(this.terminalsRoot, `${operationHash}.json`);
-  }
 
   async #readReference() {
     try { return validateReference(await readBoundedJson(this.currentPath)); } catch (error) {
@@ -230,33 +227,6 @@ export class WorldOverviewStore {
       if (error?.code === 'ENOENT') return null;
       throw error;
     }
-  }
-
-  async #readTerminal(operationId) {
-    try {
-      const terminal = validateWorldTerminal(await readBoundedJson(this.#terminalPath(operationId)));
-      if (terminal.operationId !== operationId) {
-        fail('WORLD_OVERVIEW_STATE_INVALID', '世界观可信终态 receipt operation 冲突');
-      }
-      return terminal;
-    } catch (error) {
-      if (error?.code === 'ENOENT') return null;
-      throw error;
-    }
-  }
-
-  async #retireCoveredTransaction() {
-    const transaction = await this.#readTransaction();
-    if (transaction === null) return;
-    const terminal = await this.#readTerminal(transaction.operationId);
-    if (terminal === null) return;
-    if (!sameOperationBinding(transaction, terminal)
-      || terminal.attempt !== transaction.attempt
-      || !sameJson(terminal.invocation, transaction.invocation)) {
-      fail('WORLD_OVERVIEW_STATE_INVALID', '世界观可信终态与活动 transaction 冲突');
-    }
-    await rm(this.transactionPath, { force: true });
-    await syncDirectoryBestEffort(dirname(this.transactionPath));
   }
 
   async #clearMatchingTransaction(operationId) {
@@ -347,13 +317,10 @@ export class WorldOverviewStore {
   async readTerminalForOperation({ operationId, sourceFingerprint, sourceSeal, model }) {
     await this.#ensureStorage();
     return withWorldOverviewPublication(this.lockPath, async () => {
-      await this.#retireCoveredTransaction();
-      const terminal = await this.#readTerminal(operationId);
-      if (terminal === null) return null;
-      if (!sameOperationBinding(terminal, { operationId, sourceFingerprint, sourceSeal, model })) {
-        fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观可信终态已绑定其他调用');
-      }
-      return terminal;
+      await this.terminalStorage.retireCoveredTransaction(await this.#readTransaction());
+      return this.terminalStorage.readForOperation({
+        operationId, sourceFingerprint, sourceSeal, model
+      });
     });
   }
 
@@ -419,11 +386,9 @@ export class WorldOverviewStore {
   async recordInvocation(request, invocation) {
     await this.#ensureStorage();
     return withWorldOverviewPublication(this.lockPath, async () => {
+      await this.terminalStorage.rejectIfRetired(request.operationId);
       const transaction = await this.#readTransaction();
       if (transaction === null || !transactionMatches(transaction, request)) {
-        if (await this.#readTerminal(request.operationId) !== null) {
-          fail('WORLD_OVERVIEW_OPERATION_RETIRED', '世界观 operation 已进入可信终态，拒绝迟到回调');
-        }
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观 invocation 不属于活动 transaction');
       }
       if (transaction.phase === 'running') {
@@ -452,19 +417,7 @@ export class WorldOverviewStore {
         || !sameJson(transaction.invocation, request.invocation)) {
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观可信终态不属于活动 exact invocation');
       }
-      const terminal = createWorldTerminal(request);
-      const existing = await this.#readTerminal(request.operationId);
-      if (existing === null) {
-        await publishJsonExclusive(this.#terminalPath(request.operationId), terminal);
-        await syncDirectoryBestEffort(this.terminalsRoot);
-      } else if (!sameJson(existing, terminal)) {
-        fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观 operation 已绑定其他可信终态');
-      }
-      await this.maybeFault('after_world_terminal_persisted');
-      await rm(this.transactionPath, { force: true });
-      await syncDirectoryBestEffort(dirname(this.transactionPath));
-      await this.maybeFault('after_world_transaction_retired');
-      return terminal;
+      return this.terminalStorage.publishAndRetire(request);
     });
   }
 
