@@ -97,19 +97,25 @@ export const createScreenplayPipelineSupervisor = ({
   }
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
   if (typeof extractDocxText !== 'function') throw new TypeError('extractDocxText must be a function');
+  const withAgentPrompt = async (invocation, resource) => Object.freeze({
+    ...invocation,
+    prompt: await readScreenplayAgentPrompt({
+      sharedAssetsRoot: workspace.sharedAssetsRoot,
+      ...resource
+    })
+  });
   const promptedCategoryTurn = runCategoryTurn === null ? null : async (invocation) => (
-    runCategoryTurn(Object.freeze({
-      ...invocation,
-      prompt: await readScreenplayAgentPrompt({
-        sharedAssetsRoot: workspace.sharedAssetsRoot,
-        task: 'candidate',
-        category: invocation.category
-      })
+    runCategoryTurn(await withAgentPrompt(invocation, {
+      task: 'candidate',
+      category: invocation.category
     }))
+  );
+  const promptedMergeTurn = runMergeTurn === null ? null : async (invocation, control) => (
+    runMergeTurn(await withAgentPrompt(invocation, { task: 'merge' }), control)
   );
   const activeExtractions = activeExtractionsFor(workspace);
   const runMergeBlock = createMergeBlockRunner({
-    runMergeTurn,
+    runMergeTurn: promptedMergeTurn,
     partitionMaybeFault,
     ...(mergeMaybeFault ? { mergeMaybeFault } : {})
   });

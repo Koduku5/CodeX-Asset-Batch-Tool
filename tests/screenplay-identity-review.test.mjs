@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,7 @@ import {
 import { FormalAssetCatalog } from '../src/server/formal-asset-catalog.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
+import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agent-prompts.mjs';
 
 const createFixture = async (context, {
   runCategoryTurn, runMergeTurn, reviewMaybeFault, sealMaybeFault
@@ -19,12 +20,8 @@ const createFixture = async (context, {
   context.after(() => rm(root, { recursive: true, force: true }));
   const engineRoot = join(root, 'engine');
   const softwareRoot = join(root, 'software');
-  const candidatePromptRoot = join(engineRoot, 'assets', '剧本资产分析', '候选提取');
-  await mkdir(candidatePromptRoot, { recursive: true });
+  await installScreenplayAgentPromptFixtures(engineRoot);
   await writeFile(join(engineRoot, 'assets', 'catalog.json'), '{}\n', 'utf8');
-  await Promise.all(['characters', 'extras', 'scenes', 'props', 'creatures'].map((category) => (
-    writeFile(join(candidatePromptRoot, `${category}.md`), `${category} test prompt\n`, 'utf8')
-  )));
   const workspace = createSoftwareWorkspace({
     softwareRoot,
     engineRoot
@@ -60,18 +57,21 @@ const emptyCategoryTurn = async (invocation) => {
   };
 };
 
-const groupMergeCandidatesByCategory = async (invocation) => ({
-  operations: [...new Set(invocation.candidates.map(({ category }) => category))].map((category) => {
-    const candidateIds = invocation.candidates
-      .filter((candidate) => candidate.category === category)
-      .map(({ candidateId }) => candidateId);
-    return {
-      type: 'group', category, candidateIds, referenceCandidateId: candidateIds[0],
-      inputFingerprint: invocation.inputFingerprint,
-      rulesFingerprint: invocation.rules.fingerprint
-    };
-  })
-});
+const groupMergeCandidatesByCategory = async (invocation) => {
+  const candidates = invocation.episodeCandidateResults.flatMap((result) => result.candidates);
+  return ({
+    operations: [...new Set(candidates.map(({ category }) => category))].map((category) => {
+      const candidateIds = candidates
+        .filter((candidate) => candidate.category === category)
+        .map(({ candidateId }) => candidateId);
+      return {
+        type: 'group', category, candidateIds, referenceCandidateId: candidateIds[0],
+        inputFingerprint: invocation.inputFingerprint,
+        rulesFingerprint: invocation.rules.fingerprint
+      };
+    })
+  });
+};
 
 const createCommittedReviewFixture = async (context, {
   reviewMaybeFault, sealMaybeFault, propName = '铜钥匙'

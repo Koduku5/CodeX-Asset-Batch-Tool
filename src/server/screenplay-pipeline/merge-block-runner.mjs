@@ -262,7 +262,7 @@ export const createMergeBlockRunner = ({
         await mergeMaybeFault('after_claim');
         const agentInvocation = createAgentMergeInvocation(
           prepared.invocation,
-          prepared.candidates,
+          prepared.episodeCandidateResults,
           prepared.predecessorGroups
         );
         if (execution.stage === 'claimed') {
@@ -280,7 +280,7 @@ export const createMergeBlockRunner = ({
             assertAgentMergeInvocationIntact(
               agentInvocation,
               prepared.invocation,
-              prepared.candidates,
+              prepared.episodeCandidateResults,
               prepared.predecessorGroups
             );
             execution = await recordMergeTurnResult(projectRoot, binding, execution, response);

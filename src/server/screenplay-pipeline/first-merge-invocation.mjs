@@ -99,6 +99,7 @@ export const prepareMergeInvocation = ({
   const failedMembers = [];
   const candidateReceiptHashes = [];
   const candidates = [...predecessorCandidates];
+  const includedEpisodeIndexes = [...predecessorReceiptHashes.keys()];
   for (const episodeIndex of block.members) {
     const state = stateByEpisode.get(episodeIndex);
     if (state?.status === 'failed_confirmed') {
@@ -120,6 +121,7 @@ export const prepareMergeInvocation = ({
       episodeIndex,
       receiptHash: jsonSha256(receipt)
     });
+    includedEpisodeIndexes.push(episodeIndex);
     candidates.push(...receipt.candidates);
   }
   const basis = mergeBindingFrom({
@@ -138,6 +140,9 @@ export const prepareMergeInvocation = ({
       inputFingerprint: mergeBindingFingerprint(basis)
     }),
     candidates: structuredClone(candidates),
+    episodeCandidateResults: includedEpisodeIndexes.map((episodeIndex) => (
+      structuredClone(resultByEpisode.get(episodeIndex))
+    )),
     predecessorGroups,
     operationId
   });
