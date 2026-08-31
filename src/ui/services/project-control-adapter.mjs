@@ -127,30 +127,6 @@ const externalAssetRegistrationDto = (value) => {
     registration: Object.freeze({ ...value.registration })
   });
 };
-const assetTableQueueDto = (value) => {
-  exactKeys(value, ['projectId', 'source', 'queue'], [], 'assetTableQueue');
-  if (!isRecord(value.source) || !isRecord(value.queue)) {
-    fail('INVALID_RESPONSE', '资产表队列构建结果无效');
-  }
-  exactKeys(value.source, ['filename', 'sha256', 'assetCount'], [], 'assetTableQueue.source');
-  exactKeys(value.queue, ['version', 'builtAt', 'itemCount'], [], 'assetTableQueue.queue');
-  const filename = shortText(value.source.filename, '资产表文件名', 180);
-  if (!/\.xlsx$/iu.test(filename) || /[\\/]/u.test(filename)
-    || !/^[a-f0-9]{64}$/u.test(value.source.sha256)
-    || !Number.isSafeInteger(value.source.assetCount) || value.source.assetCount < 1
-    || value.source.assetCount > 50_000
-    || ![4, 5].includes(value.queue.version)
-    || !Number.isSafeInteger(value.queue.itemCount) || value.queue.itemCount < 1
-    || value.queue.itemCount !== value.source.assetCount) {
-    fail('INVALID_RESPONSE', '资产表队列构建结果无效');
-  }
-  timestamp(value.queue.builtAt, '资产表队列构建时间');
-  return Object.freeze({
-    projectId: projectId(value.projectId),
-    source: Object.freeze({ ...value.source }),
-    queue: Object.freeze({ ...value.queue })
-  });
-};
 const taskDto = (value) => {
   exactKeys(value, [
     'taskId', 'projectId', 'action', 'status', 'queuedAt', 'startedAt', 'finishedAt', 'exitCode', 'log'
@@ -418,30 +394,6 @@ export class ProjectControlAdapter {
       return result;
     } catch (error) {
       throw asTransportError(error, 'REGISTER_EXTERNAL_ASSET_WORKBOOK_FAILED', '注册资产表失败');
-    }
-  }
-
-  async buildQueueFromAssetWorkbook({ projectId: requestedProjectId, file }) {
-    const id = projectId(requestedProjectId);
-    const source = externalAssetWorkbookInput(file);
-    try {
-      const result = await this.requestJson(
-        `/api/projects/${encodeURIComponent(id)}/asset-table-queue`,
-        {
-          method: 'PUT',
-          headers: {
-            'content-type': source.file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'x-ka-filename': encodeURIComponent(source.filename)
-          },
-          body: source.file
-        },
-        assetTableQueueDto,
-        'buildQueueFromAssetWorkbook'
-      );
-      if (result.projectId !== id) fail('PROJECT_MISMATCH', '资产表队列构建结果不属于请求项目');
-      return result;
-    } catch (error) {
-      throw asTransportError(error, 'BUILD_ASSET_TABLE_QUEUE_FAILED', '根据资产表建立批量队列失败');
     }
   }
 

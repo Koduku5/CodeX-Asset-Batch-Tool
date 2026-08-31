@@ -228,42 +228,6 @@ test('external asset registration uses its dedicated mutation admission', async 
   assert.equal(response.status, 201);
 });
 
-test('explicit asset-table queue route uses batch configuration admission without registering the workbook', async () => {
-  const events = [];
-  const request = Readable.from([Buffer.from('xlsx-fixture')]);
-  request.method = 'PUT';
-  const response = {};
-  const handler = makeHandler({ decodeUploadFilename: () => '一次性队列.xlsx' });
-
-  await handler(request, response, '/api/projects/project-a/asset-table-queue', {
-    ensureReady: async () => events.push('ready'),
-    projectIndex: { resolveProject: async () => events.push('resolve') },
-    taskRunner: {
-      withBatchConfigurationMutation: async (projectId, operation) => {
-        events.push(`batch-admit:${projectId}`);
-        return operation();
-      }
-    },
-    externalAssetRegistrationService: {
-      buildQueueFromWorkbook: async ({ projectId, filename }) => {
-        events.push(`build:${projectId}:${filename}`);
-        return {
-          projectId,
-          source: { filename, sha256: 'a'.repeat(64), assetCount: 1 },
-          queue: { version: 4, builtAt: '2026-08-31T00:00:00.000Z', itemCount: 1 }
-        };
-      },
-      registerWorkbook: async () => { throw new Error('must not register'); }
-    }
-  });
-
-  assert.equal(response.status, 201);
-  assert.deepEqual(events, [
-    'ready', 'resolve', 'batch-admit:project-a', 'build:project-a:一次性队列.xlsx'
-  ]);
-  assert.equal(response.body.data.queue.itemCount, 1);
-});
-
 test('registration route commits through the runner and coordinator then releases every guard', async (context) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-registration-route-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -502,7 +466,7 @@ test('task route rejects upstream actions before acquiring a lease or starting a
   assert.equal(startCalls, 0);
 });
 
-test('task route keeps the user-selected workbook queue enabled', async () => {
+test('task route keeps the current-formal-asset queue action enabled', async () => {
   const calls = [];
   const handler = makeHandler();
   for (const action of ['build-builtin-queue']) {

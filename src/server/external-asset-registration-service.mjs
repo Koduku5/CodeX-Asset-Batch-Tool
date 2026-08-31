@@ -2,7 +2,6 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { mkdtemp, lstat, open, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
 
 import {
   recoverPendingTransaction,
@@ -17,8 +16,7 @@ import {
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import {
-  externalAssetRegistrationBinding,
-  externalAssetRegistrationBindingFromQueue
+  externalAssetRegistrationBinding
 } from '../../engine/scripts/lib/image_queue_asset_source.mjs';
 import { MAX_IMAGE_QUEUE_BYTES } from '../../engine/scripts/lib/image_queue_limits.mjs';
 import {
@@ -205,63 +203,6 @@ const parseUploadedWorkbook = async ({ parseWorkbook, filePath, filename, regist
   }
 };
 
-const writeJsonExclusive = async (target, value) => {
-  const handle = await open(target, 'wx', 0o600);
-  try {
-    await handle.writeFile(`${JSON.stringify(value)}\n`, 'utf8');
-    await handle.sync();
-  } finally {
-    await handle.close().catch(() => {});
-  }
-};
-
-const runFixedQueueBuilder = async ({ queueBuilderScript, projectRoot, registrationPath }) => {
-  if (typeof queueBuilderScript !== 'string' || !isAbsolute(queueBuilderScript)) {
-    fail('ASSET_TABLE_QUEUE_BUILDER_UNAVAILABLE', '资产表队列构建组件不可用', { status: 503 });
-  }
-  let script;
-  try {
-    const [info, canonical] = await Promise.all([lstat(queueBuilderScript), realpath(queueBuilderScript)]);
-    if (!info.isFile() || info.isSymbolicLink()) throw new Error('queue builder is not an ordinary file');
-    script = canonical;
-  } catch (cause) {
-    fail('ASSET_TABLE_QUEUE_BUILDER_UNAVAILABLE', '资产表队列构建组件不可用', {
-      status: 503,
-      cause
-    });
-  }
-  await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(process.execPath, [
-      script,
-      projectRoot,
-      `--asset-table-json=${registrationPath}`
-    ], {
-      cwd: projectRoot,
-      env: process.env,
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true
-    });
-    let errorText = '';
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (chunk) => {
-      if (errorText.length < 16 * 1024) errorText += chunk.slice(0, 16 * 1024 - errorText.length);
-    });
-    child.once('error', (cause) => rejectPromise(new ExternalAssetRegistrationServiceError(
-      'ASSET_TABLE_QUEUE_BUILD_FAILED',
-      '根据资产表建立批量队列失败',
-      { status: 503, cause }
-    )));
-    child.once('close', (exitCode) => {
-      if (exitCode === 0) resolvePromise();
-      else rejectPromise(new ExternalAssetRegistrationServiceError(
-        'ASSET_TABLE_QUEUE_BUILD_FAILED',
-        '根据资产表建立批量队列失败',
-        { status: 409, cause: errorText.trim() ? new Error(errorText.trim()) : null }
-      ));
-    });
-  });
-};
-
 /**
  * Receives the workbook selected by the user, validates it, then atomically
  * installs its normalized registration and invalidates queue state bound to
@@ -273,9 +214,7 @@ export const createExternalAssetRegistrationService = ({
   now = () => new Date(),
   parseWorkbook = parseExternalAssetWorkbook,
   transactionalCommit = transactionalCommitJson,
-  recoverTransaction = recoverPendingTransaction,
-  queueBuilderScript = null,
-  runQueueBuilder = null
+  recoverTransaction = recoverPendingTransaction
 } = {}) => {
   if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
     throw new TypeError('resolveProjectRoot and materializeProjectRuntime are required');
@@ -285,9 +224,6 @@ export const createExternalAssetRegistrationService = ({
     || typeof transactionalCommit !== 'function'
     || typeof recoverTransaction !== 'function') {
     throw new TypeError('parseWorkbook, transactionalCommit, and recoverTransaction must be functions');
-  }
-  if (runQueueBuilder !== null && typeof runQueueBuilder !== 'function') {
-    throw new TypeError('runQueueBuilder must be a function or null');
   }
 
   const registerWorkbook = async ({ projectId, filename, stream }) => {
@@ -417,61 +353,5 @@ export const createExternalAssetRegistrationService = ({
     }
   };
 
-  const buildQueueFromWorkbook = async ({ projectId, filename, stream }) => {
-    const id = assertProjectId(projectId);
-    const safeFilename = safeWorkbookFilename(filename);
-    const timestamp = now();
-    if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
-      throw new TypeError('now must return a valid Date');
-    }
-    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(id));
-    await materializeProjectRuntime({ projectId: id, projectRoot });
-    const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
-    if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目缓存目录不安全', { status: 409 });
-    const tempDirectory = await mkdtemp(join(tmpdir(), 'ka-asset-table-queue-'));
-    const tempWorkbook = join(tempDirectory, 'workbook.xlsx');
-    const tempRegistration = join(tempDirectory, 'registration.json');
-    try {
-      await writeUpload(stream, tempWorkbook);
-      const registration = await parseUploadedWorkbook({
-        parseWorkbook,
-        filePath: tempWorkbook,
-        filename: safeFilename,
-        registeredAt: timestamp.toISOString()
-      });
-      await writeJsonExclusive(tempRegistration, registration);
-      await (runQueueBuilder ?? runFixedQueueBuilder)({
-        queueBuilderScript,
-        projectRoot,
-        registrationPath: tempRegistration
-      });
-      const queue = await readExistingQueue(projectRoot, screenplayStoragePaths(cacheRoot).imageQueue);
-      const binding = externalAssetRegistrationBindingFromQueue(queue.value);
-      if (!queue.exists || binding?.sha256 !== registration.sha256
-        || queue.value.registrationPendingBuild === true
-        || queue.value.eligibilityFingerprint !== `external:${registration.sha256}`
-        || queue.value.items.length !== registration.assetCount
-        || typeof queue.value.builtAt !== 'string'
-        || !Number.isFinite(Date.parse(queue.value.builtAt))) {
-        fail('ASSET_TABLE_QUEUE_BUILD_INVALID', '资产表队列构建结果无效', { status: 409 });
-      }
-      return Object.freeze({
-        projectId: id,
-        source: Object.freeze({
-          filename: registration.filename,
-          sha256: registration.sha256,
-          assetCount: registration.assetCount
-        }),
-        queue: Object.freeze({
-          version: queue.value.version,
-          builtAt: queue.value.builtAt,
-          itemCount: queue.value.items.length
-        })
-      });
-    } finally {
-      await rm(tempDirectory, { recursive: true, force: true }).catch(() => {});
-    }
-  };
-
-  return Object.freeze({ registerWorkbook, buildQueueFromWorkbook });
+  return Object.freeze({ registerWorkbook });
 };

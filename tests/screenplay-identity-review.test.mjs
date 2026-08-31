@@ -8,8 +8,8 @@ import {
   currentScreenplayStoragePaths,
   projectOwnerPath
 } from '../engine/scripts/lib/project-storage-layout.mjs';
+import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
-import { jsonSha256 } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 
 const createFixture = async (context, {
@@ -598,6 +598,19 @@ test('seal allocates project-local IDs, permits namesakes, and de-duplicates app
   ]);
   assert.equal(sealed.assets.find(({ draftAssetId }) => draftAssetId === character.draftAssetId).appearanceCount, 2);
   assert.equal(sealed.assets.find(({ draftAssetId }) => draftAssetId === prop.draftAssetId).appearanceCount, 1);
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  assert.deepEqual(
+    JSON.parse(await readFile(storage.formalAssets, 'utf8')),
+    createCurrentFormalAssetsDocument(sealed.assets.map((asset) => ({
+      assetId: asset.assetId,
+      category: asset.category,
+      assetName: asset.assetName,
+      appearanceSetting: '',
+      appearanceCount: asset.appearanceCount,
+      sourceOrder: asset.sourceOrder
+    })))
+  );
   await assert.rejects(fixture.supervisor.applyReviewCommand({
     projectId: fixture.projectId,
     sourceRevision: review.draft.reference,
@@ -640,7 +653,11 @@ test('draft recovery closes staging, journal, revision, and CURRENT crash window
 });
 
 test('seal recovery closes precommit and commit crash windows without duplicate formal identities', async (context) => {
-  for (const faultPoint of ['after_seal_precommit', 'after_seal_commit']) {
+  for (const faultPoint of [
+    'after_seal_precommit',
+    'after_seal_transaction_target_applied',
+    'after_seal_commit'
+  ]) {
     let injected = false;
     const fixture = await createAppearanceReviewFixture(context, {
       sealMaybeFault: async (point) => {
@@ -663,88 +680,27 @@ test('seal recovery closes precommit and commit crash windows without duplicate 
       operationId: `seal-recovery-${faultPoint}`
     };
     await assert.rejects(fixture.supervisor.sealReview(request), { code: 'INJECTED_SEAL_CRASH' });
+    const project = await fixture.workspace.getProject(fixture.projectId);
+    const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+    if (faultPoint !== 'after_seal_commit') {
+      await assert.rejects(access(storage.identitySealCurrent), { code: 'ENOENT' });
+      await assert.rejects(access(storage.formalAssets), { code: 'ENOENT' });
+      assert.deepEqual(await readdir(storage.identitySealRevisions), []);
+    }
     const peer = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
     const recovered = await peer.sealReview(request);
     assert.deepEqual(await peer.sealReview(request), recovered);
-    const project = await fixture.workspace.getProject(fixture.projectId);
-    const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
     assert.equal((await readdir(storage.identitySealRevisions)).length, 1);
-    await assert.rejects(access(storage.identitySealPrecommit), { code: 'ENOENT' });
-  }
-});
-
-test('seal recovery reads legacy v1 catalog fields without writing them into new state', async (context) => {
-  for (const faultPoint of ['after_seal_precommit', 'after_seal_commit']) {
-    let injected = false;
-    const fixture = await createAppearanceReviewFixture(context, {
-      sealMaybeFault: async (point) => {
-        if (!injected && point === faultPoint) {
-          injected = true;
-          throw Object.assign(new Error(`injected ${point}`), { code: 'INJECTED_SEAL_CRASH' });
-        }
-      }
-    });
-    let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
-    review = await confirmAllDraftAssets(
-      fixture.supervisor,
-      fixture.projectId,
-      review,
-      `confirm-legacy-${faultPoint}`
-    );
-    const request = {
-      projectId: fixture.projectId,
-      sourceRevision: review.draft.reference,
-      operationId: `seal-legacy-${faultPoint}`
-    };
-    await assert.rejects(fixture.supervisor.sealReview(request), { code: 'INJECTED_SEAL_CRASH' });
-    const project = await fixture.workspace.getProject(fixture.projectId);
-    const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
-    const legacyCatalogReference = faultPoint === 'after_seal_precommit'
-      ? null
-      : {
-          publicationId: '11111111-1111-4111-8111-111111111111',
-          assetsSha256: 'a'.repeat(64)
-        };
-
-    if (faultPoint === 'after_seal_precommit') {
-      const precommit = JSON.parse(await readFile(storage.identitySealPrecommit, 'utf8'));
-      await writeFile(storage.identitySealPrecommit, `${JSON.stringify({
-        ...precommit,
-        catalogReference: legacyCatalogReference
-      }, null, 2)}\n`, 'utf8');
-    } else {
-      const [revisionName] = await readdir(storage.identitySealRevisions);
-      const revisionPath = join(storage.identitySealRevisions, revisionName);
-      const revision = JSON.parse(await readFile(revisionPath, 'utf8'));
-      const payload = {
-        version: revision.version,
-        kind: revision.kind,
-        sealId: revision.sealId,
-        operationId: revision.operationId,
-        planHash: revision.planHash,
-        catalogReference: legacyCatalogReference,
-        sourceDraft: revision.sourceDraft,
-        sourcePartition: revision.sourcePartition,
-        assets: revision.assets
-      };
-      const legacyRevision = { ...payload, sealHash: jsonSha256(payload) };
-      await writeFile(revisionPath, `${JSON.stringify(legacyRevision, null, 2)}\n`, 'utf8');
-      await writeFile(storage.identitySealCurrent, `${JSON.stringify({
-        sealId: legacyRevision.sealId,
-        sealHash: legacyRevision.sealHash
-      }, null, 2)}\n`, 'utf8');
-    }
-
-    const peer = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
-    const recovered = await peer.sealReview(request);
-    assert.equal(Object.hasOwn(recovered, 'catalogReference'), false);
-    const [revisionName] = await readdir(storage.identitySealRevisions);
-    const persisted = JSON.parse(await readFile(join(storage.identitySealRevisions, revisionName), 'utf8'));
-    assert.equal(
-      faultPoint === 'after_seal_commit'
-        ? Object.hasOwn(persisted, 'catalogReference')
-        : !Object.hasOwn(persisted, 'catalogReference'),
-      true
+    assert.deepEqual(
+      JSON.parse(await readFile(storage.formalAssets, 'utf8')),
+      createCurrentFormalAssetsDocument(recovered.assets.map((asset) => ({
+        assetId: asset.assetId,
+        category: asset.category,
+        assetName: asset.assetName,
+        appearanceSetting: '',
+        appearanceCount: asset.appearanceCount,
+        sourceOrder: asset.sourceOrder
+      })))
     );
     await assert.rejects(access(storage.identitySealPrecommit), { code: 'ENOENT' });
   }

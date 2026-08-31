@@ -154,4 +154,3 @@ test('current formal asset store provides create-only, CAS update and operation 
   assert.equal(Object.hasOwn(persisted, 'operationId'), false);
   assert.equal(Object.hasOwn(persisted, 'publicationReference'), false);
 });
-

@@ -210,36 +210,6 @@ test('external workbook registration returns only the selected workbook registra
   assert.equal(decodeURIComponent(requests[0].init.headers['x-ka-filename']), 'final.xlsx');
 });
 
-test('explicit asset-table action requests a one-shot JSON queue build', async () => {
-  const requests = [];
-  const receipt = {
-    projectId: 'alpha',
-    source: {
-      filename: 'one-shot.xlsx', sha256: 'c'.repeat(64), assetCount: 7
-    },
-    queue: {
-      version: 4, builtAt: '2026-08-31T01:00:00.000Z', itemCount: 7
-    }
-  };
-  const adapter = new ProjectControlAdapter({
-    bridge: null,
-    fetchImpl: async (url, init) => {
-      requests.push({ url, init });
-      return { ok: true, json: async () => envelope(receipt) };
-    }
-  });
-  const file = { name: 'one-shot.xlsx', size: 1, type: '' };
-
-  assert.deepEqual(
-    await adapter.buildQueueFromAssetWorkbook({ projectId: 'alpha', file }),
-    receipt
-  );
-  assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
-    ['/api/projects/alpha/asset-table-queue', 'PUT']
-  ]);
-  assert.equal(requests[0].init.body, file);
-});
-
 test('invalid names, files, ids, actions, oversized input, and mismatched receipts fail closed', async () => {
   const adapter = new ProjectControlAdapter({ bridge: null, fetchImpl: async () => ({ ok: true, json: async () => envelope(project) }) });
   const rejects = [

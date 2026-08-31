@@ -473,7 +473,7 @@ const writeGeneratedEvent = async ({ projectRoot, prompt, directory = "late-code
   return { generatedImageRoot, generatedPath, sessionRoots: [sessionRoot] };
 };
 
-test("built-in queue loading accepts seasonal IDs from current formal fields or an explicit Excel queue", async (t) => {
+test("built-in queue loading accepts seasonal IDs from current formal fields or a legacy queue binding", async (t) => {
   const project = await makeProject();
   t.after(() => rm(project.root, { recursive: true, force: true }));
   const queuePath = path.join(project.root, "cache", "出图队列.json");

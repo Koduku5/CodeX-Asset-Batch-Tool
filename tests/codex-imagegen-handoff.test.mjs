@@ -549,7 +549,7 @@ test('malformed pending external workbook placeholders still fail closed', async
   );
 });
 
-test('handoff validates seasonal IDs from current formal fields or an explicit Excel queue', () => {
+test('handoff validates seasonal IDs from current formal fields or a legacy queue binding', () => {
   const queue = makeQueue(makePreset());
   const selected = queue.items[0];
   selected.key = '角色:CHR-001-S07';

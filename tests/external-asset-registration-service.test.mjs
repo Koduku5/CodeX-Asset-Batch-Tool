@@ -54,8 +54,7 @@ const makeFixture = async (context) => {
     routingPath: storage.promptBranchMatches,
     registrationPath: storage.externalAssetRegistration,
     formalAssetsPath: storage.formalAssets,
-    queuePath: storage.imageQueue,
-    formalCatalogCurrentPath: join(cacheRoot, '正式资产目录', 'CURRENT')
+    queuePath: storage.imageQueue
   };
 };
 
@@ -149,7 +148,6 @@ test('external asset registration replaces asset-bound state but preserves reusa
     assetCount: registration.assetCount
   });
   assert.equal(queue.registrationPendingBuild, true);
-  assert.equal(await exists(fixture.formalCatalogCurrentPath), false);
   for (const staleField of [
     'validationReceipt', 'emptyDelivery', 'conditionMatching'
   ]) {
@@ -190,54 +188,6 @@ test('external asset registration normalizes a finalized v5 queue into a clean p
   ]) {
     assert.equal(Object.hasOwn(queue, staleField), false, staleField);
   }
-});
-
-test('explicit asset-table action builds a JSON queue without replacing project current formal fields', async (context) => {
-  const fixture = await makeFixture(context);
-  const currentBefore = normalizeExternalRegistrationToFormalAssets({
-    ...registration,
-    sha256: 'b'.repeat(64),
-    assets: {
-      ...registration.assets,
-      角色: [{ assetId: 'CHAR-999-EP9', assetName: '项目资产', productionNotes: '项目说明', rowNumber: 2 }]
-    }
-  });
-  await writeJson(fixture.formalAssetsPath, currentBefore);
-  let observedRegistrationPath = null;
-  const service = createService(fixture, {
-    runQueueBuilder: async ({ projectRoot, registrationPath }) => {
-      assert.equal(projectRoot, fixture.projectRoot);
-      observedRegistrationPath = registrationPath;
-      assert.deepEqual(await readJson(registrationPath), registration);
-      await writeJson(fixture.queuePath, {
-        version: 4,
-        builtAt: fixedNow.toISOString(),
-        eligibilityFingerprint: `external:${registration.sha256}`,
-        assetRegistration: externalAssetRegistrationBinding(registration),
-        items: [{
-          key: '角色:CHAR-001-EP1', sheetName: '角色', assetId: 'CHAR-001-EP1',
-          assetName: '林舟', productionNotes: '设定'
-        }]
-      });
-    }
-  });
-
-  const result = await service.buildQueueFromWorkbook({
-    projectId: 'project-1', filename: '导演修改版.xlsx', stream: upload()
-  });
-
-  assert.deepEqual(result, {
-    projectId: 'project-1',
-    source: {
-      filename: registration.filename,
-      sha256: registration.sha256,
-      assetCount: registration.assetCount
-    },
-    queue: { version: 4, builtAt: fixedNow.toISOString(), itemCount: 1 }
-  });
-  assert.deepEqual(await readJson(fixture.formalAssetsPath), currentBefore);
-  assert.equal(await exists(fixture.registrationPath), false);
-  assert.equal(await exists(observedRegistrationPath), false);
 });
 
 test('artifact-tool runtime failures are exposed as a typed 503 without changing registration state', async (context) => {

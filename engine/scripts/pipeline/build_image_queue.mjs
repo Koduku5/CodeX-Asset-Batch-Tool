@@ -26,11 +26,7 @@ import {
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
 import {
-  externalAssetRecordsFromBuiltQueue,
-  externalAssetRegistrationBinding,
   readCurrentFormalAssetRecords,
-  readExplicitAssetTableRegistration,
-  readOrderedAssetRecords
 } from "../lib/image_queue_asset_source.mjs";
 import {
   makeApiRouteFingerprints,
@@ -61,7 +57,6 @@ import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
 const args = process.argv.slice(2);
 const optionArgs = args.slice(1);
-const assetTableOptions = optionArgs.filter((value) => value.startsWith("--asset-table-json="));
 const allowedOptions = new Set([
   "--api-prompts-env",
   "--freeze-candidates-env",
@@ -70,22 +65,13 @@ const allowedOptions = new Set([
 ]);
 if (
   args.length < 1 ||
-  assetTableOptions.length > 1 ||
-  optionArgs.some((value) => !allowedOptions.has(value) && !value.startsWith("--asset-table-json=")) ||
-  new Set(optionArgs).size !== optionArgs.length ||
-  assetTableOptions.some((value) => value === "--asset-table-json=")
+  optionArgs.some((value) => !allowedOptions.has(value)) ||
+  new Set(optionArgs).size !== optionArgs.length
 ) {
   throw new Error(
-    "用法：node build_image_queue.mjs <skill-root> [--asset-table-json=<absolute-path>] [--api-prompts-env] [--freeze-candidates-env|--scope-env] [--reference-redraw]",
+    "用法：node build_image_queue.mjs <skill-root> [--api-prompts-env] [--freeze-candidates-env|--scope-env] [--reference-redraw]",
   );
 }
-const assetTableJsonPath = assetTableOptions.length
-  ? assetTableOptions[0].slice("--asset-table-json=".length)
-  : null;
-if (assetTableJsonPath !== null && !path.isAbsolute(assetTableJsonPath)) {
-  throw new Error("--asset-table-json 必须使用绝对路径");
-}
-const assetTableMode = assetTableJsonPath !== null;
 const apiPromptMode = optionArgs.includes("--api-prompts-env");
 const freezeCandidateMode = optionArgs.includes("--freeze-candidates-env");
 const referenceRedrawMode = optionArgs.includes("--reference-redraw");
@@ -98,9 +84,6 @@ if (referenceRedrawMode && scopeEnvironmentMode) {
 }
 if (freezeCandidateMode && (referenceRedrawMode || scopeEnvironmentMode)) {
   throw new Error("冻结候选发现不能与参考图重绘或范围建队同时执行");
-}
-if (assetTableMode && (freezeCandidateMode || referenceRedrawMode || scopeEnvironmentMode)) {
-  throw new Error("根据资产表建立批量队列不能同时执行冻结候选、参考图重绘或范围建队");
 }
 
 const MAX_SCOPE_ENV_BYTES = 1024 * 1024;
@@ -378,37 +361,7 @@ try {
     label: "旧出图队列",
   });
   const sheetOrder = ["角色", "生物", "群演", "场景", "道具"];
-  const explicitAssetRegistration = assetTableMode
-    ? await readExplicitAssetTableRegistration(assetTableJsonPath, sheetOrder)
-    : null;
-  const priorExternalQueueSource = assetTableMode
-    ? null
-    : externalAssetRecordsFromBuiltQueue(previousQueue, sheetOrder);
-  const formalAssetSource = explicitAssetRegistration || priorExternalQueueSource
-    ? null
-    : await readCurrentFormalAssetRecords(cacheDir, sheetOrder);
-  const assetSource = explicitAssetRegistration
-    ? {
-        kind: 'external',
-        sha256: explicitAssetRegistration.sha256,
-        binding: externalAssetRegistrationBinding(explicitAssetRegistration, sheetOrder),
-        recordsBySheet: await readOrderedAssetRecords(cacheDir, sheetOrder, {
-          externalRegistration: explicitAssetRegistration
-        })
-      }
-    : priorExternalQueueSource
-      ? {
-          kind: 'external',
-          sha256: priorExternalQueueSource.binding.sha256,
-          binding: priorExternalQueueSource.binding,
-          recordsBySheet: priorExternalQueueSource.recordsBySheet
-        }
-      : {
-          kind: 'formal',
-          sha256: formalAssetSource.sha256,
-          binding: null,
-          recordsBySheet: formalAssetSource.recordsBySheet
-        };
+  const formalAssetSource = await readCurrentFormalAssetRecords(cacheDir, sheetOrder);
   const previousProgress = await readJsonFile(progressPath, {
     fallback: { version: 3, items: {} },
     label: "出图进度",
@@ -459,7 +412,7 @@ try {
   }
   const routingFingerprint = sha256(routesRaw);
 
-  const eligibilityFingerprint = `${assetSource.kind}:${assetSource.sha256}`;
+  const eligibilityFingerprint = `formal:${formalAssetSource.sha256}`;
 
   const previousBuiltinBatch = previousQueue?.builtinPromptBatch;
   const reusablePreviousBuiltinBatch =
@@ -468,7 +421,7 @@ try {
       ? previousBuiltinBatch
       : null;
   const presetBuiltinBatch = builtinPreset;
-  const selectedBuiltinBatch = assetTableMode ? null : explicitBuiltinPreset ?? (
+  const selectedBuiltinBatch = explicitBuiltinPreset ?? (
     presetBuiltinBatch &&
     (!reusablePreviousBuiltinBatch ||
       Date.parse(presetBuiltinBatch.confirmedAt) >=
@@ -478,7 +431,7 @@ try {
   );
 
   let conditionMatching = null;
-  if (!freezeCandidateMode && !assetTableMode) {
+  if (!freezeCandidateMode) {
     try {
       const conditionMatchingRaw = await fs.readFile(conditionMatchingPath, "utf8");
       const parsed = parseJsonText(conditionMatchingRaw, "提示词分支匹配");
@@ -631,7 +584,7 @@ try {
   });
   const recordsBySheet = new Map(config.sheetOrder.map((sheetName) => [
     sheetName,
-    assetSource.recordsBySheet.get(sheetName)
+    formalAssetSource.recordsBySheet.get(sheetName)
   ]));
 
   let {
@@ -770,7 +723,6 @@ try {
     eligibilityFingerprint,
     items,
   };
-  if (assetSource.binding) queue.assetRegistration = assetSource.binding;
   if (!referenceRedrawMode && items.length === 0) {
     queue.emptyDelivery = {
       version: 1,

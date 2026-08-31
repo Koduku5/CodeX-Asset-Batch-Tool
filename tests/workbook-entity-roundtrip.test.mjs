@@ -16,6 +16,9 @@ import test from 'node:test';
 
 import { canonicalSha256 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import {
+  normalizeExternalRegistrationToFormalAssets
+} from '../engine/scripts/lib/formal-assets-contract.mjs';
+import {
   parseExternalAssetWorkbook
 } from '../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import {
@@ -237,14 +240,23 @@ test('same entity visual forms survive workbook, registration, and queue roundtr
   );
   assert.equal(registration.assets.角色.some((asset) => Object.hasOwn(asset, 'entityId')), false);
 
-  const explicitRegistrationPath = path.join(projectRoot, 'explicit-asset-table-registration.json');
-  await writeJson(explicitRegistrationPath, registration);
-  await runNodeScript(buildImageQueueScript, projectRoot, [
-    `--asset-table-json=${explicitRegistrationPath}`
-  ]);
+  const formalAssetsPath = path.join(cacheRoot, '正式资产.json');
+  await writeJson(
+    formalAssetsPath,
+    normalizeExternalRegistrationToFormalAssets(registration)
+  );
+
+  // Excel is only an import source. Once it has been normalized into the
+  // current formal JSON, queue building must not select or parse it again.
+  await rm(workbookPath);
+  await runNodeScript(buildImageQueueScript, projectRoot);
   const queue = JSON.parse(await readFile(path.join(cacheRoot, '出图队列.json'), 'utf8'));
   assert.equal(queue.registrationPendingBuild, undefined);
-  assert.equal(queue.assetRegistration.sha256, registration.sha256);
+  assert.equal(Object.hasOwn(queue, 'assetRegistration'), false);
+  assert.equal(
+    queue.eligibilityFingerprint,
+    `formal:${sha256(await readFile(formalAssetsPath))}`
+  );
   assert.deepEqual(
     queue.items.map(({ key, assetId, assetName, productionNotes }) => ({
       key, assetId, assetName, productionNotes
@@ -259,9 +271,8 @@ test('same entity visual forms survive workbook, registration, and queue roundtr
   assert.notEqual(queue.items[0].outputPath, queue.items[1].outputPath);
   assert.notEqual(queue.items[0].prompt, queue.items[1].prompt);
 
-  await rm(explicitRegistrationPath);
   await runNodeScript(buildImageQueueScript, projectRoot);
-  const rebuiltFromQueueJson = JSON.parse(await readFile(path.join(cacheRoot, '出图队列.json'), 'utf8'));
-  assert.deepEqual(rebuiltFromQueueJson.items, queue.items);
-  assert.equal(rebuiltFromQueueJson.assetRegistration.sha256, registration.sha256);
+  const rebuiltFromFormalJson = JSON.parse(await readFile(path.join(cacheRoot, '出图队列.json'), 'utf8'));
+  assert.deepEqual(rebuiltFromFormalJson.items, queue.items);
+  assert.equal(Object.hasOwn(rebuiltFromFormalJson, 'assetRegistration'), false);
 });
