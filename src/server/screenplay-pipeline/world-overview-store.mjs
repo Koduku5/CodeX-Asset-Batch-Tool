@@ -173,6 +173,13 @@ const transactionMatches = (transaction, request) => transaction.operationId ===
   && transaction.prompt === request.prompt
   && sameJson(transaction.priorInvocations, request.priorInvocations ?? []);
 
+const sameOperationBinding = (transaction, request) => (
+  transaction.operationId === request.operationId
+  && transaction.sourceFingerprint === request.sourceFingerprint
+  && sameJson(transaction.sourceSeal, request.sourceSeal)
+  && transaction.model === request.model
+);
+
 export class WorldOverviewStore {
   constructor(projectRoot, { maybeFault = async () => {} } = {}) {
     if (typeof maybeFault !== 'function') throw new TypeError('world maybeFault must be a function');
@@ -285,10 +292,9 @@ export class WorldOverviewStore {
     return withWorldOverviewPublication(this.lockPath, async () => {
       const transaction = await this.#readTransaction();
       if (transaction === null) return null;
-      if (transaction.operationId !== operationId
-        || transaction.sourceFingerprint !== sourceFingerprint
-        || !sameJson(transaction.sourceSeal, sourceSeal)
-        || transaction.model !== model) {
+      if (!sameOperationBinding(transaction, {
+        operationId, sourceFingerprint, sourceSeal, model
+      })) {
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '活动世界观 transaction 已绑定其他调用');
       }
       return transaction;
@@ -323,10 +329,7 @@ export class WorldOverviewStore {
         || !transactionMatches(transaction, previous)
         || request.attempt !== transaction.attempt
         || request.threadMode !== transaction.threadMode
-        || request.operationId !== transaction.operationId
-        || request.sourceFingerprint !== transaction.sourceFingerprint
-        || !sameJson(request.sourceSeal, transaction.sourceSeal)
-        || request.model !== transaction.model) {
+        || !sameOperationBinding(transaction, request)) {
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '未启动世界观 dispatch 已被其他调用替换');
       }
       const replacement = createDispatchTransaction(request, transaction.priorInvocations);
@@ -345,10 +348,7 @@ export class WorldOverviewStore {
         || !sameJson(transaction.invocation, previous.invocation)
         || request.attempt !== transaction.attempt + 1
         || request.threadMode !== 'new_thread'
-        || request.operationId !== transaction.operationId
-        || request.sourceFingerprint !== transaction.sourceFingerprint
-        || !sameJson(request.sourceSeal, transaction.sourceSeal)
-        || request.model !== transaction.model) {
+        || !sameOperationBinding(transaction, request)) {
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观重试不属于已知失败的 exact turn');
       }
       const retry = createDispatchTransaction(request, [
