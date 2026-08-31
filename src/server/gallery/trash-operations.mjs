@@ -28,6 +28,7 @@ import {
 } from './trash-delete-selection.mjs';
 import { publishDeletedAssetOutputs } from './trash-output-publication.mjs';
 import {
+  assertTrashPurgeOwnershipUnchanged,
   captureTrashPurgeOwnership,
   createTrashPurgeOperation
 } from './trash-purge-operation.mjs';
@@ -94,7 +95,14 @@ export const createGalleryTrashOperations = ({
           ?? context.index.sourceIdentityByImageId ?? {};
         const removedReceipts = selectedImageIds
           .map((candidate) => rawReceipts.get(candidate)).filter(Boolean);
+        const purgeOwnershipByImageId = await captureTrashPurgeOwnership({
+          context,
+          imageIds,
+          receipts: rawReceipts,
+          captureOwnedPng
+        });
         await lifecycleFault('after_receipt_blob_verify');
+        await assertTrashPurgeOwnershipUnchanged({ context, ownershipByImageId: purgeOwnershipByImageId });
         const now = new Date(normalizeClock(clock));
         const purgeAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
         const deletionId = `gallery-delete-${randomUUID().replaceAll('-', '')}`;
@@ -105,12 +113,6 @@ export const createGalleryTrashOperations = ({
           captureSourceOwnership: (receipt, identity) => captureDurableOwnership(
             context, receipt.source.path, receipt.source, identity
           )
-        });
-        const purgeOwnershipByImageId = await captureTrashPurgeOwnership({
-          context,
-          imageIds,
-          receipts: rawReceipts,
-          captureOwnedPng
         });
         const affectedGroupIds = [...new Set(versionIdentities.map((version) => version.groupId))];
         const outputByGroup = Object.fromEntries(affectedGroupIds

@@ -596,6 +596,38 @@ test('purge uses ownership captured by logical delete instead of adopting later 
     });
   });
 
+test('logical delete rejects same-byte receipt and blob replacement after ownership capture',
+  async (t) => {
+    const fixture = await makeProject();
+    t.after(() => rm(fixture.root, { recursive: true, force: true }));
+    const { rootImageId } = await initialIdentity(fixture);
+    const storedReceiptPath = receiptPath(fixture, rootImageId);
+    const receiptBytes = await readFile(storedReceiptPath);
+    const receipt = JSON.parse(receiptBytes.toString('utf8'));
+    const blobAbsolute = join(fixture.root, ...receipt.blobPath.split('/'));
+    let replaced = false;
+    const service = fixture.createService({
+      lifecycleFault: async (stage) => {
+        if (stage !== 'after_receipt_blob_verify' || replaced) return;
+        replaced = true;
+        await rm(storedReceiptPath, { force: true });
+        await writeFile(storedReceiptPath, receiptBytes);
+        await rm(blobAbsolute, { force: true });
+        await writePng(fixture.root, receipt.blobPath, PRIMARY_PNG);
+      }
+    });
+
+    await assert.rejects(service.deleteImages({
+      projectId: PROJECT_ID,
+      imageId: rootImageId,
+      scope: 'asset'
+    }), { code: 'GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT' });
+    assert.equal(replaced, true);
+    assert.deepEqual(await readFile(storedReceiptPath), receiptBytes);
+    assert.deepEqual(await readFile(blobAbsolute), PRIMARY_PNG);
+    assert.deepEqual((await fixture.createService().listTrash({ projectId: PROJECT_ID })).entries, []);
+  });
+
 test('permanent purge replays a source unlink completed before its restart checkpoint', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));

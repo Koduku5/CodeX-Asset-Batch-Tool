@@ -5,8 +5,8 @@ import { fail } from './errors.mjs';
 import { GALLERY_DELETION_ID_PATTERN } from './identity-contracts.mjs';
 import { permanentDeletionClosure } from './trash-delete-selection.mjs';
 import { galleryNamespaceKey } from './stable-output-paths.mjs';
-import { assertSafePath } from './path-safety.mjs';
-import { fileIdentity } from './publication-identity.mjs';
+import { assertSafePath, projectPath } from './path-safety.mjs';
+import { fileIdentity, sameFileIdentity } from './publication-identity.mjs';
 import { assertProjectId, normalizeClock } from './service-contracts.mjs';
 import { beginTrashPurge, recoverTrashPurge } from './trash-purge-journal.mjs';
 
@@ -51,6 +51,42 @@ export const captureTrashPurgeOwnership = async ({
     });
   }
   return Object.freeze(ownershipByImageId);
+};
+
+const assertOwnedFileUnchanged = async (context, target, expectedIdentity, imageId) => {
+  try {
+    await assertSafePath(context.projectRoot, target, { type: 'file' });
+    const observedIdentity = fileIdentity(await lstat(target, { bigint: true }));
+    if (sameFileIdentity(observedIdentity, expectedIdentity)) return;
+  } catch (error) {
+    if (!['ENOENT', 'GALLERY_PATH_MISSING'].includes(error?.code)) throw error;
+  }
+  fail(
+    'GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT',
+    `图库文件在删除所有权确认期间发生变化：${imageId}`,
+    { status: 409 }
+  );
+};
+
+export const assertTrashPurgeOwnershipUnchanged = async ({
+  context,
+  ownershipByImageId
+}) => {
+  for (const [imageId, ownership] of Object.entries(ownershipByImageId)) {
+    await assertOwnedFileUnchanged(
+      context,
+      join(context.paths.receipts, `${imageId}.json`),
+      ownership.receiptIdentity,
+      imageId
+    );
+    if (!ownership.blobIdentity) continue;
+    await assertOwnedFileUnchanged(
+      context,
+      projectPath(context.projectRoot, ownership.blobPath).absolute,
+      ownership.blobIdentity,
+      imageId
+    );
+  }
 };
 
 export const createTrashPurgeOperation = ({
