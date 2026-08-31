@@ -234,15 +234,15 @@ export async function buildImageQueueItems({
         const assetName = cleanText(record?.assetName);
         const productionNotes = cleanText(record?.productionNotes);
         if (!assetId || !assetName || !productionNotes) {
-          throw new Error(`${sheetName}累计记录第 ${recordIndex + 1} 项资产ID、资产名称或制作说明为空`);
+          throw new Error(`${sheetName}正式资产第 ${recordIndex + 1} 项资产ID、资产名称或制作说明为空`);
         }
         if (!matchesAssetId(sheetName, assetId, { externalAssetSource })) {
-          throw new Error(`${sheetName}累计记录第 ${recordIndex + 1} 项资产ID格式错误：${assetId}`);
+          throw new Error(`${sheetName}正式资产第 ${recordIndex + 1} 项资产ID格式错误：${assetId}`);
         }
-        if (allAssetIds.has(assetId)) throw new Error(`累计记录存在重复资产ID：${assetId}`);
+        if (allAssetIds.has(assetId)) throw new Error(`正式资产存在重复资产ID：${assetId}`);
         allAssetIds.add(assetId);
         if (assetNames?.has(assetName)) {
-          throw new Error(`${sheetName}累计记录存在重复资产名称：${assetName}`);
+          throw new Error(`${sheetName}正式资产存在重复资产名称：${assetName}`);
         }
         assetNames?.add(assetName);
   

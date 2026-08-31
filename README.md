@@ -205,7 +205,8 @@ workspace/
       │  │  ├─ 元数据/{screenplay-manifest.json,阅读进度.json}
       │  │  ├─ 单集原文/             # 不随分析改写的切分快照
       │  │  ├─ 单集正式结果/         # 本集最终使用的正式资产完整副本
-      │  │  ├─ 累计记录/             # 正式资产唯一事实源与 Excel 输入
+      │  │  ├─ 正式资产.json          # 图库、建队与下游表格共用的当前正式资产
+      │  │  ├─ 累计记录/             # 内部分析过程记录与 Excel 交付输入
       │  │  ├─ 身份消解/             # 候选、召回、案件、回执和证据账本
       │  │  ├─ 待确认/、统计/、世界观/、视觉规格/
       │  │  ├─ 出图/、交付/
@@ -219,7 +220,7 @@ workspace/
 
 项目 ID 由规范化名称和 SHA-256 短指纹生成；名称、文件名、大小、路径边界、符号链接和目录联接都会校验。Windows 路径授权以规范化真实根和稳定 root identity 为准；候选尚未创建时解析最近存在的祖先，项目根消失或恢复链经过目录联接/符号链接时 fail-closed。同一项目的剧本最终替换、pending 决策、流水线动作和 API 批次经过统一空闲/变更协调，不能在提交旧分析时并发换源。项目创建/删除、剧本覆盖、分类回滚、多文件记录、工作簿交付和 JSON 状态各自使用原子替换或带 journal 的恢复协议；恢复证据不足时明确 fail-closed，不把半完成目录伪装为正常项目。
 
-外部资产 Excel 登记对三个 Cache 文件使用一笔固定顺序的崩溃可恢复事务：先删除 `内置提示词预设.json`，再删除 `提示词分支匹配.json`，最后写入 `出图队列.json`。journal 依次进入 `prepared`、`committing`、`committed`；只有目标指纹全部符合预期才确认提交。Node 与 Python 共用 `.pipeline.transaction.lock` 串行提交和恢复，避免清理旧事务时碰到下一笔事务。sidecar 初始化会扫描隔离项目恢复遗留事务，每次项目执行 claim 和登记服务本身也会再次兜底恢复；发现活动 owner、未知文件状态、越界路径、目录联接或不完整证据时拒绝继续，不会猜测提交或回滚。
+外部资产 Excel 只在导入时解析一次。导入器同时支持季级 `...-S07` 制作表和软件内部导出的资产表，并把两种格式统一覆盖为当前 `正式资产.json`；随后在同一笔崩溃可恢复事务中更新精简的导入来源元数据、清除与旧资产绑定的分支匹配，并把出图队列置为待重新配置。Prompt 预设保持可独立打开和保存。之后“根据资产表建立批量队列”、图库和下游表格只读取当前正式资产 JSON，不会要求重新选择或解析 Excel。journal 依次进入 `prepared`、`committing`、`committed`；只有目标指纹全部符合预期才确认提交。Node 与 Python 共用 `.pipeline.transaction.lock` 串行提交和恢复，避免清理旧事务时碰到下一笔事务。
 
 ### 3.3 剧本到图片的正式流程
 
@@ -233,9 +234,10 @@ flowchart TD
   Q --> R["显式 finalize：固定脚本纳入并整理资产 ID"]
   P -->|"否"| E["资产视觉规格"]
   R --> E
-  E --> V["全量校验与 validation receipt"]
-  V --> X["带恢复 journal 的 Excel 制表"]
-  X --> F["基础路由 + 参考图修饰器"]
+  E --> A["覆盖当前 正式资产.json"]
+  A --> V["全量校验与 Excel 交付"]
+  A --> F["基础路由 + 参考图修饰器"]
+  O["导入两类外部 Excel（仅解析一次）"] --> A
   F --> G["Agent 从已注册条件分支中判断"]
   G --> H["生成最终 Prompt 与带快照指纹的项目队列"]
   H --> I{"出图后端"}
@@ -253,7 +255,7 @@ flowchart TD
 - 开始、继续和暂停权限由服务端快照统一发布，客户端不根据阶段文案猜测命令。任务取得租约后还会重新校验当前状态和允许动作，陈旧页面不能绕过待确认检查或把 Excel 续跑退化为整条流水线重跑。
 - 条件分支只修改声明的目标字段。普通场景与角色、生物、群演、道具使用同一套字段机制，不再存在 CG 场景专属的 11 项 `sceneDetail` 特例。
 - 队列项只有领取后才加锁；成功、失败、暂停和重跑都有显式状态，不把失败伪装成成功。
-- 正式校验会生成绑定当前来源、世界观、资产与视觉规格的 receipt；Excel 和图片队列只接受仍有效的 receipt。零资产会产生明确的空交付回执，不把“什么都没做”伪装成普通成功。
+- 正式校验生成的 receipt 约束内部 Excel 交付；图片队列以当前 `正式资产.json` 的内容指纹作为资产资格依据，不在建队或运行时重新读取 Excel。零资产会产生明确的空交付回执，不把“什么都没做”伪装成普通成功。
 - 参考图先校验格式、像素和大小，再按内容指纹保存；同一张图不会因文件名不同被重复存储。
 - 视觉规格按资产写入可恢复 staging，最后在来源和事实指纹仍一致时一次合并，避免每个资产重复重写全库。
 
@@ -347,7 +349,7 @@ CodeX-Asset-Batch-Tool/
 - `workbench-snapshot.mjs`、`workbench-snapshot/workbook-summary.mjs`：持久进度、活动执行、控制权限和可信工作簿收据的只读投影。
 - `reference-image-store.mjs`：参考图校验、归类、内容指纹和快照。
 - `builtin-batch-service.mjs`：批次保存、队列构建与后端参数。
-- `external-asset-registration-service.mjs`：解析外部资产工作簿，保留兼容的队列字段，并以固定三文件事务登记到项目 Cache。
+- `external-asset-registration-service.mjs`：在导入时解析支持的两类资产工作簿，统一覆盖当前 `正式资产.json`，并用一笔事务登记精简来源元数据和待配置队列状态。
 - `project-execution-coordinator.mjs`：在项目执行 claim 前校验租约、项目根与 Cache 边界，并恢复遗留事务。
 - `server-services.mjs`：组合 sidecar 服务；首次就绪时扫描隔离项目并执行启动恢复。
 - `browser-session-security.mjs`：非桌面源码模式的精确 Host、Origin/Referer 与随机 capability 校验；`browser-bootstrap.mjs` 和 `browser-api-fetch.mjs` 负责把当前文档的 capability 只附加到本页 API 请求。

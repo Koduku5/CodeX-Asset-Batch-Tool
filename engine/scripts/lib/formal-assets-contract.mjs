@@ -14,17 +14,16 @@ const MAX_ASSET_NAME_LENGTH = 200;
 const MAX_APPEARANCE_SETTING_LENGTH = 64 * 1024;
 const MAX_PRODUCTION_NOTES_LENGTH = 1024 * 1024;
 const DOCUMENT_KEYS = ['assets', 'kind', 'version'];
-const ASSET_KEYS = [
-  'appearanceCount', 'appearanceSetting', 'assetId', 'assetName', 'category',
-  'productionNotes', 'sourceOrder'
+const BASE_ASSET_KEYS = [
+  'appearanceCount', 'appearanceSetting', 'assetId', 'assetName', 'category', 'sourceOrder'
 ];
-const SHEET_TO_CATEGORY = Object.freeze({
-  '角色': 'characters',
-  '生物': 'creatures',
-  '群演': 'extras',
-  '场景': 'scenes',
-  '道具': 'props'
+const NOTED_ASSET_KEYS = [...BASE_ASSET_KEYS, 'productionNotes'];
+const CATEGORY_TO_SHEET = Object.freeze({
+  characters: '角色', creatures: '生物', extras: '群演', scenes: '场景', props: '道具'
 });
+const SHEET_TO_CATEGORY = Object.freeze(Object.fromEntries(
+  Object.entries(CATEGORY_TO_SHEET).map(([category, sheet]) => [sheet, category])
+));
 const ASSET_ID_PATTERNS = Object.freeze({
   characters: /^(?:CHAR-\d{3,}(?:-EP[1-9]\d*)?|CHR-\d{3,}-S\d{2})$/u,
   creatures: /^(?:CREATURE-\d{3,}(?:-EP[1-9]\d*)?|CRE-\d{3,}-S\d{2})$/u,
@@ -46,9 +45,11 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 const exactKeys = (value, keys) => isObject(value)
   && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
 const cleanText = (value) => typeof value === 'string' ? value.normalize('NFC').trim() : '';
+const serializedSha256 = (value) => createHash('sha256').update(value).digest('hex');
 
 const normalizeAsset = (asset, index) => {
-  if (!exactKeys(asset, ASSET_KEYS)) {
+  const hasNotes = isObject(asset) && Object.hasOwn(asset, 'productionNotes');
+  if (!exactKeys(asset, hasNotes ? NOTED_ASSET_KEYS : BASE_ASSET_KEYS)) {
     fail(`正式资产第 ${index + 1} 项字段不符合当前合同`);
   }
   const category = cleanText(asset.category);
@@ -57,7 +58,7 @@ const normalizeAsset = (asset, index) => {
   const appearanceSetting = typeof asset.appearanceSetting === 'string'
     ? asset.appearanceSetting.normalize('NFC').trim()
     : null;
-  const productionNotes = cleanText(asset.productionNotes);
+  const productionNotes = hasNotes ? cleanText(asset.productionNotes) : null;
   if (!CURRENT_FORMAL_ASSET_CATEGORIES.includes(category)) {
     fail(`正式资产第 ${index + 1} 项 category 无效`);
   }
@@ -77,7 +78,7 @@ const normalizeAsset = (asset, index) => {
   if (asset.sourceOrder !== index + 1) {
     fail(`正式资产第 ${index + 1} 项 sourceOrder 必须全局连续`);
   }
-  if (!productionNotes || productionNotes.length > MAX_PRODUCTION_NOTES_LENGTH) {
+  if (hasNotes && (!productionNotes || productionNotes.length > MAX_PRODUCTION_NOTES_LENGTH)) {
     fail(`正式资产第 ${index + 1} 项 productionNotes 必须是非空文本`);
   }
   return Object.freeze({
@@ -87,7 +88,7 @@ const normalizeAsset = (asset, index) => {
     appearanceSetting,
     appearanceCount: asset.appearanceCount,
     sourceOrder: asset.sourceOrder,
-    productionNotes
+    ...(hasNotes ? { productionNotes } : {})
   });
 };
 
@@ -112,23 +113,42 @@ export const validateCurrentFormalAssetsDocument = (value) => {
   if (!exactKeys(value, DOCUMENT_KEYS)
     || value.version !== CURRENT_FORMAL_ASSETS_VERSION
     || value.kind !== CURRENT_FORMAL_ASSETS_KIND) {
-    fail('正式资产 JSON 信封无效');
+    fail('正式资产 current 信封无效');
   }
   const normalized = createCurrentFormalAssetsDocument(value.assets);
   if (!isDeepStrictEqual(normalized, value)) {
-    fail('正式资产 JSON 必须使用规范化字段值');
+    fail('正式资产 current 必须使用规范化字段值');
   }
   return true;
 };
 
+export const formalAssetsDocumentBySheet = (document) => {
+  validateCurrentFormalAssetsDocument(document);
+  const bySheet = new Map(Object.values(CATEGORY_TO_SHEET).map((sheet) => [sheet, []]));
+  for (const asset of document.assets) {
+    bySheet.get(CATEGORY_TO_SHEET[asset.category]).push(Object.freeze({
+      assetId: asset.assetId,
+      assetName: asset.assetName,
+      appearanceSetting: asset.appearanceSetting,
+      appearanceCount: asset.appearanceCount,
+      sourceOrder: asset.sourceOrder,
+      rowNumber: asset.sourceOrder + 1,
+      ...(Object.hasOwn(asset, 'productionNotes')
+        ? { productionNotes: asset.productionNotes }
+        : {})
+    }));
+  }
+  return bySheet;
+};
+
 export const normalizeExternalRegistrationToFormalAssets = (registration) => {
   if (!isObject(registration) || !isObject(registration.assets)) {
-    fail('资产表解析结果无法规范化为正式资产 JSON');
+    fail('外部资产注册无法规范化为当前正式资产');
   }
   let sourceOrder = 0;
   const assets = Object.entries(SHEET_TO_CATEGORY).flatMap(([sheet, category]) => {
     const records = registration.assets[sheet];
-    if (!Array.isArray(records)) fail(`资产表解析结果缺少 ${sheet} 数组`);
+    if (!Array.isArray(records)) fail(`外部资产注册缺少 ${sheet} 数组`);
     return records.map((record) => ({
       assetId: record.assetId,
       category,
@@ -142,7 +162,7 @@ export const normalizeExternalRegistrationToFormalAssets = (registration) => {
     }));
   });
   if (Number.isInteger(registration.assetCount) && registration.assetCount !== assets.length) {
-    fail('资产表解析数量与正式资产字段不一致');
+    fail('外部资产注册数量与正式资产字段不一致');
   }
   return createCurrentFormalAssetsDocument(assets);
 };
@@ -156,18 +176,18 @@ export const readCurrentFormalAssetsFile = async (target, { optional = true } = 
     throw error;
   }
   if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_FORMAL_ASSETS_BYTES) {
-    fail('正式资产 JSON 不是安全的有界普通文件');
+    fail('正式资产 current 文件不是安全的有界普通文件');
   }
   const bytes = await readFile(target);
   let document;
   try {
     document = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u, ''));
   } catch (cause) {
-    fail('正式资产 JSON 不是有效 JSON', { cause });
+    fail('正式资产 current 文件不是有效 JSON', { cause });
   }
   validateCurrentFormalAssetsDocument(document);
   return Object.freeze({
     document: structuredClone(document),
-    sha256: createHash('sha256').update(bytes).digest('hex')
+    sha256: serializedSha256(bytes)
   });
 };

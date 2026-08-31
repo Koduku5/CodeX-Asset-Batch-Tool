@@ -16,6 +16,7 @@ import {
   PipelineTransactionProtocolError,
   recoverPendingTransaction,
   transactionalCommitJson,
+  withRecoveredPipelineTransactionSnapshot,
 } from "../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs";
 import {
   cleanCapturedPipelineMutationGuardForTesting,
@@ -369,6 +370,34 @@ test("transaction guard prevents old cleanup from crossing a successor publicati
   await second;
   assert.deepEqual(await readJson(target), { value: "second" });
   assert.deepEqual(await transactionArtifacts(cache), []);
+});
+
+test("a recovered read snapshot keeps writers outside until the related files are captured", async (context) => {
+  const cache = await makeCache(context);
+  const target = path.join(cache, "queue.json");
+  await writeJson(target, { value: "before" });
+  const entered = deferred();
+  const releaseRead = deferred();
+  const writerWaiting = deferred();
+
+  const snapshot = withRecoveredPipelineTransactionSnapshot(cache, async () => {
+    entered.resolve();
+    await releaseRead.promise;
+    return readJson(target);
+  });
+  await entered.promise;
+  const writer = transactionalCommitJson(cache, "after-snapshot", new Map([
+    [target, { value: "after" }],
+  ]), {
+    onGuardBusy: () => writerWaiting.resolve(),
+  });
+  await writerWaiting.promise;
+  assert.deepEqual(await readJson(target), { value: "before" });
+  releaseRead.resolve();
+
+  assert.deepEqual(await snapshot, { value: "before" });
+  await writer;
+  assert.deepEqual(await readJson(target), { value: "after" });
 });
 
 test("a committed transaction is not reported failed when guard release fails", async (context) => {

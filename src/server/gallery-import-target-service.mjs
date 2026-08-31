@@ -1,12 +1,14 @@
-import { lstat, readFile } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { basename, extname } from 'node:path';
 
 import {
-  EXTERNAL_ASSET_SHEET_ORDER,
-  validateExternalAssetRegistration
-} from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
-import { readOrderedAssetRecords } from '../../engine/scripts/lib/image_queue_asset_source.mjs';
+  formalAssetsDocumentBySheet,
+  readCurrentFormalAssetsFile
+} from '../../engine/scripts/lib/formal-assets-contract.mjs';
+import { EXTERNAL_ASSET_SHEET_ORDER } from '../../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import {
+  withRecoveredPipelineTransactionSnapshot
+} from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import {
   GALLERY_TYPES,
@@ -14,45 +16,11 @@ import {
   galleryAssetIdMatchesType
 } from './gallery/constants.mjs';
 import { fail } from './gallery/errors.mjs';
-import { assertSafePath } from './gallery/path-safety.mjs';
 import { makeAssetKey } from './gallery/receipt-contracts.mjs';
 
 const FORMAL_TYPES = new Set(GALLERY_TYPES.filter((type) => type !== 'external'));
-const RECORD_FILES = Object.freeze({
-  角色: '角色记录.json',
-  生物: '生物记录.json',
-  群演: '群演记录.json',
-  场景: '场景记录.json',
-  道具: '道具记录.json'
-});
-const MAX_CATALOG_BYTES = 128 * 1024 * 1024;
 const MAX_PAGE_SIZE = 100;
 const MAX_OFFSET = 10_000_000;
-
-const optionalFileInfo = async (target) => {
-  try {
-    return await lstat(target);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw error;
-  }
-};
-
-const readCatalogJson = async (projectRoot, target) => {
-  const info = await optionalFileInfo(target);
-  if (!info) return null;
-  await assertSafePath(projectRoot, target, { type: 'file' });
-  if (!info.isFile() || info.isSymbolicLink() || info.size < 2 || info.size > MAX_CATALOG_BYTES) {
-    fail('GALLERY_IMPORT_CATALOG_INVALID', '项目资产目录文件不安全或超过读取上限', { status: 409 });
-  }
-  let value;
-  try {
-    value = JSON.parse(await readFile(target, 'utf8'));
-  } catch {
-    fail('GALLERY_IMPORT_CATALOG_INVALID', '项目资产目录 JSON 已损坏', { status: 409 });
-  }
-  return value;
-};
 
 const boundedInteger = (value, fallback, maximum, label) => {
   const candidate = value === undefined || value === null ? fallback
@@ -102,55 +70,25 @@ const unavailableCatalog = (status, message) => Object.freeze({
   assets: Object.freeze([])
 });
 
-/**
- * Loads the same authoritative asset source used by queue construction.  An
- * external registration wins over cumulative records and the two identities
- * are never merged.
- */
+/** Loads the same single current formal-asset document used by queue construction. */
 export const loadGalleryImportCatalog = async ({ projectRoot }) => {
   const screenplayRoot = await resolveProjectScreenplayRoot(projectRoot);
   const storage = screenplayStoragePaths(screenplayRoot);
-  const registration = await readCatalogJson(projectRoot, storage.externalAssetRegistration);
-  if (registration !== null) {
-    if (!validateExternalAssetRegistration(registration, {
-      sheetOrder: EXTERNAL_ASSET_SHEET_ORDER
-    })) {
-      return unavailableCatalog('invalid', '外部资产登记存在，但结构无效，请重新注册资产表');
-    }
-    const ordered = new Map(EXTERNAL_ASSET_SHEET_ORDER.map((sheetName) => [
-      sheetName,
-      registration.assets[sheetName]
-    ]));
-    return Object.freeze({
-      version: 1,
-      status: 'available',
-      source: 'external-registration',
-      message: null,
-      assets: normalizeCatalogRecords(ordered)
-    });
-  }
-
-  const recordPaths = EXTERNAL_ASSET_SHEET_ORDER.map((sheetName) => (
-    join(storage.cumulativeRecords, RECORD_FILES[sheetName])
-  ));
-  const existing = await Promise.all(recordPaths.map(optionalFileInfo));
-  if (existing.every((info) => info === null)) {
-    return unavailableCatalog('none', '当前项目尚无资产表');
-  }
-  if (existing.some((info) => info === null)) {
-    return unavailableCatalog('invalid', '项目正式资产目录不完整，请先修复资产数据');
-  }
   try {
-    const ordered = await readOrderedAssetRecords(screenplayRoot, EXTERNAL_ASSET_SHEET_ORDER);
+    const current = await withRecoveredPipelineTransactionSnapshot(
+      screenplayRoot,
+      () => readCurrentFormalAssetsFile(storage.formalAssets)
+    );
+    if (current === null) return unavailableCatalog('none', '当前项目尚无正式资产');
     return Object.freeze({
       version: 1,
       status: 'available',
-      source: 'cumulative-records',
+      source: 'current-formal-assets',
       message: null,
-      assets: normalizeCatalogRecords(ordered)
+      assets: normalizeCatalogRecords(formalAssetsDocumentBySheet(current.document))
     });
-  } catch (error) {
-    return unavailableCatalog('invalid', error?.message || '项目正式资产目录无效');
+  } catch {
+    return unavailableCatalog('invalid', '项目当前正式资产无法读取或无效');
   }
 };
 

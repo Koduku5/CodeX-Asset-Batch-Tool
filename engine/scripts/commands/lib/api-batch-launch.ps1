@@ -162,7 +162,7 @@ try {
       throw '旧批次没有可迁移的提示词模板，禁止按新规则重建；请先恢复原任务，或在确认不再需要旧任务后清空 Cache。'
     }
     $queueAction = if ($isLegacyReferenceRedraw) { '参考图重绘' } else { '出图' }
-    Write-Host "正在校验 Excel 并建立 API $queueAction 队列……" -ForegroundColor Cyan
+    Write-Host "正在读取当前正式资产 JSON 并建立 API $queueAction 队列……" -ForegroundColor Cyan
     $queueArguments = @('-ProjectRoot', $projectRoot, $queueBuilder, $projectRoot, '--api-prompts-env')
     if ($isLegacyReferenceRedraw) { $queueArguments += '--reference-redraw' }
     & $nodeRunner @queueArguments
