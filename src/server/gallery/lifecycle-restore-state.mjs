@@ -60,9 +60,11 @@ export const planTrashRestoreState = async ({
     groupId,
     currentIndex.currentByGroup[groupId] ? null : imageId
   ]));
+  const outputByGroup = Object.fromEntries(Object.entries(previousCurrentByGroup)
+    .filter(([groupId, imageId]) => imageId && entry.outputByGroup[groupId])
+    .map(([groupId]) => [groupId, entry.outputByGroup[groupId]]));
   const restoredHistoryImageIds = entry.versions
-    .filter((version) => version.purpose !== 'primary'
-      && previousCurrentByGroup[version.groupId] !== version.imageId)
+    .filter((version) => previousCurrentByGroup[version.groupId] !== version.imageId)
     .map((version) => version.imageId);
   const outputIdentityByGroup = {};
   const unownedOutputByGroup = {};
@@ -84,6 +86,7 @@ export const planTrashRestoreState = async ({
   return Object.freeze({
     previousCurrentImageId,
     previousCurrentByGroup,
+    outputByGroup,
     restoredHistoryImageIds,
     outputIdentityByGroup,
     unownedOutputByGroup,
@@ -108,6 +111,10 @@ export const applyRestorePublicationState = ({
     if (receipt && groupIdForReceipt(receipt) === groupId) currentByGroup[groupId] = imageId;
   }
   const currentByAsset = { ...(currentState?.currentByAsset ?? {}) };
+  const outputByGroup = {
+    ...(currentState?.outputByGroup ?? {}),
+    ...(publication.restore.outputByGroup ?? {})
+  };
   const priorId = publication.restore.previousCurrentImageId;
   const prior = priorId ? receipts.get(priorId) : null;
   if (prior) currentByAsset[prior.assetKey] = prior.imageId;
@@ -131,6 +138,7 @@ export const applyRestorePublicationState = ({
     ...(currentState ?? {}),
     currentByGroup,
     currentByAsset,
+    outputByGroup,
     ...deliveryState,
     sourceIdentityByImageId,
     unownedSourceImageIds: [...unownedSourceImageIds],

@@ -15,6 +15,7 @@ import { normalizeProjectRelativePath, readSafeJson, readVerifiedPng } from './p
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
+import { galleryNamespaceKey } from './stable-output-paths.mjs';
 
 const toRelativePath = (projectRoot, target) => relative(projectRoot, target).split(sep).join('/');
 
@@ -55,7 +56,8 @@ const loadGenerationMetadata = async (projectRoot) => {
   for (const item of Array.isArray(queue?.items) ? queue.items : []) {
     if (!isObject(item)) continue;
     const outputPath = normalizeQueuePath(item.outputPath);
-    if (!outputPath || byOutputPath.has(outputPath)) continue;
+    const outputNamespace = galleryNamespaceKey(outputPath);
+    if (!outputPath || byOutputPath.has(outputNamespace)) continue;
     const state = isObject(progressItems[item.key]) ? progressItems[item.key] : null;
     const stateOutput = normalizeQueuePath(state?.outputPath);
     const completed = state?.status === 'completed'
@@ -63,7 +65,7 @@ const loadGenerationMetadata = async (projectRoot) => {
       && (!cleanText(state?.inputFingerprint)
         || !cleanText(item.inputFingerprint)
         || state.inputFingerprint === item.inputFingerprint);
-    byOutputPath.set(outputPath, {
+    byOutputPath.set(outputNamespace, {
       completed,
       assetId: cleanText(item.assetId),
       assetName: cleanText(item.assetName),
@@ -94,6 +96,9 @@ export const scanHistoricalImages = async (
   { beforeWrite = null, trashEntries = [], suppressedOutputPaths = new Set() } = {}
 ) => {
   const generationByPath = await loadGenerationMetadata(projectRoot);
+  const suppressedNamespaces = new Set(
+    [...suppressedOutputPaths].map(galleryNamespaceKey)
+  );
   const candidates = [];
   const directories = await Promise.all(Object.entries(TYPE_DIRECTORIES).map(async (
     [assetType, directoryName]
@@ -111,7 +116,8 @@ export const scanHistoricalImages = async (
 
   const receipts = await mapWithConcurrency(candidates, 4, async ({ assetType, file }) => {
     const sourcePath = toRelativePath(projectRoot, file.path);
-    const matched = generationByPath.get(sourcePath);
+    const sourceNamespace = galleryNamespaceKey(sourcePath);
+    const matched = generationByPath.get(sourceNamespace);
     if (matched && !matched.completed) return null;
     const matchedAsset = matched
       && matched.assetType === assetType
@@ -127,9 +133,11 @@ export const scanHistoricalImages = async (
     const assetKey = makeAssetKey(assetType, asset.assetId);
     const suppressedByTrash = trashEntries.some((entry) => (
       entry.assetKey === assetKey
-      && Object.values(entry.outputByGroup).includes(sourcePath)
+      && Object.values(entry.outputByGroup).some((outputPath) => (
+        galleryNamespaceKey(outputPath) === sourceNamespace
+      ))
     ));
-    if (suppressedByTrash || suppressedOutputPaths.has(sourcePath)) return null;
+    if (suppressedByTrash || suppressedNamespaces.has(sourceNamespace)) return null;
     let verified;
     try {
       verified = await readVerifiedPng(projectRoot, sourcePath);

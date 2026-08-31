@@ -16,6 +16,7 @@ import {
   abandonLifecycleOutputPublication,
   replayLifecycleRetraction
 } from './lifecycle-publication-retraction.mjs';
+import { retireUnavailableLifecycleOutput } from './lifecycle-unavailable-output.mjs';
 import {
   initialLifecyclePublicationPaths,
   lifecycleRetractionPaths,
@@ -95,23 +96,37 @@ export const createLifecycleOutputPublication = ({
   ) => {
     const output = projectPath(context.projectRoot, targetRelativePath);
     const blob = projectPath(context.projectRoot, receipt.blobPath);
-    if (receipt.integrityStatus && receipt.integrityStatus !== 'available') {
-      return settleUnavailableOutput(context, output, replaceableSnapshots);
-    }
-    try {
-      await captureOwnedPng(context, blob.relative, receipt.source);
-    } catch (error) {
-      if (![
-        'ENOENT', 'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
-        'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'
-      ].includes(error?.code)) throw error;
-      return settleUnavailableOutput(context, output, replaceableSnapshots);
-    }
     let journal = await readLifecyclePublication(context.projectRoot, context.paths);
     if (!journal || journal.deletionId !== deletionId || !groupId) {
       fail('GALLERY_LIFECYCLE_RECOVERY_REQUIRED', '稳定输出缺少 lifecycle publication 所有权', {
         status: 409
       });
+    }
+    let blobUnavailable = receipt.integrityStatus && receipt.integrityStatus !== 'available';
+    try {
+      if (!blobUnavailable) await captureOwnedPng(context, blob.relative, receipt.source);
+    } catch (error) {
+      if (![
+        'ENOENT', 'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
+        'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'
+      ].includes(error?.code)) throw error;
+      blobUnavailable = true;
+    }
+    if (blobUnavailable && journal.output) {
+      journal = await retireUnavailableLifecycleOutput({
+        context,
+        journal,
+        deletionId,
+        groupId,
+        receipt,
+        output,
+        removeOwnedPng,
+        assertRootIdentityUnchanged,
+        lifecycleFault
+      });
+    }
+    if (blobUnavailable) {
+      return settleUnavailableOutput(context, output, replaceableSnapshots);
     }
     await ensureSafeDirectory(context.projectRoot, dirname(output.absolute), {
       beforeCreate: () => assertRootIdentityUnchanged(context)

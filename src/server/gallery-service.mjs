@@ -143,7 +143,7 @@ export function createGalleryService({
     const currentState = applyRestorePublicationState({
       currentState: await readCurrentState(projectRoot, paths),
       publication: lifecyclePublication,
-      receipts,
+      receipts: projectGalleryReceipts(receipts, lifecycle),
       groupIdForReceipt: imageGroupIdForReceipt
     });
     const outputMainPaths = new Set(Object.entries(currentState?.outputByGroup ?? {})

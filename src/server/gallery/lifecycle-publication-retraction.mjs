@@ -127,6 +127,9 @@ export const replayLifecycleRetraction = async ({
     if (targetIdentity && retractIdentity) {
       conflict('publication 回撤的公开与私有命名空间同时被占用');
     }
+    if (!targetIdentity && !retractIdentity) {
+      return abandonUnmovedRetraction(current, persistState);
+    }
     if (retractIdentity || !targetIdentity) {
       conflict('publication 回撤在取得 source 身份前发生未知 namespace 变化');
     }

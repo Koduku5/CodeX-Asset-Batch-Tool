@@ -382,6 +382,7 @@ export const createGalleryTrashOperations = ({
         const {
           previousCurrentImageId: restorePreviousCurrentImageId,
           previousCurrentByGroup: restorePreviousCurrentByGroup,
+          outputByGroup: restoreOutputByGroup,
           restoredHistoryImageIds: restoreHistoryImageIds,
           outputIdentityByGroup: restoreOutputIdentityByGroup,
           unownedOutputByGroup: restoreUnownedOutputByGroup,
@@ -395,6 +396,7 @@ export const createGalleryTrashOperations = ({
           restore: {
             previousCurrentImageId: restorePreviousCurrentImageId,
             previousCurrentByGroup: restorePreviousCurrentByGroup,
+            outputByGroup: restoreOutputByGroup,
             restoredHistoryImageIds: restoreHistoryImageIds,
             outputIdentityByGroup: restoreOutputIdentityByGroup,
             unownedOutputByGroup: restoreUnownedOutputByGroup,
@@ -428,6 +430,7 @@ export const createGalleryTrashOperations = ({
           currentState: preserveCurrentState(context.index, nowIso, {
             currentByAsset,
             currentByGroup,
+            outputByGroup: { ...context.index.outputByGroup, ...restoreOutputByGroup },
             restoredHistoryImageIds: [...restoredHistoryImageIds],
             ...mergeRestoreDeliveryState({
               currentState: context.index,

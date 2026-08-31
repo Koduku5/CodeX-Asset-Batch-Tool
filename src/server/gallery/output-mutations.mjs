@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { copyFile, link, lstat } from 'node:fs/promises';
+import { copyFile, lstat } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 
 import { fail } from './errors.mjs';
@@ -60,7 +60,13 @@ export const createGalleryOutputMutations = ({
     // deterministic namespaces are therefore recoverable from that exact token
     // without an unjournaled random path.
     const removeQuarantineIfOwned = async () => {
-      const movedIdentity = fileIdentity(await lstat(quarantine.absolute, { bigint: true }));
+      let movedIdentity;
+      try {
+        movedIdentity = fileIdentity(await lstat(quarantine.absolute, { bigint: true }));
+      } catch (error) {
+        if (error?.code === 'ENOENT') return false;
+        throw error;
+      }
       if (!sameFileAcrossPublicationRename(expectedIdentity, movedIdentity)) {
         fail('GALLERY_DELETE_OUTPUT_CONFLICT', '隔离图片不再属于当前生命周期操作', {
           status: 409
@@ -209,7 +215,8 @@ export const createGalleryOutputMutations = ({
         await syncGalleryDirectory(dirname(acquisition.absolute));
         await clearOwnedRemoval();
         await lifecycleFault('after_owned_remove_quarantine');
-        return removeQuarantineIfOwned();
+        await removeQuarantineIfOwned();
+        return true;
       }
       if (targetIdentity
         && !sameFileAcrossPublicationRename(expectedIdentity, acquiredIdentity)
@@ -225,7 +232,8 @@ export const createGalleryOutputMutations = ({
       if (!targetIdentity
         && sameFileAcrossPublicationRename(expectedIdentity, acquiredIdentity)) {
         await clearOwnedRemoval();
-        return removeQuarantineIfOwned();
+        await removeQuarantineIfOwned();
+        return true;
       }
       fail('GALLERY_DELETE_OUTPUT_CONFLICT', '文件删除取得命名空间无法按 journal 恢复', {
         status: 409
@@ -332,51 +340,25 @@ export const createGalleryOutputMutations = ({
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
     }
-    await assertRootIdentityUnchanged(context);
-    await lifecycleFault('before_owned_remove_quarantine_move');
-    if (anchoredIdentity === null) {
+    if (anchoredIdentity !== null) {
+      if (!sameFileAcrossPublicationRename(expectedIdentity, anchoredIdentity)) {
+        fail('GALLERY_DELETE_OUTPUT_CONFLICT', '隔离命名空间已被外部文件替换', { status: 409 });
+      }
       try {
-        await link(target.absolute, quarantine.absolute);
-      } catch (error) {
-        if (error?.code === 'EEXIST') {
-          fail('GALLERY_DELETE_OUTPUT_CONFLICT', '隔离命名空间已被其他写入者占用', { status: 409 });
-        }
-        if (error?.code !== 'ENOENT') throw error;
-        try {
-          await lstat(quarantine.absolute);
+        const targetIdentity = fileIdentity(await lstat(target.absolute, { bigint: true }));
+        if (!sameFileIdentity(anchoredIdentity, targetIdentity)) {
           return removeQuarantineIfOwned();
-        } catch (recoveryError) {
-          if (recoveryError?.code !== 'ENOENT') throw recoveryError;
-          return false;
         }
-      }
-      anchoredIdentity = fileIdentity(await lstat(quarantine.absolute, { bigint: true }));
-      await lifecycleFault('after_owned_remove_anchor_create');
-    }
-    if (!sameFileAcrossPublicationRename(expectedIdentity, anchoredIdentity)) {
-      try {
-        await unlinkFileExact(quarantine.absolute, {
-          expectedIdentity: anchoredIdentity,
-          root: context.projectRoot
-        });
-        await syncGalleryDirectory(dirname(quarantine.absolute));
       } catch (error) {
-        if (error?.code !== 'ESOURCECHANGED') throw error;
-      }
-      return false;
-    }
-    try {
-      const targetIdentity = fileIdentity(await lstat(target.absolute, { bigint: true }));
-      if (!sameFileIdentity(anchoredIdentity, targetIdentity)) {
+        if (error?.code !== 'ENOENT') throw error;
         return removeQuarantineIfOwned();
       }
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-      return removeQuarantineIfOwned();
     }
+    await assertRootIdentityUnchanged(context);
+    await lifecycleFault('before_owned_remove_quarantine_move');
     await lifecycleFault('before_owned_remove_acquire_move');
     const targetAtAcquire = await optionalIdentity(target.absolute);
-    if (!targetAtAcquire || !sameFileIdentity(anchoredIdentity, targetAtAcquire)) {
+    if (!targetAtAcquire || !sameFileIdentity(expectedIdentity, targetAtAcquire)) {
       return removeQuarantineIfOwned();
     }
     await persistOwnedRemoval({
@@ -389,6 +371,9 @@ export const createGalleryOutputMutations = ({
       acquiredIdentity: null,
       restoredIdentity: null
     });
+    // Kept as a compatibility fault seam. The operation is now durable before
+    // this point and no hard-link namespace has been created.
+    await lifecycleFault('after_owned_remove_anchor_create');
     const finalSource = await optionalIdentity(target.absolute);
     if (!finalSource || !sameFileIdentity(targetAtAcquire, finalSource)) {
       await clearOwnedRemoval();
