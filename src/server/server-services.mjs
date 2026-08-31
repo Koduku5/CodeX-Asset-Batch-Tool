@@ -594,7 +594,8 @@ export const createServerServices = (options = {}) => {
   const externalAssetRegistrationService = softwareWorkspace ? createExternalAssetRegistrationService({
     resolveProjectRoot,
     materializeProjectRuntime,
-    parseWorkbook: externalAssetWorkbookParser.parseWorkbook
+    parseWorkbook: externalAssetWorkbookParser.parseWorkbook,
+    queueBuilderScript: join(resolvedEngineRoot, 'scripts', 'pipeline', 'build_image_queue.mjs')
   }) : null;
   const stageTimingService = softwareWorkspace ? createStageTimingService({ resolveProjectRoot }) : null;
   const promptPresetStateStore = softwareWorkspace && options.desktopMode === true

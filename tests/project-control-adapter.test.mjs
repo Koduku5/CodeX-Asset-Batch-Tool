@@ -16,10 +16,6 @@ const task = {
   finishedAt: null, exitCode: null, log: { text: '正在切分', truncated: false }
 };
 const envelope = (data) => ({ ok: true, data });
-const publicationReference = {
-  publicationId: '12345678-1234-4234-8234-123456789abc',
-  assetsSha256: 'a'.repeat(64)
-};
 
 test('project control exposes every fixed script-backed and Agent pipeline action', () => {
   assert.deepEqual(PROJECT_CONTROL_ACTIONS, [
@@ -184,11 +180,10 @@ test('stage timings use one strict project Cache API contract', async () => {
   );
 });
 
-test('external workbook registration returns the validated formal publication reference', async () => {
+test('external workbook registration returns only the selected workbook registration', async () => {
   const requests = [];
   const registration = {
     projectId: 'alpha',
-    publicationReference,
     registration: {
       filename: 'final.xlsx',
       sha256: 'b'.repeat(64),
@@ -207,12 +202,42 @@ test('external workbook registration returns the validated formal publication re
 
   const result = await adapter.registerExternalAssetWorkbook({ projectId: 'alpha', file });
 
-  assert.deepEqual(result.publicationReference, publicationReference);
+  assert.deepEqual(result, registration);
   assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
     ['/api/projects/alpha/asset-queue-registration', 'PUT']
   ]);
   assert.equal(requests[0].init.body, file);
   assert.equal(decodeURIComponent(requests[0].init.headers['x-ka-filename']), 'final.xlsx');
+});
+
+test('explicit asset-table action requests a one-shot JSON queue build', async () => {
+  const requests = [];
+  const receipt = {
+    projectId: 'alpha',
+    source: {
+      filename: 'one-shot.xlsx', sha256: 'c'.repeat(64), assetCount: 7
+    },
+    queue: {
+      version: 4, builtAt: '2026-08-31T01:00:00.000Z', itemCount: 7
+    }
+  };
+  const adapter = new ProjectControlAdapter({
+    bridge: null,
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      return { ok: true, json: async () => envelope(receipt) };
+    }
+  });
+  const file = { name: 'one-shot.xlsx', size: 1, type: '' };
+
+  assert.deepEqual(
+    await adapter.buildQueueFromAssetWorkbook({ projectId: 'alpha', file }),
+    receipt
+  );
+  assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
+    ['/api/projects/alpha/asset-table-queue', 'PUT']
+  ]);
+  assert.equal(requests[0].init.body, file);
 });
 
 test('invalid names, files, ids, actions, oversized input, and mismatched receipts fail closed', async () => {

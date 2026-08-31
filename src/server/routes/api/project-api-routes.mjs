@@ -37,6 +37,33 @@ export const createProjectApiRouteHandler = (context) => {
       }
       return services.taskRunner.withBatchConfigurationMutation(projectId, operation);
     };
+    const assetTableQueueMatch = pathname.match(/^\/api\/projects\/([^/]+)\/asset-table-queue$/u);
+    if (assetTableQueueMatch) {
+      if (!services.externalAssetRegistrationService?.buildQueueFromWorkbook) {
+        throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
+      }
+      requireMethod(request, 'PUT');
+      validateExternalAssetWorkbookUploadLength(request);
+      const projectId = assetTableQueueMatch[1];
+      await services.ensureReady();
+      await services.projectIndex.resolveProject(projectId);
+      let result;
+      try {
+        result = await withBatchConfigurationMutation(
+          projectId,
+          () => services.externalAssetRegistrationService.buildQueueFromWorkbook({
+            projectId,
+            filename: decodeUploadFilename(request),
+            stream: request
+          })
+        );
+      } catch (error) {
+        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
+        throw serviceHttpError(error);
+      }
+      sendJson(response, 201, { ok: true, data: result });
+      return;
+    }
     const externalAssetRegistrationMatch = pathname.match(/^\/api\/projects\/([^/]+)\/asset-queue-registration$/u);
     if (externalAssetRegistrationMatch) {
       if (!services.externalAssetRegistrationService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');

@@ -1,26 +1,20 @@
-import path from "node:path";
+import { lstat, readFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 
-import { cleanText, isObject, readJsonFile } from "./pipeline_runtime.mjs";
-import { screenplayStoragePaths } from "./project-storage-layout.mjs";
+import { isObject } from "./pipeline_runtime.mjs";
+import { currentScreenplayStoragePaths } from "./project-storage-layout.mjs";
+import {
+  withRecoveredPipelineTransactionSnapshot
+} from "./pipeline-runtime/transaction-protocol.mjs";
+import { MAX_IMAGE_QUEUE_BYTES } from "./image_queue_limits.mjs";
+import {
+  formalAssetsDocumentBySheet,
+  readCurrentFormalAssetsFile
+} from "./formal-assets-contract.mjs";
 import {
   EXTERNAL_ASSET_SHEET_ORDER,
   validateExternalAssetRegistration
 } from "./workbook/external-asset-registration.mjs";
-
-const ASSET_RECORD_FILES = Object.freeze({
-  角色: "角色记录.json",
-  生物: "生物记录.json",
-  群演: "群演记录.json",
-  场景: "场景记录.json",
-  道具: "道具记录.json",
-});
-
-export const sortAssetRecords = (records) => [...records].sort(
-  (left, right) =>
-    Number(left?.firstRequiredEpisode) - Number(right?.firstRequiredEpisode) ||
-    Number(left?.firstRequiredOrder) - Number(right?.firstRequiredOrder) ||
-    cleanText(left?.assetId).localeCompare(cleanText(right?.assetId), "zh-CN", { numeric: true }),
-);
 
 const sameSheetOrder = (sheetOrder) => (
   JSON.stringify(sheetOrder) === JSON.stringify(EXTERNAL_ASSET_SHEET_ORDER)
@@ -64,35 +58,74 @@ export const externalAssetRegistrationBindingFromQueue = (
   return externalAssetRegistrationBinding(queue.assetRegistration, sheetOrder);
 };
 
-export const externalAssetRegistrationFromQueue = (queue, sheetOrder = EXTERNAL_ASSET_SHEET_ORDER) => {
-  if (!queue || !Object.hasOwn(queue, 'assetRegistration')) return null;
-  externalAssetRegistrationBinding(queue.assetRegistration, sheetOrder);
-  if (!Object.hasOwn(queue.assetRegistration, 'assets')) {
-    throw new Error('外部资产表注册数据未加载');
+export const readCurrentFormalAssetRecords = async (cacheDir, sheetOrder) => {
+  if (!Array.isArray(sheetOrder)
+    || new Set(sheetOrder).size !== sheetOrder.length
+    || sheetOrder.some((sheetName) => !EXTERNAL_ASSET_SHEET_ORDER.includes(sheetName))) {
+    throw new Error('正式资产类别顺序无效');
   }
-  return queue.assetRegistration;
+  const current = await withRecoveredPipelineTransactionSnapshot(
+    cacheDir,
+    () => readCurrentFormalAssetsFile(
+      currentScreenplayStoragePaths(cacheDir).formalAssets,
+      { optional: false }
+    )
+  );
+  const bySheet = formalAssetsDocumentBySheet(current.document);
+  return Object.freeze({
+    sha256: current.sha256,
+    recordsBySheet: new Map(sheetOrder.map((sheetName) => [
+      sheetName,
+      bySheet.get(sheetName).map((record) => ({ ...record }))
+    ]))
+  });
 };
 
-export const readExternalAssetRegistration = async (
-  cacheDir,
+export const readExplicitAssetTableRegistration = async (target, sheetOrder) => {
+  if (typeof target !== 'string' || !isAbsolute(target) || !sameSheetOrder(sheetOrder)) {
+    throw new Error('显式资产表临时数据路径无效');
+  }
+  const info = await lstat(target);
+  if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_IMAGE_QUEUE_BYTES) {
+    throw new Error('显式资产表临时数据不是安全的有界普通文件');
+  }
+  let registration;
+  try {
+    registration = JSON.parse((await readFile(target)).toString('utf8').replace(/^\uFEFF/u, ''));
+  } catch (cause) {
+    throw new Error('显式资产表临时数据不是有效 JSON', { cause });
+  }
+  if (!validateExternalAssetRegistration(registration, { sheetOrder })) {
+    throw new Error('显式资产表临时数据不符合资产表合同');
+  }
+  return registration;
+};
+
+/** Reuses only the already-built JSON queue; it never reopens the source workbook. */
+export const externalAssetRecordsFromBuiltQueue = (
   queue,
   sheetOrder = EXTERNAL_ASSET_SHEET_ORDER
 ) => {
   const binding = externalAssetRegistrationBindingFromQueue(queue, sheetOrder);
-  if (!binding) return null;
-  if (Object.hasOwn(queue.assetRegistration, 'assets')) return queue.assetRegistration;
-  const registration = await readJsonFile(
-    screenplayStoragePaths(cacheDir).externalAssetRegistration,
-    { fallback: null, label: '外部资产表注册数据' }
-  );
-  if (!validateExternalAssetRegistration(registration, { sheetOrder })) {
-    throw new Error('外部资产表注册数据无效或不存在，请重新注册 Excel 资产表');
+  if (binding === null || queue.registrationPendingBuild === true
+    || ![4, 5].includes(queue.version) || queue.operation !== undefined
+    || queue.eligibilityFingerprint !== `external:${binding.sha256}`
+    || typeof queue.builtAt !== 'string' || !Number.isFinite(Date.parse(queue.builtAt))
+    || !Array.isArray(queue.items) || queue.items.length !== binding.assetCount) {
+    return null;
   }
-  const storedBinding = externalAssetRegistrationBinding(registration, sheetOrder);
-  if (Object.keys(binding).some((key) => binding[key] !== storedBinding[key])) {
-    throw new Error('外部资产表注册数据与出图队列绑定不一致，请重新注册 Excel 资产表');
+  const recordsBySheet = new Map(sheetOrder.map((sheetName) => [sheetName, []]));
+  for (const [index, item] of queue.items.entries()) {
+    const sheetName = typeof item?.sheetName === 'string' ? item.sheetName : '';
+    if (!recordsBySheet.has(sheetName)) return null;
+    recordsBySheet.get(sheetName).push({
+      assetId: item.assetId,
+      assetName: item.assetName,
+      productionNotes: item.productionNotes,
+      rowNumber: index + 2
+    });
   }
-  return registration;
+  return Object.freeze({ binding, recordsBySheet });
 };
 
 export const readOrderedAssetRecords = async (cacheDir, sheetOrder, { externalRegistration = null } = {}) => {
@@ -106,31 +139,5 @@ export const readOrderedAssetRecords = async (cacheDir, sheetOrder, { externalRe
       externalRegistration.assets[sheetName].map((record) => ({ ...record }))
     ]));
   }
-  const registryDir = screenplayStoragePaths(cacheDir).cumulativeRecords;
-  return new Map(
-    await Promise.all(sheetOrder.map(async (sheetName) => {
-    const filename = ASSET_RECORD_FILES[sheetName];
-    if (!filename) throw new Error(`未知资产类别：${sheetName}`);
-    const records = await readJsonFile(path.join(registryDir, filename), {
-      label: `${sheetName}累计记录`,
-    });
-    if (!Array.isArray(records)) throw new Error(`${sheetName}累计记录必须是数组`);
-    for (const [index, record] of records.entries()) {
-      if (
-        !isObject(record) ||
-        !Number.isInteger(record.firstRequiredEpisode) ||
-        record.firstRequiredEpisode < 1 ||
-        record.firstRequiredEpisode > 10_000 ||
-        !Number.isInteger(record.firstRequiredOrder) ||
-        record.firstRequiredOrder < 1 ||
-        record.firstRequiredOrder > 10_000
-      ) {
-        throw new Error(
-          `${sheetName}累计记录第 ${index + 1} 项 firstRequiredEpisode/firstRequiredOrder 必须是 1–10000 的整数`,
-        );
-      }
-    }
-    return [sheetName, sortAssetRecords(records)];
-    })),
-  );
+  return (await readCurrentFormalAssetRecords(cacheDir, sheetOrder)).recordsBySheet;
 };

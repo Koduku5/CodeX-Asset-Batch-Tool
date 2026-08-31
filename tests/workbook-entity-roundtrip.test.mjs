@@ -36,8 +36,8 @@ const writeJson = (target, value) => writeFile(
   target, `${JSON.stringify(value, null, 2)}\n`, 'utf8'
 );
 
-const runNodeScript = (script, projectRoot) => new Promise((resolvePromise, rejectPromise) => {
-  const child = spawn(process.execPath, [script, projectRoot], {
+const runNodeScript = (script, projectRoot, extraArgs = []) => new Promise((resolvePromise, rejectPromise) => {
+  const child = spawn(process.execPath, [script, projectRoot, ...extraArgs], {
     cwd: repoRoot,
     env: process.env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -237,13 +237,11 @@ test('same entity visual forms survive workbook, registration, and queue roundtr
   );
   assert.equal(registration.assets.角色.some((asset) => Object.hasOwn(asset, 'entityId')), false);
 
-  await writeJson(path.join(cacheRoot, '出图队列.json'), {
-    version: 4,
-    items: [],
-    assetRegistration: registration,
-    registrationPendingBuild: true
-  });
-  await runNodeScript(buildImageQueueScript, projectRoot);
+  const explicitRegistrationPath = path.join(projectRoot, 'explicit-asset-table-registration.json');
+  await writeJson(explicitRegistrationPath, registration);
+  await runNodeScript(buildImageQueueScript, projectRoot, [
+    `--asset-table-json=${explicitRegistrationPath}`
+  ]);
   const queue = JSON.parse(await readFile(path.join(cacheRoot, '出图队列.json'), 'utf8'));
   assert.equal(queue.registrationPendingBuild, undefined);
   assert.equal(queue.assetRegistration.sha256, registration.sha256);
@@ -260,4 +258,10 @@ test('same entity visual forms survive workbook, registration, and queue roundtr
   );
   assert.notEqual(queue.items[0].outputPath, queue.items[1].outputPath);
   assert.notEqual(queue.items[0].prompt, queue.items[1].prompt);
+
+  await rm(explicitRegistrationPath);
+  await runNodeScript(buildImageQueueScript, projectRoot);
+  const rebuiltFromQueueJson = JSON.parse(await readFile(path.join(cacheRoot, '出图队列.json'), 'utf8'));
+  assert.deepEqual(rebuiltFromQueueJson.items, queue.items);
+  assert.equal(rebuiltFromQueueJson.assetRegistration.sha256, registration.sha256);
 });

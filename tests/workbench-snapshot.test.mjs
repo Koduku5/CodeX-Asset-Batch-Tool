@@ -11,6 +11,7 @@ import {
   releasePipelineLock,
   releaseProjectExecutionLease
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
+import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createWorkbookScopeReceipt } from '../engine/scripts/lib/workbook/scope-receipt.mjs';
 import { createWorkbenchSnapshotReader, getSnapshot, WORKBENCH_SNAPSHOT_SCHEMA_VERSION } from '../src/server/workbench-snapshot.mjs';
@@ -224,6 +225,13 @@ async function populateRecords(root) {
     writeJson(root, 'cache/累计记录/群演记录.json', []),
     writeJson(root, 'cache/累计记录/场景记录.json', [{ id: 'scene-1' }]),
     writeJson(root, 'cache/累计记录/道具记录.json', [{ id: 'prop-1' }]),
+    writeJson(root, 'cache/正式资产.json', createCurrentFormalAssetsDocument([
+      { assetId: 'CHAR-001', category: 'characters', assetName: '角色一', appearanceSetting: '', appearanceCount: 1, sourceOrder: 1 },
+      { assetId: 'CREATURE-001', category: 'creatures', assetName: '生物一', appearanceSetting: '', appearanceCount: 1, sourceOrder: 2 },
+      { assetId: 'CREATURE-002', category: 'creatures', assetName: '生物二', appearanceSetting: '', appearanceCount: 1, sourceOrder: 3 },
+      { assetId: 'SCENE-001', category: 'scenes', assetName: '场景一', appearanceSetting: '', appearanceCount: 1, sourceOrder: 4 },
+      { assetId: 'PROP-001', category: 'props', assetName: '道具一', appearanceSetting: '', appearanceCount: 1, sourceOrder: 5 }
+    ])),
     writeJson(root, 'cache/累计记录/世界观记录.json', { records: [{ id: 'world-1' }] }),
     writeJson(root, 'cache/待确认记录.json', [{ id: 'pending-1' }]),
     writeJson(root, 'cache/世界观分页进度.json', { complete: false }),
@@ -371,10 +379,39 @@ test('external asset registration marks unrun pipeline stages as skipped and wai
   });
 });
 
+test('stored external import metadata remains visible after the generated queue drops its source binding', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdirs(root);
+  await mkdir(path.join(root, 'cache', '.runtime'), { recursive: true });
+  await Promise.all([
+    writeJson(root, 'cache/出图队列.json', { version: 4, items: [] }),
+    writeJson(root, 'cache/外部资产注册.json', {
+      version: 1,
+      source: 'external-workbook',
+      filename: '用户选择.xlsx',
+      sha256: 'a'.repeat(64),
+      registeredAt: '2026-08-12T00:00:00.000Z',
+      assetCount: 1
+    }),
+    writeJson(root, 'cache/.runtime/external-asset-publication.json', {
+      obsolete: true
+    })
+  ]);
+
+  const snapshot = await getSnapshot(root);
+
+  assert.equal(snapshot.pipeline.externalAssetRegistration.filename, '用户选择.xlsx');
+  assert.equal(snapshot.warnings.includes('EXTERNAL_ASSET_PUBLICATION_RECOVERY_REQUIRED'), false);
+});
+
 test('external v5 queue projects registered asset counts and the configured generation quota', async (context) => {
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await mkdirs(root);
   const confirmedAt = '2026-08-12T00:01:00.000Z';
+  await writeJson(root, 'cache/正式资产.json', createCurrentFormalAssetsDocument([
+    { assetId: 'CHAR-001-EP1', category: 'characters', assetName: '角色', appearanceSetting: '', appearanceCount: null, sourceOrder: 1, productionNotes: '角色制作说明' },
+    { assetId: 'SCENE-001-EP1', category: 'scenes', assetName: '场景', appearanceSetting: '', appearanceCount: null, sourceOrder: 2, productionNotes: '场景制作说明' }
+  ]));
   await writeJson(root, 'cache/出图队列.json', {
     version: 5,
     items: [
@@ -420,16 +457,12 @@ test('external v5 queue projects registered asset counts and the configured gene
   } });
 
   const snapshot = await getSnapshot(root);
-  assert.deepEqual(snapshot.assetCounts, {
-    known: true,
-    mode: 'formal',
-    phase: 'published',
+  assert.deepEqual({ ...snapshot.assetCounts, updatedAt: null }, {
+    known: true, mode: 'formal', phase: 'current',
     byType: { characters: 1, creatures: 0, crowds: 0, scenes: 1, props: 0 },
-    total: 2,
-    worldFacts: null,
-    runId: null,
-    updatedAt: '2026-08-12T00:00:00.000Z'
+    total: 2, worldFacts: null, runId: null, updatedAt: null
   });
+  assert.equal(Number.isFinite(Date.parse(snapshot.assetCounts.updatedAt)), true);
   assert.deepEqual(snapshot.batch.counts, {
     known: true, total: 1, completed: 1, active: 0,
     retryable: 0, failed: 0, pending: 0, finished: 1
@@ -513,7 +546,7 @@ test('analysis snapshot reports real episode and registry counts without a fabri
   const snapshot = await getSnapshot(root);
   assert.equal(snapshot.assetCounts.known, true);
   assert.equal(snapshot.assetCounts.mode, 'formal');
-  assert.equal(snapshot.assetCounts.phase, 'published');
+  assert.equal(snapshot.assetCounts.phase, 'current');
   assert.equal(snapshot.assetCounts.total, 5);
   assert.deepEqual(snapshot.assetCounts.byType, { characters: 1, creatures: 2, crowds: 0, scenes: 1, props: 1 });
   assert.equal(snapshot.assetCounts.worldFacts, 1);
@@ -611,33 +644,29 @@ test('invalid current-run projections fail closed instead of exposing previous f
   assert.ok(snapshot.warnings.includes('ASSET_COUNT_PROJECTION_INVALID'));
 });
 
-test('one missing formal registry preserves the other four category counts as partial', async (context) => {
+test('missing current formal assets cannot fall back to cumulative records', async (context) => {
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await populateRecords(root);
-  await rm(path.join(root, 'cache', '累计记录', '道具记录.json'));
+  await rm(path.join(root, 'cache', '正式资产.json'));
 
   const snapshot = await getSnapshot(root);
-  assert.deepEqual(snapshot.assetCounts.byType, {
-    characters: 1, creatures: 2, crowds: 0, scenes: 1
-  });
+  assert.deepEqual(snapshot.assetCounts.byType, {});
   assert.equal(snapshot.assetCounts.known, false);
-  assert.equal(snapshot.assetCounts.mode, 'partial');
-  assert.equal(snapshot.assetCounts.phase, 'published');
+  assert.equal(snapshot.assetCounts.mode, 'unavailable');
+  assert.equal(snapshot.assetCounts.phase, null);
   assert.equal(snapshot.assetCounts.total, null);
-  assert.equal(snapshot.assetCounts.worldFacts, 1);
+  assert.equal(snapshot.assetCounts.worldFacts, null);
   assert.deepEqual(validateWorkbenchSnapshot(snapshot).assetCounts, snapshot.assetCounts);
 });
 
-test('one damaged formal registry preserves the other four category counts as partial', async (context) => {
+test('damaged current formal assets fail closed instead of reading cumulative records', async (context) => {
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await populateRecords(root);
-  await writeFile(path.join(root, 'cache', '累计记录', '生物记录.json'), '{broken', 'utf8');
+  await writeFile(path.join(root, 'cache', '正式资产.json'), '{broken', 'utf8');
 
   const snapshot = await getSnapshot(root);
-  assert.equal(snapshot.assetCounts.mode, 'partial');
-  assert.deepEqual(snapshot.assetCounts.byType, {
-    characters: 1, crowds: 0, scenes: 1, props: 1
-  });
+  assert.equal(snapshot.assetCounts.mode, 'unavailable');
+  assert.deepEqual(snapshot.assetCounts.byType, {});
   assert.ok(snapshot.warnings.some((warning) => warning.startsWith('SOURCE_INVALID_JSON:')));
 });
 

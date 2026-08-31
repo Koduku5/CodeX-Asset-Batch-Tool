@@ -317,7 +317,7 @@ test('gallery adapter uploads binary imports and exposes binding, deletion, and 
       if (url.includes('/import-targets?')) return response({ ok: true, data: {
         version: 1,
         catalogStatus: 'available',
-        catalogSource: 'external-registration',
+        catalogSource: 'current-formal-assets',
         message: null,
         targets: [{
           assetKey: 'characters:CHR-001-S07', assetType: 'characters',

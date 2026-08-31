@@ -2,8 +2,8 @@ import { STAGE_ACTION_BY_ID } from '../pipeline-task/stage-actions.mjs';
 
 const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
 
-export const deriveExternalAssetRoute = (queue, cleanText) => {
-  const registration = queue?.assetRegistration;
+export const deriveExternalAssetRoute = (storedRegistration, queue, cleanText) => {
+  const registration = isObject(storedRegistration) ? storedRegistration : queue?.assetRegistration;
   const valid = isObject(registration)
     && registration.version === 1
     && registration.source === 'external-workbook'

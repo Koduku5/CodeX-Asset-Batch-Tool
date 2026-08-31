@@ -26,8 +26,10 @@ import {
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
 import {
+  externalAssetRecordsFromBuiltQueue,
   externalAssetRegistrationBinding,
-  readExternalAssetRegistration,
+  readCurrentFormalAssetRecords,
+  readExplicitAssetTableRegistration,
   readOrderedAssetRecords
 } from "../lib/image_queue_asset_source.mjs";
 import {
@@ -54,12 +56,12 @@ import {
 import { assertImageQueueByteSize } from "../lib/image_queue_limits.mjs";
 import { recoverCompletedBuiltinProgressFromGallery } from "../lib/image_queue_gallery_recovery.mjs";
 import { validateFinalBuiltinRequest } from "../lib/image-job/final-request.mjs";
-import { requireCurrentValidationReceipt } from "../lib/validation_receipt.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
 const args = process.argv.slice(2);
 const optionArgs = args.slice(1);
+const assetTableOptions = optionArgs.filter((value) => value.startsWith("--asset-table-json="));
 const allowedOptions = new Set([
   "--api-prompts-env",
   "--freeze-candidates-env",
@@ -68,13 +70,22 @@ const allowedOptions = new Set([
 ]);
 if (
   args.length < 1 ||
-  optionArgs.some((value) => !allowedOptions.has(value)) ||
-  new Set(optionArgs).size !== optionArgs.length
+  assetTableOptions.length > 1 ||
+  optionArgs.some((value) => !allowedOptions.has(value) && !value.startsWith("--asset-table-json=")) ||
+  new Set(optionArgs).size !== optionArgs.length ||
+  assetTableOptions.some((value) => value === "--asset-table-json=")
 ) {
   throw new Error(
-    "用法：node build_image_queue.mjs <skill-root> [--api-prompts-env] [--freeze-candidates-env|--scope-env] [--reference-redraw]",
+    "用法：node build_image_queue.mjs <skill-root> [--asset-table-json=<absolute-path>] [--api-prompts-env] [--freeze-candidates-env|--scope-env] [--reference-redraw]",
   );
 }
+const assetTableJsonPath = assetTableOptions.length
+  ? assetTableOptions[0].slice("--asset-table-json=".length)
+  : null;
+if (assetTableJsonPath !== null && !path.isAbsolute(assetTableJsonPath)) {
+  throw new Error("--asset-table-json 必须使用绝对路径");
+}
+const assetTableMode = assetTableJsonPath !== null;
 const apiPromptMode = optionArgs.includes("--api-prompts-env");
 const freezeCandidateMode = optionArgs.includes("--freeze-candidates-env");
 const referenceRedrawMode = optionArgs.includes("--reference-redraw");
@@ -87,6 +98,9 @@ if (referenceRedrawMode && scopeEnvironmentMode) {
 }
 if (freezeCandidateMode && (referenceRedrawMode || scopeEnvironmentMode)) {
   throw new Error("冻结候选发现不能与参考图重绘或范围建队同时执行");
+}
+if (assetTableMode && (freezeCandidateMode || referenceRedrawMode || scopeEnvironmentMode)) {
+  throw new Error("根据资产表建立批量队列不能同时执行冻结候选、参考图重绘或范围建队");
 }
 
 const MAX_SCOPE_ENV_BYTES = 1024 * 1024;
@@ -311,7 +325,6 @@ const explicitBuiltinPreset = readExplicitBuiltinPreset();
 const queuePath = storage.imageQueue;
 const progressPath = storage.imageProgress;
 const lockPath = storage.pipelineLock;
-const pendingPath = storage.pendingRecords;
 const routesPath = path.join(skillRoot, "assets", "图片生成", "出图路由.json");
 const builtinDefinitionPath = path.join(
   skillRoot,
@@ -364,10 +377,38 @@ try {
     fallback: null,
     label: "旧出图队列",
   });
-  const externalRegistration = await readExternalAssetRegistration(cacheDir, previousQueue, [
-    "角色", "生物", "群演", "场景", "道具"
-  ]);
-  const validationReceipt = externalRegistration ? null : await requireCurrentValidationReceipt(skillRoot);
+  const sheetOrder = ["角色", "生物", "群演", "场景", "道具"];
+  const explicitAssetRegistration = assetTableMode
+    ? await readExplicitAssetTableRegistration(assetTableJsonPath, sheetOrder)
+    : null;
+  const priorExternalQueueSource = assetTableMode
+    ? null
+    : externalAssetRecordsFromBuiltQueue(previousQueue, sheetOrder);
+  const formalAssetSource = explicitAssetRegistration || priorExternalQueueSource
+    ? null
+    : await readCurrentFormalAssetRecords(cacheDir, sheetOrder);
+  const assetSource = explicitAssetRegistration
+    ? {
+        kind: 'external',
+        sha256: explicitAssetRegistration.sha256,
+        binding: externalAssetRegistrationBinding(explicitAssetRegistration, sheetOrder),
+        recordsBySheet: await readOrderedAssetRecords(cacheDir, sheetOrder, {
+          externalRegistration: explicitAssetRegistration
+        })
+      }
+    : priorExternalQueueSource
+      ? {
+          kind: 'external',
+          sha256: priorExternalQueueSource.binding.sha256,
+          binding: priorExternalQueueSource.binding,
+          recordsBySheet: priorExternalQueueSource.recordsBySheet
+        }
+      : {
+          kind: 'formal',
+          sha256: formalAssetSource.sha256,
+          binding: null,
+          recordsBySheet: formalAssetSource.recordsBySheet
+        };
   const previousProgress = await readJsonFile(progressPath, {
     fallback: { version: 3, items: {} },
     label: "出图进度",
@@ -418,28 +459,7 @@ try {
   }
   const routingFingerprint = sha256(routesRaw);
 
-  let eligibilityFingerprint;
-  if (externalRegistration) {
-    eligibilityFingerprint = `external:${externalRegistration.sha256}`;
-  } else {
-    const pendingRaw = await fs.readFile(pendingPath, "utf8");
-    const pendingRecords = parseJsonText(pendingRaw, "待确认记录");
-    if (!Array.isArray(pendingRecords)) throw new Error(`无效的待确认记录：${pendingPath}`);
-    for (const [index, record] of pendingRecords.entries()) {
-      if (!isObject(record) || !["pending", "resolved"].includes(record.status)) {
-        throw new Error(`待确认记录第 ${index + 1} 项 status 只能是 pending 或 resolved`);
-      }
-      if (record?.status === "resolved" && !cleanText(record.resolution)) {
-        throw new Error(`待确认记录第 ${index + 1} 项 status=resolved 时 resolution 不能为空`);
-      }
-    }
-    eligibilityFingerprint = sha256(pendingRaw);
-    const pendingBlockers = pendingRecords.filter((record) => record?.status === "pending"
-      || (isObject(record?.draftAsset) && !cleanText(record?.appliedAt)));
-    if (pendingBlockers.length) {
-      throw new Error(`仍有 ${pendingBlockers.length} 项资产尚未完成人工确认与正式纳入，禁止建立出图队列`);
-    }
-  }
+  const eligibilityFingerprint = `${assetSource.kind}:${assetSource.sha256}`;
 
   const previousBuiltinBatch = previousQueue?.builtinPromptBatch;
   const reusablePreviousBuiltinBatch =
@@ -448,7 +468,7 @@ try {
       ? previousBuiltinBatch
       : null;
   const presetBuiltinBatch = builtinPreset;
-  const selectedBuiltinBatch = explicitBuiltinPreset ?? (
+  const selectedBuiltinBatch = assetTableMode ? null : explicitBuiltinPreset ?? (
     presetBuiltinBatch &&
     (!reusablePreviousBuiltinBatch ||
       Date.parse(presetBuiltinBatch.confirmedAt) >=
@@ -458,7 +478,7 @@ try {
   );
 
   let conditionMatching = null;
-  if (!freezeCandidateMode) {
+  if (!freezeCandidateMode && !assetTableMode) {
     try {
       const conditionMatchingRaw = await fs.readFile(conditionMatchingPath, "utf8");
       const parsed = parseJsonText(conditionMatchingRaw, "提示词分支匹配");
@@ -609,9 +629,10 @@ try {
     routes: config.routes,
     promptTemplates,
   });
-  const recordsBySheet = await readOrderedAssetRecords(cacheDir, config.sheetOrder, {
-    externalRegistration
-  });
+  const recordsBySheet = new Map(config.sheetOrder.map((sheetName) => [
+    sheetName,
+    assetSource.recordsBySheet.get(sheetName)
+  ]));
 
   let {
     counts,
@@ -623,7 +644,7 @@ try {
     builtinDefinition,
     conditionMatching,
     config,
-    externalAssetSource: Boolean(externalRegistration),
+    externalAssetSource: true,
     promptTemplates,
     recordsBySheet,
     referenceRedrawMode,
@@ -748,10 +769,8 @@ try {
     routingResourceFingerprints,
     eligibilityFingerprint,
     items,
-    ...(externalRegistration
-      ? { assetRegistration: externalAssetRegistrationBinding(externalRegistration) }
-      : { validationReceipt }),
   };
+  if (assetSource.binding) queue.assetRegistration = assetSource.binding;
   if (!referenceRedrawMode && items.length === 0) {
     queue.emptyDelivery = {
       version: 1,
