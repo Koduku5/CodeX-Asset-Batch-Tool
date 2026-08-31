@@ -55,6 +55,7 @@ shared exclusive publication 只负责独占创建与验证 namespace，不自�
 │     │  ├─ current-publication.json  # 仅在切换中的输出/current 恢复日志
 │     │  ├─ trash-state.v1.json       # 保留 asset/group/purpose/version/source lineage 的回收状态
 │     │  ├─ lifecycle-publication.v1.json # 删除/恢复跨 trash、组状态与输出的排他恢复记录
+│     │  ├─ trash-purges/<deletionId>.json # 永久清理的不可变计划与终态恢复记录
 │     │  └─ .mutation.lock             # Gallery 公共读写入口的跨进程短租约
 │     └─ image-revisions/
 │        ├─ 队列.json                 # 追加式返修队列

@@ -23,6 +23,36 @@ const uniqueTargets = (targets) => [...new Map(targets.map((target) => [
   galleryNamespaceKey(target.path), target
 ])).values()];
 
+export const captureTrashPurgeOwnership = async ({
+  context,
+  imageIds,
+  receipts,
+  captureOwnedPng
+}) => {
+  const ownershipByImageId = {};
+  for (const imageId of imageIds) {
+    const receipt = receipts.get(imageId);
+    if (!receipt) continue;
+    const receiptAbsolute = join(context.paths.receipts, `${imageId}.json`);
+    await assertSafePath(context.projectRoot, receiptAbsolute, { type: 'file' });
+    let blobIdentity = null;
+    try {
+      blobIdentity = (await captureOwnedPng(context, receipt.blobPath, receipt.source)).identity;
+    } catch (error) {
+      if (![
+        'GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING',
+        'GALLERY_IMAGE_CHANGED', 'INVALID_GALLERY_IMAGE'
+      ].includes(error?.code)) throw error;
+    }
+    ownershipByImageId[imageId] = Object.freeze({
+      receiptIdentity: fileIdentity(await lstat(receiptAbsolute, { bigint: true })),
+      blobPath: receipt.blobPath,
+      blobIdentity
+    });
+  }
+  return Object.freeze(ownershipByImageId);
+};
+
 export const createTrashPurgeOperation = ({
   serializeWithCacheSafety,
   invalidateChangedRoot,
@@ -31,7 +61,6 @@ export const createTrashPurgeOperation = ({
   loadAllRawReceipts,
   clock,
   assertRootIdentityUnchanged,
-  captureOwnedPng,
   lifecycleFault
 }) => async ({ projectId, deletionId } = {}) => {
   const id = assertProjectId(projectId);
@@ -52,11 +81,17 @@ export const createTrashPurgeOperation = ({
 
       const receiptTargets = [];
       for (const receipt of removed) {
-        const absolute = join(context.paths.receipts, `${receipt.imageId}.json`);
-        await assertSafePath(context.projectRoot, absolute, { type: 'file' });
+        const ownership = entry.purgeOwnershipByImageId[receipt.imageId];
+        if (!ownership) {
+          fail('GALLERY_TRASH_PURGE_OWNERSHIP_CONFLICT',
+            `回收站缺少回执永久清理所有权：${receipt.imageId}`, { status: 409 });
+        }
         receiptTargets.push({
-          path: relativePath(context.projectRoot, absolute),
-          identity: fileIdentity(await lstat(absolute, { bigint: true }))
+          path: relativePath(
+            context.projectRoot,
+            join(context.paths.receipts, `${receipt.imageId}.json`)
+          ),
+          identity: ownership.receiptIdentity
         });
       }
 
@@ -65,11 +100,9 @@ export const createTrashPurgeOperation = ({
       for (const receipt of removed) {
         if (remainingBlobs.has(receipt.blobPath)
           || blobTargets.some((target) => target.path === receipt.blobPath)) continue;
-        try {
-          const owned = await captureOwnedPng(context, receipt.blobPath, receipt.source);
-          blobTargets.push({ path: receipt.blobPath, identity: owned.identity });
-        } catch (error) {
-          if (!['GALLERY_IMAGE_NOT_FOUND', 'GALLERY_PATH_MISSING'].includes(error?.code)) throw error;
+        const ownership = entry.purgeOwnershipByImageId[receipt.imageId];
+        if (ownership?.blobPath === receipt.blobPath && ownership.blobIdentity) {
+          blobTargets.push({ path: receipt.blobPath, identity: ownership.blobIdentity });
         }
       }
 

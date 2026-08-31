@@ -27,7 +27,10 @@ import {
   deletionClosure
 } from './trash-delete-selection.mjs';
 import { publishDeletedAssetOutputs } from './trash-output-publication.mjs';
-import { createTrashPurgeOperation } from './trash-purge-operation.mjs';
+import {
+  captureTrashPurgeOwnership,
+  createTrashPurgeOperation
+} from './trash-purge-operation.mjs';
 import {
   assertImageId,
   assertProjectId,
@@ -103,6 +106,12 @@ export const createGalleryTrashOperations = ({
             context, receipt.source.path, receipt.source, identity
           )
         });
+        const purgeOwnershipByImageId = await captureTrashPurgeOwnership({
+          context,
+          imageIds,
+          receipts: rawReceipts,
+          captureOwnedPng
+        });
         const affectedGroupIds = [...new Set(versionIdentities.map((version) => version.groupId))];
         const outputByGroup = Object.fromEntries(affectedGroupIds
           .filter((groupId) => versionIdentities.some((version) => (
@@ -150,6 +159,7 @@ export const createGalleryTrashOperations = ({
             ])),
             versions: versionIdentities,
             coveredAliasImageIds,
+            purgeOwnershipByImageId,
             outputByGroup,
             outputOwnershipByGroup,
             deletedAt: now.toISOString(),
@@ -222,7 +232,6 @@ export const createGalleryTrashOperations = ({
     loadAllRawReceipts,
     clock,
     assertRootIdentityUnchanged,
-    captureOwnedPng,
     lifecycleFault
   });
 

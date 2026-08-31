@@ -2,7 +2,7 @@ import { GALLERY_TYPES, IMAGE_ID_PATTERN } from './constants.mjs';
 import { fail } from './errors.mjs';
 import { GALLERY_DELETION_ID_PATTERN, IMAGE_GROUP_ID_PATTERN } from './identity-contracts.mjs';
 import { validFileIdentity } from './publication-identity.mjs';
-import { readSafeJson } from './path-safety.mjs';
+import { normalizeProjectRelativePath, readSafeJson } from './path-safety.mjs';
 import { writeJsonAtomic } from './persistence.mjs';
 import { cleanText, isObject, makeAssetKey } from './receipt-contracts.mjs';
 import {
@@ -139,6 +139,26 @@ const normalizeTrashEntry = (value) => {
   )) {
     fail('GALLERY_TRASH_STATE_INVALID', '图库回收站版本身份与图片清单不一致', { status: 409 });
   }
+  const purgeOwnershipByImageId = value.purgeOwnershipByImageId ?? {};
+  if (!isObject(purgeOwnershipByImageId)
+    || Object.entries(purgeOwnershipByImageId).some(([imageId, ownership]) => (
+      !value.imageIds.includes(imageId)
+      || !isObject(ownership)
+      || !validFileIdentity(ownership.receiptIdentity)
+      || !cleanText(ownership.blobPath)
+      || (ownership.blobIdentity !== null && !validFileIdentity(ownership.blobIdentity))
+    ))) {
+    fail('GALLERY_TRASH_STATE_INVALID', '图库回收站永久清理所有权无效', { status: 409 });
+  }
+  const normalizedPurgeOwnership = Object.fromEntries(Object.entries(
+    purgeOwnershipByImageId
+  ).map(([imageId, ownership]) => [imageId, Object.freeze({
+    receiptIdentity: Object.freeze({ ...ownership.receiptIdentity }),
+    blobPath: normalizeProjectRelativePath(ownership.blobPath),
+    blobIdentity: ownership.blobIdentity === null
+      ? null
+      : Object.freeze({ ...ownership.blobIdentity })
+  })]));
   const outputByGroup = value.outputByGroup === undefined ? {} : value.outputByGroup;
   if (!isObject(outputByGroup)
     || Object.entries(outputByGroup).some(([groupId, outputPath]) => (
@@ -170,6 +190,7 @@ const normalizeTrashEntry = (value) => {
     previousCurrentByGroup: Object.freeze({ ...previousCurrentByGroup }),
     versions: Object.freeze(normalizedVersions),
     coveredAliasImageIds: Object.freeze([...coveredAliasImageIds]),
+    purgeOwnershipByImageId: Object.freeze(normalizedPurgeOwnership),
     outputByGroup: Object.freeze({ ...outputByGroup }),
     outputOwnershipByGroup: Object.freeze({ ...outputOwnershipByGroup }),
     deletedAt: new Date(value.deletedAt).toISOString(),
