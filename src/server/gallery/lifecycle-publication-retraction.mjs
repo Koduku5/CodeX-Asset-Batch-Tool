@@ -251,7 +251,8 @@ export const replayLifecycleRetraction = async ({
         });
         await lifecycleFault('after_lifecycle_output_retract_restore_journal');
       }
-    } else if (shouldDelete && !targetIdentity) {
+    } else if (shouldDelete && (!targetIdentity
+      || !sameFileAcrossPublicationRename(movedIdentity, targetIdentity))) {
       await removeOwnedPng(
         context,
         retract.relative,

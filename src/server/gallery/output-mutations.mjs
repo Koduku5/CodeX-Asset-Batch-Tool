@@ -213,6 +213,7 @@ export const createGalleryOutputMutations = ({
           throw error;
         }
         await syncGalleryDirectory(dirname(acquisition.absolute));
+        await lifecycleFault('after_owned_remove_acquire_delete_unjournaled');
         await clearOwnedRemoval();
         await lifecycleFault('after_owned_remove_quarantine');
         await removeQuarantineIfOwned();
@@ -229,8 +230,9 @@ export const createGalleryOutputMutations = ({
         await clearOwnedRemoval();
         return removeQuarantineIfOwned();
       }
-      if (!targetIdentity
-        && sameFileAcrossPublicationRename(expectedIdentity, acquiredIdentity)) {
+      if (sameFileAcrossPublicationRename(expectedIdentity, acquiredIdentity)
+        && (!targetIdentity
+          || !sameFileAcrossPublicationRename(acquiredIdentity, targetIdentity))) {
         await clearOwnedRemoval();
         await removeQuarantineIfOwned();
         return true;

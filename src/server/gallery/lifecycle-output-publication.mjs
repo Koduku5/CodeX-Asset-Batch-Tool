@@ -135,14 +135,16 @@ export const createLifecycleOutputPublication = ({
       let previous = null;
       try {
         const existing = await captureOwnedPng(context, output.relative);
-        if (pngSnapshotsMatch(existing.snapshot, receipt.source)) {
-          return Object.freeze({ disposition: 'unowned', identity: null });
-        }
         const owner = [...replaceableSnapshots].find((candidate) => (
           candidate?.snapshot?.sha256 === existing.snapshot.sha256
           && candidate.snapshot.size === existing.snapshot.size
           && sameFileIdentity(candidate.identity, existing.identity)
         ));
+        if (pngSnapshotsMatch(existing.snapshot, receipt.source)) {
+          return owner
+            ? Object.freeze({ disposition: 'published', identity: existing.identity })
+            : Object.freeze({ disposition: 'unowned', identity: null });
+        }
         if (!owner) {
           return Object.freeze({ disposition: 'unowned', identity: null });
         }

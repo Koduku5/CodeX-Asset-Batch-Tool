@@ -309,8 +309,7 @@ export const buildAndStoreIndex = async (
   ]));
   const indexedReceipts = annotateLineage(metadata);
   const saved = suppliedCurrentState ?? await readCurrentState(projectRoot, paths);
-  const migratingStoredLegacyCurrent = suppliedCurrentState === null
-    && saved !== null
+  const migratingStoredLegacyCurrent = suppliedCurrentState === null && saved !== null
     && !Object.hasOwn(saved, 'outputByGroup');
   const approved = new Set((saved?.approvedImageIds ?? []).filter((id) => IMAGE_ID_PATTERN.test(id)));
   const restoredHistoryImageIds = new Set((saved?.restoredHistoryImageIds ?? [])
@@ -377,7 +376,9 @@ export const buildAndStoreIndex = async (
     } else if (observed.disposition === 'missing') {
       missingOutputByGroup[groupId] = currentImageId;
     } else if (!knownGroup && !savedUnowned && !savedMissing && !savedLegacyUnsynced
-      && observedIdentity) {
+      && observedIdentity
+      && (saved === null || (!unownedSourceImageIds.has(currentImageId)
+        && sameFileIdentity(sourceIdentityByImageId[currentImageId], observedIdentity)))) {
       outputIdentityByGroup[groupId] = observedIdentity;
     } else {
       unownedOutputByGroup[groupId] = currentImageId;
