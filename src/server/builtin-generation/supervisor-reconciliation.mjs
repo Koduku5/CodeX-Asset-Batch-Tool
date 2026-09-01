@@ -257,7 +257,16 @@ export const createBuiltinGenerationReconciliationController = ({
       handoff = await controlledImagegenHandoffService.getStatus({ projectId });
     }
 
-    if (run.mode === 'reuse-or-build'
+    // A reclassification worker can finish its durable queue transaction and
+    // then lose only its task receipt (for example, while its lease is being
+    // released).  Retrying that run as a fresh classification asks the lazy
+    // scope builder to expand an already closed finite scope.  The scope is
+    // already authoritative at that point: prove the committed cache once and
+    // return to dispatch instead of rebuilding or replacing generated items.
+    const recoveringCommittedReclassification = run.mode === 'reclassify-selected'
+      && run.classificationInvalidatedAt !== null
+      && run.recoveryAttempt > 0;
+    if ((run.mode === 'reuse-or-build' || recoveringCommittedReclassification)
       && !run.classificationTaskId
       && due(run)) {
       const reused = await tryReuseClassification(projectId, {
@@ -268,7 +277,29 @@ export const createBuiltinGenerationReconciliationController = ({
         await save({ phase: 'preparing', nextRetryAt: null, lastError: '' });
         return publicStatus(projectId, run, handoff, preset);
       }
-      if (reused.reused) handoff = await controlledImagegenHandoffService.getStatus({ projectId });
+      if (reused.reused) {
+        handoff = await controlledImagegenHandoffService.getStatus({ projectId });
+        if (recoveringCommittedReclassification && handoff.status === 'ready') {
+          await save({
+            phase: 'queue-ready',
+            recoveryAttempt: 0,
+            nextRetryAt: null,
+            lastError: ''
+          });
+          return publicStatus(projectId, run, handoff, preset);
+        }
+      }
+    }
+
+    if (run.mode === 'reclassify-selected'
+      && run.classificationInvalidatedAt !== null
+      && run.classificationTaskId === null
+      && run.phase === 'queue-ready'
+      && run.recoveryAttempt === 0
+      && run.nextRetryAt === null
+      && run.lastError === ''
+      && handoff.status === 'ready') {
+      return publicStatus(projectId, run, handoff, preset);
     }
 
     const trackedTask = taskForRun(projectId, run);

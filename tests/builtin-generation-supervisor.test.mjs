@@ -128,6 +128,7 @@ const fixture = async ({
   reuseClassificationResult = { reused: false },
   reuseClassificationHandler = null,
   classificationCacheAvailable = reuseClassificationResult.reused === true,
+  hasClassificationCacheHandler = null,
   useExecutionLease = false,
   quarantineActionResolver = undefined,
   productionCoordinatorEnabled = false,
@@ -459,7 +460,11 @@ const fixture = async ({
         invalidations += 1;
         return { invalidatedCount: 2, enabledSheets: ['角色'] };
       },
-      async hasClassificationCache() { return classificationCacheAvailable; },
+      async hasClassificationCache() {
+        return hasClassificationCacheHandler
+          ? hasClassificationCacheHandler()
+          : classificationCacheAvailable;
+      },
       async tryReuseClassification(input) {
         classificationReuses += 1;
         if (reuseClassificationHandler) return reuseClassificationHandler(input);
@@ -1306,6 +1311,46 @@ test('reclassification drains active claims and invalidates selected cache exact
   assert.equal(f.stats().cancels, 1);
   await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(f.stats().invalidations, 1);
+});
+
+test('a recovered reclassification reuses its committed scope instead of expanding a finite window again', async (t) => {
+  let committedScopeIsAvailable = false;
+  const f = await fixture({
+    initialHandoff: handoff('blocked', 'BATCH_OUT_OF_SYNC'),
+    reuseClassificationResult: { reused: true, pendingCount: 0 },
+    hasClassificationCacheHandler: () => committedScopeIsAvailable
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+
+  let status = await f.supervisor.start({
+    projectId: 'project-a', mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(status.phase, 'classifying');
+  assert.equal(f.tasks.length, 1);
+
+  // The first worker reached the transaction commit but its task receipt was
+  // lost. The next reconciliation must prove and reuse that committed scope;
+  // it must not ask lazy-window continuation to expand this finite batch.
+  f.tasks[0].status = 'failed';
+  await new Promise((resolve) => setImmediate(resolve));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'recovering');
+  committedScopeIsAvailable = true;
+  f.advance(5_000);
+
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'preparing');
+  await new Promise((resolve) => setImmediate(resolve));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+  assert.equal(status.retry.lastError, '');
+  assert.equal(f.stats().classificationReuses, 1);
+  assert.equal(f.tasks.length, 1);
+
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+  assert.equal(f.tasks.length, 1);
 });
 
 test('reclassification waits for the previous task lease instead of reporting recovery failure', async (t) => {
