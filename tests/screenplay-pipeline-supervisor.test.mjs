@@ -13,8 +13,7 @@ import {
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORIES,
-  jsonSha256,
-  legacyEpisodeCandidateOutputSchemaV2
+  jsonSha256
 } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 import { readMergeBlocks } from '../src/server/screenplay-pipeline/first-merge-block-state.mjs';
 import { acquireProjectMergeClaim } from '../src/server/screenplay-pipeline/merge-lock-execution.mjs';
@@ -1566,11 +1565,8 @@ test('successor merges extend a persisted identity through the full predecessor 
   ].join('\n')).join('\n');
   const evidenceFor = (episodeIndex) => {
     const text = `林舟在第${episodeIndex}集`;
-    const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(text)));
     return {
       sceneIndex: episodeIndex,
-      startByte,
-      endByte: startByte + Buffer.byteLength(text),
       text
     };
   };
@@ -1830,7 +1826,6 @@ test('a separate process cannot enter the merge Agent while the project owner is
 test('first merge invocation binds successful receipts and confirmed failed members', async (context) => {
   const screenplay = screenplayEpisodes(2);
   const candidateText = '角色1';
-  const candidateStart = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(candidateText)));
   const invocations = [];
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => {
@@ -1844,8 +1839,6 @@ test('first merge invocation binds successful receipts and confirmed failed memb
               appearanceSetting: '第一集造型',
               evidence: [{
                 sceneIndex: 1,
-                startByte: candidateStart,
-                endByte: candidateStart + Buffer.byteLength(candidateText),
                 text: candidateText
               }]
             }]
@@ -1977,7 +1970,6 @@ test('first merge invocation binds successful receipts and confirmed failed memb
 test('merge rereads the editable prompt for every retry without persisting prompt bindings', async (context) => {
   const screenplay = screenplayEpisodes(1);
   const candidateText = '角色1';
-  const candidateStart = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(candidateText)));
   const prompts = [];
   let fixture;
   fixture = await createFixture(context, {
@@ -1991,8 +1983,6 @@ test('merge rereads the editable prompt for every retry without persisting promp
           appearanceSetting: '',
           evidence: [{
             sceneIndex: 1,
-            startByte: candidateStart,
-            endByte: candidateStart + Buffer.byteLength(candidateText),
             text: candidateText
           }]
         }] : []
@@ -2068,8 +2058,7 @@ const createReadyMergeFixture = async (context, responseForInvocation, options =
     '林舟拿起铜钥匙。'
   ].join('\n');
   const evidenceFor = (text) => {
-    const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(text)));
-    return { sceneIndex: 1, startByte, endByte: startByte + Buffer.byteLength(text), text };
+    return { sceneIndex: 1, text };
   };
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => ({
@@ -2358,7 +2347,6 @@ test('a successor no-op checkpoint binds its fixed failed member and predecessor
   let mergeCalls = 0;
   const screenplay = screenplayEpisodes(7);
   const candidateText = '角色1';
-  const candidateStart = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(candidateText)));
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => {
       const output = {
@@ -2371,8 +2359,6 @@ test('a successor no-op checkpoint binds its fixed failed member and predecessor
               appearanceSetting: '第一集造型',
               evidence: [{
                 sceneIndex: 1,
-                startByte: candidateStart,
-                endByte: candidateStart + Buffer.byteLength(candidateText),
                 text: candidateText
               }]
             }]
@@ -2873,7 +2859,7 @@ test('one frozen episode persists five category checkpoints and canonical appear
             ...candidate,
             evidence: candidate.evidence.map((span) => ({
               sceneIndex: sceneFor(span),
-              ...span
+              text: span.text
             }))
           }))
         },
@@ -2904,6 +2890,10 @@ test('one frozen episode persists five category checkpoints and canonical appear
       && /^[a-f0-9]{64}$/u.test(schemaSha256)
       && typeof prompt === 'string' && prompt.endsWith('test prompt\n')
       && /^[a-f0-9]{64}$/u.test(inputFingerprint)), true);
+  assert.deepEqual(
+    Object.keys(invocations[0].outputSchema.properties.candidates.items.properties.evidence.items.properties).sort(),
+    ['sceneIndex', 'text']
+  );
   assert.deepEqual(extracted.checkpoints.map(({ category, status: checkpointStatus }) => ({
     category, status: checkpointStatus
   })), [
@@ -3138,85 +3128,6 @@ test('retry exhaustion waits for explicit continue disposition before becoming a
   });
   assert.deepEqual(recovered, confirmed);
   assert.equal((await restarted.getStatus({ projectId: created.projectId })).extractions, undefined);
-});
-
-test('scheduler repairs exhausted evidence validation once and continues into merge blocks', async (context) => {
-  const attempts = new Map();
-  const fixture = await createFixture(context, {
-    runCategoryTurn: async (invocation) => {
-      const attempt = (attempts.get(invocation.category) ?? 0) + 1;
-      attempts.set(invocation.category, attempt);
-      const invalidEvidence = invocation.category === 'characters' && attempt <= 3;
-      return {
-        output: {
-          episodeIndex: invocation.episodeIndex,
-          category: invocation.category,
-          sourceFingerprint: invocation.sourceFingerprint,
-          candidates: invalidEvidence ? [{
-            proposedName: '林默',
-            appearanceSetting: '',
-            evidence: [{ sceneIndex: 1, text: '不存在的原文' }]
-          }] : []
-        },
-        toolCalls: []
-      };
-    },
-    runMergeTurn: async () => ({ operations: [] })
-  });
-  const created = await fixture.supervisor.createProject({
-    displayName: '证据定位自动补救',
-    screenplay: {
-      filename: 'episode.txt',
-      buffer: Buffer.from('第一集 起点\n第1场 客厅\n林默推门走进客厅。')
-    }
-  });
-  await fixture.supervisor.start({ projectId: created.projectId });
-
-  const exhausted = await fixture.supervisor.extractEpisode({
-    projectId: created.projectId,
-    episodeIndex: 1,
-    operationId: 'repair-evidence-contract'
-  });
-  assert.equal(exhausted.status, 'waiting_user_disposition');
-  assert.equal(exhausted.categories.find(({ category }) => category === 'characters').attempts.length, 3);
-
-  const project = await fixture.workspace.getProject(created.projectId);
-  const journalPath = join(
-    currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay')).coreferenceCandidates,
-    '.episode-extractions',
-    '第0001集.json'
-  );
-  const legacyJournal = JSON.parse(await readFile(journalPath, 'utf8'));
-  for (const category of legacyJournal.categories.filter(({ status }) => status === 'succeeded')) {
-    const legacySchema = legacyEpisodeCandidateOutputSchemaV2({
-      episodeIndex: 1,
-      category: category.category,
-      sourceFingerprint: legacyJournal.sourceFingerprint
-    });
-    category.checkpoint.schemaId = legacySchema.$id;
-    category.checkpoint.schemaSha256 = jsonSha256(legacySchema);
-  }
-  for (const checkpoint of legacyJournal.checkpoints) {
-    const legacySchema = legacyEpisodeCandidateOutputSchemaV2({
-      episodeIndex: 1,
-      category: checkpoint.category,
-      sourceFingerprint: legacyJournal.sourceFingerprint
-    });
-    checkpoint.schemaId = legacySchema.$id;
-    checkpoint.schemaSha256 = jsonSha256(legacySchema);
-  }
-  await writeFile(journalPath, `${JSON.stringify(legacyJournal)}\n`, 'utf8');
-
-  const scheduled = await fixture.supervisor.runScheduler({
-    projectId: created.projectId,
-    operationId: 'schedule-evidence-contract-repair'
-  });
-  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
-
-  assert.equal(attempts.get('characters'), 4);
-  assert.equal(scheduled.maximumActiveEpisodes, 1);
-  assert.equal(status.episodeExtractions[0].status, 'succeeded');
-  assert.equal(status.mergeBlocks[0].status, 'committed');
 });
 
 test('restart recovery preserves exhausted attempts and cancel disposition is idempotent and conflicting', async (context) => {
@@ -3534,7 +3445,7 @@ test('structure semantic and proven timeout failures explicitly retry on new thr
         output.candidates = [{
           proposedName: '越界场景',
           appearanceSetting: '不可信形态',
-          evidence: [{ sceneIndex: 1, startByte: 0, endByte: 3, text: '第一' }]
+          evidence: [{ sceneIndex: 1, text: '第一' }]
         }];
       }
       return { ...identity, output, toolCalls: [] };
@@ -3895,7 +3806,6 @@ test('episode claim lets only one independent workspace operation fan out and co
 
 test('public status rejects persisted candidates that no longer bind to the frozen document', async (context) => {
   const screenplay = '第一集 起点\n第1场 客厅\n门铃响起。';
-  const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('门铃')));
   const fixture = await createFixture(context, {
     runCategoryTurn: async ({ episodeIndex, category, sourceFingerprint }) => ({
       output: {
@@ -3907,8 +3817,6 @@ test('public status rejects persisted candidates that no longer bind to the froz
           appearanceSetting: '黄铜门铃',
           evidence: [{
             sceneIndex: 1,
-            startByte,
-            endByte: startByte + Buffer.byteLength('门铃'),
             text: '门铃'
           }]
         }] : []
@@ -3960,14 +3868,11 @@ test('public status rejects persisted candidates that no longer bind to the froz
 
 test('strict Agent and evidence failures exhaust without forging a category checkpoint or final result', async (context) => {
   const screenplay = '第一集 起点\n第1场 客厅\n门铃响起。';
-  const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('门铃')));
   const validCandidate = {
     proposedName: '门铃',
     appearanceSetting: '黄铜门铃',
     evidence: [{
       sceneIndex: 1,
-      startByte,
-      endByte: startByte + Buffer.byteLength('门铃'),
       text: '门铃'
     }]
   };

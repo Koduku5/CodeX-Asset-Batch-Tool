@@ -64,12 +64,8 @@ const createFixture = async (context, runCategoryTurn) => {
 const evidenceFor = (invocation, text) => {
   const relativeCharacter = invocation.episode.text.indexOf(text);
   assert.notEqual(relativeCharacter, -1);
-  const startByte = invocation.episode.sourceSpan.startByte
-    + Buffer.byteLength(invocation.episode.text.slice(0, relativeCharacter));
   return {
     sceneIndex: invocation.episode.scenes[0].sceneIndex,
-    startByte,
-    endByte: startByte + Buffer.byteLength(text),
     text
   };
 };

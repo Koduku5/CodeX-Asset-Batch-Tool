@@ -36,21 +36,6 @@ const MERGE_READINESS = new Set([
   'ready_as_failed_member', 'not_mergeable'
 ]);
 
-const evidenceContractFailure = (attempt) => attempt?.status === 'failed'
-  && attempt.failure?.code === 'EPISODE_CANDIDATE_EVIDENCE_INVALID';
-
-// A prior schema asked an Agent to calculate UTF-8 byte positions.  Version 3 makes
-// positions host-owned; persisted v2 failures get one fresh-thread repair admission.
-export const isEvidenceContractRepairEligible = (value) => value?.status === 'waiting_user_disposition'
-  && value.disposition === null
-  && value.categories.some(({ status }) => status === 'exhausted')
-  && value.categories.every((category) => (
-    category.status === 'succeeded'
-    || (category.status === 'exhausted'
-      && category.attempts.length === 3
-      && category.attempts.every(evidenceContractFailure))
-  ));
-
 const validFailure = (value) => value && typeof value === 'object' && !Array.isArray(value)
   && ['kind', 'code', 'message'].every((key) => typeof value[key] === 'string' && value[key])
   && ['retry_new_thread', 'retry_exhausted', 'reconcile_exact_turn'].includes(value.action);

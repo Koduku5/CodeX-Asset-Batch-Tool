@@ -74,7 +74,7 @@ export function RouteScopeCascadeSelector({
         aria-label={`选择路由适用范围，当前共选择 ${totalSelected} 项`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className="inline-flex h-10 w-fit max-w-full min-w-0 items-center gap-2 rounded-full border border-[var(--command-line)] bg-[var(--command-panel-strong)] px-3 text-left outline-none transition-[background-color,border-color] hover:border-[var(--command-line-strong)] hover:bg-[var(--command-panel-muted)] focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex h-10 w-fit max-w-full min-w-0 items-center gap-2 rounded-full border border-[var(--command-line)] bg-[var(--command-panel-strong)] px-3 text-left text-[var(--command-text)] outline-none transition-[background-color,border-color] hover:border-[var(--command-line-strong)] hover:bg-[var(--command-panel-muted)] focus-visible:ring-2 focus-visible:ring-ring"
         onClick={() => setOpen((current) => !current)}
       >
         <Layers3 className="size-4 shrink-0 text-primary" />
@@ -93,7 +93,7 @@ export function RouteScopeCascadeSelector({
         <div
           role="dialog"
           aria-label="路由适用范围多选"
-          className="absolute top-[calc(100%+8px)] right-0 z-50 max-h-[min(32rem,calc(100dvh-2rem))] w-[min(38rem,calc(100vw-2rem))] overflow-y-auto rounded-[20px] border border-[var(--command-line)] bg-[var(--command-panel-bg)] shadow-overlay"
+          className="absolute top-[calc(100%+8px)] right-0 z-50 max-h-[min(32rem,calc(100dvh-2rem))] w-[min(38rem,calc(100vw-2rem))] overflow-y-auto rounded-[20px] border border-[var(--command-line)] bg-[var(--command-panel-bg)] text-[var(--command-text)] shadow-overlay"
         >
           <div className="grid grid-cols-1 sm:grid-cols-3">
             {GROUPS.map((group, groupIndex) => (
@@ -115,7 +115,7 @@ export function RouteScopeCascadeSelector({
                         aria-disabled={lastSelected || undefined}
                         className={cn(
                           "flex min-h-10 w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                          selected && "bg-[var(--command-panel-muted)] text-foreground",
+                          selected && "bg-[var(--command-panel-muted)] text-[var(--command-text)]",
                           lastSelected && "cursor-not-allowed",
                         )}
                         onClick={() => toggle(group.id, item.id)}

@@ -44,7 +44,10 @@
   gap: 0;
   overflow: hidden;
   padding: 0;
+  color: var(--command-text);
 }
+
+.generation-dock-config-card [data-slot="select-trigger"] { color: var(--command-text); }
 
 .generation-dock-config-content {
   display: grid;

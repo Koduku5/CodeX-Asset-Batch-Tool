@@ -11,7 +11,6 @@ import {
   episodeCandidateContext,
   episodeCandidateInputFingerprint,
   episodeCandidateOutputSchema,
-  legacyEpisodeCandidateOutputSchemaV2,
   jsonSha256
 } from './episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
@@ -77,10 +76,7 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     category,
     sourceFingerprint: document.sourceFingerprint
   };
-  const outputSchemas = [
-    episodeCandidateOutputSchema(schemaArguments),
-    legacyEpisodeCandidateOutputSchemaV2(schemaArguments)
-  ];
+  const outputSchema = episodeCandidateOutputSchema(schemaArguments);
   return exactKeys(value, [
     'candidateCount', 'category', 'inputFingerprint', 'operationId', 'schemaId', 'schemaSha256',
     'sourceFingerprint', 'status'
@@ -90,10 +86,8 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     && value.operationId === result.operationId
     && value.sourceFingerprint === document.sourceFingerprint
     && value.candidateCount === candidateCount
-    && outputSchemas.some((outputSchema) => (
-      value.schemaId === outputSchema.$id
-      && value.schemaSha256 === jsonSha256(outputSchema)
-    ))
+    && value.schemaId === outputSchema.$id
+    && value.schemaSha256 === jsonSha256(outputSchema)
     && value.inputFingerprint === episodeCandidateInputFingerprint({
       sourceFingerprint: document.sourceFingerprint,
       episode,

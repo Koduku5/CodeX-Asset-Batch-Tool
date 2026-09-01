@@ -1,10 +1,6 @@
 import { fail } from './contracts.mjs';
 import { extractEpisodeCandidates } from './episode-candidate-extraction.mjs';
-import {
-  isEvidenceContractRepairEligible,
-  readEpisodeExtractionStates,
-  withEpisodeExtractionClaim
-} from './episode-extraction-state.mjs';
+import { readEpisodeExtractionStates, withEpisodeExtractionClaim } from './episode-extraction-state.mjs';
 import { readMergeBlocks } from './first-merge-block-state.mjs';
 import { acquireProjectMergeClaim } from './merge-lock-execution.mjs';
 import {
@@ -130,7 +126,6 @@ export const createScreenplaySchedulerCoordinator = ({
         const episodeState = byEpisode.get(episodeIndex) ?? null;
         return episodeState === null
           || ['running', 'reconciling_outcome'].includes(episodeState.status)
-          || isEvidenceContractRepairEligible(episodeState)
           ? [{ episodeIndex, state: episodeState }]
           : [];
       });

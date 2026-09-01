@@ -56,7 +56,7 @@ const byteSpanFor = (episode, text) => {
     startByte >= sourceSpan.startByte && endByte <= sourceSpan.endByte
   ));
   assert.ok(scene);
-  return { sceneIndex: scene.sceneIndex, startByte, endByte, text };
+  return { sceneIndex: scene.sceneIndex, text };
 };
 
 const worldCapability = (model) => {

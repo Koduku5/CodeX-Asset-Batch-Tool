@@ -84,6 +84,20 @@ test('portalled select options keep a semantic foreground color in the dark stud
   assert.match(select, /data-slot="select-item"[\s\S]*text-popover-foreground/u);
 });
 
+test('generation configuration keeps its card and portalled selects legible on the dark command surface', async () => {
+  const [toolbar, backendSelector, generationStyles, select] = await Promise.all([
+    read('src/ui/features/generation/controls/generation-toolbar.tsx'),
+    read('src/ui/features/generation/backends/generation-backend-selector.tsx'),
+    read('src/ui/features/workbench/workbench-generation-batch-workspace.css'),
+    read('src/ui/components/ui/select.tsx'),
+  ]);
+
+  assert.match(generationStyles, /\.generation-dock-config-card \{[\s\S]*color: var\(--command-text\);/u);
+  assert.match(toolbar, /<SelectContent tone="command-dark">/u);
+  assert.match(backendSelector, /<SelectContent tone="command-dark">/u);
+  assert.match(select, /tone === "command-dark"[\s\S]*\[data-slot=select-item\].*!text-neutral-200/u);
+});
+
 test('React desktop shell exposes the 1.2.4 production command center contract', async () => {
   const [app, shell, destinations, sidebar, dashboard, pipeline, stageCard, inspector, runtime, monitorBackground, lightPillar, css, screenplayRuntime] = await Promise.all([
     read('src/ui/features/workbench/workbench-app.tsx'),

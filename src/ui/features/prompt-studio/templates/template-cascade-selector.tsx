@@ -73,7 +73,7 @@ export function TemplateCascadeSelector({
           aria-label={`选择基础提示词组合，当前 ${labels}`}
           aria-haspopup="menu"
           aria-expanded={open}
-          className="group inline-flex h-12 w-fit max-w-full items-center gap-3 rounded-full border border-[var(--command-line)] bg-[var(--command-panel-strong)] px-4 text-sm font-semibold text-foreground shadow-none outline-none transition-[background-color,border-color] hover:border-[var(--command-line-strong)] hover:bg-[var(--command-panel-muted)] focus-visible:ring-2 focus-visible:ring-ring"
+          className="group inline-flex h-12 w-fit max-w-full items-center gap-3 rounded-full border border-[var(--command-line)] bg-[var(--command-panel-strong)] px-4 text-sm font-semibold text-[var(--command-text)] shadow-none outline-none transition-[background-color,border-color] hover:border-[var(--command-line-strong)] hover:bg-[var(--command-panel-muted)] focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => {
             setDraft(value)
             setOpen((current) => !current)
@@ -99,7 +99,7 @@ export function TemplateCascadeSelector({
         <div
           role="menu"
           aria-label="基础提示词级联选择"
-          className="absolute top-[calc(100%+8px)] left-0 z-50 grid w-[min(42rem,calc(100vw-3rem))] grid-cols-3 overflow-hidden rounded-2xl border border-[var(--command-line)] bg-[var(--command-panel-strong)] text-popover-foreground shadow-overlay"
+          className="absolute top-[calc(100%+8px)] left-0 z-50 grid w-[min(42rem,calc(100vw-3rem))] grid-cols-3 overflow-hidden rounded-2xl border border-[var(--command-line)] bg-[var(--command-panel-strong)] text-[var(--command-text)] shadow-overlay"
         >
           {groups.map((group, groupIndex) => (
             <div key={group.id} className={cn("min-w-0 p-3", groupIndex > 0 && "border-l border-border/70")}>
@@ -116,7 +116,7 @@ export function TemplateCascadeSelector({
                       data-cascade-group={group.id}
                       className={cn(
                         "flex min-h-10 w-full min-w-0 items-center gap-2 rounded-xl px-3 py-2 text-left text-sm outline-none transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                        selected && "bg-[var(--command-panel-muted)] text-foreground",
+                        selected && "bg-[var(--command-panel-muted)] text-[var(--command-text)]",
                       )}
                       onClick={() => {
                         const next = { ...draft, [group.id]: item.id }

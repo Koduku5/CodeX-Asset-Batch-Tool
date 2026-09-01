@@ -10,7 +10,6 @@ import {
 import { runEpisodeCategoryTurn } from './episode-category-turn.mjs';
 import {
   createEpisodeExtractionState,
-  isEvidenceContractRepairEligible,
   readEpisodeExtractionState,
   transitionEpisodeAggregateState,
   transitionReconciledAttemptFailure,
@@ -71,7 +70,7 @@ export const extractEpisodeCandidates = async ({
   if (state && ['failed_confirmed', 'cancelled'].includes(state.status)) {
     return state;
   }
-  if (state?.status === 'waiting_user_disposition' && !isEvidenceContractRepairEligible(state)) {
+  if (state?.status === 'waiting_user_disposition') {
     return state;
   }
   if (typeof runCategoryTurn !== 'function') {
@@ -212,13 +211,7 @@ export const extractEpisodeCandidates = async ({
       if (reconciled === 'unknown' || reconciled === 'succeeded') return reconciled;
       existingCategory = state.categories.find((entry) => entry.category === category);
     }
-    const evidenceRepair = existingCategory.status === 'exhausted'
-      && existingCategory.attempts.length === 3
-      && existingCategory.attempts.every((entry) => (
-        entry.status === 'failed'
-        && entry.failure?.code === 'EPISODE_CANDIDATE_EVIDENCE_INVALID'
-      ));
-    const attemptLimit = evidenceRepair ? 4 : 3;
+    const attemptLimit = 3;
     for (let attempt = existingCategory.attempts.length + 1; attempt <= attemptLimit; attempt += 1) {
       if (attempt > 1) {
         try {
