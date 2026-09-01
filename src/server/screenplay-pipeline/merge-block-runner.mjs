@@ -62,6 +62,11 @@ const committedBlockStatus = (block, partition, predecessorBlockId) => mergeBloc
   predecessorBlockId
 });
 
+const isNonRetryableMergeContractError = (error) => (
+  error?.code === 'CODEX_OUTPUT_SCHEMA_INVALID'
+  || String(error?.code ?? '').toLowerCase() === 'invalid_json_schema'
+);
+
 export const createMergeBlockRunner = ({
   runMergeTurn = null, partitionMaybeFault = null, mergeMaybeFault = async () => {}
 } = {}) => (
@@ -302,6 +307,10 @@ export const createMergeBlockRunner = ({
             );
           } catch (error) {
             if (error?.code === 'MERGE_INVOCATION_TAMPERED') {
+              await commit(() => clearMergeExecutionState(projectRoot, blockId));
+              throw error;
+            }
+            if (isNonRetryableMergeContractError(error)) {
               await commit(() => clearMergeExecutionState(projectRoot, blockId));
               throw error;
             }

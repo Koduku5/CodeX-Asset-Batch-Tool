@@ -14,6 +14,63 @@ const TOKENIZER_FINGERPRINT = createHash('sha256')
 const jsonClone = (value) => structuredClone(value);
 const wait = (milliseconds) => new Promise((resolveWaiting) => setTimeout(resolveWaiting, milliseconds));
 
+const invalidOutputSchema = (message) => {
+  const error = new Error(message);
+  error.code = 'CODEX_OUTPUT_SCHEMA_INVALID';
+  error.outcomeUnknown = false;
+  return error;
+};
+
+const assertStrictOutputSchema = (schema) => {
+  const visit = (node, path) => {
+    if (node === null || typeof node !== 'object' || Array.isArray(node)) {
+      throw invalidOutputSchema(`${path} 必须是 JSON Schema 对象`);
+    }
+    if (Object.hasOwn(node, 'const') && typeof node.type !== 'string') {
+      throw invalidOutputSchema(`${path} 使用 const 时必须显式声明 type`);
+    }
+    if (Object.hasOwn(node, 'enum') && typeof node.type !== 'string') {
+      throw invalidOutputSchema(`${path} 使用 enum 时必须显式声明 type`);
+    }
+    if (Object.hasOwn(node, 'properties')) {
+      if (node.type !== 'object' || node.properties === null
+        || typeof node.properties !== 'object' || Array.isArray(node.properties)) {
+        throw invalidOutputSchema(`${path}.properties 必须属于 type: object`);
+      }
+      if (!Array.isArray(node.required)) {
+        throw invalidOutputSchema(`${path} 的对象属性必须全部列入 required`);
+      }
+      const required = new Set(node.required);
+      for (const [name, property] of Object.entries(node.properties)) {
+        if (!required.has(name)) {
+          throw invalidOutputSchema(`${path}.properties.${name} 必须列入 required`);
+        }
+        visit(property, `${path}.properties.${name}`);
+      }
+    }
+    if (Object.hasOwn(node, 'items')) {
+      if (node.type !== 'array') {
+        throw invalidOutputSchema(`${path}.items 必须属于 type: array`);
+      }
+      visit(node.items, `${path}.items`);
+    }
+    for (const key of ['$defs', 'definitions']) {
+      if (!Object.hasOwn(node, key)) continue;
+      if (node[key] === null || typeof node[key] !== 'object' || Array.isArray(node[key])) {
+        throw invalidOutputSchema(`${path}.${key} 必须是 schema 映射`);
+      }
+      for (const [name, definition] of Object.entries(node[key])) visit(definition, `${path}.${key}.${name}`);
+    }
+    for (const key of ['allOf', 'anyOf', 'oneOf']) {
+      if (!Object.hasOwn(node, key)) continue;
+      if (!Array.isArray(node[key])) throw invalidOutputSchema(`${path}.${key} 必须是 schema 数组`);
+      node[key].forEach((item, index) => visit(item, `${path}.${key}[${index}]`));
+    }
+    if (Object.hasOwn(node, 'not')) visit(node.not, `${path}.not`);
+  };
+  visit(schema, 'outputSchema');
+};
+
 const createLimiter = (maximum) => {
   let active = 0;
   const waiting = [];
@@ -233,6 +290,7 @@ export const createScreenplayCodexTurnPorts = ({
   const runStructuredTurn = ({
     prompt, taskData, outputSchema, model = null, projectId = null, recordIdentity = null
   }) => {
+    assertStrictOutputSchema(outputSchema);
     const activeTurn = {
       controller: new AbortController(),
       threadId: null,
@@ -310,6 +368,9 @@ export const createScreenplayCodexTurnPorts = ({
         } else if (event?.type === 'turn.failed') {
           activeTurn.terminal = true;
           const error = new Error(event.error?.message || 'Codex turn 执行失败');
+          if (typeof event.error?.code === 'string' && event.error.code) {
+            error.code = event.error.code;
+          }
           error.outcomeUnknown = false;
           if (threadId) Object.assign(error, { threadId, turnId });
           throw error;

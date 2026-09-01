@@ -58,7 +58,7 @@ export const mergeAgentOutputSchema = ({ invocation, episodeCandidateResults }) 
             'inputFingerprint', 'rulesFingerprint'
           ],
           properties: {
-            type: { const: 'group' },
+            type: { type: 'string', const: 'group' },
             category: { type: 'string', enum: [...EPISODE_CANDIDATE_CATEGORIES] },
             candidateIds: {
               type: 'array', minItems: 1, uniqueItems: true,
@@ -69,8 +69,8 @@ export const mergeAgentOutputSchema = ({ invocation, episodeCandidateResults }) 
               type: 'array', uniqueItems: true,
               items: { type: 'string', enum: [...MERGE_REVIEW_REASONS] }
             },
-            inputFingerprint: { const: invocation.inputFingerprint },
-            rulesFingerprint: { const: invocation.rules.fingerprint }
+            inputFingerprint: { type: 'string', const: invocation.inputFingerprint },
+            rulesFingerprint: { type: 'string', const: invocation.rules.fingerprint }
           }
         }
       }

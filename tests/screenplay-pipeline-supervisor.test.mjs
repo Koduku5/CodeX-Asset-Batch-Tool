@@ -2117,6 +2117,23 @@ const validMergeOperations = (invocation) => [{
   rulesFingerprint: invocation.rules.fingerprint
 }];
 
+test('first merge does not consume retry budget for a locally rejected output schema', async (context) => {
+  let mergeCalls = 0;
+  const setup = await createReadyMergeFixture(context, async () => {
+    mergeCalls += 1;
+    throw Object.assign(new Error('strict output schema is invalid before dispatch'), {
+      code: 'CODEX_OUTPUT_SCHEMA_INVALID', outcomeUnknown: false
+    });
+  });
+
+  await assert.rejects(setup.merge(), { code: 'CODEX_OUTPUT_SCHEMA_INVALID' });
+  assert.equal(mergeCalls, 1);
+
+  const status = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
+  assert.equal(status.mergeBlocks[0].mergeAttempts, undefined);
+  assert.equal(status.mergeBlocks[0].status, 'ready');
+});
+
 for (const rejected of [{
   label: 'missing candidate',
   code: 'MERGE_CANDIDATE_MISSING',
