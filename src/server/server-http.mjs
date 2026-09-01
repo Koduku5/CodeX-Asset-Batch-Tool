@@ -3,6 +3,7 @@ import { isAbsolute, win32 } from 'node:path';
 
 import { BuiltinBatchServiceError } from './builtin-batch-service.mjs';
 import { BuiltinGenerationSupervisorError } from './builtin-generation-supervisor.mjs';
+import { AssetTableQueueServiceError } from './asset-table-queue-service.mjs';
 import { CodexImagegenHandoffError } from './codex-imagegen-handoff.mjs';
 import {
   ExternalAssetRegistrationServiceError,
@@ -25,6 +26,8 @@ import {
   SoftwareWorkspaceError
 } from './software-workspace.mjs';
 import { StageTimingServiceError } from './stage-timing-service.mjs';
+import { ScreenplayPipelineError } from './screenplay-pipeline/contracts.mjs';
+import { CurrentFormalAssetsError } from './screenplay-pipeline/current-formal-assets.mjs';
 
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_BATCH_BODY_BYTES = 1024 * 1024;
@@ -285,6 +288,24 @@ export const readJsonBody = async (request, maximumBytes = MAX_BODY_BYTES) => {
   }
 };
 
+export const readBinaryBody = async (request, maximumBytes) => {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1) {
+    throw new TypeError('maximumBytes must be a positive safe integer');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const rawChunk of request) {
+    const chunk = rawChunk instanceof Uint8Array ? Buffer.from(rawChunk) : Buffer.from(rawChunk ?? '');
+    size += chunk.byteLength;
+    if (size > maximumBytes) {
+      throw new HttpError(413, 'BODY_TOO_LARGE', '请求体超过当前接口限制');
+    }
+    chunks.push(chunk);
+  }
+  if (size === 0) throw new HttpError(400, 'EMPTY_SCREENPLAY', '剧本文件不能为空');
+  return Buffer.concat(chunks, size);
+};
+
 export const requireEmptyBody = async (request) => {
   for await (const chunk of request) {
     if (chunk.length > 0) {
@@ -306,9 +327,20 @@ export const serviceHttpError = (error) => {
     || error instanceof GalleryRevisionSupervisorError
     || error instanceof GalleryServiceError
     || error instanceof StageTimingServiceError
-    || error instanceof ExternalAssetRegistrationServiceError) {
+    || error instanceof ExternalAssetRegistrationServiceError
+    || error instanceof AssetTableQueueServiceError) {
     return new HttpError(error.status, error.code, error.message, { details: error.details ?? null });
   }
+  if (error instanceof ScreenplayPipelineError || error instanceof CurrentFormalAssetsError) {
+    const code = String(error.code || 'SCREENPLAY_PIPELINE_FAILED');
+    const status = /(?:TOO_LARGE|LIMIT_EXCEEDED)$/u.test(code) ? 413
+      : /(?:NOT_FOUND|MISSING)$/u.test(code) ? 404
+        : /(?:UNAVAILABLE|RECONCILIATION_REQUIRED|CAPABILITY_MISSING)$/u.test(code) ? 503
+          : /(?:^INVALID_|_INVALID$|UNSUPPORTED|MALFORMED|UNRECOGNIZED)/u.test(code) ? 400
+            : 409;
+    return new HttpError(status, code, error.message);
+  }
+  if (error instanceof SoftwareWorkspaceError) return workspaceHttpError(error);
   return error;
 };
 

@@ -201,8 +201,8 @@ test('project APIs isolate two roots, expose summaries, and preserve the legacy 
   ]);
   const alphaCard = listEnvelope.data.projects.find(({ projectId }) => projectId === 'alpha');
   const betaCard = listEnvelope.data.projects.find(({ projectId }) => projectId === 'beta');
-  assert.equal(alphaCard.statusSummary.assetTotal, 1);
-  assert.equal(betaCard.statusSummary.assetTotal, 2);
+  assert.equal(alphaCard.statusSummary.assetTotal, null);
+  assert.equal(betaCard.statusSummary.assetTotal, null);
   assert.equal(alphaCard.statusSummary.currentTaskLabel, '第 1 集分析');
   assert.equal(betaCard.statusSummary.currentTaskLabel, '第 2 集分析');
   assert.deepEqual(Object.keys(alphaCard.statusSummary), [
@@ -221,9 +221,9 @@ test('project APIs isolate two roots, expose summaries, and preserve the legacy 
   assert.deepEqual(alphaEnvelope.data.project, {
     projectId: 'alpha', displayName: '甲项目', storageMode: 'isolated-project'
   });
-  assert.equal(alphaEnvelope.data.snapshot.assetCounts.total, 1);
-  assert.equal(betaEnvelope.data.snapshot.assetCounts.total, 2);
-  assert.equal(legacyEnvelope.data.assetCounts.total, 3);
+  assert.equal(alphaEnvelope.data.snapshot.assetCounts.total, null);
+  assert.equal(betaEnvelope.data.snapshot.assetCounts.total, null);
+  assert.equal(legacyEnvelope.data.assetCounts.total, null);
   assert.equal(alphaEnvelope.data.snapshot.pipeline.currentTask.label, '第 1 集分析');
   assert.equal(betaEnvelope.data.snapshot.pipeline.currentTask.label, '第 2 集分析');
   assert.equal(legacyEnvelope.data.pipeline.currentTask.label, '第 9 集分析');

@@ -505,6 +505,116 @@ test('classification preparation freezes one run snapshot and derives an exact f
   assert.equal(Object.isFrozen(prepared.candidateSnapshotReference), true);
 });
 
+test('classification preparation advances a settled lazy window without repeating prior candidates', async (t) => {
+  let frozenInput = null;
+  const candidates = Array.from({ length: 6 }, (_, index) => ({
+    key: `角色:CHAR-${String(index + 1).padStart(3, '0')}`,
+    assetFingerprint: String(index + 1).repeat(64),
+    assetInputFingerprint: String(index + 2).repeat(64),
+    hasValidCurrentImage: false,
+    integrityState: 'clear'
+  }));
+  const candidateFingerprint = makeFrozenCandidateFingerprint(candidates);
+  const fixture = await makeFixture({
+    readCandidateSnapshot: async () => {
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    },
+    freezeCandidateSnapshot: async (input) => {
+      frozenInput = input;
+      return {
+        version: 1,
+        runId: input.pendingRunId,
+        batchConfirmedAt: input.preset.confirmedAt,
+        batchFingerprint: input.batchFingerprint,
+        completionPolicy: input.preset.completionPolicy,
+        generationLimit: input.preset.generationLimit,
+        enabledSheets: input.preset.enabledSheets,
+        analysisConcurrency: input.preset.builtinConcurrency,
+        createdAt: input.createdAt,
+        candidateFingerprint,
+        candidates
+      };
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const preset = await fixture.service.savePreset({
+    projectId: 'project-a',
+    configuration: makeRequest()
+  });
+  const runId = `builtin-run-${'e'.repeat(32)}`;
+  const runCreatedAt = '2026-08-04T01:03:00.000Z';
+  const first = await fixture.service.prepareClassificationScope({
+    projectId: 'project-a',
+    runId,
+    expectedPresetConfirmedAt: preset.confirmedAt,
+    runCreatedAt
+  });
+  const screenplayRoot = join(fixture.projects.get('project-a'), 'cache', 'screenplay');
+  await writeFile(join(screenplayRoot, '出图队列.json'), JSON.stringify({
+    version: 5,
+    builtinPromptBatch: { confirmedAt: preset.confirmedAt },
+    candidateSnapshot: {
+      runId,
+      batchFingerprint: frozenInput.batchFingerprint,
+      candidateFingerprint
+    },
+    activeScope: { ...first.classificationScope, version: 2 },
+    classificationFailures: [],
+    items: candidates.map((candidate) => ({
+      key: candidate.key,
+      inputFingerprint: 'f'.repeat(64),
+      assetFingerprint: candidate.assetFingerprint,
+      assetInputFingerprint: candidate.assetInputFingerprint
+    }))
+  }), 'utf8');
+  const progressForSession = (session) => ({
+    items: Object.fromEntries(first.classificationScope.itemKeys.map((key, index) => {
+      const candidate = candidates[index];
+      return [key, {
+        status: index === 0 ? 'completed' : 'failed',
+        ...(index === 0 ? {} : { terminal: true }),
+        backend: 'builtin',
+        builtinGenerationSession: session,
+        inputFingerprint: 'f'.repeat(64),
+        assetFingerprint: candidate.assetFingerprint,
+        assetInputFingerprint: candidate.assetInputFingerprint
+      }];
+    }))
+  });
+  await writeFile(
+    join(screenplayRoot, '出图进度.json'),
+    JSON.stringify(progressForSession('2026-08-04T01:02:04.000Z')),
+    'utf8'
+  );
+  await assert.rejects(
+    fixture.service.prepareClassificationScope({
+      projectId: 'project-a',
+      runId,
+      expectedPresetConfirmedAt: preset.confirmedAt,
+      runCreatedAt
+    }),
+    (error) => error instanceof BuiltinBatchServiceError
+      && error.code === 'SCOPE_EXPANSION_NOT_READY'
+  );
+  await writeFile(
+    join(screenplayRoot, '出图进度.json'),
+    JSON.stringify(progressForSession(preset.confirmedAt)),
+    'utf8'
+  );
+
+  const second = await fixture.service.prepareClassificationScope({
+    projectId: 'project-a',
+    runId,
+    expectedPresetConfirmedAt: preset.confirmedAt,
+    runCreatedAt
+  });
+
+  assert.deepEqual(second.classificationScope.itemKeys, [candidates[5].key]);
+  assert.equal(second.classificationScope.cursor, 6);
+  assert.equal(second.classificationScope.hasMore, false);
+  assert.equal(second.candidateSnapshotReference.scopeStartCursor, 5);
+});
+
 test('builtin batch configuration accepts a custom positive generation limit and rejects values above the queue bound', async (t) => {
   const fixture = await makeFixture();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));

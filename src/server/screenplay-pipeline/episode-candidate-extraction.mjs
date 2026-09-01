@@ -18,8 +18,14 @@ import {
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 
 export const extractEpisodeCandidates = async ({
-  projectRoot, document, episodeIndex, operationId, runCategoryTurn, reconcileCategoryTurn,
-  recoverOnly = false, authorizeCategoryAttempt = async () => {}, authorizeCompletion = async () => {}
+  projectId = null, projectRoot, document, episodeIndex, operationId, runEpisodeSession = null,
+  runCategoryTurn, reconcileCategoryTurn,
+  recoverOnly = false, authorizeCategoryAttempt = async () => {}, authorizeCompletion = async () => {},
+  commit = async (operation) => {
+    await authorizeCompletion();
+    return operation();
+  },
+  recordInvocationIdentity = async () => {}
 }) => {
   if (!Number.isSafeInteger(episodeIndex) || episodeIndex < 1) {
     fail('INVALID_EPISODE_INDEX', 'episodeIndex 必须是从 1 开始的内部剧集索引');
@@ -48,11 +54,11 @@ export const extractEpisodeCandidates = async ({
           fail('EPISODE_EXTRACTION_STATE_INVALID',
             '不可变候选结果与未完成类别 journal 不一致，禁止猜测恢复');
         }
-        state = await writeEpisodeExtractionState(projectRoot, {
+        state = await commit(() => writeEpisodeExtractionState(projectRoot, {
           ...state,
           status: 'succeeded',
           mergeReadiness: 'ready_with_candidates'
-        }, document);
+        }, document));
       }
       return existing;
     }
@@ -68,13 +74,14 @@ export const extractEpisodeCandidates = async ({
     throw new TypeError('runCategoryTurn must be configured before episode extraction');
   }
   state ??= createEpisodeExtractionState({ document, episodeIndex, operationId });
-  await writeEpisodeExtractionState(projectRoot, state, document);
+  await commit(() => writeEpisodeExtractionState(projectRoot, state, document));
   let persist = Promise.resolve();
   const updateState = (operation) => {
     const next = persist.then(async () => {
-      await authorizeCompletion();
-      state = operation(structuredClone(state));
-      return writeEpisodeExtractionState(projectRoot, state, document);
+      return commit(() => {
+        state = operation(structuredClone(state));
+        return writeEpisodeExtractionState(projectRoot, state, document);
+      });
     });
     persist = next.then(() => undefined, () => undefined);
     return next;
@@ -86,10 +93,12 @@ export const extractEpisodeCandidates = async ({
       return 'not_needed';
     }
     if (typeof reconcileCategoryTurn !== 'function') return 'unknown';
+    await recordInvocationIdentity({ threadId: uncertain.threadId, turnId: uncertain.turnId });
     let reconciliation;
     try {
       reconciliation = await reconcileCategoryTurn(Object.freeze({
         operationId,
+        projectId,
         episodeIndex,
         category,
         attempt: uncertain.attempt,
@@ -173,7 +182,7 @@ export const extractEpisodeCandidates = async ({
     });
     return 'succeeded';
   };
-  const runWithRetries = async (category) => {
+  const runWithRetries = async (category, activeRunCategoryTurn) => {
     let existingCategory = state.categories.find((entry) => entry.category === category);
     if (existingCategory.status === 'succeeded') return;
     if (existingCategory.status === 'running'
@@ -214,13 +223,15 @@ export const extractEpisodeCandidates = async ({
       });
       try {
         const result = await runEpisodeCategoryTurn({
-          runCategoryTurn,
+          runCategoryTurn: activeRunCategoryTurn,
           operationId,
           document,
           episode,
           category,
           attempt,
-          recordAttemptIdentity: (identity) => updateState((current) => {
+          recordAttemptIdentity: async (identity) => {
+            await recordInvocationIdentity(identity);
+            return updateState((current) => {
             const entry = current.categories.find((item) => item.category === category);
             if (entry.attempts.some(({ threadId }) => threadId === identity.threadId)) {
               fail('EPISODE_CATEGORY_THREAD_REUSED', `单集 ${category} retry 必须创建新 thread`);
@@ -237,7 +248,8 @@ export const extractEpisodeCandidates = async ({
             });
             entry.status = 'running';
             return current;
-          })
+            });
+          }
         });
         await updateState((current) => {
           const entry = current.categories.find((item) => item.category === category);
@@ -291,7 +303,25 @@ export const extractEpisodeCandidates = async ({
       }
     }
   };
-  const categoryOutcomes = await Promise.all(EPISODE_CANDIDATE_CATEGORIES.map(runWithRetries));
+  const runCategoryTurns = async (activeRunCategoryTurn) => {
+    const settled = await Promise.allSettled(
+      EPISODE_CANDIDATE_CATEGORIES.map((category) => (
+        runWithRetries(category, activeRunCategoryTurn)
+      ))
+    );
+    const firstRejected = settled.find(({ status }) => status === 'rejected');
+    if (firstRejected) throw firstRejected.reason;
+    return settled.map(({ value }) => value);
+  };
+  const categoryOutcomes = typeof runEpisodeSession === 'function'
+    ? await runEpisodeSession(Object.freeze({
+        operationId,
+        episodeIndex,
+        sourceFingerprint: document.sourceFingerprint,
+        episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
+        runCategoryTurns
+      }))
+    : await runCategoryTurns(runCategoryTurn);
   if (categoryOutcomes.includes('paused')) {
     return updateState((current) => transitionEpisodeAggregateState(current, {
       status: 'running', mergeReadiness: 'not_ready'
@@ -308,7 +338,7 @@ export const extractEpisodeCandidates = async ({
       status: 'waiting_user_disposition', mergeReadiness: 'waiting_user_disposition'
     }));
   }
-  const result = await writeEpisodeCandidateResult(projectRoot, Object.freeze({
+  const result = await commit(() => writeEpisodeCandidateResult(projectRoot, Object.freeze({
     status: 'succeeded',
     operationId,
     episodeIndex,
@@ -316,7 +346,7 @@ export const extractEpisodeCandidates = async ({
     episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
     checkpoints: categoryResults.map(({ checkpoint }) => checkpoint),
     candidates: categoryResults.flatMap(({ candidates }) => candidates)
-  }), document);
+  }), document));
   await updateState((current) => {
     current.status = 'succeeded';
     current.mergeReadiness = 'ready_with_candidates';

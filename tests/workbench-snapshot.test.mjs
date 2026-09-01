@@ -14,6 +14,8 @@ import {
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createWorkbookScopeReceipt } from '../engine/scripts/lib/workbook/scope-receipt.mjs';
+import { IdentitySealStore } from '../src/server/screenplay-pipeline/identity-seal-store.mjs';
+import { createEpisodeJsonDocument } from '../src/server/screenplay-pipeline/episode-json-service.mjs';
 import { createWorkbenchSnapshotReader, getSnapshot, WORKBENCH_SNAPSHOT_SCHEMA_VERSION } from '../src/server/workbench-snapshot.mjs';
 import {
   statusCounts,
@@ -24,6 +26,35 @@ import { validateWorkbenchSnapshot } from '../src/ui/services/project-workspace.
 const json = (value) => JSON.stringify(value, null, 2);
 const writeJson = (root, relative, value) => writeFile(path.join(root, relative), json(value), 'utf8');
 const makeRoot = async () => mkdtemp(path.join(os.tmpdir(), 'ka-workbench-snapshot-'));
+const currentPipelineReading = (count, filename = '短剧本.txt') => {
+  let normalizedText = '';
+  const episodes = [];
+  for (let episodeIndex = 1; episodeIndex <= count; episodeIndex += 1) {
+    const startByte = Buffer.byteLength(normalizedText, 'utf8');
+    const text = `第${episodeIndex}集\n第1场\n第${episodeIndex}集正文。\n`;
+    normalizedText += text;
+    const endByte = Buffer.byteLength(normalizedText, 'utf8');
+    episodes.push({
+      episodeIndex,
+      originalLabel: `第${episodeIndex}集`,
+      sourceSpan: { startByte, endByte },
+      scenes: []
+    });
+  }
+  return {
+    owner: 'screenplay-pipeline',
+    phase: 'frozen',
+    sourceFingerprint: 'a'.repeat(64),
+    sourceFilename: filename,
+    sourceManifest: [{
+      name: filename,
+      size: Buffer.byteLength(normalizedText, 'utf8'),
+      sha256: 'b'.repeat(64)
+    }],
+    normalizedText,
+    episodes
+  };
+};
 const mkdirs = async (root) => Promise.all([
   mkdir(path.join(root, 'cache', '累计记录'), { recursive: true }),
   mkdir(path.join(root, 'cache', '单集原文'), { recursive: true }),
@@ -267,6 +298,32 @@ const workbookReceipt = (workbookSha256, scope = null) => createWorkbookScopeRec
   updatedAt: '2026-08-03T00:00:00.000Z'
 });
 
+const sealApprovedAssets = async (root, assets = [{
+  draftAssetId: 'draft-1',
+  candidateIds: ['candidate-1'],
+  assetId: 'CHAR-001',
+  category: 'characters',
+  assetName: '林默',
+  appearanceSetting: '',
+  appearanceCount: 1,
+  sourceOrder: 1
+}]) => {
+  await mkdir(path.join(root, 'cache', 'screenplay', '.runtime', 'transactions'), { recursive: true });
+  return new IdentitySealStore(root).seal({
+    sourceDraft: {
+      revisionId: '00000000-0000-4000-8000-000000000001',
+      draftHash: 'a'.repeat(64)
+    },
+    sourcePartition: {
+      revisionId: '00000000-0000-4000-8000-000000000002',
+      partitionHash: 'b'.repeat(64)
+    },
+    operationId: 'snapshot-approved-assets',
+    planHash: 'c'.repeat(64),
+    allocateAssets: () => assets
+  });
+};
+
 const candidateProjection = (overrides = {}) => ({
   schemaVersion: 1,
   runId: 'AERUN-candidate-test',
@@ -359,9 +416,9 @@ test('external asset registration marks unrun pipeline stages as skipped and wai
   const snapshot = await getSnapshot(root);
   assert.equal(snapshot.pipeline.phase, 'waiting-generation');
   assert.deepEqual(snapshot.pipeline.stages.map(({ id, state }) => [id, state]), [
-    ['split', 'complete'],
-    ['analysis', 'complete'],
-    ['world-overview', 'complete'],
+    ['split', 'skipped'],
+    ['analysis', 'skipped'],
+    ['world-overview', 'skipped'],
     ['asset-visual-specs', 'skipped'],
     ['excel', 'registered'],
     ['generation', 'waiting']
@@ -379,12 +436,26 @@ test('external asset registration marks unrun pipeline stages as skipped and wai
   });
 });
 
-test('stored external import metadata remains visible after the generated queue drops its source binding', async (context) => {
+test('reimported external Excel hides the older generated queue and waits for rebuilding', async (context) => {
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await mkdirs(root);
   await mkdir(path.join(root, 'cache', '.runtime'), { recursive: true });
   await Promise.all([
-    writeJson(root, 'cache/出图队列.json', { version: 4, items: [] }),
+    writeJson(root, 'cache/出图队列.json', {
+      version: 4,
+      builtAt: '2026-08-11T23:59:00.000Z',
+      eligibilityFingerprint: `formal:${'b'.repeat(64)}`,
+      items: [{
+        key: '角色:CHAR-001-EP1', sheetName: '角色',
+        assetFingerprint: 'c'.repeat(64), assetInputFingerprint: 'd'.repeat(64)
+      }]
+    }),
+    writeJson(root, 'cache/出图进度.json', { version: 3, items: {
+      '角色:CHAR-001-EP1': {
+        status: 'completed', backend: 'builtin',
+        assetFingerprint: 'c'.repeat(64), assetInputFingerprint: 'd'.repeat(64)
+      }
+    } }),
     writeJson(root, 'cache/外部资产注册.json', {
       version: 1,
       source: 'external-workbook',
@@ -401,6 +472,12 @@ test('stored external import metadata remains visible after the generated queue 
   const snapshot = await getSnapshot(root);
 
   assert.equal(snapshot.pipeline.externalAssetRegistration.filename, '用户选择.xlsx');
+  assert.equal(snapshot.pipeline.externalAssetRegistration.pendingConfiguration, true);
+  assert.deepEqual(snapshot.batch.counts, {
+    known: true, total: 0, completed: 0, active: 0,
+    retryable: 0, failed: 0, pending: 0, finished: 0
+  });
+  assert.equal(snapshot.batch.mode, 'idle');
   assert.equal(snapshot.warnings.includes('EXTERNAL_ASSET_PUBLICATION_RECOVERY_REQUIRED'), false);
 });
 
@@ -1134,6 +1211,164 @@ test('only a full receipt matching the workbook SHA completes the Excel stage', 
   assert.equal(snapshot.pipeline.phase, 'waiting-generation');
   assert.equal(snapshot.pipeline.stages.find((stage) => stage.id === 'excel').state, 'complete');
   assert.equal(snapshot.warnings.some((warning) => warning.startsWith('WORKBOOK_')), false);
+});
+
+test('current screenplay-pipeline files drive the original six workbench stage cards after restart', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'cache', 'screenplay', '元数据'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '单集原文'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '单集正式结果'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '世界观'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '交付'), { recursive: true });
+  await mkdir(path.join(root, '输出'), { recursive: true });
+  await writeJson(root, 'cache/.layout.json', { owner: 'ka-project-storage', version: 4 });
+  const reading = currentPipelineReading(3, '3集剧本测试.docx');
+  await writeJson(root, 'cache/screenplay/元数据/阅读进度.json', reading);
+  for (const episodeIndex of [1, 2, 3]) {
+    await writeJson(
+      root,
+      `cache/screenplay/单集原文/第${String(episodeIndex).padStart(4, '0')}集.json`,
+      createEpisodeJsonDocument(reading, reading.episodes[episodeIndex - 1])
+    );
+    await writeJson(root, `cache/screenplay/单集正式结果/episode-${episodeIndex}.json`, { episodeIndex });
+  }
+  await sealApprovedAssets(root);
+  await writeJson(root, 'cache/screenplay/正式资产.json', createCurrentFormalAssetsDocument([{
+    assetId: 'CHAR-001', category: 'characters', assetName: '林默', appearanceSetting: '',
+    appearanceCount: 1, sourceOrder: 1, productionNotes: '保持银灰色常服'
+  }]));
+  await writeJson(root, 'cache/screenplay/世界观/总览.json', { genre: '都市', content: '完整世界观' });
+  const workbookBytes = Buffer.from('current screenplay pipeline workbook');
+  const workbookSha256 = createHash('sha256').update(workbookBytes).digest('hex');
+  await writeFile(path.join(root, '输出', '剧本资产制表.xlsx'), workbookBytes);
+  await writeJson(root, 'cache/screenplay/交付/资产表范围.json', workbookReceipt(workbookSha256));
+
+  const snapshot = await getSnapshot(root);
+  assert.deepEqual(snapshot.pipeline.stages.slice(0, 5).map(({ id, state }) => [id, state]), [
+    ['split', 'complete'],
+    ['analysis', 'complete'],
+    ['world-overview', 'complete'],
+    ['asset-visual-specs', 'complete'],
+    ['excel', 'complete']
+  ]);
+  assert.equal(snapshot.pipeline.phase, 'waiting-generation');
+});
+
+test('unrelated or legacy-named JSON files cannot mark screenplay split complete', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'cache', 'screenplay', '元数据'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '单集原文'), { recursive: true });
+  await writeJson(root, 'cache/.layout.json', { owner: 'ka-project-storage', version: 4 });
+  await writeJson(root, 'cache/screenplay/元数据/阅读进度.json', {
+    owner: 'screenplay-pipeline',
+    phase: 'frozen',
+    sourceFingerprint: 'a'.repeat(64),
+    sourceManifest: [{ name: '短剧本.txt' }],
+    episodes: [{ episodeIndex: 1 }, { episodeIndex: 2 }]
+  });
+  await writeJson(root, 'cache/screenplay/单集原文/第001集.json', { episodeIndex: 1 });
+  await writeJson(root, 'cache/screenplay/单集原文/无关.json', { episodeIndex: 2 });
+
+  const snapshot = await getSnapshot(root);
+
+  assert.equal(snapshot.pipeline.stages.find(({ id }) => id === 'split').state, 'waiting');
+  assert.equal(snapshot.pipeline.phase, 'split');
+});
+
+test('a truncated episode document cannot mark the screenplay split stage complete', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'cache', 'screenplay', '元数据'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '单集原文'), { recursive: true });
+  await writeJson(root, 'cache/.layout.json', { owner: 'ka-project-storage', version: 4 });
+  const reading = currentPipelineReading(1);
+  await writeJson(root, 'cache/screenplay/元数据/阅读进度.json', reading);
+  const truncated = createEpisodeJsonDocument(reading, reading.episodes[0]);
+  delete truncated.text;
+  await writeJson(root, 'cache/screenplay/单集原文/第0001集.json', truncated);
+
+  const snapshot = await getSnapshot(root);
+
+  assert.equal(snapshot.pipeline.stages.find(({ id }) => id === 'split').state, 'waiting');
+  assert.ok(snapshot.warnings.includes('SCREENPLAY_EPISODE_JSON_INVALID'));
+});
+
+test('internal screenplay authority ignores external workbook residue until production notes publish current formal assets', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'cache', 'screenplay', '元数据'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '出图', '配置'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '交付'), { recursive: true });
+  await mkdir(path.join(root, '输出'), { recursive: true });
+  await writeJson(root, 'cache/.layout.json', { owner: 'ka-project-storage', version: 4 });
+  await writeJson(root, 'cache/screenplay/元数据/阅读进度.json', {
+    owner: 'screenplay-pipeline',
+    phase: 'ready',
+    sourceFilename: '3集剧本测试.docx',
+    sourceManifest: [{ name: '3集剧本测试.docx' }],
+    episodes: [1, 2, 3].map((episodeIndex) => ({ episodeIndex }))
+  });
+  await writeJson(root, 'cache/screenplay/出图/配置/外部资产注册.json', {
+    version: 1,
+    source: 'external-workbook',
+    filename: '错误导入.xlsx',
+    sha256: 'b'.repeat(64),
+    registeredAt: '2026-08-31T12:20:52.158Z',
+    assetCount: 724
+  });
+  await writeJson(root, 'cache/screenplay/正式资产.json', createCurrentFormalAssetsDocument([{
+    assetId: 'CHAR-001', category: 'characters', assetName: '错误外部资产', appearanceSetting: '',
+    appearanceCount: 1, sourceOrder: 1, productionNotes: '不属于内部剧本流程'
+  }]));
+  const staleWorkbook = Buffer.from('stale external workbook');
+  const staleWorkbookSha256 = createHash('sha256').update(staleWorkbook).digest('hex');
+  await writeFile(path.join(root, '输出', '剧本资产制表.xlsx'), staleWorkbook);
+  await writeJson(
+    root,
+    'cache/screenplay/交付/资产表范围.json',
+    workbookReceipt(staleWorkbookSha256)
+  );
+
+  const snapshot = await getSnapshot(root);
+  assert.equal(snapshot.pipeline.externalAssetRegistration, undefined);
+  assert.equal(snapshot.assetCounts.mode, 'unavailable');
+  assert.deepEqual(snapshot.pipeline.stages.slice(0, 5).map(({ id, state }) => [id, state]), [
+    ['split', 'waiting'],
+    ['analysis', 'idle'],
+    ['world-overview', 'idle'],
+    ['asset-visual-specs', 'idle'],
+    ['excel', 'idle']
+  ]);
+  assert.equal(snapshot.pipeline.phase, 'split');
+});
+
+test('an approved asset queue unlocks world overview but is not current formal JSON', async (context) => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'cache', 'screenplay', '元数据'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '单集原文'), { recursive: true });
+  await mkdir(path.join(root, 'cache', 'screenplay', '单集正式结果'), { recursive: true });
+  await writeJson(root, 'cache/.layout.json', { owner: 'ka-project-storage', version: 4 });
+  const reading = currentPipelineReading(3, '3集剧本测试.docx');
+  await writeJson(root, 'cache/screenplay/元数据/阅读进度.json', reading);
+  for (const episodeIndex of [1, 2, 3]) {
+    await writeJson(
+      root,
+      `cache/screenplay/单集原文/第${String(episodeIndex).padStart(4, '0')}集.json`,
+      createEpisodeJsonDocument(reading, reading.episodes[episodeIndex - 1])
+    );
+    await writeJson(root, `cache/screenplay/单集正式结果/episode-${episodeIndex}.json`, { episodeIndex });
+  }
+  await sealApprovedAssets(root);
+
+  const snapshot = await getSnapshot(root);
+
+  assert.equal(snapshot.assetCounts.mode, 'unavailable');
+  assert.deepEqual(snapshot.pipeline.stages.slice(0, 5).map(({ id, state }) => [id, state]), [
+    ['split', 'complete'],
+    ['analysis', 'complete'],
+    ['world-overview', 'waiting'],
+    ['asset-visual-specs', 'idle'],
+    ['excel', 'idle']
+  ]);
+  assert.equal(snapshot.pipeline.phase, 'world-overview');
 });
 
 test('workbook digest cache is invalidated when source metadata changes', async (context) => {

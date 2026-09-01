@@ -107,6 +107,34 @@ export const readCurrentFormalAssets = async (projectRoot) => {
   return readAfterRecovery(paths);
 };
 
+export const withdrawIncompleteCurrentFormalAssets = async (projectRoot, {
+  expectedSha256
+}) => {
+  if (!SHA256_PATTERN.test(expectedSha256 ?? '')) {
+    fail('FORMAL_ASSETS_CURRENT_MISMATCH', '待撤回正式资产 expectedSha256 无效');
+  }
+  const paths = pathsFor(projectRoot);
+  await recoverPendingTransaction(paths.screenplayRoot).catch((cause) => {
+    fail('FORMAL_ASSETS_STATE_INVALID', '当前正式资产事务无法恢复', { cause });
+  });
+  const current = await readCurrentFormalAssetsFile(paths.storage.formalAssets, { optional: false });
+  if (current.sha256 !== expectedSha256) {
+    fail('FORMAL_ASSETS_CURRENT_MISMATCH', '待撤回正式资产已变化');
+  }
+  try {
+    await transactionalCommitJson(paths.screenplayRoot, 'formal_assets_withdraw_incomplete', new Map(), {
+      operations: [{
+        action: 'delete',
+        target: paths.storage.formalAssets,
+        expectedBeforeExists: true,
+        expectedBeforeSha256: expectedSha256
+      }]
+    });
+  } catch (cause) {
+    fail('FORMAL_ASSETS_CURRENT_MISMATCH', '未完成正式资产无法安全撤回', { cause });
+  }
+};
+
 export const writeCurrentFormalAssets = async (projectRoot, {
   expectedSha256,
   operationId,

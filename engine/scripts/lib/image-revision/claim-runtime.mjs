@@ -45,6 +45,7 @@ import {
   readImagegenPromptEvidence,
   removeImagegenPromptEvidence,
 } from "../imagegen-prompt-evidence.mjs";
+import { recordImageGenerationStarted } from "../image-generation-started.mjs";
 
 const makeLockedError = (lock, message = "项目流水线锁正被占用") => {
   const error = new Error(`${message}：${lock?.kind ?? "unknown"}:${lock?.key ?? "unknown"}`);
@@ -246,6 +247,13 @@ export const claimImageRevisionJob = async ({
     });
     progress.items[item.imageId] = generating;
     await writeImageRevisionProgress(paths, progress);
+    await recordImageGenerationStarted({
+      cacheDir: paths.cacheDir,
+      lane: ["derivation", "derivation_revision"].includes(item.operation)
+        ? "gallery-derivation"
+        : "gallery-revision",
+      backend: "builtin",
+    });
     generatingCommitted = true;
     maybeFault("after_generating_commit");
     return makeImageRevisionWorkerJob({ paths, item, state: generating });

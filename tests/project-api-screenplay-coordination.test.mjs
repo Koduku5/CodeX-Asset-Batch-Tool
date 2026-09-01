@@ -16,7 +16,10 @@ import { UPSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-
 import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
 import { createProjectApiRouteHandler } from '../src/server/routes/api/project-api-routes.mjs';
-import { createSystemApiRouteHandler } from '../src/server/routes/api/system-api-routes.mjs';
+import {
+  createSystemApiRouteHandler,
+  isSystemApiPath
+} from '../src/server/routes/api/system-api-routes.mjs';
 import { createBuiltinGenerationMutationAdmissions } from '../src/server/server-services.mjs';
 
 
@@ -37,6 +40,11 @@ class TestPipelineTaskRunnerError extends Error {
   }
 }
 
+test('atomic screenplay creation is not swallowed by the generic project-item route', () => {
+  assert.equal(isSystemApiPath('/api/projects/from-screenplay'), false);
+  assert.equal(isSystemApiPath('/api/projects/an-existing-project'), true);
+});
+
 
 const makeHandler = ({
   workspaceHttpError = (error) => error,
@@ -51,6 +59,7 @@ const makeHandler = ({
     return value;
   },
   readJsonBody: async (request) => request.body,
+  readBinaryBody: async (request) => request.body,
   requireMethod(request, ...allowed) {
     assert.equal(allowed.includes(request.method), true);
   },
@@ -63,6 +72,7 @@ const makeHandler = ({
   validateUploadLength: () => undefined,
   validateExternalAssetWorkbookUploadLength: () => undefined,
   validateReferenceUploadLength: () => undefined,
+  validateUploadLength: () => undefined,
   workspaceHttpError
 });
 
@@ -177,6 +187,103 @@ test('screenplay upload fails closed before readiness, coordination, or workspac
   assert.deepEqual(events, []);
 });
 
+test('screenplay project import uses the normalized Supervisor creation boundary', async () => {
+  const screenplay = Buffer.from('第一集\n第1场 客厅\n林默走进客厅。');
+  const calls = [];
+  const request = {
+    method: 'POST',
+    body: screenplay,
+    headers: { 'x-ka-display-name': encodeURIComponent('三集剧本测试') }
+  };
+  const response = {};
+  const handler = makeHandler({ decodeUploadFilename: () => '三集剧本测试.docx' });
+  const services = {
+    ensureReady: async () => calls.push('ready'),
+    screenplayPipelineSupervisor: {
+      async createProject(input) {
+        calls.push(input);
+        return { projectId: 'project-short-script', displayName: input.displayName };
+      }
+    }
+  };
+
+  await handler(request, response, '/api/projects/from-screenplay', services);
+
+  assert.equal(response.status, 201);
+  assert.deepEqual(response.body, {
+    ok: true,
+    data: {
+      projectId: 'project-short-script',
+      displayName: '三集剧本测试',
+      storageMode: 'isolated-project',
+      availability: 'available'
+    }
+  });
+  assert.equal(calls[0], 'ready');
+  assert.equal(calls[1].displayName, '三集剧本测试');
+  assert.equal(calls[1].screenplay.filename, '三集剧本测试.docx');
+  assert.equal(calls[1].screenplay.buffer, screenplay);
+});
+
+test('screenplay pipeline routes expose only the new Supervisor commands', async () => {
+  const calls = [];
+  const handler = makeHandler();
+  const services = {
+    ensureReady: async () => calls.push(['ready']),
+    projectIndex: { resolveProject: async (projectId) => calls.push(['resolve', projectId]) },
+    screenplayPipelineSupervisor: {
+      async getStatus(input) { calls.push(['status', input]); return { projectId: input.projectId, phase: 'frozen' }; },
+      async start(input) { calls.push(['start', input]); return { projectId: input.projectId, phase: 'frozen' }; },
+      async runScheduler(input) { calls.push(['schedule', input]); return { operationId: input.operationId }; },
+      async pause(input) { calls.push(['pause', input]); return { run: { state: 'paused' } }; },
+      async continue(input) { calls.push(['continue', input]); return { run: { state: 'running' } }; },
+      async cancel(input) { calls.push(['cancel', input]); return { run: { state: 'cancelled' } }; },
+      async recover(input) { calls.push(['recover', input]); return { status: { projectId: input.projectId } }; },
+      async startReview(input) { calls.push(['review', input]); return { draft: { assets: [] }, unresolvedCases: [] }; },
+      async applyReviewCommand(input) { calls.push(['review-command', input]); return { draft: { assets: [] }, unresolvedCases: [] }; },
+      async undoReview(input) { calls.push(['review-undo', input]); return { draft: { assets: [] }, unresolvedCases: [] }; },
+      async sealReview(input) { calls.push(['review-seal', input]); return { assets: [] }; },
+      async generateWorldOverview(input) { calls.push(['world', input]); return { genre: '悬疑', content: '都市。' }; }
+    },
+    screenplayPipelineDeliveryService: {
+      async generateProductionNotes(input) { calls.push(['production-notes', input]); return { completed: true, assetCount: 2 }; },
+      async generateExcel(input) { calls.push(['excel', input]); return { completed: true, assetCount: 2 }; },
+      async finish(input) { calls.push(['finish', input]); return { completed: true, projectId: input.projectId }; }
+    }
+  };
+  const requests = [
+    [{ method: 'GET' }, '/api/projects/project-a/screenplay-pipeline'],
+    [{ method: 'POST' }, '/api/projects/project-a/screenplay-pipeline/start'],
+    [{ method: 'POST', body: { operationId: 'schedule-1' } }, '/api/projects/project-a/screenplay-pipeline/schedule'],
+    [{ method: 'POST', body: { operationId: 'pause-1' } }, '/api/projects/project-a/screenplay-pipeline/pause'],
+    [{ method: 'POST', body: { operationId: 'continue-1' } }, '/api/projects/project-a/screenplay-pipeline/continue'],
+    [{ method: 'DELETE', body: { operationId: 'cancel-1' } }, '/api/projects/project-a/screenplay-pipeline'],
+    [{ method: 'POST' }, '/api/projects/project-a/screenplay-pipeline/recover'],
+    [{ method: 'POST' }, '/api/projects/project-a/screenplay-pipeline/review'],
+    [{ method: 'POST', body: { sourceRevision: { revisionId: 'r', draftHash: 'h' }, operationId: 'edit-1', command: { type: 'confirm', draftAssetId: 'draft-a' } } }, '/api/projects/project-a/screenplay-pipeline/review/command'],
+    [{ method: 'POST', body: { sourceRevision: { revisionId: 'r2', draftHash: 'h2' }, operationId: 'undo-1' } }, '/api/projects/project-a/screenplay-pipeline/review/undo'],
+    [{ method: 'POST', body: { sourceRevision: { revisionId: 'r3', draftHash: 'h3' }, operationId: 'seal-1' } }, '/api/projects/project-a/screenplay-pipeline/review/seal'],
+    [{ method: 'POST', body: { operationId: 'world-1' } }, '/api/projects/project-a/screenplay-pipeline/world-overview']
+    ,[{ method: 'POST', body: { operationId: 'notes-1' } }, '/api/projects/project-a/screenplay-pipeline/production-notes']
+    ,[{ method: 'POST', body: { operationId: 'excel-1' } }, '/api/projects/project-a/screenplay-pipeline/excel']
+    ,[{ method: 'POST', body: { operationId: 'finish-1' } }, '/api/projects/project-a/screenplay-pipeline/finish']
+  ];
+
+  for (const [request, pathname] of requests) {
+    const response = {};
+    await handler(request, response, pathname, services);
+    assert.ok([200, 202].includes(response.status));
+    assert.equal(response.body.ok, true);
+  }
+  assert.deepEqual(calls.filter(([kind]) => !['ready', 'resolve'].includes(kind)).map(([kind]) => kind), [
+    'status', 'start', 'schedule', 'pause', 'continue', 'cancel', 'recover', 'review',
+    'review-command', 'review-undo', 'review-seal', 'world', 'production-notes', 'excel', 'finish'
+  ]);
+  assert.deepEqual(calls.find(([kind]) => kind === 'schedule'), [
+    'schedule', { projectId: 'project-a', operationId: 'schedule-1' }
+  ]);
+});
+
 test('external asset registration uses its dedicated mutation admission', async () => {
   const events = [];
   const request = { method: 'PUT' };
@@ -224,6 +331,38 @@ test('external asset registration uses its dedicated mutation admission', async 
     'register',
     'release:project-a',
     'generation-release:project-a'
+  ]);
+  assert.equal(response.status, 201);
+});
+
+test('asset table queue endpoint uses batch mutation admission without external registration or gallery gates', async () => {
+  const events = [];
+  const request = { method: 'PUT' };
+  const response = {};
+  const services = {
+    ensureReady: async () => undefined,
+    projectIndex: { resolveProject: async () => undefined },
+    taskRunner: {
+      async withBatchConfigurationMutation(projectId, operation) {
+        events.push(`batch-admit:${projectId}`);
+        return operation();
+      }
+    },
+    assetTableQueueService: {
+      async buildFromWorkbook(input) {
+        events.push(`build:${input.projectId}:${input.filename}`);
+        return { projectId: input.projectId, queue: { assetCount: 3 } };
+      }
+    }
+  };
+
+  await makeHandler({ decodeUploadFilename: () => '本次出图.xlsx' })(
+    request, response, '/api/projects/project-a/asset-table-queue', services
+  );
+
+  assert.deepEqual(events, [
+    'batch-admit:project-a',
+    'build:project-a:本次出图.xlsx'
   ]);
   assert.equal(response.status, 201);
 });
@@ -379,6 +518,11 @@ test('project deletion nests the execution guard inside the generation serial ad
         taskRunner
       }),
       taskRunner,
+      screenplayPipelineSupervisor: {
+        async coordinateProjectDeletion({ projectId, operationId }) {
+          events.push(`screenplay-quiesce:${projectId}:${operationId}`);
+        }
+      },
       softwareWorkspace: {
         async deleteProject(projectId) {
           events.push(`delete:${projectId}`);
@@ -395,6 +539,7 @@ test('project deletion nests the execution guard inside the generation serial ad
   assert.deepEqual(events, [
     'generation-admit:project-a',
     'deletion-admit:project-a',
+    'screenplay-quiesce:project-a:delete-project-project-a',
     'delete:project-a',
     'deletion-release:project-a',
     'generation-release:project-a'
@@ -435,6 +580,37 @@ test('project deletion rejection never acquires its deletion guard or touches th
     (error) => error === blocked
   );
   assert.deepEqual(events, ['generation-rejected']);
+});
+
+test('project deletion fails closed before workspace removal without screenplay quiescence', async () => {
+  let deleted = false;
+  await assert.rejects(
+    makeSystemHandler()(
+      { method: 'DELETE' },
+      {},
+      '/api/projects/project-a',
+      {
+        ensureReady: async () => undefined,
+        projectIndex: {
+          resolveProject: async () => ({
+            metadata: { storageMode: 'isolated-project', availability: 'available' }
+          })
+        },
+        builtinGenerationMutationAdmissions: {
+          async withProjectDeletion(_projectId, operation) { return operation(); }
+        },
+        taskRunner: {},
+        softwareWorkspace: {
+          async deleteProject() {
+            deleted = true;
+            return { projectId: 'project-a' };
+          }
+        }
+      }
+    ),
+    { code: 'SCREENPLAY_PIPELINE_SUPERVISOR_UNAVAILABLE', status: 503 }
+  );
+  assert.equal(deleted, false);
 });
 
 test('task route rejects upstream actions before acquiring a lease or starting a task', async () => {

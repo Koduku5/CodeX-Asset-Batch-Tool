@@ -50,7 +50,7 @@ export function useWorkbenchPipelineActions({
 
   const runTask = React.useCallback(async (action: string, workbookScope: WorkbookScope = {}) => {
     if (upstreamPipelineActionIsDisabled(action)) {
-      notify("实验功能 / 1.3.0 暂未开放。当前正式流程请使用外部资产表注册。", "warning")
+      notify("请先导入内部剧本，再开始完整制作流程", "warning")
       return false
     }
     if (!activeProjectId || projectBusy || !taskStartGate.current.tryEnter()) return false

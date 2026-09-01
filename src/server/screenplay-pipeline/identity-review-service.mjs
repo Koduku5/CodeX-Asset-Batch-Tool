@@ -8,15 +8,13 @@ import {
 import { readMergeAttemptStates } from './merge-block-attempt-state.mjs';
 import { readMergeBlocks } from './first-merge-block-state.mjs';
 import { MergePartitionStore } from './first-merge-partition-store.mjs';
-import { exactKeys, sameJson } from './first-merge-contracts.mjs';
+import { exactKeys, MERGE_REVIEW_REASONS, sameJson } from './first-merge-contracts.mjs';
 import { assertPartitionChainForPlan } from './merge-block-runner.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
 import { withIdentityReviewOwner } from './merge-lock-execution.mjs';
 
-const ALL_REVIEW_CONFLICT_TYPES = Object.freeze([
-  'identity', 'visual_form', 'name', 'category', 'production_qualification'
-]);
+const ALL_REVIEW_CONFLICT_TYPES = MERGE_REVIEW_REASONS;
 
 const sourceReference = (partition) => ({
   revisionId: partition.revisionId,
@@ -46,27 +44,43 @@ const validatedPartitionInputs = (partition, candidateResults) => {
   return { candidates, candidateById, candidateIds: assigned };
 };
 
-const initialAssets = (partition, candidateById) => partition.groups.map((group) => ({
-  draftAssetId: `draft-${group.groupId}`,
-  category: group.category,
-  assetName: candidateById.get(group.referenceCandidateId).proposedName,
-  candidateIds: [...group.candidateIds]
-}));
+const combinedAppearance = (candidates) => [...new Set(candidates
+  .map(({ appearanceSetting }) => (
+    typeof appearanceSetting === 'string' ? appearanceSetting.normalize('NFC').trim() : ''
+  ))
+  .filter(Boolean))]
+  .join('\n\n');
+
+const initialAssets = (partition, candidateById) => partition.groups.map((group) => {
+  const candidates = group.candidateIds.map((candidateId) => candidateById.get(candidateId));
+  return {
+    draftAssetId: `draft-${group.groupId}`,
+    category: group.category,
+    assetName: candidateById.get(group.referenceCandidateId).proposedName,
+    appearanceSetting: combinedAppearance(candidates),
+    candidateIds: [...group.candidateIds]
+  };
+});
 
 const unresolvedCases = (partition, candidateById) => {
   return partition.groups.map((group) => {
     const candidates = group.candidateIds.map((candidateId) => candidateById.get(candidateId));
-    const conflictTypes = group.candidateIds.length > 1 ? ['identity'] : [];
-    if (new Set(candidates.map(({ proposedName }) => proposedName)).size > 1) conflictTypes.push('name');
-    if (new Set(candidates.map(({ appearanceSetting }) => appearanceSetting)).size > 1) {
-      conflictTypes.push('visual_form');
+    const conflictTypes = [...(Array.isArray(group.reviewReasons) ? group.reviewReasons : [])];
+    if (new Set(candidates.map(({ proposedName }) => proposedName)).size > 1
+      && !conflictTypes.includes('name')) conflictTypes.push('name');
+    const detailedAppearances = new Set(
+      candidates.map(({ appearanceSetting }) => appearanceSetting).filter(Boolean)
+    );
+    if (detailedAppearances.size > 1) {
+      if (!conflictTypes.includes('visual_form')) conflictTypes.push('visual_form');
     }
-    conflictTypes.push('production_qualification');
     return {
       caseId: `review-${group.groupId}`,
       category: group.category,
       candidateIds: [...group.candidateIds],
-      conflictTypes,
+      conflictTypes: conflictTypes.sort((left, right) => (
+        ALL_REVIEW_CONFLICT_TYPES.indexOf(left) - ALL_REVIEW_CONFLICT_TYPES.indexOf(right)
+      )),
       candidates: structuredClone(candidates)
     };
   });
@@ -134,7 +148,7 @@ const generatedDraftAssetId = (operationId, offset, candidateIds) => (
   `draft-${jsonSha256({ operationId, offset, candidateIds }).slice(0, 24)}`
 );
 
-const applyCommand = (revision, command, operationId) => {
+const applyCommand = (revision, command, operationId, candidateById) => {
   const assets = structuredClone(revision.assets);
   const deletedCandidateIds = [...revision.deletedCandidateIds];
   let touchedCandidateIds;
@@ -176,6 +190,9 @@ const applyCommand = (revision, command, operationId) => {
       draftAssetId: selected[0].draftAssetId,
       category: selected[0].category,
       assetName: command.assetName.trim(),
+      appearanceSetting: combinedAppearance(
+        touchedCandidateIds.map((candidateId) => candidateById.get(candidateId))
+      ),
       candidateIds: selected.flatMap(({ candidateIds }) => candidateIds)
     });
   } else if (exactKeys(command, ['assets', 'draftAssetId', 'type']) && command.type === 'split') {
@@ -198,6 +215,9 @@ const applyCommand = (revision, command, operationId) => {
         draftAssetId: generatedDraftAssetId(operationId, offset, asset.candidateIds),
         category: asset.category,
         assetName: asset.assetName.trim(),
+        appearanceSetting: combinedAppearance(
+          asset.candidateIds.map((candidateId) => candidateById.get(candidateId))
+        ),
         candidateIds: [...asset.candidateIds]
       };
     });
@@ -273,7 +293,7 @@ export const applyIdentityReviewCommand = async ({
       fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核命令来源 draft 不属于当前最终 partition');
     }
     assertCompleteOwnership(source, authority.candidateIds);
-    const changed = applyCommand(source, command, operationId);
+    const changed = applyCommand(source, command, operationId, authority.candidateById);
     assertCompleteOwnership(changed, authority.candidateIds);
     const resolvedConflictIds = new Set(source.resolvedConflictIds);
     for (const reviewCase of unresolvedCases(authority.partition, authority.candidateById)) {
@@ -341,18 +361,11 @@ const allocateFormalAssetIds = (plan) => {
   });
 };
 
-const appearanceSettingForAsset = (asset, partition, candidateById) => {
-  const candidateIds = new Set(asset.candidateIds);
-  const sourceGroup = partition.groups.find((group) => (
-    group.candidateIds.length === candidateIds.size
-    && group.candidateIds.every((candidateId) => candidateIds.has(candidateId))
-  ));
-  const candidates = asset.candidateIds.map((candidateId) => candidateById.get(candidateId));
-  const reference = sourceGroup === undefined
-    ? candidates.find(({ appearanceSetting }) => appearanceSetting) ?? candidates[0]
-    : candidateById.get(sourceGroup.referenceCandidateId);
-  return reference.appearanceSetting;
-};
+const publicApprovedAssetQueue = (revision) => Object.freeze({
+  reference: Object.freeze({ sealId: revision.sealId, sealHash: revision.sealHash }),
+  sourceRevision: structuredClone(revision.sourceDraft),
+  assets: structuredClone(revision.assets)
+});
 
 const sealIdentityReviewUnderOwner = async ({
   projectRoot, document, sourceRevision, operationId, reviewMaybeFault, sealMaybeFault
@@ -372,6 +385,22 @@ const sealIdentityReviewUnderOwner = async ({
     fail('IDENTITY_REVIEW_SOURCE_INVALID', 'seal 来源 draft 不属于当前最终 partition');
   }
   assertCompleteOwnership(source, authority.candidateIds);
+  const sealStore = new IdentitySealStore(projectRoot, {
+    maybeFault: sealMaybeFault
+  });
+  let existingSeal = null;
+  try {
+    existingSeal = await sealStore.readCurrent();
+  } catch (error) {
+    if (error?.code !== 'IDENTITY_SEAL_RECOVERY_REQUIRED') throw error;
+  }
+  if (existingSeal !== null) {
+    if (!sameJson(existingSeal.sourceDraft, sourceRevision)
+      || !sameJson(existingSeal.sourcePartition, sourceReference(authority.partition))) {
+      fail('IDENTITY_SEAL_ALREADY_COMMITTED', '审核通过队列已经由其他审核 revision 封存');
+    }
+    return publicApprovedAssetQueue(existingSeal);
+  }
   await reviewMaybeFault?.('after_seal_source_validated');
   const remainingCases = unresolvedCases(authority.partition, authority.candidateById).flatMap((reviewCase) => (
     reviewCase.conflictTypes.filter((conflictType) => (
@@ -386,11 +415,7 @@ const sealIdentityReviewUnderOwner = async ({
     category: asset.category,
     assetName: asset.assetName,
     candidateIds: [...asset.candidateIds],
-    appearanceSetting: appearanceSettingForAsset(
-      asset,
-      authority.partition,
-      authority.candidateById
-    ),
+    appearanceSetting: asset.appearanceSetting,
     appearanceCount: new Set(asset.candidateIds.map((candidateId) => (
       authority.candidateById.get(candidateId)?.episodeIndex
     ))).size,
@@ -404,20 +429,14 @@ const sealIdentityReviewUnderOwner = async ({
     sourcePartition: sourceReference(authority.partition),
     plan
   });
-  const revision = await new IdentitySealStore(projectRoot, {
-    maybeFault: sealMaybeFault
-  }).seal({
+  const revision = await sealStore.seal({
     sourceDraft: sourceRevision,
     sourcePartition: sourceReference(authority.partition),
     operationId,
     planHash,
     allocateAssets: () => allocateFormalAssetIds(plan)
   });
-  return Object.freeze({
-    reference: Object.freeze({ sealId: revision.sealId, sealHash: revision.sealHash }),
-    sourceRevision: structuredClone(revision.sourceDraft),
-    assets: structuredClone(revision.assets)
-  });
+  return publicApprovedAssetQueue(revision);
 };
 
 export const sealIdentityReview = async (request) => {

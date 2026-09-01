@@ -13,7 +13,8 @@ import {
 } from '../engine/scripts/lib/image-revision/paths.mjs';
 import {
   PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
-  PROJECT_STORAGE_LAYOUT_VERSION
+  PROJECT_STORAGE_LAYOUT_VERSION,
+  screenplayStoragePaths
 } from '../engine/scripts/lib/project-storage-layout.mjs';
 import {
   readProjectRootIdentity,
@@ -139,6 +140,12 @@ test('revision worker claim completes via fixed receipt and writes pending galle
   assert.match(claimed.job.effectivePrompt, /未点名.*保持不变/u);
   assert.equal(claimed.job.workerReceipt.path.startsWith(project.root), true);
   assert.equal(claimed.job.promptEvidence.version, 1);
+  const generationStarted = JSON.parse(await readFile(
+    screenplayStoragePaths(path.join(project.root, 'cache')).imageGenerationStarted,
+    'utf8'
+  ));
+  assert.equal(generationStarted.lane, 'gallery-revision');
+  assert.equal(generationStarted.backend, 'builtin');
 
   await copyFile(project.sourceAbsolute, claimed.job.outputPath);
   const paths = getImageRevisionPaths(project.root);

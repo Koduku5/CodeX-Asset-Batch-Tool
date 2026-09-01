@@ -29,6 +29,7 @@ from api_batch.remote_client import AuthSession, SubmissionGate, upload_image
 @dataclass(frozen=True)
 class BatchWorkflowConfig:
     progress_path: Path
+    generation_started_path: Path
     progress_version: int
     directory_redraw_mode: bool
     only_key: str
@@ -205,6 +206,7 @@ def run_batch(config: BatchWorkflowConfig) -> None:
         store = ProgressStore(
             queue,
             progress_path=config.progress_path,
+            generation_started_path=config.generation_started_path,
             progress_version=config.progress_version,
             directory_redraw_mode=config.directory_redraw_mode,
             read_json=read_json,

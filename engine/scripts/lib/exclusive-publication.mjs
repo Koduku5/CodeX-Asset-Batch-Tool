@@ -13,13 +13,34 @@ export {
   retireOwnedPublicationCandidate,
 } from "./owned-publication-candidate.mjs";
 
-const syncRegularFile = async (target) => {
-  let handle;
-  try {
-    handle = await fs.open(target, "r+");
-    await handle.sync();
-  } finally {
-    await handle?.close().catch(() => {});
+const wait = (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs));
+const WINDOWS_SYNC_RETRY_DELAYS_MS = Object.freeze([15, 30, 60]);
+const WINDOWS_SYNC_RETRYABLE_CODES = new Set(["EACCES", "EBUSY", "EPERM"]);
+
+export const syncRegularFile = async (target, {
+  openFile = fs.open,
+  platform = process.platform,
+  retryDelays = WINDOWS_SYNC_RETRY_DELAYS_MS,
+  waitForRetry = wait,
+} = {}) => {
+  for (let attempt = 0; ; attempt += 1) {
+    let handle;
+    let failure = null;
+    try {
+      handle = await openFile(target, "r+");
+      await handle.sync();
+    } catch (error) {
+      failure = error;
+    } finally {
+      await handle?.close().catch(() => {});
+    }
+    if (failure === null) return;
+    if (platform !== "win32"
+      || !WINDOWS_SYNC_RETRYABLE_CODES.has(failure?.code)
+      || attempt >= retryDelays.length) {
+      throw failure;
+    }
+    await waitForRetry(retryDelays[attempt]);
   }
 };
 

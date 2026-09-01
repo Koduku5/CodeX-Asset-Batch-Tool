@@ -10,6 +10,12 @@ import {
   withRecoveredPipelineTransactionSnapshot
 } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import { readSafeJson } from './gallery/path-safety.mjs';
+import {
+  isPublishedCurrentFormalAssets,
+  projectApprovedAssetIdentities
+} from './screenplay-pipeline/approved-formal-boundary.mjs';
+import { IdentitySealStore } from './screenplay-pipeline/identity-seal-store.mjs';
 import {
   GALLERY_TYPES,
   SHEET_TO_TYPE,
@@ -75,11 +81,29 @@ export const loadGalleryImportCatalog = async ({ projectRoot }) => {
   const screenplayRoot = await resolveProjectScreenplayRoot(projectRoot);
   const storage = screenplayStoragePaths(screenplayRoot);
   try {
+    const reading = await readSafeJson(projectRoot, storage.readingProgress, { optional: true });
+    const internalScreenplay = reading?.owner === 'screenplay-pipeline';
+    const approved = internalScreenplay
+      ? await new IdentitySealStore(projectRoot).readCurrent()
+      : null;
+    if (internalScreenplay && approved === null) {
+      return unavailableCatalog('none', '内部剧本的人工审核尚未完成，当前正式资产尚未生成');
+    }
     const current = await withRecoveredPipelineTransactionSnapshot(
       screenplayRoot,
       () => readCurrentFormalAssetsFile(storage.formalAssets)
     );
-    if (current === null) return unavailableCatalog('none', '当前项目尚无正式资产');
+    if (current === null) {
+      return unavailableCatalog('none', internalScreenplay
+        ? '制作说明尚未完成，当前正式资产尚未生成'
+        : '当前项目尚无正式资产');
+    }
+    if (internalScreenplay && !isPublishedCurrentFormalAssets(
+      current.document,
+      projectApprovedAssetIdentities(approved)
+    )) {
+      return unavailableCatalog('none', '制作说明尚未完成，当前正式资产尚未生成');
+    }
     return Object.freeze({
       version: 1,
       status: 'available',

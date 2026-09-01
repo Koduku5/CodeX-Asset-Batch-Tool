@@ -313,6 +313,26 @@ export const createBuiltinGenerationReconciliationController = ({
       }
       return publicStatus(projectId, run, await controlledImagegenHandoffService.getStatus({ projectId }), preset);
     }
+    const lazyWindowNeedsExpansion = preparedByCurrentRun
+      && handoff.status === 'ready'
+      && handoff.reasonCode === 'READY'
+      && Number(handoff.counts?.selected ?? 0) > 0
+      && Number(handoff.counts?.pending ?? 0) === 0
+      && Number(handoff.counts?.active ?? 0) === 0;
+    if (lazyWindowNeedsExpansion) {
+      const started = await startClassification(projectId, {
+        runId: run.runId,
+        expectedPresetConfirmedAt: run.presetConfirmedAt,
+        runCreatedAt: run.createdAt
+      });
+      await save({
+        phase: 'classifying',
+        classificationTaskId: started.taskId,
+        nextRetryAt: null,
+        lastError: ''
+      });
+      return publicStatus(projectId, run, handoff, preset);
+    }
     if (preparedByCurrentRun && handoff.status === 'ready') {
       if (run.phase === 'recovering' && !due(run)) {
         return publicStatus(projectId, run, handoff, preset);

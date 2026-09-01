@@ -27,9 +27,14 @@ const parseIdentity = (line) => {
  * bridge. The child keeps its root/parent/object handles open until Node has
  * accepted the identity, closing the post-mutation/pre-return rename window.
  */
-export const runWindowsNativeHandoff = ({ encodedCommand, env, expectsIdentity }) => (
+export const runWindowsNativeHandoff = ({
+  encodedCommand,
+  env,
+  expectsIdentity,
+  spawnProcess = spawn
+}) => (
   new Promise((resolve, reject) => {
-    const child = spawn('powershell.exe', [
+    const child = spawnProcess('powershell.exe', [
       '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encodedCommand
     ], {
       windowsHide: true,
@@ -38,28 +43,26 @@ export const runWindowsNativeHandoff = ({ encodedCommand, env, expectsIdentity }
     });
     let stdout = '';
     let stderr = '';
-    let handedOff = false;
+    let handoffIdentity = null;
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => { stderr += chunk; });
     if (expectsIdentity) {
       child.stdin.on('error', () => {});
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
-        if (handedOff) return;
+        if (handoffIdentity !== null) return;
         stdout += chunk;
         const newline = stdout.indexOf('\n');
         if (newline < 0) return;
         const identity = parseIdentity(stdout.slice(0, newline).trim());
         if (identity === null) return;
-        handedOff = true;
-        resolve(Object.freeze({ exitCode: 0, identity, stderr }));
+        handoffIdentity = identity;
         queueMicrotask(() => child.stdin.end('accepted\n'));
       });
     }
     child.once('error', reject);
     child.once('close', (exitCode) => {
-      if (handedOff) return;
-      resolve(Object.freeze({ exitCode, identity: null, stderr }));
+      resolve(Object.freeze({ exitCode, identity: handoffIdentity, stderr }));
     });
   })
 );

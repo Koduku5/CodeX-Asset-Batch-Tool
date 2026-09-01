@@ -40,10 +40,6 @@ export function useWorkbenchStageCardActions({
 
   const activateStage = React.useCallback((stage: JsonRecord) => {
     if (!activeProjectId) return
-    if (upstreamPipelineStageIsDisabled(stage)) {
-      notify("实验功能 / 1.3.0 暂未开放。当前正式流程请使用外部资产表注册。", "warning")
-      return
-    }
     if (projectBusy) {
       notify("当前项目已有任务运行，请先暂停或等待完成后再操作", "warning")
       return
@@ -54,6 +50,10 @@ export function useWorkbenchStageCardActions({
     }
     if (stage.state === "registered") {
       notify("当前已注册外部资产表，请点击资产出图重新完成配置", "warning")
+      return
+    }
+    if (upstreamPipelineStageIsDisabled(stage)) {
+      notify("请先导入内部剧本，再从制作流程开始处理", "warning")
       return
     }
     if (stage.interaction === "configure-generation" || stage.id === "generation") {

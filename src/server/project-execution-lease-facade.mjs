@@ -1,20 +1,11 @@
-const ACTION_PHASE = Object.freeze({
-  'environment-check': 'split', split: 'split', 'analyze-screenplay': 'analysis',
-  'build-world-overview': 'world-overview', 'complete-asset-visual-specs': 'asset-visual-specs',
-  'finalize-after-confirmation': 'asset-visual-specs', 'validate-and-build-workbook': 'excel',
-  'build-scoped-workbook': 'split', 'build-builtin-queue': 'excel',
-  'classify-prompt-branches': 'excel', 'run-full-pipeline': 'split',
-  'run-split-stage': 'split', 'run-analysis-stage': 'analysis',
-  'run-world-overview-stage': 'world-overview',
-  'run-asset-visual-specs-stage': 'asset-visual-specs', 'run-excel-stage': 'excel'
-});
+import { PIPELINE_STAGE_ID_BY_TASK_ACTION } from '../shared/pipeline-stage-descriptors.mjs';
 
 export const createProjectExecutionLeaseFacade = ({ claim, renew, now, builtinLeaseMs }) => {
   const acquirePipelineTask = ({ projectId, action }) => claim({
     projectId,
     owner: 'pipeline',
     state: 'queued',
-    phase: ACTION_PHASE[action] ?? 'operation',
+    phase: PIPELINE_STAGE_ID_BY_TASK_ACTION[action] ?? 'operation',
     label: '本地流水线任务',
     action
   });

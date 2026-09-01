@@ -1,4 +1,6 @@
-import { basename, dirname, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { basename, dirname } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   classifyProjectExecutionLease,
   normalizeProjectExecutionLease,
@@ -7,18 +9,16 @@ import {
 import { isBuiltinTransitionMarker } from '../../engine/scripts/lib/image-job/claim-contracts.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
+import { externalAssetRegistrationBinding } from '../../engine/scripts/lib/image_queue_asset_source.mjs';
 import { forceCancelPreparedGeneration, preparedGenerationConcurrency, preparedGenerationPoolPath, runLegacyPauseScript, tryPausePreparedGeneration, verifyPreparedGenerationPoolSnapshot } from './codex-imagegen-handoff/pool-control.mjs';
 import { createImagegenRecoveryOperations } from './codex-imagegen-handoff/recovery-operations.mjs';
-import { removeImagegenDispatchTicket } from './codex-imagegen-handoff/dispatch-ticket.mjs';
 import { createNativeImagegenDispatchOperations } from './codex-imagegen-handoff/native-dispatch.mjs';
-import { inspectSoftwareSkills } from './codex-agent/software-skill-integrity.mjs';
-import { isOutside } from './codex-agent/path-safety.mjs';
 import { DEFAULT_SOFTWARE_SKILLS_ROOT } from './software-skill-layout.mjs';
 import {
-  canonicalSoftwareScriptsRoot,
   DEFAULT_SOFTWARE_SCRIPTS_ROOT,
   resolveSoftwareScriptFile
 } from './software-runtime-layout.mjs';
+import { createCodexImagegenHandoffSetup } from './codex-imagegen-handoff/service-setup.mjs';
 import {
   MAX_LOCK_BYTES,
   MAX_STATE_BYTES,
@@ -66,61 +66,19 @@ export function createCodexImagegenHandoffService({
   if (typeof releaseProjectExecution !== 'function') throw new TypeError('releaseProjectExecution must be a function');
   if (typeof withProjectExecution !== 'function') throw new TypeError('withProjectExecution must be a function');
 
-  const releaseBuiltinExecution = async ({ projectId, cacheDir, storage, execution }) => {
-    const released = await releaseProjectExecution({
-      projectId,
-      cacheDir,
-      executionId: execution.executionId,
-      owner: execution.owner,
-      token: execution.token
-    });
-    if (released === true) {
-      await removeImagegenDispatchTicket({
-        storage,
-        executionId: execution.executionId
-      }).catch(() => {});
-    }
-    return released;
-  };
   if (prepareOrchestratorWorkspace !== null && typeof prepareOrchestratorWorkspace !== 'function') {
     throw new TypeError('prepareOrchestratorWorkspace must be a function');
   }
-  const resolveWorkerScriptsRoot = async (projectRoot) => {
-    try {
-      const scriptsRoot = await canonicalSoftwareScriptsRoot(softwareScriptsRoot, { projectRoot });
-      await Promise.all([
-        resolveSoftwareScriptFile(scriptsRoot, ['commands', 'node.ps1']),
-        resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'imagegen_worker.mjs']),
-        resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'record_imagegen_prompt_evidence.mjs'])
-      ]);
-      return scriptsRoot;
-    } catch (error) {
-      fail('SOFTWARE_SCRIPTS_UNAVAILABLE', '内置 ImageGen 软件脚本根不可用', {
-        status: 503,
-        cause: error
-      });
-    }
-  };
-  const resolveOrchestratorWorkingDirectory = async (project) => {
-    try {
-      const skills = await inspectSoftwareSkills(resolve(softwareSkillsRoot, 'registry.json'));
-      if (!isOutside(project.path, skills.skillsRoot) || !isOutside(skills.skillsRoot, project.path)) {
-        throw new Error('software Skills overlap the project root');
-      }
-      return prepareOrchestratorWorkspace
-        ? await prepareOrchestratorWorkspace({
-            projectId: project.projectId,
-            projectName: project.displayName,
-            projectRoot: project.path
-          })
-        : skills.skillsRoot;
-    } catch (error) {
-      fail('SOFTWARE_SKILLS_UNAVAILABLE', '内置 ImageGen 调度 Skill 不可用', {
-        status: 503,
-        cause: error
-      });
-    }
-  };
+  const {
+    releaseBuiltinExecution,
+    resolveOrchestratorWorkingDirectory,
+    resolveWorkerScriptsRoot
+  } = createCodexImagegenHandoffSetup({
+    releaseProjectExecution,
+    softwareScriptsRoot,
+    softwareSkillsRoot,
+    prepareOrchestratorWorkspace
+  });
 
   const activeExecutionLock = async (file) => {
     if (!file) return null;
@@ -151,7 +109,7 @@ export function createCodexImagegenHandoffService({
     const storage = screenplayStoragePaths(cache.path);
 
     const poolStatePath = preparedGenerationPoolPath(storage);
-    const [queueFile, presetFile, progressFile, poolStateFile, lockFile, operationLockFile, executionLockFile, transactionFile] = await Promise.all([
+    const [queueFile, presetFile, progressFile, poolStateFile, lockFile, operationLockFile, executionLockFile, transactionFile, formalAssetsFile, externalRegistrationFile] = await Promise.all([
       inspectDirectFile(cache.path, storage.imageQueue, { required: false }),
       inspectDirectFile(cache.path, storage.builtinPromptPreset, { required: false }),
       inspectDirectFile(cache.path, storage.imageProgress, { required: false }),
@@ -159,7 +117,9 @@ export function createCodexImagegenHandoffService({
       inspectDirectFile(cache.path, storage.pipelineLock, { required: false, maxBytes: MAX_LOCK_BYTES }),
       inspectDirectFile(cache.path, storage.operationLock, { required: false, maxBytes: MAX_LOCK_BYTES }),
       inspectDirectFile(cache.path, storage.executionLock, { required: false, maxBytes: MAX_LOCK_BYTES }),
-      inspectDirectFile(cache.path, storage.transactionJournal, { required: false, maxBytes: MAX_STATE_BYTES, read: false })
+      inspectDirectFile(cache.path, storage.transactionJournal, { required: false, maxBytes: MAX_STATE_BYTES, read: false }),
+      inspectDirectFile(cache.path, storage.formalAssets, { required: false }),
+      inspectDirectFile(cache.path, storage.externalAssetRegistration, { required: false })
     ]);
 
     const mainLock = lockFile ? validateLock(parseJsonFile(lockFile, '流水线锁')) : null;
@@ -196,6 +156,41 @@ export function createCodexImagegenHandoffService({
       };
     }
     const queueInfo = validateQueue(queue);
+    const formalEligibility = /^formal:([a-f0-9]{64})$/u.exec(queue.eligibilityFingerprint);
+    if (formalEligibility && (!formalAssetsFile || createHash('sha256')
+      .update(formalAssetsFile.contents, 'utf8')
+      .digest('hex') !== formalEligibility[1])) {
+      return {
+        project,
+        summary: publicSummary({
+          projectId,
+          status: 'blocked',
+          reasonCode: 'QUEUE_PREPARATION_REQUIRED'
+        })
+      };
+    }
+    let currentRegistration = null;
+    if (externalRegistrationFile) {
+      try {
+        currentRegistration = externalAssetRegistrationBinding(
+          parseJsonFile(externalRegistrationFile, '外部资产注册')
+        );
+      } catch (error) {
+        if (error instanceof CodexImagegenHandoffError) throw error;
+        fail('STATE_INVALID', '外部资产注册结构无效', { cause: error });
+      }
+    }
+    if (queueInfo.usesCurrentFormalAssets
+      && !isDeepStrictEqual(queueInfo.assetRegistration, currentRegistration)) {
+      return {
+        project,
+        summary: publicSummary({
+          projectId,
+          status: 'blocked',
+          reasonCode: 'QUEUE_PREPARATION_REQUIRED'
+        })
+      };
+    }
     for (const lock of locks) validateLock(lock, queueInfo);
 
     let counts = emptyCounts();
@@ -333,7 +328,17 @@ export function createCodexImagegenHandoffService({
     await Promise.all([
       verifyDirectFileSnapshot(cache.path, storage.imageQueue, queueFile),
       verifyDirectFileSnapshot(cache.path, storage.builtinPromptPreset, presetFile),
-      verifyDirectFileSnapshot(cache.path, storage.imageProgress, progressFile)
+      verifyDirectFileSnapshot(cache.path, storage.imageProgress, progressFile),
+      ...(queueInfo.usesCurrentFormalAssets && formalAssetsFile
+        ? [verifyDirectFileSnapshot(cache.path, storage.formalAssets, formalAssetsFile)]
+        : []),
+      ...(queueInfo.usesCurrentFormalAssets && externalRegistrationFile
+        ? [verifyDirectFileSnapshot(
+          cache.path,
+          storage.externalAssetRegistration,
+          externalRegistrationFile
+        )]
+        : [])
     ]);
     await verifyPreparedGenerationPoolSnapshot({
       cache, poolStatePath, poolStateFile, inspectDirectFile,

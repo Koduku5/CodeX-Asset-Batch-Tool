@@ -2,6 +2,8 @@ import {
   assertUpstreamPipelineActionEnabled,
   upstreamPipelineDisabledError
 } from '../../pipeline-task/upstream-pipeline-gate.mjs';
+import { handleAssetTableQueueApiRoute } from './asset-table-queue-api-route.mjs';
+import { handleScreenplayProjectApiRoute } from './screenplay-project-api-routes.mjs';
 
 export const isProjectApiPath = (pathname) => pathname.startsWith('/api/projects/');
 
@@ -13,17 +15,22 @@ export const createProjectApiRouteHandler = (context) => {
     PipelineTaskRunnerError,
     decodeUploadFilename,
     exactRequestKeys,
+    readBinaryBody,
     readJsonBody,
     readProjectSnapshot,
     requireEmptyBody,
     requireMethod,
     sendJson,
     serviceHttpError,
+    validateUploadLength,
     validateExternalAssetWorkbookUploadLength,
     validateReferenceUploadLength
   } = context;
 
   return async (request, response, pathname, services) => {
+    if (await handleScreenplayProjectApiRoute({
+      request, response, pathname, services, context
+    })) return;
     const withProjectIdle = (projectId, operation, executionMetadata) => services.taskRunner?.withProjectIdle
       ? services.taskRunner.withProjectIdle(projectId, operation, executionMetadata)
       : operation();
@@ -37,6 +44,9 @@ export const createProjectApiRouteHandler = (context) => {
       }
       return services.taskRunner.withBatchConfigurationMutation(projectId, operation);
     };
+    if (await handleAssetTableQueueApiRoute({
+      request, response, pathname, services, context, withBatchConfigurationMutation
+    })) return;
     const externalAssetRegistrationMatch = pathname.match(/^\/api\/projects\/([^/]+)\/asset-queue-registration$/u);
     if (externalAssetRegistrationMatch) {
       if (!services.externalAssetRegistrationService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');

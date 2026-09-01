@@ -153,6 +153,81 @@ test('HTTP fallback uses only fixed project-control routes and raw file bodies',
   assert.equal(decodeURIComponent(requests[3].init.headers['x-ka-filename']), 'script.txt');
 });
 
+test('screenplay import creates one normalized project through the dedicated route', async () => {
+  const requests = [];
+  const adapter = new ProjectControlAdapter({
+    bridge: null,
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      return { ok: true, json: async () => envelope(project) };
+    }
+  });
+  const file = { name: '甲项目.docx', size: 32, type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+
+  assert.deepEqual(await adapter.createProjectFromScreenplay({
+    displayName: ' 甲项目 ',
+    file
+  }), project);
+  assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
+    ['/api/projects/from-screenplay', 'POST']
+  ]);
+  assert.equal(requests[0].init.body, file);
+  assert.equal(decodeURIComponent(requests[0].init.headers['x-ka-filename']), '甲项目.docx');
+  assert.equal(decodeURIComponent(requests[0].init.headers['x-ka-display-name']), '甲项目');
+});
+
+test('new screenplay pipeline controls never fall back to legacy task actions', async () => {
+  const requests = [];
+  const responses = [
+    { projectId: 'alpha', phase: 'ready', episodes: [] },
+    { projectId: 'alpha', phase: 'frozen', episodes: [] },
+    { operationId: 'schedule-1', maximumActiveEpisodes: 3, maximumActiveMerges: 1 },
+    { draft: { reference: { revisionId: 'r1', draftHash: 'h1' }, assets: [] }, unresolvedCases: [] },
+    { draft: { reference: { revisionId: 'r2', draftHash: 'h2' }, assets: [] }, unresolvedCases: [] },
+    { assets: [] },
+    { completed: true, projectId: 'alpha', genre: '悬疑' },
+    { completed: true, projectId: 'alpha', assetCount: 0, formalAssetsSha256: 'a'.repeat(64) },
+    { completed: true, projectId: 'alpha', assetCount: 0, workbookSha256: 'b'.repeat(64) },
+    { completed: true, projectId: 'alpha', excel: { assetCount: 0 } }
+  ];
+  const adapter = new ProjectControlAdapter({
+    bridge: null,
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      return { ok: true, json: async () => envelope(responses.shift()) };
+    }
+  });
+  const sourceRevision = { revisionId: 'r1', draftHash: 'h1' };
+
+  await adapter.getScreenplayPipelineStatus({ projectId: 'alpha' });
+  await adapter.startScreenplayPipeline({ projectId: 'alpha' });
+  await adapter.scheduleScreenplayPipeline({ projectId: 'alpha', operationId: 'schedule-1' });
+  await adapter.startScreenplayReview({ projectId: 'alpha' });
+  await adapter.applyScreenplayReviewCommand({
+    projectId: 'alpha', sourceRevision, operationId: 'confirm-1',
+    command: { type: 'confirm', draftAssetId: 'draft-a' }
+  });
+  await adapter.sealScreenplayReview({ projectId: 'alpha', sourceRevision, operationId: 'seal-1' });
+  await adapter.generateScreenplayWorldOverview({ projectId: 'alpha', operationId: 'world-1' });
+  await adapter.generateScreenplayProductionNotes({ projectId: 'alpha', operationId: 'notes-1' });
+  await adapter.generateScreenplayExcel({ projectId: 'alpha', operationId: 'excel-1' });
+  await adapter.finishScreenplayPipeline({ projectId: 'alpha', operationId: 'finish-1' });
+
+  assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
+    ['/api/projects/alpha/screenplay-pipeline', 'GET'],
+    ['/api/projects/alpha/screenplay-pipeline/start', 'POST'],
+    ['/api/projects/alpha/screenplay-pipeline/schedule', 'POST'],
+    ['/api/projects/alpha/screenplay-pipeline/review', 'POST'],
+    ['/api/projects/alpha/screenplay-pipeline/review/command', 'POST'],
+    ['/api/projects/alpha/screenplay-pipeline/review/seal', 'POST'],
+    ['/api/projects/alpha/screenplay-pipeline/world-overview', 'POST'],
+    ['/api/projects/alpha/screenplay-pipeline/production-notes', 'POST'],
+    ['/api/projects/alpha/screenplay-pipeline/excel', 'POST'],
+    ['/api/projects/alpha/screenplay-pipeline/finish', 'POST']
+  ]);
+  assert.equal(requests.some(({ url }) => url.includes('/tasks')), false);
+});
+
 test('stage timings use one strict project Cache API contract', async () => {
   const requests = [];
   const responses = [
@@ -208,6 +283,28 @@ test('external workbook registration returns only the selected workbook registra
   ]);
   assert.equal(requests[0].init.body, file);
   assert.equal(decodeURIComponent(requests[0].init.headers['x-ka-filename']), 'final.xlsx');
+});
+
+test('asset table queue action uploads the selected workbook to its independent endpoint', async () => {
+  const requests = [];
+  const receipt = {
+    projectId: 'alpha',
+    queue: { filename: '本次出图.xlsx', sha256: 'c'.repeat(64), assetCount: 12 }
+  };
+  const adapter = new ProjectControlAdapter({
+    bridge: null,
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      return { ok: true, json: async () => envelope(receipt) };
+    }
+  });
+  const file = { name: '本次出图.xlsx', size: 7, type: '' };
+
+  assert.deepEqual(await adapter.buildQueueFromAssetTable({ projectId: 'alpha', file }), receipt);
+  assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
+    ['/api/projects/alpha/asset-table-queue', 'PUT']
+  ]);
+  assert.equal(requests[0].init.body, file);
 });
 
 test('invalid names, files, ids, actions, oversized input, and mismatched receipts fail closed', async () => {

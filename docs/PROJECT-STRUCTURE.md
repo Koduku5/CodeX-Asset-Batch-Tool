@@ -19,14 +19,14 @@
 
 ```text
 <softwareRoot>/workspace/state/screenplay-scheduler/
-├─ episode-slots/slot-01.lock.json ... slot-12.lock.json
-├─ merge-slots/slot-01.lock.json ... slot-04.lock.json
+├─ agent-slots/slot-01.lock.json ... slot-12.lock.json
+├─ capacity-waiters/waiter-<id>.lock.json
 ├─ scheduler.v1.json
 ├─ .mutation.lock.json
 └─ .owner.lock.json
 ```
 
-`scheduler.v1.json` 只保存项目 admission/config、公平 grant 游标、当前 merge ready 序号和 operation journal。`episode-slots/` 与 `merge-slots/` 是彼此隔离的瞬态 active-capacity claim，可在 owner 死亡后重建，不保存 readiness，也不是第二套业务队列。episode/merge readiness 仍由各项目的持久 journal、固定归并块、attempt、partition chain 和 run fence 重建；不得把该文件扩展成第二套业务队列。episode pool 与 merge pool 分别使用独立的 12/4 容量，merge 不占 episode ticket。
+`scheduler.v1.json` 只保存项目 admission/config、公平 grant 游标、当前 merge ready 序号和 operation journal。候选提取、逐块归并、世界观和制作说明共享最多十二个 Agent 会话；`agent-slots/` 与 `capacity-waiters/` 是可在 owner 死亡后恢复的瞬态容量声明，不保存 readiness，也不是第二套业务队列。归并可在候选块就绪后立即竞争同一共享容量，不必等全部候选完成。各阶段 readiness 仍由项目内的持久 journal、固定归并块、attempt、partition chain 和 run fence 重建；不得把全局 scheduler 状态扩展成第二套业务队列。
 
 项目内部信封使用 v1，剧本 Cache 使用 layout v4；组合后的项目目录固定为：
 
@@ -79,8 +79,9 @@
 └─ 输出/
 ```
 
-- `累计记录/` 是正式资产和世界观事实的唯一事实来源，也是 Excel 制表唯一读取源；不能把它降级成统计目录。
-- `单集正式结果/` 保存“这一集最终用了哪些正式资产”的完整副本，方便逐集查看；它不是索引，也不是第二套正式账本，可由 `累计记录/` 重建。
+- `正式资产.json` 是 Prompt Studio、建队、图库统计和 Excel 制表读取的当前正式资产唯一来源；未发布到这里的中间结果不能被下游消费。
+- `累计记录/` 保存候选、归并、世界观和制作说明形成过程中的可恢复证据，不是第二套当前正式资产账本，也不能直接驱动下游。
+- `单集正式结果/` 保存“这一集最终用了哪些资产”的完整投影，方便逐集查看；它不是索引，也不是第二套正式账本，可由正式资产及内部证据重建。
 - `单集原文/` 是切分后不可随分析改写的原文快照。场次结构需要时直接由快照计算，不再持久化 `单集结构/`。
 - `统计/` 只放可重建的汇总统计；进度分别跟随所属领域放在 `元数据/`、`身份消解/`、`世界观/`、`视觉规格/`、`出图/` 和 `.runtime/`，不再平铺到根目录。
 - `身份消解/` 是身份与视觉形态流水线的脚本私有子树。候选、召回、案件、残余复查和证据账本都不能写回 `cache/screenplay/` 根目录。

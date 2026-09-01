@@ -24,6 +24,9 @@ import {
   sha256,
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import {
+  createCurrentFormalAssetsDocument,
+} from '../engine/scripts/lib/formal-assets-contract.mjs';
+import {
   readFrozenCandidateSnapshot,
 } from '../engine/scripts/lib/image_queue_candidate_snapshot.mjs';
 import {
@@ -144,6 +147,7 @@ const writeValidationReceipt = async (projectRoot) => {
 const makeProject = async () => {
   const projectRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-pending-freeze-'));
   const cacheRoot = path.join(projectRoot, 'cache', 'screenplay');
+  const storage = screenplayStoragePaths(cacheRoot);
   const recordsRoot = path.join(cacheRoot, '累计记录');
   const assetsRoot = path.join(projectRoot, 'assets', '图片生成');
   await Promise.all([
@@ -192,9 +196,29 @@ const makeProject = async () => {
     writeJson(path.join(recordsRoot, '道具记录.json'), []),
   ]);
   await writeValidationReceipt(projectRoot);
+  await writeJson(storage.formalAssets, createCurrentFormalAssetsDocument([
+    {
+      assetId: 'CHAR-001-EP1',
+      category: 'characters',
+      assetName: '活动预设候选',
+      appearanceSetting: '',
+      appearanceCount: 1,
+      sourceOrder: 1,
+      productionNotes: '角色制作说明',
+    },
+    {
+      assetId: 'CREATURE-001-EP1',
+      category: 'creatures',
+      assetName: '待重建预设候选',
+      appearanceSetting: '',
+      appearanceCount: 1,
+      sourceOrder: 2,
+      productionNotes: '生物制作说明',
+    },
+  ]));
   return {
     projectRoot,
-    storage: screenplayStoragePaths(cacheRoot),
+    storage,
   };
 };
 

@@ -8,23 +8,76 @@ export const WORKBENCH_ASSET_TYPES = Object.freeze([
 
 const safeCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
-export function deriveWorkbenchAssetCompletion(galleryState, assetCounts) {
-  const totals = assetCounts && typeof assetCounts === 'object' && !Array.isArray(assetCounts)
-    ? assetCounts
-    : {};
+const validTypes = new Set(WORKBENCH_ASSET_TYPES.map(({ key }) => key));
+const assetKey = (asset) => `${String(asset?.assetType ?? '')}:${String(asset?.assetId ?? '')}`;
+
+export async function loadWorkbenchFormalAssetTargets(adapter, projectId) {
+  if (!adapter || typeof adapter.listImportTargets !== 'function'
+    || typeof projectId !== 'string' || !projectId) {
+    throw new TypeError('formal asset target dependencies are invalid');
+  }
+  const targets = [];
+  const seen = new Set();
+  let offset = 0;
+  for (let pageNumber = 0; pageNumber < 100_001; pageNumber += 1) {
+    const page = await adapter.listImportTargets({ projectId, limit: 100, offset });
+    if (page?.catalogStatus === 'none') return Object.freeze([]);
+    if (page?.catalogStatus !== 'available' || page?.catalogSource !== 'current-formal-assets'
+      || !Array.isArray(page.targets)) {
+      const error = new Error(page?.message || '当前正式资产 JSON 无法读取');
+      error.code = 'CURRENT_FORMAL_ASSETS_UNAVAILABLE';
+      throw error;
+    }
+    for (const target of page.targets) {
+      const type = String(target?.assetType ?? '');
+      const id = String(target?.assetId ?? '');
+      const key = `${type}:${id}`;
+      if (!validTypes.has(type) || !id || seen.has(key)) {
+        const error = new Error('当前正式资产 JSON 含无效或重复资产身份');
+        error.code = 'CURRENT_FORMAL_ASSETS_INVALID';
+        throw error;
+      }
+      seen.add(key);
+      targets.push(Object.freeze({ assetType: type, assetId: id }));
+    }
+    const nextOffset = page?.page?.nextOffset;
+    if (nextOffset === null) return Object.freeze(targets);
+    if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) {
+      const error = new Error('当前正式资产分页响应无效');
+      error.code = 'CURRENT_FORMAL_ASSETS_INVALID';
+      throw error;
+    }
+    offset = nextOffset;
+  }
+  const error = new Error('当前正式资产数量超过界面安全上限');
+  error.code = 'CURRENT_FORMAL_ASSETS_LIMIT_EXCEEDED';
+  throw error;
+}
+
+export function deriveWorkbenchAssetCompletion(galleryState, formalTargets) {
+  const totalsByType = Object.fromEntries(WORKBENCH_ASSET_TYPES.map(({ key }) => [key, 0]));
   const completedByType = Object.fromEntries(WORKBENCH_ASSET_TYPES.map(({ key }) => [key, 0]));
-  const validTypes = new Set(WORKBENCH_ASSET_TYPES.map(({ key }) => key));
+  const formalKeys = new Set();
+  for (const target of Array.isArray(formalTargets) ? formalTargets : []) {
+    const type = String(target?.assetType ?? '');
+    const id = String(target?.assetId ?? '');
+    if (!validTypes.has(type) || !id) continue;
+    const key = assetKey(target);
+    if (formalKeys.has(key)) continue;
+    formalKeys.add(key);
+    totalsByType[type] += 1;
+  }
   const assets = Array.isArray(galleryState?.assets) ? galleryState.assets : [];
 
   for (const asset of assets) {
     const type = String(asset?.assetType ?? '');
-    if (!validTypes.has(type)) continue;
+    if (!validTypes.has(type) || !formalKeys.has(assetKey(asset))) continue;
     if (typeof asset?.currentImageId !== 'string' || asset.currentImageId.length === 0) continue;
     completedByType[type] += 1;
   }
 
-  const categories = WORKBENCH_ASSET_TYPES.map(({ key, label, snapshotKey }) => {
-    const total = safeCount(totals[snapshotKey]);
+  const categories = WORKBENCH_ASSET_TYPES.map(({ key, label }) => {
+    const total = safeCount(totalsByType[key]);
     const completed = Math.min(total, safeCount(completedByType[key]));
     return Object.freeze({ key, label, total, completed });
   });

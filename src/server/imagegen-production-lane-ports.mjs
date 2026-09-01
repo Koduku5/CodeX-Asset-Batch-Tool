@@ -10,6 +10,10 @@ import {
 } from '../../engine/scripts/lib/image-revision/pooled-worker.mjs';
 import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
 import {
+  claimAndRecordImageGenerationStart,
+  requireQueueItemKey
+} from './imagegen-production-claim-start.mjs';
+import {
   normalizeRecoveryFenceV1,
   recoveryFenceV1ToClaimFenceV1
 } from './imagegen-recovery/contracts.mjs';
@@ -254,14 +258,6 @@ const galleryStateRoot = async (root, lane) => {
   return stateRoot;
 };
 
-const requireQueueItemKey = (result, label) => {
-  if (result.done === true) return result;
-  if (typeof result.queueItemKey !== 'string' || !result.queueItemKey.trim()) {
-    throw new Error(`${label} pooled worker did not return its durable queue item key`);
-  }
-  return result;
-};
-
 const requireWorkerAdapter = (adapter, label) => {
   if (!adapter || [
     'claimNext', 'rehydrateClaim', 'settleCompleted', 'settleFailed', 'settleIsolated'
@@ -400,15 +396,17 @@ export const createGenerationImagegenLanePort = (options = {}) => {
         throw error;
       }
     },
-    claimNext: async ({ execution, slot, claimFence }) => requireQueueItemKey(
-      await worker.claimNext({
+    claimNext: ({ execution, slot, claimFence }) => claimAndRecordImageGenerationStart({
+      claim: () => worker.claimNext({
         root: execution.projectRoot,
         executionId: execution.executionId,
         slot,
         claimFence: exactLaneFence({ execution, slot, claimFence, lane: 'generation' })
       }),
-      'generation'
-    ),
+      label: 'generation',
+      cacheDir: () => resolveProjectScreenplayRoot(execution.projectRoot),
+      lane: 'generation'
+    }),
     rehydrateExecution: async ({ identities }) => {
       const first = identities?.[0];
       if (!first || identities.some((identity) => identity.projectId !== first.projectId
@@ -736,8 +734,8 @@ export const createGalleryImagegenLanePort = (options = {}) => {
         workerCount: Math.max(1, Math.min(4, configured, available))
       });
     },
-    claimNext: async ({ execution, slot, claimFence }) => requireQueueItemKey(
-      await worker.claimNext({
+    claimNext: ({ execution, slot, claimFence }) => claimAndRecordImageGenerationStart({
+      claim: () => worker.claimNext({
         root: execution.projectRoot,
         executionId: execution.executionId,
         batchId: execution.batchId,
@@ -745,8 +743,10 @@ export const createGalleryImagegenLanePort = (options = {}) => {
         concurrency: execution.concurrency,
         claimFence: exactLaneFence({ execution, slot, claimFence, lane })
       }),
+      label: lane,
+      cacheDir: () => resolveProjectScreenplayRoot(execution.projectRoot),
       lane
-    ),
+    }),
     rehydrateExecution: async ({ identities }) => {
       const first = identities?.[0];
       if (!first || identities.some((identity) => identity.projectId !== first.projectId

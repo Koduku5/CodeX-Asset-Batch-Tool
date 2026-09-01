@@ -1,22 +1,12 @@
-const STAGE_IDS = Object.freeze([
-  'split',
-  'analysis',
-  'world-overview',
-  'asset-visual-specs',
-  'excel'
-]);
+import {
+  PIPELINE_STAGE_ACTION_BY_ID,
+  PIPELINE_STAGE_ID_BY_ACTION,
+  pipelineStagePrerequisiteIds
+} from '../../shared/pipeline-stage-descriptors.mjs';
 
-export const STAGE_ACTION_BY_ID = Object.freeze({
-  split: 'run-split-stage',
-  analysis: 'run-analysis-stage',
-  'world-overview': 'run-world-overview-stage',
-  'asset-visual-specs': 'run-asset-visual-specs-stage',
-  excel: 'run-excel-stage'
-});
+export const STAGE_ACTION_BY_ID = PIPELINE_STAGE_ACTION_BY_ID;
 
-export const STAGE_ID_BY_ACTION = Object.freeze(
-  Object.fromEntries(Object.entries(STAGE_ACTION_BY_ID).map(([stageId, action]) => [action, stageId]))
-);
+export const STAGE_ID_BY_ACTION = PIPELINE_STAGE_ID_BY_ACTION;
 
 export const STAGE_TASK_ACTIONS = Object.freeze(Object.keys(STAGE_ID_BY_ACTION));
 
@@ -40,12 +30,11 @@ export const deriveStageTaskDecision = ({ action, snapshot }) => {
     return decision(false, 'PIPELINE_STATE_UNAVAILABLE', '当前流水线状态不可用，请刷新后重试');
   }
 
-  const targetIndex = STAGE_IDS.indexOf(targetStageId);
   const targetState = stageState(snapshot, targetStageId);
   if (targetState === 'complete') {
     return decision(false, 'PIPELINE_STAGE_COMPLETE', '当前流程已完成');
   }
-  for (const prerequisite of STAGE_IDS.slice(0, targetIndex)) {
+  for (const prerequisite of pipelineStagePrerequisiteIds(targetStageId)) {
     if (stageState(snapshot, prerequisite) !== 'complete') {
       return decision(false, 'PIPELINE_STAGE_PREREQUISITE', '请先完成流水线前一步步骤');
     }

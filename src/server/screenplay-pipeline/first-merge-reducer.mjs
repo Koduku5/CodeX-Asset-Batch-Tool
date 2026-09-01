@@ -4,11 +4,15 @@ import {
   jsonSha256
 } from './episode-candidate-schema.mjs';
 import { fail } from './contracts.mjs';
-import { exactKeys, mergeBindingFingerprint } from './first-merge-contracts.mjs';
+import {
+  exactKeys,
+  MERGE_REVIEW_REASONS,
+  mergeBindingFingerprint
+} from './first-merge-contracts.mjs';
 
 const OPERATION_KEYS = Object.freeze([
   'candidateIds', 'category', 'inputFingerprint', 'referenceCandidateId',
-  'rulesFingerprint', 'type'
+  'reviewReasons', 'rulesFingerprint', 'type'
 ]);
 export const reduceMergeOperations = ({ response, invocation, candidates }) => {
   if (mergeBindingFingerprint(invocation) !== invocation.inputFingerprint) {
@@ -36,6 +40,9 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       || operation.rulesFingerprint !== invocation.rules.fingerprint
       || !Array.isArray(operation.candidateIds)
       || operation.candidateIds.length === 0
+      || !Array.isArray(operation.reviewReasons)
+      || operation.reviewReasons.some((reason) => !MERGE_REVIEW_REASONS.includes(reason))
+      || new Set(operation.reviewReasons).size !== operation.reviewReasons.length
       || typeof operation.referenceCandidateId !== 'string') {
       fail('MERGE_OPERATIONS_INVALID', 'merge operation 结构或输入/规则指纹无效');
     }
@@ -63,6 +70,9 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       category: operation.category,
       candidateIds: [...local].sort((left, right) => candidateOrder.get(left) - candidateOrder.get(right)),
       referenceCandidateId: operation.referenceCandidateId,
+      reviewReasons: [...operation.reviewReasons].sort((left, right) => (
+        MERGE_REVIEW_REASONS.indexOf(left) - MERGE_REVIEW_REASONS.indexOf(right)
+      )),
       inputFingerprint: operation.inputFingerprint,
       rulesFingerprint: operation.rulesFingerprint
     });
@@ -84,7 +94,8 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       groupId: `${invocation.blockId}-${EPISODE_CANDIDATE_CATEGORY_TOKENS[operation.category]}-${String(ordinal).padStart(4, '0')}`,
       category: operation.category,
       candidateIds: [...operation.candidateIds],
-      referenceCandidateId: operation.referenceCandidateId
+      referenceCandidateId: operation.referenceCandidateId,
+      reviewReasons: [...operation.reviewReasons]
     });
   });
   return Object.freeze({

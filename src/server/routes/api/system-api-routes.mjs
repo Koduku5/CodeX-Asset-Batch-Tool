@@ -6,7 +6,7 @@ export const isSystemApiPath = (pathname) => (
   || pathname === '/api/codex-agent/runtime-config'
   || pathname === '/api/workbench/snapshot'
   || pathname === '/api/projects'
-  || PROJECT_ITEM_PATH.test(pathname)
+  || (pathname !== '/api/projects/from-screenplay' && PROJECT_ITEM_PATH.test(pathname))
 );
 
 export const createSystemApiRouteHandler = (context) => {
@@ -164,7 +164,21 @@ export const createSystemApiRouteHandler = (context) => {
     try {
       deleted = await services.builtinGenerationMutationAdmissions.withProjectDeletion(
         projectId,
-        () => services.softwareWorkspace.deleteProject(projectId)
+        async () => {
+          if (typeof services.screenplayPipelineSupervisor?.coordinateProjectDeletion !== 'function') {
+            throw new HttpError(
+              503,
+              'SCREENPLAY_PIPELINE_SUPERVISOR_UNAVAILABLE',
+              '剧本流水线安全协调器尚未启用'
+            );
+          }
+          await services.screenplayPipelineSupervisor.coordinateProjectDeletion({
+            projectId,
+            operationId: `delete-project-${projectId}`
+          });
+          const result = await services.softwareWorkspace.deleteProject(projectId);
+          return result;
+        }
       );
     } catch (error) {
       if (error instanceof PipelineTaskRunnerError) throw error;

@@ -42,6 +42,7 @@ import {
 } from "../lib/image-job/worker-artifacts.mjs";
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
+import { recordImageGenerationStarted } from "../lib/image-generation-started.mjs";
 
 
 const maybeInjectCrash = (point) => {
@@ -474,6 +475,11 @@ const main = async () => {
       attemptLedger,
     };
     await writeJsonAtomic(progressPath, progress);
+    await recordImageGenerationStarted({
+      cacheDir,
+      lane: "generation",
+      backend: "builtin",
+    });
     generatingCommitted = true;
     maybeInjectCrash("after_generating_commit");
 

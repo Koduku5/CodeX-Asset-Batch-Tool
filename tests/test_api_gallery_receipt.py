@@ -307,9 +307,13 @@ class ApiGalleryReceiptTest(unittest.TestCase):
         class MemoryStore:
             def __init__(self) -> None:
                 self.state = {}
+                self.generation_started_backends = []
 
             def set(self, _key: str, value: dict) -> None:
                 self.state = dict(value)
+
+            def record_generation_started(self, backend: str) -> None:
+                self.generation_started_backends.append(backend)
 
         store = MemoryStore()
         submitted_request_ids = []
@@ -371,6 +375,7 @@ class ApiGalleryReceiptTest(unittest.TestCase):
 
         interrupted = item_runner_module.run_item(0, object(), item, {}, store)
         self.assertEqual(interrupted["status"], "generating")
+        self.assertEqual(store.generation_started_backends, ["api"])
         persisted_request_id = store.state["requestId"]
         self.assertEqual(store.state["taskId"], persisted_request_id)
         self.assertFalse(store.state["submissionAcknowledged"])
@@ -378,6 +383,7 @@ class ApiGalleryReceiptTest(unittest.TestCase):
 
         resumed = item_runner_module.run_item(0, object(), item, {}, store)
         self.assertEqual(resumed["status"], "completed")
+        self.assertEqual(store.generation_started_backends, ["api", "api"])
         self.assertEqual(polled_ids, [persisted_request_id])
         self.assertEqual(receipt_identities, [persisted_request_id])
 

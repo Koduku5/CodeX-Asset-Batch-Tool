@@ -260,6 +260,7 @@ configure_remote_api(
 def main() -> None:
     run_batch(BatchWorkflowConfig(
         progress_path=PROGRESS_PATH,
+        generation_started_path=STORAGE.image_generation_started,
         progress_version=PROGRESS_VERSION,
         directory_redraw_mode=DIRECTORY_REDRAW_MODE,
         only_key=ONLY_KEY,

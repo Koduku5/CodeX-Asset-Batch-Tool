@@ -13,6 +13,7 @@ const operationsFor = (invocation) => [{
   category: 'characters',
   candidateIds: ['CAND-EP0001-CHAR-0001'],
   referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+  reviewReasons: [],
   inputFingerprint: invocation.inputFingerprint,
   rulesFingerprint: invocation.rules.fingerprint
 }, {
@@ -20,6 +21,7 @@ const operationsFor = (invocation) => [{
   category: 'props',
   candidateIds: ['CAND-EP0001-PROP-0001'],
   referenceCandidateId: 'CAND-EP0001-PROP-0001',
+  reviewReasons: [],
   inputFingerprint: invocation.inputFingerprint,
   rulesFingerprint: invocation.rules.fingerprint
 }];

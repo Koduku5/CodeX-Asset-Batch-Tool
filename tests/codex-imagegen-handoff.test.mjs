@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -257,6 +258,56 @@ test('v5 handoff creates a compact Skill ticket without exposing the worker prot
   assert.match(ticket.controllerKey, /^[a-f0-9]{32}$/u);
   assert.match(ticket.dispatchAttemptId, /^[a-f0-9]{32}$/u);
   assert.match(ticket.executionId, /^execution-[a-f0-9]{32}$/u);
+});
+
+test('handoff refuses a formal queue after current formal assets are replaced', async (context) => {
+  const fixture = await makeFixture(context);
+  fixture.queue.eligibilityFingerprint = `formal:${hex('9')}`;
+  await Promise.all([
+    writeJson(fixture.storage.imageQueue, fixture.queue),
+    writeJson(fixture.storage.formalAssets, {
+      version: 1,
+      kind: 'formal-assets-current',
+      assets: [{ assetId: 'CHAR-NEW-001' }]
+    })
+  ]);
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+  assert.equal(summary.status, 'blocked');
+  assert.equal(summary.reasonCode, 'QUEUE_PREPARATION_REQUIRED');
+  assert.equal(summary.queueEstablished, false);
+});
+
+test('handoff refuses an old external queue after a same-content registration replacement', async (context) => {
+  const fixture = await makeFixture(context);
+  const formal = { version: 1, kind: 'formal-assets-current', assets: [] };
+  const formalText = `${JSON.stringify(formal, null, 2)}\n`;
+  const oldRegistration = {
+    version: 1,
+    source: 'external-workbook',
+    filename: '第一版.xlsx',
+    sha256: hex('7'),
+    registeredAt: '2026-09-01T01:00:00.000Z',
+    assetCount: 1
+  };
+  fixture.queue.eligibilityFingerprint = `formal:${createHash('sha256').update(formalText).digest('hex')}`;
+  fixture.queue.assetRegistration = oldRegistration;
+  await Promise.all([
+    writeFile(fixture.storage.formalAssets, formalText, 'utf8'),
+    writeJson(fixture.storage.externalAssetRegistration, {
+      ...oldRegistration,
+      filename: '第二版.xlsx',
+      sha256: hex('8'),
+      registeredAt: '2026-09-01T02:00:00.000Z'
+    }),
+    writeJson(fixture.storage.imageQueue, fixture.queue)
+  ]);
+
+  const summary = await fixture.service.getStatus({ projectId: 'project-a' });
+
+  assert.equal(summary.status, 'blocked');
+  assert.equal(summary.reasonCode, 'QUEUE_PREPARATION_REQUIRED');
+  assert.equal(summary.queueEstablished, false);
 });
 
 test('managed execution serializes the inspected project-root identity for the production fence', async (context) => {
@@ -549,7 +600,7 @@ test('malformed pending external workbook placeholders still fail closed', async
   );
 });
 
-test('handoff validates seasonal IDs from current formal fields or a legacy queue binding', () => {
+test('handoff validates seasonal IDs only from current formal fields and rejects legacy external bindings', () => {
   const queue = makeQueue(makePreset());
   const selected = queue.items[0];
   selected.key = '角色:CHR-001-S07';
@@ -568,7 +619,10 @@ test('handoff validates seasonal IDs from current formal fields or a legacy queu
     assetCount: 1
   };
   queue.eligibilityFingerprint = `external:${queue.assetRegistration.sha256}`;
-  assert.equal(validateQueue(queue).keys.has(selected.key), true);
+  assert.throws(
+    () => validateQueue(queue),
+    (error) => error instanceof CodexImagegenHandoffError && error.code === 'STATE_INVALID'
+  );
 
   delete queue.assetRegistration;
   queue.eligibilityFingerprint = hex('3');
@@ -576,6 +630,23 @@ test('handoff validates seasonal IDs from current formal fields or a legacy queu
     () => validateQueue(queue),
     (error) => error instanceof CodexImagegenHandoffError && error.code === 'STATE_INVALID'
   );
+});
+
+test('handoff accepts a self-contained selected asset table queue without a formal registration binding', () => {
+  const queue = makeQueue(makePreset());
+  queue.eligibilityFingerprint = `asset-table:${hex('c')}`;
+  queue.assetTableSource = {
+    version: 1,
+    source: 'selected-asset-workbook',
+    filename: '本次出图资产.xlsx',
+    sha256: hex('c'),
+    importedAt: '2026-09-01T03:04:05.000Z',
+    assetCount: queue.items.length
+  };
+
+  const validated = validateQueue(queue);
+  assert.equal(validated.usesCurrentFormalAssets, false);
+  assert.deepEqual(validated.assetTableSource, queue.assetTableSource);
 });
 
 test('handoff reports the persisted effective concurrency without overwriting the configured maximum', async (context) => {

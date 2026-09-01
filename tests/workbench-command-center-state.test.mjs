@@ -4,7 +4,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { deriveCurrentBatchPresentation } from '../src/ui/services/current-batch-presentation.mjs';
-import { deriveWorkbenchAssetCompletion } from '../src/ui/services/workbench-asset-completion.mjs';
+import {
+  deriveWorkbenchAssetCompletion,
+  loadWorkbenchFormalAssetTargets
+} from '../src/ui/services/workbench-asset-completion.mjs';
 import {
   UPSTREAM_PIPELINE_ACTIONS,
   UPSTREAM_PIPELINE_STAGE_IDS,
@@ -14,6 +17,79 @@ import {
 import { UPSTREAM_PIPELINE_ACTIONS as SERVER_UPSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-pipeline-gate.mjs';
 import { FORMAL_DOWNSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-pipeline-gate.mjs';
 import { PIPELINE_TASK_ACTIONS } from '../src/server/pipeline-task/action-specs.mjs';
+import { deriveScreenplayTaskControl } from '../src/ui/features/workbench/screenplay-task-control.mjs';
+
+const readScreenplayPipelineSource = async (root) => (await Promise.all([
+  'screenplay-pipeline-panel.tsx',
+  'screenplay-pipeline-model.ts',
+  'screenplay-pipeline-runtime.tsx',
+  'screenplay-review-workspace.tsx',
+  'use-screenplay-pipeline-actions.ts',
+  'use-screenplay-pipeline-controller.ts',
+  'use-screenplay-pipeline-presentation.ts',
+].map((filename) => readFile(join(root, 'src/ui/features/workbench', filename), 'utf8')))).join('\n');
+
+test('screenplay admission-open state stays idle between independently clickable stages', () => {
+  const openIdle = deriveScreenplayTaskControl({
+    run: { lifecycle: 'running', activeCalls: [] },
+    deliveryFinished: false
+  });
+  assert.deepEqual(openIdle, {
+    running: false,
+    busy: false,
+    canCancel: true,
+    canPause: false,
+    canStart: true,
+    intent: 'resume'
+  });
+
+  const active = deriveScreenplayTaskControl({
+    run: { lifecycle: 'running', activeCalls: [{ kind: 'world' }] },
+    deliveryFinished: false
+  });
+  assert.equal(active.running, true);
+  assert.equal(active.canPause, true);
+  assert.equal(active.canStart, false);
+
+  const completed = deriveScreenplayTaskControl({
+    run: { lifecycle: 'completed', activeCalls: [] },
+    deliveryFinished: true
+  });
+  assert.deepEqual(completed, {
+    running: false,
+    busy: false,
+    canCancel: false,
+    canPause: false,
+    canStart: false,
+    intent: 'resume'
+  });
+});
+
+test('a committed Excel artifact exposes one recovery action without reopening ordinary run controls', () => {
+  const recovery = deriveScreenplayTaskControl({
+    run: { lifecycle: 'running', activeCalls: [{ kind: 'excel' }] },
+    completionRecoveryRequired: true,
+    deliveryFinished: false
+  });
+  assert.deepEqual(recovery, {
+    running: false,
+    busy: false,
+    canCancel: false,
+    canPause: false,
+    canStart: true,
+    intent: 'recover'
+  });
+
+  const recovering = deriveScreenplayTaskControl({
+    run: { lifecycle: 'running', activeCalls: [{ kind: 'excel' }] },
+    completionRecoveryRequired: true,
+    deliveryBusy: true,
+    deliveryFinished: false
+  });
+  assert.equal(recovering.busy, true);
+  assert.equal(recovering.canStart, false);
+  assert.equal(recovering.intent, 'recover');
+});
 
 test('1.3.0 exposes disabled experiments and only the queue builder as a generic downstream action', () => {
   assert.deepEqual([...UPSTREAM_PIPELINE_STAGE_IDS], [
@@ -130,27 +206,62 @@ test('generation progress counts completed and failed as handled while preservin
   assert.equal(completed.state, 'complete');
 });
 
-test('asset completion maps crowds to extras, ignores unbound external images and caps each category', () => {
+test('asset completion counts only current-formal JSON identities and their current gallery images', () => {
   const completion = deriveWorkbenchAssetCompletion({
     assets: [
-      { assetType: 'characters', currentImageId: 'character-main' },
-      { assetType: 'characters', currentImageId: 'character-main-2' },
-      { assetType: 'extras', currentImageId: 'extra-main' },
-      { assetType: 'external', currentImageId: 'unbound-external' },
-      { assetType: 'props', currentImageId: null },
+      { assetType: 'characters', assetId: 'CHAR-001', currentImageId: 'character-main' },
+      { assetType: 'characters', assetId: 'CHAR-STALE', currentImageId: 'stale-main' },
+      { assetType: 'extras', assetId: 'EXTRA-001', currentImageId: 'extra-main' },
+      { assetType: 'external', assetId: 'external-1', currentImageId: 'unbound-external' },
+      { assetType: 'props', assetId: 'PROP-001', currentImageId: null },
     ],
-  }, { characters: 1, creatures: 2, crowds: 3, scenes: 4, props: 5 });
+  }, [
+    { assetType: 'characters', assetId: 'CHAR-001' },
+    { assetType: 'characters', assetId: 'CHAR-002' },
+    { assetType: 'creatures', assetId: 'CREATURE-001' },
+    { assetType: 'extras', assetId: 'EXTRA-001' },
+    { assetType: 'scenes', assetId: 'SCENE-001' },
+    { assetType: 'props', assetId: 'PROP-001' },
+  ]);
 
   assert.deepEqual(completion.categories.map(({ key, total, completed }) => ({ key, total, completed })), [
-    { key: 'characters', total: 1, completed: 1 },
-    { key: 'creatures', total: 2, completed: 0 },
-    { key: 'extras', total: 3, completed: 1 },
-    { key: 'scenes', total: 4, completed: 0 },
-    { key: 'props', total: 5, completed: 0 },
+    { key: 'characters', total: 2, completed: 1 },
+    { key: 'creatures', total: 1, completed: 0 },
+    { key: 'extras', total: 1, completed: 1 },
+    { key: 'scenes', total: 1, completed: 0 },
+    { key: 'props', total: 1, completed: 0 },
   ]);
-  assert.equal(completion.total, 15);
+  assert.equal(completion.total, 6);
   assert.equal(completion.completed, 2);
-  assert.equal(completion.percent, 13);
+  assert.equal(completion.percent, 33);
+});
+
+test('formal asset targets page the entire current-formal catalog', async () => {
+  const offsets = [];
+  const targets = await loadWorkbenchFormalAssetTargets({
+    async listImportTargets({ offset }) {
+      offsets.push(offset);
+      return offset === 0
+        ? {
+            catalogStatus: 'available',
+            catalogSource: 'current-formal-assets',
+            targets: [{ assetType: 'characters', assetId: 'CHAR-001' }],
+            page: { nextOffset: 1 }
+          }
+        : {
+            catalogStatus: 'available',
+            catalogSource: 'current-formal-assets',
+            targets: [{ assetType: 'props', assetId: 'PROP-001' }],
+            page: { nextOffset: null }
+          };
+    }
+  }, 'project-a');
+
+  assert.deepEqual(offsets, [0, 1]);
+  assert.deepEqual(targets.map(({ assetType, assetId }) => ({ assetType, assetId })), [
+    { assetType: 'characters', assetId: 'CHAR-001' },
+    { assetType: 'props', assetId: 'PROP-001' }
+  ]);
 });
 
 test('asset completion refresh rejects stale projects and same-project reads superseded by gallery events', async () => {
@@ -160,25 +271,28 @@ test('asset completion refresh rejects stale projects and same-project reads sup
     readFile(join(root, 'src/ui/features/workbench/use-workbench-asset-completion.ts'), 'utf8'),
   ]);
 
-  assert.match(hook, /current\.resolvedProjectId === projectId[\s\S]*deriveWorkbenchAssetCompletion\(null, totals\)/u);
+  assert.match(hook, /loadWorkbenchFormalAssetTargets\(adapter, projectId\)/u);
+  assert.match(hook, /deriveWorkbenchAssetCompletion\(galleryState, formalTargets\)/u);
   assert.match(hook, /if \(!gate\.current\.isCurrent\(token\)/u);
-  assert.match(hook, /adoptGalleryState[\s\S]*gate\.current\.invalidate\(\)[\s\S]*setState/u);
+  assert.match(hook, /adoptGalleryState[\s\S]*formalTargetsRef\.current/u);
   assert.match(app, /assetCompletion\.status === "error"[\s\S]*resolvedProjectId !== activeProjectId/u);
 });
 
 test('command center keeps three independent progress sources and lazy feature entry points', async () => {
   const root = process.cwd();
-  const [app, dashboard, destinations, pipeline, sidebar, motionBoundary] = await Promise.all([
+  const [app, dashboard, destinations, pipeline, sidebar, motionBoundary, viewModel, screenplayRuntime] = await Promise.all([
     readFile(join(root, 'src/ui/features/workbench/workbench-app.tsx'), 'utf8'),
     readFile(join(root, 'src/ui/features/workbench/workbench-asset-dashboard.tsx'), 'utf8'),
     readFile(join(root, 'src/ui/features/workbench/workbench-destination-surfaces.tsx'), 'utf8'),
     readFile(join(root, 'src/ui/features/workbench/workbench-pipeline-overview.tsx'), 'utf8'),
     readFile(join(root, 'src/ui/features/workbench/workbench-command-sidebar.tsx'), 'utf8'),
     readFile(join(root, 'src/ui/features/workbench/workbench-motion.tsx'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/workbench-view-model.ts'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/use-workbench-screenplay-runtime.ts'), 'utf8'),
   ]);
 
   assert.match(app, /useWorkbenchAssetCompletion/u);
-  assert.match(app, /deriveCurrentBatchPresentation/u);
+  assert.match(screenplayRuntime, /deriveCurrentBatchPresentation/u);
   assert.match(app, /derivePipelinePresentation/u);
   assert.match(destinations, /initialSurface=\{destination === "trash" \? "trash" : "gallery"\}/u);
   assert.match(destinations, /onStateInvalidated=\{onGalleryStateInvalidated\}/u);
@@ -198,6 +312,7 @@ test('command center keeps three independent progress sources and lazy feature e
   assert.match(dashboard, /已处理[\s\S]*determinateProgress\.done[\s\S]*determinateProgress\.total[\s\S]*batch\.completed[\s\S]*batch\.failed/u);
   assert.doesNotMatch(app, /domMax|from "motion\/react"/u);
   assert.doesNotMatch(app, /prompt-studio-stage fixed/u);
+  assert.match(viewModel, /外部资产表：\$\{externalAssetFilename\.trim\(\)\}/u);
 });
 
 test('generation and workbook recovery entries point to the current command-center controls', async () => {
@@ -214,7 +329,7 @@ test('generation and workbook recovery entries point to the current command-cent
   assert.doesNotMatch(workbookRegistration, /Excel 制表卡片的外部资产表入口/u);
 });
 
-test('disabled upstream UI has no adapter path and workbook registration uses the verified handoff operation', async () => {
+test('screenplay UI restores the six stage cards and routes them to the dedicated controller', async () => {
   const root = process.cwd();
   const [
     app,
@@ -225,6 +340,7 @@ test('disabled upstream UI has no adapter path and workbook registration uses th
     sidebar,
     projects,
     workbookRegistration,
+    screenplayRuntime,
   ] = await Promise.all([
     readFile(join(root, 'src/ui/features/workbench/workbench-app.tsx'), 'utf8'),
     readFile(join(root, 'src/ui/features/workbench/use-workbench-pipeline-actions.ts'), 'utf8'),
@@ -234,25 +350,92 @@ test('disabled upstream UI has no adapter path and workbook registration uses th
     readFile(join(root, 'src/ui/features/workbench/workbench-command-sidebar.tsx'), 'utf8'),
     readFile(join(root, 'src/ui/features/workbench/use-workbench-projects.ts'), 'utf8'),
     readFile(join(root, 'src/ui/features/workbench/external-asset-workbook-registration.tsx'), 'utf8'),
+    readFile(join(root, 'src/ui/features/workbench/use-workbench-screenplay-runtime.ts'), 'utf8'),
   ]);
 
-  assert.match(stageCard, /disabled=\{!activeProjectAvailable \|\| experimentalDisabled\}/u);
-  assert.match(stageCard, /实验功能 · 1\.3\.0 暂未开放/u);
-  assert.match(pipelineOverview, /const taskDisabled = taskRunning[\s\S]*: true/u);
-  assert.match(pipelineOverview, /实验功能 \/ 1\.3\.0 暂未开放/u);
-  assert.match(pipelineActions, /if \(upstreamPipelineActionIsDisabled\(action\)\)[\s\S]*return false[\s\S]*controlAdapter\.startTask/u);
-  assert.match(stageActions, /if \(upstreamPipelineStageIsDisabled\(stage\)\)[\s\S]*return[\s\S]*runTask\(stage\.action\)/u);
-  assert.match(sidebar, /type="file"[\s\S]*实验功能，1\.3\.0 暂未开放" disabled/u);
-  assert.match(sidebar, /aria-label="导入剧本及新建，实验功能，1\.3\.0 暂未开放"[\s\S]*aria-disabled="true"/u);
-  assert.match(sidebar, /const suppressDisabledImportEvent[\s\S]*preventDefault\(\)[\s\S]*stopPropagation\(\)/u);
-  assert.match(sidebar, /onClick=\{suppressDisabledImportEvent\}[\s\S]*onDragOver=\{suppressDisabledImportEvent\}[\s\S]*onDrop=\{suppressDisabledImportEvent\}/u);
-  assert.doesNotMatch(sidebar, /createFromScreenplay|fileInputRef\.current\?\.click/u);
-  assert.doesNotMatch(app, /createFromScreenplay|createProjectFromScreenplay/u);
+  assert.doesNotMatch(stageCard, /experimentalDisabled|实验功能|upstreamPipelineStageIsDisabled/u);
+  assert.match(stageCard, /disabled=\{!activeProjectAvailable \|\| interactionDisabled\}/u);
+  assert.doesNotMatch(pipelineOverview, /upstreamStagesAvailable|尚未导入内部剧本/u);
+  assert.match(pipelineOverview, /screenplayTaskControl/u);
+  assert.match(pipelineOverview, /screenplayTaskControl\.canCancel/u);
+  assert.doesNotMatch(pipelineActions, /实验功能 \/ 1\.3\.0 暂未开放/u);
+  assert.doesNotMatch(stageActions, /实验功能 \/ 1\.3\.0 暂未开放/u);
+  assert.match(sidebar, /type="file"[\s\S]*aria-label="导入剧本文件"[\s\S]*onChange=/u);
+  assert.match(sidebar, /fileInputRef\.current\?\.click/u);
+  assert.match(sidebar, /onImportScreenplay\(file\)/u);
+  assert.doesNotMatch(sidebar, /实验功能，1\.3\.0 暂未开放|aria-disabled="true"/u);
+  assert.match(app, /createProjectFromScreenplay/u);
+  assert.match(app, /screenplayRuntime\.pipelineRef/u);
+  assert.match(app, /activateStage: screenplayRuntime\.activateStage/u);
+  assert.match(app, /screenplayRuntime\.pipelineRef\.current\?\.cancel\(\)/u);
+  assert.doesNotMatch(app, /upstreamStagesAvailable/u);
+  assert.match(app, /<ScreenplayPipelinePanel[\s\S]*headless/u);
+  assert.match(app, /batch=\{screenplayRuntime\.displayedBatch\}/u);
+  assert.match(screenplayRuntime, /currentBatch\.phase === "idle" && progress/u);
+  assert.match(screenplayRuntime, /controlsActive = available && currentBatch\.phase === "idle"/u);
+  assert.match(app, /screenplayTaskControl: screenplayRuntime\.controlsActive \?/u);
+  assert.doesNotMatch(app, /deliveryComplete=/u);
+  assert.doesNotMatch(app, /!\(snapshot\?\.screenplay[\s\S]{0,180}<WorkbenchPipelineOverview/u);
   assert.match(app, /!upstreamPipelineActionIsDisabled\(startTaskAction\)/u);
+  assert.match(projects, /controlAdapter\.createProjectFromScreenplay/u);
   assert.doesNotMatch(projects, /uploadScreenplay|deleteProject\(\{ projectId: created/u);
 
   assert.match(workbookRegistration, /createExternalAssetRegistrationTargetGuard\(\{[\s\S]*readSelectionIntent: readProjectSelectionIntent/u);
   assert.match(workbookRegistration, /executeExternalAssetWorkbookRegistration\(\{[\s\S]*registerWorkbook:[\s\S]*refreshProject,[\s\S]*onRegistered,[\s\S]*isProjectCurrent: registrationTargetIsCurrent/u);
   assert.match(projects, /const intent = \+\+selectionIntent\.current[\s\S]*readProjectSelectionIntent[\s\S]*selectionIntent\.current/u);
   assert.match(stageActions, /onRegistered: openGenerationDock/u);
+});
+
+test('screenplay pipeline controller keeps the six cards intact and opens review from a floating notice', async () => {
+  const root = process.cwd();
+  const [source, styles] = await Promise.all([
+    readScreenplayPipelineSource(root),
+    readFile(join(root, 'src/ui/styles/globals.css'), 'utf8'),
+  ]);
+
+  assert.match(source, /startScreenplayPipeline/u);
+  assert.match(source, /scheduleScreenplayPipeline/u);
+  assert.match(source, /cancelScreenplayPipeline/u);
+  assert.match(source, /applyScreenplayReviewCommand/u);
+  assert.match(source, /undoScreenplayReview/u);
+  assert.match(source, /sealScreenplayReview/u);
+  assert.match(source, /generateScreenplayWorldOverview/u);
+  assert.match(source, /generateScreenplayProductionNotes/u);
+  assert.match(source, /generateScreenplayExcel/u);
+  assert.match(source, /finishScreenplayPipeline/u);
+  assert.match(source, /type: "confirm"/u);
+  assert.match(source, /type: "delete"/u);
+  assert.match(source, /type: "rename"/u);
+  assert.match(source, /type: "change_category"/u);
+  assert.doesNotMatch(source, /type: "select_appearance"|选择最终外观设定/u);
+  assert.match(source, /deriveScreenplayTaskControl/u);
+  assert.match(source, /onTaskControlChange\?\.\(taskControl\)/u);
+  assert.match(source, /onClick=\{\(\) => void pause\(\)\} disabled=\{!taskControl\.canPause\}/u);
+  assert.match(source, /disabled=\{!taskControl\.canCancel\}/u);
+  assert.match(source, /forwardRef<\s*ScreenplayPipelineHandle/u);
+  assert.match(source, /useImperativeHandle/u);
+  assert.match(source, /activateStage: actions\.activateStage[\s\S]*cancel: actions\.cancel[\s\S]*pause: actions\.pause[\s\S]*startOrContinue: actions\.startOrContinue/u);
+  assert.match(source, /activateStage/u);
+  assert.match(source, /screenplay-pipeline-runtime/u);
+  assert.match(source, /if \(headless\) return \(/u);
+  assert.match(source, /onProgressChange/u);
+  assert.match(source, /等待人工审核/u);
+  assert.match(source, /cases\.length > 0 && !reviewDialogOpen/u);
+  assert.match(source, /fixed top-4 left-1\/2/u);
+  assert.match(source, /<Dialog open=\{reviewDialogOpen\}/u);
+  assert.match(source, /人工审核归并结果/u);
+  assert.doesNotMatch(source, /人工审核正式资产|正式资产需要人工审核|正式资产待确认/u);
+  assert.match(source, /cancelScreenplayPipeline/u);
+  assert.doesNotMatch(source, /pause-for-cancel/u);
+  assert.match(source, /const selectionRevision = React\.useRef\(0\)/u);
+  assert.match(source, /selectedProjectId\.current = projectId/u);
+  assert.match(source, /selectionIsCurrent\(request\)/u);
+  assert.match(source, /records\(record\(status\?\.run\)\?\.activeCalls\)\.length > 0/u);
+  assert.match(source, /const deliveryFinished = lifecycle === "completed"/u);
+  assert.match(source, /stageComplete\("excel"\) && lifecycle !== "completed"[\s\S]*runExcelStage\(\)/u);
+  assert.match(styles, /\.screenplay-pipeline \{[\s\S]*radial-gradient/u);
+  assert.match(styles, /\.screenplay-control-button\.is-primary/u);
+  assert.match(source, /确认人工审核结果/u);
+  assert.doesNotMatch(source, /生成世界观、制作说明与最终 Excel/u);
+  assert.doesNotMatch(source, /startTask|\/tasks|Prompt Studio|图库|出图/u);
 });

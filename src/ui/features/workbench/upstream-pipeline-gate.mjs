@@ -1,10 +1,8 @@
-export const UPSTREAM_PIPELINE_STAGE_IDS = new Set([
-  'split',
-  'analysis',
-  'world-overview',
-  'asset-visual-specs',
-  'excel',
-]);
+import {
+  PIPELINE_ACTION_STAGE_IDS
+} from '../../../shared/pipeline-stage-descriptors.mjs';
+
+export const UPSTREAM_PIPELINE_STAGE_IDS = new Set(PIPELINE_ACTION_STAGE_IDS);
 
 export const UPSTREAM_PIPELINE_ACTIONS = new Set([
   'environment-check',

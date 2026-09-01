@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -79,6 +80,7 @@ class ProgressStore:
         queue: dict,
         *,
         progress_path: Path,
+        generation_started_path: Path,
         progress_version: int,
         directory_redraw_mode: bool,
         read_json: Callable,
@@ -115,7 +117,9 @@ class ProgressStore:
         self.value = value
         self.mutex = threading.Lock()
         self._progress_path = progress_path
+        self._generation_started_path = generation_started_path
         self._directory_redraw_mode = directory_redraw_mode
+        self._read_json = read_json
         self._write_json_atomic = write_json_atomic
         self._queue_operation = queue_operation
         self._base_url = base_url
@@ -124,6 +128,43 @@ class ProgressStore:
         self._aspect_ratio = aspect_ratio
         self._image_size = image_size
         self._api_execution_fingerprint = api_execution_fingerprint
+
+    @staticmethod
+    def _validated_generation_started(value: object) -> dict:
+        if not isinstance(value, dict) or set(value) != {
+            "version", "kind", "startedAt", "lane", "backend",
+        }:
+            raise SystemExit("出图启动记录无效")
+        try:
+            datetime.fromisoformat(str(value.get("startedAt") or "").replace("Z", "+00:00"))
+        except ValueError as error:
+            raise SystemExit("出图启动记录无效") from error
+        if (
+            value.get("version") != 1
+            or value.get("kind") != "image-generation-started"
+            or value.get("lane") not in {
+                "generation", "gallery-revision", "gallery-derivation", "directory-redraw",
+            }
+            or value.get("backend") not in {"builtin", "api"}
+        ):
+            raise SystemExit("出图启动记录无效")
+        return dict(value)
+
+    def record_generation_started(self, backend: str) -> dict:
+        with self.mutex:
+            if self._generation_started_path.exists() or self._generation_started_path.is_symlink():
+                return self._validated_generation_started(
+                    self._read_json(self._generation_started_path)
+                )
+            marker = self._validated_generation_started({
+                "version": 1,
+                "kind": "image-generation-started",
+                "startedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "lane": "directory-redraw" if self._directory_redraw_mode else "generation",
+                "backend": backend,
+            })
+            self._write_json_atomic(self._generation_started_path, marker)
+            return marker
 
     def get(self, key: str) -> dict:
         with self.mutex:

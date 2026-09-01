@@ -106,3 +106,33 @@ export const createPendingRebuildConfig = (input) => validatePendingRebuildConfi
   candidateFingerprint: input?.candidateFingerprint,
   createdAt: input?.createdAt
 });
+
+export const pendingRebuildPreparationKey = (run) => run?.pendingRebuildPreparation
+  ? `${run.runId}\0${run.pendingRebuildPreparation.pendingRunId}`
+  : null;
+
+export const pendingRebuildPreparationJobKey = (projectId, key) => `${projectId}\0${key}`;
+
+export const samePendingRebuildPreparation = (run, expectedRunId, expected) => (
+  run?.runId === expectedRunId
+  && run?.postCancelIntent === 'rebuild'
+  && run?.desiredState === 'cancelled'
+  && run?.pendingRebuildPreparation?.pendingRunId === expected.pendingRunId
+  && run.pendingRebuildPreparation.confirmedAt === expected.confirmedAt
+  && run.pendingRebuildPreparation.requestedAt === expected.requestedAt
+  && run.pendingRebuildPreparation.deadlineAt === expected.deadlineAt
+);
+
+export const shutdownPendingRebuildPreparations = async (
+  pendingJobs,
+  shutdownClassificationTasks
+) => {
+  const jobs = [...pendingJobs.values()];
+  for (const job of jobs) {
+    job.controller.abort(Object.assign(new Error('内置出图监督器正在关闭'), {
+      code: 'BUILTIN_GENERATION_SUPERVISOR_STOPPING'
+    }));
+  }
+  await Promise.allSettled(jobs.map(({ promise }) => promise));
+  return shutdownClassificationTasks();
+};

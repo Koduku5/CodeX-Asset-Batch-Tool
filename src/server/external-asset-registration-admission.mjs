@@ -63,9 +63,14 @@ export function createExternalAssetRegistrationAdmission({
     };
     let guard = null;
     try {
-      if (await readProjectJson(cacheDir, storage.screenplayRunState, {
-        maxBytes: maxStateBytes
-      })) {
+      const [screenplaySource, initialScreenplayRun] = await Promise.all([
+        readProjectJson(cacheDir, storage.readingProgress, { maxBytes: maxStateBytes }),
+        readProjectJson(cacheDir, storage.screenplayRunState, { maxBytes: maxStateBytes })
+      ]);
+      if (screenplaySource) {
+        busy('内部剧本项目不能切换为外部资产表；请新建项目');
+      }
+      if (initialScreenplayRun) {
         busy('剧本资产 run 正在运行或暂停收尾，外部资产表未注册');
       }
       const priorValue = await readProjectJson(cacheDir, storage.executionLock, {
@@ -126,14 +131,16 @@ export function createExternalAssetRegistrationAdmission({
         throw error;
       }
 
-      const [mainLock, progress, executionValue, transaction, galleryKinds, screenplayRun] = await Promise.all([
+      const [mainLock, progress, executionValue, transaction, galleryKinds, screenplayRun, currentScreenplaySource] = await Promise.all([
         readProjectJson(cacheDir, storage.pipelineLock, { maxBytes: maxLockBytes }),
         readProjectJson(cacheDir, storage.imageProgress),
         readProjectJson(cacheDir, storage.executionLock, { maxBytes: maxLockBytes }),
         readProjectJson(cacheDir, storage.transactionJournal, { maxBytes: maxStateBytes }),
         readGalleryActivityKinds(projectRoot),
-        readProjectJson(cacheDir, storage.screenplayRunState, { maxBytes: maxStateBytes })
+        readProjectJson(cacheDir, storage.screenplayRunState, { maxBytes: maxStateBytes }),
+        readProjectJson(cacheDir, storage.readingProgress, { maxBytes: maxStateBytes })
       ]);
+      if (currentScreenplaySource) busy('内部剧本项目不能切换为外部资产表；请新建项目');
       if (screenplayRun) busy('剧本资产 run 正在运行或暂停收尾，外部资产表未注册');
       if (transaction) busy('项目存在未完成事务，外部资产表未注册');
       if (galleryKinds.size > 0) busy('项目存在图库任务，外部资产表未注册');

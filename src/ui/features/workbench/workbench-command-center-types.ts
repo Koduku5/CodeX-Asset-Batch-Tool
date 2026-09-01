@@ -18,6 +18,7 @@ export type CurrentBatchPresentation = {
   message: string
   completed: number
   failed: number
+  statusLabel?: string
   progress:
     | { mode: "determinate"; done: number; total: number; percent: number }
     | { mode: "indeterminate" }

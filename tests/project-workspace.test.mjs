@@ -69,7 +69,7 @@ const snapshot = ({ active = false, warning = false, observedAt = '2026-08-04T00
       elapsedSeconds: null,
       stages: [
         { id: 'split', label: '剧本切分', state: 'complete', progress: { mode: 'determinate', done: 2, total: 2 } },
-        { id: 'analysis', label: '分析与累计', state: 'complete', progress: { mode: 'determinate', done: 2, total: 2 }, currentEpisode: null },
+        { id: 'analysis', label: '分析与消解', state: 'complete', progress: { mode: 'determinate', done: 2, total: 2 }, currentEpisode: null },
         { id: 'world-overview', label: '世界观总览', state: 'complete', progress: { mode: 'none' } },
         { id: 'asset-visual-specs', label: '资产设定', state: 'complete', progress: { mode: 'determinate', done: 5, total: 5 } },
         { id: 'excel', label: 'Excel 制表', state: 'complete', progress: { mode: 'none' } },

@@ -6,6 +6,11 @@ import {
   nullableTimestamp,
   shortText,
 } from './project-workspace-contract-primitives.mjs';
+import {
+  CANONICAL_PIPELINE_STAGE_IDS,
+  PIPELINE_STAGE_ACTION_BY_ID,
+  PIPELINE_STAGE_INTERACTION_BY_ID
+} from '../../shared/pipeline-stage-descriptors.mjs';
 
 const EXECUTION_LIVENESS = new Set(['live', 'stopped', 'unknown']);
 const EXECUTION_OWNERS = new Set(['pipeline', 'builtin-imagegen', 'server-operation', 'unknown']);
@@ -14,18 +19,9 @@ export const PIPELINE_STATES = new Set(['active', 'complete', 'waiting', 'warnin
 export const PIPELINE_STAGE_STATES = new Set([
   'idle', 'active', 'complete', 'waiting', 'warning', 'skipped', 'registered'
 ]);
-export const CANONICAL_PIPELINE_STAGE_IDS = Object.freeze(['split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation']);
+export { CANONICAL_PIPELINE_STAGE_IDS };
 export const PIPELINE_STAGE_IDS = new Set(CANONICAL_PIPELINE_STAGE_IDS);
-export const PIPELINE_STAGE_ACTION_BY_ID = Object.freeze({
-  split: 'run-split-stage',
-  analysis: 'run-analysis-stage',
-  'world-overview': 'run-world-overview-stage',
-  'asset-visual-specs': 'run-asset-visual-specs-stage',
-  excel: 'run-excel-stage'
-});
-export const PIPELINE_STAGE_INTERACTION_BY_ID = Object.freeze({
-  generation: 'configure-generation'
-});
+export { PIPELINE_STAGE_ACTION_BY_ID, PIPELINE_STAGE_INTERACTION_BY_ID };
 
 const RESIDUAL_PROGRESS_STATES = new Set([
   'not_started', 'preparing', 'in_progress', 'ready', 'complete'

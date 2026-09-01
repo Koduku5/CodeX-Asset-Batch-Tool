@@ -131,6 +131,14 @@ export const generateWorldOverview = async ({
   runWorldTurn,
   reconcileWorldOperation,
   reconcileWorldTurn,
+  authorizeNewWork = async (operation) => (
+    typeof operation === 'function' ? operation() : undefined
+  ),
+  authorizeCompletion = async () => {},
+  commit = async (operation) => {
+    await authorizeCompletion();
+    return operation();
+  },
   worldMaybeFault
 }) => {
   if (typeof operationId !== 'string' || !operationId.trim()) {
@@ -176,7 +184,14 @@ export const generateWorldOverview = async ({
   if (typeof readWorldPrompt !== 'function') {
     fail('WORLD_OVERVIEW_AGENT_UNAVAILABLE', '世界观提示资源端口尚未配置');
   }
-  const taskData = Object.freeze({ normalizedScreenplay: document.normalizedText });
+  const taskData = Object.freeze({
+    approvedAssetQueue: Object.freeze({
+      reference: Object.freeze({ sealId: seal.sealId, sealHash: seal.sealHash }),
+      sourceRevision: structuredClone(seal.sourceDraft),
+      assets: structuredClone(seal.assets)
+    }),
+    normalizedScreenplay: document.normalizedText
+  });
   const outputSchema = worldOverviewOutputSchema();
   const sealReference = sourceSeal;
   const resolveVerifiedCapability = async () => {
@@ -254,6 +269,7 @@ export const generateWorldOverview = async ({
     if (typeof runWorldTurn !== 'function') {
       fail('WORLD_OVERVIEW_AGENT_UNAVAILABLE', '世界观 Agent turn 端口尚未配置');
     }
+    await authorizeNewWork();
     let activeTransaction = binding;
     let registeredIdentity = null;
     const recordInvocationIdentity = async (identity) => {
@@ -272,7 +288,7 @@ export const generateWorldOverview = async ({
         turnId: identity.turnId,
         threadMode: identity.threadMode
       });
-      activeTransaction = await store.recordInvocation(binding, exactIdentity);
+      activeTransaction = await commit(() => store.recordInvocation(binding, exactIdentity));
       registeredIdentity ??= exactIdentity;
     };
     const agentInvocation = Object.freeze({
@@ -335,7 +351,9 @@ export const generateWorldOverview = async ({
         && !Array.isArray(operationState) ? Object.keys(operationState).sort().join('\0') : '';
       if (operationState?.status === 'not_started' && operationKeys === 'status') {
         const refreshed = await prepareAttempt(transaction.attempt);
-        transaction = await store.replaceUnstartedDispatch(transaction, refreshed);
+        transaction = await commit(() => (
+          store.replaceUnstartedDispatch(transaction, refreshed)
+        ));
         ({ response, transaction, terminalError } = await runBoundTurn(transaction));
       } else if (operationState?.status === 'started'
         && operationState.threadMode !== 'new_thread') {
@@ -345,11 +363,11 @@ export const generateWorldOverview = async ({
         && operationKeys === 'status\0threadId\0threadMode\0turnId'
         && worldIdentifierIsValid(operationState.threadId)
         && worldIdentifierIsValid(operationState.turnId)) {
-        transaction = await store.recordInvocation(transaction, {
+        transaction = await commit(() => store.recordInvocation(transaction, {
           threadId: operationState.threadId,
           turnId: operationState.turnId,
           threadMode: operationState.threadMode
-        });
+        }));
       } else {
         fail('WORLD_OVERVIEW_INVOCATION_OUTCOME_UNKNOWN',
           'App Server ledger 无法证明世界观 operation 是否已启动');
@@ -379,7 +397,7 @@ export const generateWorldOverview = async ({
     }
   } else {
     const binding = await prepareAttempt(1);
-    transaction = await store.beginDispatch(binding);
+    transaction = await commit(() => store.beginDispatch(binding));
     ({ response, transaction, terminalError } = await runBoundTurn(transaction));
   }
   let result;
@@ -402,20 +420,21 @@ export const generateWorldOverview = async ({
         if (['WORLD_OVERVIEW_TURN_NOT_COMPLETED',
           'WORLD_OVERVIEW_AGENT_TOOL_CALL_REJECTED',
           'WORLD_OVERVIEW_AGENT_OUTPUT_INVALID'].includes(error?.code)) {
-          await store.retireTerminal({
+          await commit(() => store.retireTerminal({
             ...transaction,
             status: response.status,
             errorCode: worldIdentifierIsValid(finalError?.code) ? finalError.code : error.code
-          });
+          }));
         }
         throw finalError;
       }
+      await authorizeNewWork();
       const retry = await prepareAttempt(transaction.attempt + 1);
-      transaction = await store.beginRetry(transaction, retry);
+      transaction = await authorizeNewWork(() => store.beginRetry(transaction, retry));
       ({ response, transaction, terminalError } = await runBoundTurn(transaction));
     }
   }
-  const revision = await store.publish({
+  const revision = await commit(() => store.publish({
     operationId: transaction.operationId,
     attempt: transaction.attempt,
     threadMode: transaction.threadMode,
@@ -431,6 +450,6 @@ export const generateWorldOverview = async ({
     prompt: transaction.prompt,
     genre: result.genre,
     content: result.content
-  });
+  }));
   return Object.freeze({ genre: revision.genre, content: revision.content });
 };

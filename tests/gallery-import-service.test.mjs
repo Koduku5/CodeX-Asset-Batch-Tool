@@ -9,6 +9,7 @@ import {
   normalizeExternalRegistrationToFormalAssets
 } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { createGalleryImportService } from '../src/server/gallery-import-service.mjs';
+import { IdentitySealStore } from '../src/server/screenplay-pipeline/identity-seal-store.mjs';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -46,6 +47,32 @@ const registration = () => ({
     }]
   }
 });
+
+const sealApprovedAssets = async (root) => {
+  await mkdir(join(root, 'cache', 'screenplay', '.runtime', 'transactions'), { recursive: true });
+  return new IdentitySealStore(root).seal({
+    sourceDraft: {
+      revisionId: '00000000-0000-4000-8000-000000000001',
+      draftHash: 'a'.repeat(64)
+    },
+    sourcePartition: {
+      revisionId: '00000000-0000-4000-8000-000000000002',
+      partitionHash: 'b'.repeat(64)
+    },
+    operationId: 'gallery-approved-assets',
+    planHash: 'c'.repeat(64),
+    allocateAssets: () => [{
+      draftAssetId: 'draft-1',
+      candidateIds: ['candidate-1'],
+      assetId: 'CHAR-001',
+      category: 'characters',
+      assetName: '林默',
+      appearanceSetting: '',
+      appearanceCount: 1,
+      sourceOrder: 1
+    }]
+  });
+};
 
 const fixture = async (context, { withFormalAssets = false, galleryAssets = [] } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-gallery-import-'));
@@ -144,6 +171,47 @@ test('an empty gallery binds against the one current formal asset document', asy
     const page = await service.listImportTargets({ projectId: 'project-a', assetType });
     assert.deepEqual(page.targets.map((target) => target.assetType), [assetType]);
   }
+});
+
+test('an internal screenplay cannot expose a leftover external formal catalog before review is approved', async (context) => {
+  const { root, service } = await fixture(context, { withFormalAssets: true });
+  await writeJson(join(root, 'cache', '.layout.json'), {
+    version: 4,
+    owner: 'ka-project-storage'
+  });
+  await writeJson(join(root, 'cache', 'screenplay', '元数据', '阅读进度.json'), {
+    owner: 'screenplay-pipeline',
+    phase: 'ready',
+    episodes: [{ episodeIndex: 1 }]
+  });
+
+  const targets = await service.listImportTargets({ projectId: 'project-a' });
+
+  assert.equal(targets.catalogStatus, 'none');
+  assert.equal(targets.catalogSource, null);
+  assert.match(targets.message, /人工审核尚未完成/u);
+  assert.equal(targets.targets.length, 0);
+});
+
+test('an approved queue is not exposed to the gallery before production notes publish current formal JSON', async (context) => {
+  const { root, service } = await fixture(context, { withFormalAssets: true });
+  await writeJson(join(root, 'cache', '.layout.json'), {
+    version: 4,
+    owner: 'ka-project-storage'
+  });
+  await writeJson(join(root, 'cache', 'screenplay', '元数据', '阅读进度.json'), {
+    owner: 'screenplay-pipeline',
+    phase: 'frozen',
+    episodes: [{ episodeIndex: 1 }]
+  });
+  await sealApprovedAssets(root);
+
+  const targets = await service.listImportTargets({ projectId: 'project-a' });
+
+  assert.equal(targets.catalogStatus, 'none');
+  assert.equal(targets.catalogSource, null);
+  assert.match(targets.message, /制作说明尚未完成/u);
+  assert.equal(targets.targets.length, 0);
 });
 
 test('an invalid current formal asset file returns a fixed redacted catalog error', async (context) => {

@@ -4,7 +4,6 @@ import { Check, Timer } from "lucide-react"
 import { IntersectingRings } from "@/components/ui/intersecting-rings"
 import { STATE_LABELS } from "@/features/workbench/workbench-constants"
 import { StatusDot } from "@/features/workbench/workbench-primitives"
-import { upstreamPipelineStageIsDisabled } from "@/features/workbench/upstream-pipeline-gate.mjs"
 import { formatDuration } from "@/features/workbench/workbench-utils"
 import { type JsonRecord } from "@/features/workbench/workbench-types"
 import { cn } from "@/lib/utils"
@@ -34,7 +33,6 @@ export function WorkbenchStageCard({
   stage,
 }: WorkbenchStageCardProps) {
   const isExcel = stage.id === "excel"
-  const experimentalDisabled = upstreamPipelineStageIsDisabled(stage)
   const isRunning = stage.id === activePipelineStageId
     && stage.state === "active"
     && pipelineActuallyRunning
@@ -48,17 +46,17 @@ export function WorkbenchStageCard({
     <div className="relative min-w-0 overflow-visible">
       <button
         type="button"
-        disabled={!activeProjectAvailable || experimentalDisabled}
-        aria-disabled={interactionDisabled || experimentalDisabled || undefined}
+        disabled={!activeProjectAvailable || interactionDisabled}
+        aria-disabled={interactionDisabled || undefined}
         onClick={() => {
-          if (interactionDisabled || experimentalDisabled) return
+          if (interactionDisabled) return
           onActivate(stage)
         }}
         className={cn(
           "command-stage-card flex min-h-[108px] w-full min-w-0 flex-col rounded-xl border bg-muted/20 px-3 py-3 text-left focus-visible:ring-[3px] focus-visible:ring-ring/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-55",
           isExcel && "is-excel",
-          interactionDisabled && !experimentalDisabled && "cursor-wait",
-          experimentalDisabled && "border-warning/30 bg-warning/5",
+          isSettled && "is-settled",
+          interactionDisabled && !isSettled && "cursor-wait",
           stage.state === "active" && "border-foreground/45 bg-foreground/7 shadow-sm",
           stage.state === "complete" && "border-foreground/30 bg-foreground/5",
           stage.state === "registered" && "border-foreground/35 bg-foreground/6",
@@ -74,11 +72,6 @@ export function WorkbenchStageCard({
               : <StatusDot state={String(stage.state ?? "")} />}
         </span>
         <strong className="mt-3 min-w-0 truncate text-xs font-medium">{String(stage.label ?? "阶段")}</strong>
-        {experimentalDisabled && (
-          <span className="mt-1 truncate text-[10px] font-medium text-warning">
-            实验功能 · 1.3.0 暂未开放
-          </span>
-        )}
         <span className="mt-auto flex min-w-0 items-center gap-2 text-[11px] leading-none text-muted-foreground">
           <span className="min-w-0 flex-1 truncate">{STATE_LABELS[String(stage.state ?? "")] ?? "未开始"}</span>
           {displayedElapsedSeconds !== null && (

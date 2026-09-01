@@ -1,5 +1,5 @@
 import * as React from "react"
-import { LoaderCircle, Pause, Play } from "lucide-react"
+import { Ban, LoaderCircle, Pause, Play } from "lucide-react"
 
 import { WorkbenchStageCard } from "@/features/workbench/workbench-stage-card"
 import { type StageTimingDisplay, useProjectStageTimingDisplay } from "@/features/workbench/use-workbench-stage-timings"
@@ -26,7 +26,16 @@ export type WorkbenchPipelineOverviewStudio = {
   startTaskIntent: "start" | "resume" | "none"
   summaryProgress: number
   visualSpecsTask: JsonRecord | null
+  screenplayTaskControl?: {
+    running: boolean
+    busy: boolean
+    canCancel: boolean
+    canPause: boolean
+    canStart: boolean
+    intent: "start" | "resume" | "recover"
+  }
   activateStage: (stage: JsonRecord) => void
+  cancel?: () => void
   pause: () => void
   start: () => void
   runtimeControls?: React.ReactNode
@@ -39,20 +48,29 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
     displayPipelineStages, pause, pendingAssetsReady, screenplaySource,
     showSummaryProgressPercent, showVisualSpecsCard, stageTimingDisplay, start,
     startTaskAction, startTaskAllowed, startTaskIntent, summaryProgress,
-    visualSpecsTask, activateStage, runtimeControls,
+    visualSpecsTask, screenplayTaskControl,
+    activateStage, cancel, runtimeControls,
   } = studio
   const { activeStageElapsedSeconds, stageElapsedSeconds } = (
     useProjectStageTimingDisplay(stageTimingDisplay, activeProjectId, activePipelineStageId)
   )
-  const startBusy = Boolean(startTaskAction && busyAction === startTaskAction)
-  const taskRunning = pipelineActuallyRunning || pauseTaskAllowed
+  const startBusy = screenplayTaskControl?.busy
+    ?? Boolean(startTaskAction && busyAction === startTaskAction)
+  const taskRunning = screenplayTaskControl?.running
+    ?? (pipelineActuallyRunning || pauseTaskAllowed)
+  const effectiveStartIntent = screenplayTaskControl?.intent ?? startTaskIntent
   const taskLabel = taskRunning
     ? "暂停任务"
-    : startTaskIntent === "start" ? "开始任务" : startTaskIntent === "resume" ? "继续任务" : "暂无可执行任务"
+    : effectiveStartIntent === "recover"
+      ? "恢复完成状态"
+      : effectiveStartIntent === "start" ? "开始任务" : effectiveStartIntent === "resume" ? "继续任务" : "暂无可执行任务"
   const taskDisabled = taskRunning
-    ? !pauseTaskAllowed || busyAction === "pause-task"
-    : true
-
+    ? screenplayTaskControl
+      ? !screenplayTaskControl.canPause || screenplayTaskControl.busy
+      : !pauseTaskAllowed || busyAction === "pause-task"
+    : screenplayTaskControl
+      ? !screenplayTaskControl.canStart || screenplayTaskControl.busy
+      : true
   return (
     <section className="command-panel command-pipeline" aria-labelledby="pipeline-control-title">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -60,28 +78,36 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
           <p className="command-kicker">Pipeline control</p>
           <h2 id="pipeline-control-title" className="mt-1 text-xl font-medium">制作流程</h2>
         </div>
-        <button
-          type="button"
-          data-state={taskRunning ? "running" : "paused"}
-          className={cn("command-task-toggle", taskRunning && "is-running")}
-          onClick={taskRunning ? pause : start}
-          disabled={taskDisabled}
-          aria-label={taskLabel}
-        >
-          <span className="command-task-toggle-icon" aria-hidden="true">
-            {startBusy || busyAction === "pause-task" ? <span className="is-visible"><LoaderCircle className="animate-spin" /></span> : <>
-              <span className={cn(!taskRunning && "is-visible")}><Play /></span>
-              <span className={cn(taskRunning && "is-visible")}><Pause /></span>
-            </>}
-          </span>
-          <span className="command-task-toggle-copy" aria-hidden="true"><span className={cn("command-task-toggle-stack", taskRunning && "is-running")}><span>{startTaskIntent === "start" ? "开始任务" : "继续任务"}</span><span>暂停任务</span></span></span>
-        </button>
+        <div className="command-pipeline-actions">
+          <button
+            type="button"
+            data-state={taskRunning ? "running" : "paused"}
+            className={cn("command-task-toggle", taskRunning && "is-running")}
+            onClick={taskRunning ? pause : start}
+            disabled={taskDisabled}
+            aria-label={taskLabel}
+          >
+            <span className="command-task-toggle-icon" aria-hidden="true">
+              {startBusy || busyAction === "pause-task" ? <span className="is-visible"><LoaderCircle className="animate-spin" /></span> : <>
+                <span className={cn(!taskRunning && "is-visible")}><Play /></span>
+                <span className={cn(taskRunning && "is-visible")}><Pause /></span>
+              </>}
+            </span>
+            <span className="command-task-toggle-copy" aria-hidden="true"><span className={cn("command-task-toggle-stack", taskRunning && "is-running")}><span>{effectiveStartIntent === "recover" ? "恢复完成状态" : effectiveStartIntent === "start" ? "开始任务" : "继续任务"}</span><span>暂停任务</span></span></span>
+          </button>
+          {screenplayTaskControl && cancel && (
+            <button
+              type="button"
+              className="command-task-cancel"
+              onClick={cancel}
+              disabled={!screenplayTaskControl.canCancel || screenplayTaskControl.busy}
+            >
+              <Ban aria-hidden="true" />
+              取消
+            </button>
+          )}
+        </div>
       </div>
-
-      <p role="note" className="mt-3 rounded-lg border border-warning/25 bg-warning/5 px-3 py-2 text-xs text-muted-foreground">
-        <strong className="font-semibold text-warning">实验功能 / 1.3.0 暂未开放。</strong>
-        当前正式流程请使用外部资产表注册。
-      </p>
 
       <div className="command-stages">
         <div className="grid grid-cols-6 gap-[10px]">
@@ -107,7 +133,13 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
                 activePipelineStageId={activePipelineStageId}
                 activeStageElapsedSeconds={activeStageElapsedSeconds}
                 completedElapsedSeconds={completedElapsedSeconds}
-                interactionDisabled={projectBusy || Boolean(busyAction)}
+                interactionDisabled={
+                  projectBusy
+                  || Boolean(busyAction)
+                  || stage.state === "complete"
+                  || stage.state === "skipped"
+                  || stage.state === "registered"
+                }
                 onActivate={activateStage}
                 pipelineActuallyRunning={pipelineActuallyRunning}
                 stage={stage}

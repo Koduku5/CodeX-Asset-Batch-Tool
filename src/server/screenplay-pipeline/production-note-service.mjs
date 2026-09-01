@@ -36,7 +36,7 @@ const validateLoaded = (loaded, assetId) => {
 
 const canonicalProductionNotes = (value) => value.replace(/\r\n?/gu, '\n').trim();
 
-const productionNotesFromResponse = (response) => {
+export const productionNotesFromResponse = (response) => {
   if (!Array.isArray(response?.toolCalls) || response.toolCalls.length !== 0
     || !validateProductionNoteOutput(response.output)) {
     fail('PRODUCTION_NOTE_AGENT_OUTPUT_INVALID', '制作说明 Agent 只能返回非空 productionNotes');
@@ -73,13 +73,21 @@ export const generateProductionNoteForAsset = async ({
   loadFormalAsset,
   addProductionNotes,
   readPrompt,
-  runProductionNoteTurn
+  runProductionNoteTurn,
+  authorizeNewWork = async () => {},
+  authorizeCompletion = async () => {},
+  commit = async (operation) => {
+    await authorizeCompletion();
+    return operation();
+  }
 }) => {
   if (typeof assetId !== 'string' || !assetId || typeof operationId !== 'string' || !operationId
     || typeof genre !== 'string' || !genre.trim()
     || typeof content !== 'string' || !content.trim()
     || typeof loadFormalAsset !== 'function' || typeof addProductionNotes !== 'function'
-    || typeof readPrompt !== 'function' || typeof runProductionNoteTurn !== 'function') {
+    || typeof readPrompt !== 'function' || typeof runProductionNoteTurn !== 'function'
+    || typeof authorizeNewWork !== 'function' || typeof authorizeCompletion !== 'function'
+    || typeof commit !== 'function') {
     fail('PRODUCTION_NOTE_INPUT_INVALID', '制作说明核心输入或适配器无效');
   }
   const loaded = await loadFormalAsset(assetId);
@@ -101,7 +109,9 @@ export const generateProductionNoteForAsset = async ({
   let productionNotes;
   let lastTurnError;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await authorizeNewWork();
     const prompt = await readPrompt();
+    await authorizeNewWork();
     try {
       const response = await runProductionNoteTurn(Object.freeze({
         input,
@@ -114,6 +124,7 @@ export const generateProductionNoteForAsset = async ({
       productionNotes = productionNotesFromResponse(response);
       break;
     } catch (error) {
+      if (error?.outcomeUnknown === true) throw error;
       lastTurnError = error;
     }
   }
@@ -121,12 +132,12 @@ export const generateProductionNoteForAsset = async ({
     fail('PRODUCTION_NOTE_RETRIES_EXHAUSTED', '制作说明三次独立 turn 均未成功', lastTurnError);
   }
   const expectedAsset = structuredClone(asset);
-  const saved = await addProductionNotes({
+  const saved = await commit(() => addProductionNotes({
     assetId,
     operationId,
     expectedAsset,
     productionNotes
-  });
+  }));
   const savedAsset = validateLoaded(saved, assetId);
   if (!isDeepStrictEqual(savedAsset, { ...expectedAsset, productionNotes })) {
     fail('PRODUCTION_NOTE_FORMAL_ASSETS_CHANGED', '制作说明保存不得改变目标字段之外的正式资产语义');

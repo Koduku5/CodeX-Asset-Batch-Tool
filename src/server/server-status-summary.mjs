@@ -1,6 +1,8 @@
+import { CANONICAL_PIPELINE_STAGE_IDS } from '../shared/pipeline-stage-descriptors.mjs';
+
 const SUMMARY_PROGRESS_MODES = new Set(['none', 'indeterminate', 'determinate']);
 const SUMMARY_PHASES = new Set([
-  'split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation',
+  ...CANONICAL_PIPELINE_STAGE_IDS,
   'complete', 'waiting-generation'
 ]);
 const SUMMARY_STATES = new Set(['active', 'complete', 'waiting', 'warning', 'idle']);

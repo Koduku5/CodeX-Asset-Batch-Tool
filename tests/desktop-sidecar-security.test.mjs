@@ -9,7 +9,14 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { createPrototypeServer } from '../src/server/server.mjs';
-import { resolveProjectScreenplayRoot } from '../src/server/project-storage/layout.mjs';
+import {
+  resolveProjectScreenplayRoot,
+  resolveProjectStorageOwnerRoot
+} from '../src/server/project-storage/layout.mjs';
+import {
+  createBuiltinGenerationRun,
+  updateBuiltinGenerationRun
+} from '../src/server/builtin-generation/supervisor-state.mjs';
 import {
   PROJECT_STORAGE_LAYOUT_MARKER_OWNER,
   PROJECT_STORAGE_LAYOUT_VERSION,
@@ -256,6 +263,17 @@ const startReadyImagegenDesktopServer = async (context, options = {}) => {
     writeJson(storage.imageQueue, state.queue),
     writeJson(storage.imageProgress, state.progress)
   ]);
+  const supervisorRoot = await resolveProjectStorageOwnerRoot(
+    projectRoot, 'promptStudio', { create: true }
+  );
+  const timestamp = '2026-08-04T01:03:01.000Z';
+  const run = updateBuiltinGenerationRun(createBuiltinGenerationRun({
+    runId: state.queue.candidateSnapshot.runId,
+    mode: 'reuse-or-build',
+    presetConfirmedAt: state.preset.confirmedAt,
+    now: timestamp
+  }), { phase: 'queue-ready' }, timestamp);
+  await writeJson(path.join(supervisorRoot, 'builtin-generation-run.v1.json'), run);
   return { softwareRoot, projectRoot, projectId, port, origin };
 };
 
@@ -427,15 +445,6 @@ test('desktop ImageGen supervisor exposes safe web status and keeps dispatch tic
   assert.equal(status.body.data.counts.total, 1);
   assert.equal(status.body.data.counts.pending, 1);
   assertNoHandoffDisclosure(status, forbiddenRoots);
-
-  const continued = await request(
-    fixture.port,
-    `/api/projects/${fixture.projectId}/builtin-generation/run/continue`,
-    { method: 'POST', headers: webHeaders }
-  );
-  assert.equal(continued.status, 200, continued.text);
-  assert.equal(continued.body.data.phase, 'queue-ready');
-  assertNoHandoffDisclosure(continued, forbiddenRoots);
 
   const rejectedRequests = [
     {

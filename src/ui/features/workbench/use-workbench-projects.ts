@@ -5,6 +5,7 @@ import {
   workspaceAdapter,
 } from "@/features/workbench/workbench-adapters"
 import {
+  projectNameFromScreenplay,
   safeMessage,
 } from "@/features/workbench/workbench-utils"
 import {
@@ -205,10 +206,22 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   }, [activeProject, freshnessStore, notify, projects, refreshProjects, setBusyAction])
 
   const createProjectFromScreenplay = React.useCallback(async (file: File) => {
-    void file
-    notify("剧本导入是实验功能，1.3.0 暂未开放。请新建空白项目并注册外部资产表。", "warning")
-    if (fileInputRef.current) fileInputRef.current.value = ""
-  }, [notify])
+    setBusyAction("import-screenplay")
+    try {
+      const created = await controlAdapter.createProjectFromScreenplay({
+        displayName: projectNameFromScreenplay(file.name),
+        file,
+      })
+      await refreshProjects()
+      await selectProject(created.projectId)
+      notify(`剧本已导入，项目“${created.displayName}”已创建`)
+    } catch (error) {
+      notify(safeMessage(error, "导入剧本并新建项目失败"), "error")
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = ""
+      setBusyAction(null)
+    }
+  }, [notify, refreshProjects, selectProject, setBusyAction])
 
   const openDirectory = React.useCallback(async (kind: "project" | "output") => {
     if (!activeProjectId) return

@@ -21,96 +21,54 @@ import { WorkbenchDestinationSurfaces } from "@/features/workbench/workbench-des
 import { WorkbenchGenerationDock } from "@/features/workbench/workbench-generation-dock"
 import { WorkbenchImportFocus } from "@/features/workbench/workbench-import-focus"
 import { WorkbenchMonitorBackground } from "@/features/workbench/workbench-monitor-background"
-import type { CurrentBatchPresentation, WorkbenchDestination } from "@/features/workbench/workbench-command-center-types"
+import type { WorkbenchDestination } from "@/features/workbench/workbench-command-center-types"
 import { WorkbenchMotion } from "@/features/workbench/workbench-motion"
 import { WorkbenchPipelineOverview } from "@/features/workbench/workbench-pipeline-overview"
 import { WorkbenchProjectHeading } from "@/features/workbench/workbench-primitives"
 import { WorkbenchProjectDialogs } from "@/features/workbench/workbench-project-dialogs"
 import { PendingAssetBanner } from "@/features/workbench/pending-asset-banner"
 import { WorkbenchRuntimeControls } from "@/features/workbench/workbench-runtime-controls"
+import { ScreenplayPipelinePanel } from "@/features/workbench/screenplay-pipeline-panel"
 import { useWorkbenchQuickImports } from "@/features/workbench/use-workbench-quick-imports"
+import { useWorkbenchScreenplayRuntime } from "@/features/workbench/use-workbench-screenplay-runtime"
 import { deriveActivePipelineState, derivePipelinePresentation, deriveVisibleWorkbenchTask } from "@/features/workbench/workbench-view-model"
 import { builtinGenerationRunProgress } from "@/services/task-progress.mjs"
-import { deriveCurrentBatchPresentation } from "@/services/current-batch-presentation.mjs"
 export default function App() {
   const {
-    closeStudio,
-    drawerMounted,
-    drawerOpen,
-    drawerTab,
-    motionMode, notify, reducedMotion,
-    setDrawerTab,
-    setStudioOpen,
-    setToast,
-    toast,
-    toggleMotion,
+    closeStudio, drawerMounted, drawerOpen, drawerTab,
+    motionMode, notify, reducedMotion, setDrawerTab,
+    setStudioOpen, setToast, toast, toggleMotion,
   } = useWorkbenchShell()
   const [pendingAssetDialogOpen, setPendingAssetDialogOpen] = React.useState(false)
   const [busyAction, setBusyAction] = React.useState<string | null>(null)
   const [destination, setDestination] = React.useState<WorkbenchDestination>("monitor")
   const [generationDockOpen, setGenerationDockOpen] = React.useState(false)
-  const [inspectorOpen, setInspectorOpen] = React.useState(true)
+  const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const promptedPendingStates = React.useRef(new Set<string>())
   const destinationButtonRefs = React.useRef(new Map<WorkbenchDestination, HTMLButtonElement>())
   const galleryReturnFocusRef = React.useRef<HTMLButtonElement>(null)
 
   const {
-    activeProject,
-    activeProjectId,
-    createProject,
-    deleteCurrentProject,
-    deleteProjectOpen,
-    fileInputRef,
-    focusProjectFromKey,
-    newProjectName,
-    newProjectOpen,
-    openDirectory,
-    projectButtonRefs,
-    projects,
-    projectsLoading,
-    readProjectSelectionIntent,
-    refreshActiveProjectState,
-    refreshProjects,
-    renameCurrentProject,
-    renameProjectName,
-    renameProjectOpen,
-    selectProject,
-    setDeleteProjectOpen,
-    setNewProjectName,
-    setNewProjectOpen,
-    setRenameProjectName,
-    setRenameProjectOpen,
-    snapshot,
-    snapshotAvailable,
-    snapshotStale,
+    activeProject, activeProjectId, createProject, createProjectFromScreenplay,
+    deleteCurrentProject, deleteProjectOpen, fileInputRef, focusProjectFromKey,
+    newProjectName, newProjectOpen, openDirectory, projectButtonRefs,
+    projects, projectsLoading, readProjectSelectionIntent, refreshActiveProjectState,
+    refreshProjects, renameCurrentProject, renameProjectName, renameProjectOpen,
+    selectProject, setDeleteProjectOpen, setNewProjectName, setNewProjectOpen,
+    setRenameProjectName, setRenameProjectOpen, snapshot, snapshotAvailable, snapshotStale,
   } = useWorkbenchProjects({ drawerOpen, notify, setBusyAction })
-
   const {
-    activeProjectHasRunningTask,
-    activeTask,
-    activeTaskActuallyRunning,
-    copyTaskLog,
-    dismissedFailureTaskIds,
-    pauseCurrentTask,
-    recordProjectTask,
-    removeProjectTask,
-    setDismissedFailureTaskIds,
-    tasks,
-    watchTask,
+    activeProjectHasRunningTask, activeTask, activeTaskActuallyRunning, copyTaskLog,
+    dismissedFailureTaskIds, pauseCurrentTask, recordProjectTask, removeProjectTask,
+    setDismissedFailureTaskIds, tasks, watchTask,
   } = useWorkbenchTasks({ activeProjectId, notify, refreshProjects, setBusyAction })
   const builtinGenerationRun = useBuiltinGenerationRun({ projectId: activeProjectId })
   const builtinRunProgress = builtinGenerationRunProgress(builtinGenerationRun.status)
   const builtinGenerationActive = builtinRunProgress?.active === true
 
   const {
-    activePipelineStageId,
-    activeTaskStageId,
-    generationObservation,
-    pauseTaskAllowed,
-    pauseTaskId,
-    pipelineActuallyRunning,
-    projectBusy,
-    rawPipelinePhase,
+    activePipelineStageId, activeTaskStageId, generationObservation, pauseTaskAllowed,
+    pauseTaskId, pipelineActuallyRunning, projectBusy, rawPipelinePhase,
   } = deriveActivePipelineState({
     snapshot,
     activeProject,
@@ -125,10 +83,7 @@ export default function App() {
   const monitoredProjectBusy = projectBusy || builtinGenerationActive
 
   const {
-    getProjectStageTimings,
-    removeProjectStageTimings,
-    resetProjectStageTimings,
-    stageTimingDisplay,
+    getProjectStageTimings, removeProjectStageTimings, resetProjectStageTimings, stageTimingDisplay,
   } = useWorkbenchStageTimings({
     activeProjectId,
     activeTask,
@@ -141,16 +96,10 @@ export default function App() {
   })
 
   const {
-    authorize: authorizeCodex,
-    checkStatus: checkCodexStatus,
-    codexAuthorizing,
-    codexChecking,
-    codexStatus,
-    connected: codexConnected, openCodexDesktop,
-    refreshRuntimeConfig: refreshCodexRuntimeConfig,
-    runtimeConfig: codexRuntimeConfig,
-    runtimeConfigLocked: codexRuntimeConfigLocked,
-    runtimeConfigSaving: codexRuntimeConfigSaving,
+    authorize: authorizeCodex, checkStatus: checkCodexStatus,
+    codexAuthorizing, codexChecking, codexStatus, connected: codexConnected, openCodexDesktop,
+    refreshRuntimeConfig: refreshCodexRuntimeConfig, runtimeConfig: codexRuntimeConfig,
+    runtimeConfigLocked: codexRuntimeConfigLocked, runtimeConfigSaving: codexRuntimeConfigSaving,
     updateRuntimeConfig: updateCodexRuntimeConfig,
   } = useWorkbenchCodex({ activeProjectHasRunningTask: projectBusy, notify })
 
@@ -235,10 +184,13 @@ export default function App() {
     projectId: activeProjectId,
     snapshot: snapshot as JsonRecord | null,
   })
-  const currentBatch = deriveCurrentBatchPresentation({
+  const screenplayRuntime = useWorkbenchScreenplayRuntime({
+    activeProjectId,
     activeTask,
-    run: builtinGenerationRun.status,
-  }) as CurrentBatchPresentation
+    builtinGenerationRun: builtinGenerationRun.status,
+    snapshot: snapshot as JsonRecord | null,
+    activateFallbackStage: activatePipelineStage,
+  })
   const assetCompletionStatus = assetCompletion.status === "error"
     ? "error"
     : activeProjectId && assetCompletion.resolvedProjectId !== activeProjectId
@@ -307,6 +259,7 @@ export default function App() {
             onCreate={() => setNewProjectOpen(true)}
             onDelete={() => setDeleteProjectOpen(true)}
             onDestination={openDestination}
+            onImportScreenplay={(file) => void createProjectFromScreenplay(file)}
             onOpenOutputDirectory={() => void openDirectory("output")} onOpenProjectDirectory={() => void openDirectory("project")}
             onRename={() => {
               if (!activeProject) return
@@ -326,10 +279,22 @@ export default function App() {
             <div className="command-main-inner">
               <WorkbenchProjectHeading projectName={activeProject?.displayName} />
 
+              <ScreenplayPipelinePanel
+                ref={screenplayRuntime.pipelineRef}
+                projectId={activeProjectId}
+                screenplayAvailable={screenplayRuntime.available}
+                stages={displayPipelineStages}
+                notify={notify}
+                onProjectRefresh={refreshActiveProjectState}
+                onTaskControlChange={screenplayRuntime.setTaskControl}
+                onProgressChange={screenplayRuntime.setProgress}
+                headless
+              />
+
               <WorkbenchAssetDashboard
                 assetCompletion={assetCompletion.value}
                 assetStatus={assetCompletionStatus}
-                batch={currentBatch}
+                batch={screenplayRuntime.displayedBatch}
                 projectId={activeProjectId}
                 reducedMotion={reducedMotion}
               />
@@ -343,7 +308,11 @@ export default function App() {
               <WorkbenchPipelineOverview
                 studio={{
                   activeProjectAvailable: Boolean(activeProject),
-                  projectBusy: monitoredProjectBusy,
+                  projectBusy: monitoredProjectBusy || Boolean(
+                    screenplayRuntime.taskControl?.busy
+                    || screenplayRuntime.taskControl?.running
+                    || screenplayRuntime.taskControl?.intent === "recover"
+                  ),
                   pauseTaskAllowed,
                   activeProjectId,
                   pipelineActuallyRunning: monitoredPipelineActuallyRunning,
@@ -351,13 +320,26 @@ export default function App() {
                   busyAction,
                   currentStageLabel,
                   displayPipelineStages,
-                  pause: () => void pauseCurrentTask(pauseTaskId),
+                  cancel: screenplayRuntime.controlsActive
+                    ? () => void screenplayRuntime.pipelineRef.current?.cancel()
+                    : undefined,
+                  pause: () => {
+                    if (screenplayRuntime.controlsActive) {
+                      void screenplayRuntime.pipelineRef.current?.pause()
+                      return
+                    }
+                    void pauseCurrentTask(pauseTaskId)
+                  },
                   pendingAssetsReady,
                   screenplaySource,
                   showSummaryProgressPercent,
                   showVisualSpecsCard,
                   stageTimingDisplay,
                   start: () => {
+                    if (screenplayRuntime.controlsActive) {
+                      void screenplayRuntime.pipelineRef.current?.startOrContinue()
+                      return
+                    }
                     if (startTaskAction) void runTask(startTaskAction)
                   },
                   startTaskAction,
@@ -365,7 +347,8 @@ export default function App() {
                   startTaskIntent,
                   summaryProgress,
                   visualSpecsTask,
-                  activateStage: activatePipelineStage,
+                  screenplayTaskControl: screenplayRuntime.controlsActive ? screenplayRuntime.taskControl ?? undefined : undefined,
+                  activateStage: screenplayRuntime.activateStage,
                 }}
               />
 

@@ -647,6 +647,36 @@ test('one start intent classifies, dispatches and reaches a non-reusable termina
   assert.deepEqual(await f.supervisor.listPendingActions(), []);
 });
 
+test('a settled lazy window with more candidates starts the next classification window', async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  let status = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(status.phase, 'classifying');
+  assert.equal(f.tasks.length, 1);
+
+  f.tasks[0].status = 'succeeded';
+  f.setHandoff(handoff('ready', 'READY', {
+    counts: counts({ total: 6, selected: 5, pending: 0, completed: 1, failed: 4 })
+  }));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+
+  assert.equal(status.phase, 'classifying');
+  assert.equal(f.tasks.length, 2);
+  assert.equal(f.tasks[1].status, 'running');
+  assert.notEqual(f.tasks[1].taskId, f.tasks[0].taskId);
+
+  f.tasks[1].status = 'succeeded';
+  f.setHandoff(handoff('ready', 'READY', {
+    counts: counts({ total: 6, selected: 2, pending: 1, completed: 1, failed: 0 })
+  }));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+});
+
 test('two supervisors cannot create different next runs from one terminal snapshot', async (t) => {
   let blockPreset = false;
   let presetReaders = 0;
@@ -1518,7 +1548,7 @@ test('cancelling pending rebuild wins while candidate freeze is still running', 
   assert.equal(cancelled.postCancelIntent, 'none');
   assert.equal(cancelled.pendingRebuildConfig, null);
   releaseFreeze();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await f.supervisor.shutdown();
   assert.equal(f.stats().activatedRebuilds, 0);
   assert.equal((await f.readPersistedRun()).postCancelIntent, 'none');
 });
@@ -2093,8 +2123,66 @@ test('a stale peer reconcile cannot discard a registered rebuild intent or froze
     registered.pendingRebuildPreparation.pendingRunId
   );
 
+  let shutdownSettled = false;
+  const shuttingDown = peer.shutdown().then(() => { shutdownSettled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(shutdownSettled, false);
   releaseFreeze();
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await shuttingDown;
+});
+
+test('shutdown drains every rebuild preparation even when a newer binding replaces the same project', {
+  timeout: 10_000
+}, async (t) => {
+  const releases = [];
+  let firstFreezeEntered;
+  let secondFreezeEntered;
+  const oneFreeze = new Promise((resolve) => { firstFreezeEntered = resolve; });
+  const twoFreezes = new Promise((resolve) => { secondFreezeEntered = resolve; });
+  const f = await fixture({
+    freezeSealedRebuildCandidatesHandler: async () => new Promise((resolve) => {
+      releases.push(() => resolve({
+        candidateFingerprint: '5'.repeat(64),
+        candidateCount: 2
+      }));
+      if (releases.length === 1) firstFreezeEntered();
+      if (releases.length === 2) secondFreezeEntered();
+    }),
+    controlStepResult: recoverySummary('retry_wait', {
+      detected: 1,
+      nextRetryAt: '2026-08-20T08:00:30.000Z'
+    })
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  f.setHandoff(handoff('active', 'BUILTIN_ACTIVE', {
+    activeBackend: 'builtin',
+    counts: counts({ pending: 1, active: 1 })
+  }));
+  const rebuilding = f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reclassify-selected',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  await oneFreeze;
+  await f.setPersistedRun({ runId: `builtin-run-${'b'.repeat(32)}` });
+  const reconciling = f.supervisor.getStatus({ projectId: 'project-a' });
+  await twoFreezes;
+
+  let shutdownSettled = false;
+  const shuttingDown = f.supervisor.shutdown().then(() => { shutdownSettled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(shutdownSettled, false);
+  releases[1]();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(shutdownSettled, false);
+  releases[0]();
+  await Promise.all([shuttingDown, rebuilding, reconciling]);
+  assert.equal(shutdownSettled, true);
 });
 
 test('a completed persistence recovery cannot overwrite a peer cancellation', async (t) => {

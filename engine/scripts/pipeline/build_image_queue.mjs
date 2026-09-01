@@ -26,8 +26,10 @@ import {
   writeJsonAtomic,
 } from "../lib/pipeline_runtime.mjs";
 import {
-  readCurrentFormalAssetRecords,
-} from "../lib/image_queue_asset_source.mjs";
+  imageQueueAssetSourceFields,
+  parseImageQueueBuilderOptions,
+  resolveImageQueueAssetSource,
+} from "../lib/image_queue_build_source.mjs";
 import {
   makeApiRouteFingerprints,
   readRequestedApiPromptTemplates,
@@ -55,36 +57,14 @@ import { validateFinalBuiltinRequest } from "../lib/image-job/final-request.mjs"
 import { resolveScreenplayCacheRoot } from "../lib/screenplay-storage-layout.mjs";
 import { screenplayStoragePaths } from "../lib/project-storage-layout.mjs";
 
-const args = process.argv.slice(2);
-const optionArgs = args.slice(1);
-const allowedOptions = new Set([
-  "--api-prompts-env",
-  "--freeze-candidates-env",
-  "--reference-redraw",
-  "--scope-env",
-]);
-if (
-  args.length < 1 ||
-  optionArgs.some((value) => !allowedOptions.has(value)) ||
-  new Set(optionArgs).size !== optionArgs.length
-) {
-  throw new Error(
-    "用法：node build_image_queue.mjs <skill-root> [--api-prompts-env] [--freeze-candidates-env|--scope-env] [--reference-redraw]",
-  );
-}
-const apiPromptMode = optionArgs.includes("--api-prompts-env");
-const freezeCandidateMode = optionArgs.includes("--freeze-candidates-env");
-const referenceRedrawMode = optionArgs.includes("--reference-redraw");
-const scopeEnvironmentMode = optionArgs.includes("--scope-env");
-if (referenceRedrawMode && !apiPromptMode) {
-  throw new Error("参考图批量重绘必须同时使用 --api-prompts-env");
-}
-if (referenceRedrawMode && scopeEnvironmentMode) {
-  throw new Error("API 参考图批量重绘不接受内置出图冻结范围");
-}
-if (freezeCandidateMode && (referenceRedrawMode || scopeEnvironmentMode)) {
-  throw new Error("冻结候选发现不能与参考图重绘或范围建队同时执行");
-}
+const {
+  skillRootArgument,
+  apiPromptMode,
+  assetTableSourceMode,
+  freezeCandidateMode,
+  referenceRedrawMode,
+  scopeEnvironmentMode,
+} = parseImageQueueBuilderOptions(process.argv);
 
 const MAX_SCOPE_ENV_BYTES = 1024 * 1024;
 const readCanonicalEnvironmentJson = (name, label) => {
@@ -300,7 +280,7 @@ const readPriorStageScope = (queue) => {
   throw new Error("只有 v4/v5 出图队列可以持有内置出图冻结范围");
 };
 
-const skillRoot = path.resolve(args[0]);
+const skillRoot = path.resolve(skillRootArgument);
 const cacheDir = await resolveScreenplayCacheRoot(skillRoot);
 const storage = screenplayStoragePaths(cacheDir);
 const candidateSnapshotContext = readCandidateSnapshotContext();
@@ -361,7 +341,17 @@ try {
     label: "旧出图队列",
   });
   const sheetOrder = ["角色", "生物", "群演", "场景", "道具"];
-  const formalAssetSource = await readCurrentFormalAssetRecords(cacheDir, sheetOrder);
+  const formalAssetSource = await resolveImageQueueAssetSource({
+    assetTableSourceMode,
+    apiPromptMode,
+    cacheDir,
+    freezeCandidateMode,
+    previousQueue,
+    referenceRedrawMode,
+    scopeEnvironmentMode,
+    selectedAssetTableSourcePath: process.env.KA_ASSET_TABLE_QUEUE_SOURCE_PATH,
+    sheetOrder,
+  });
   const previousProgress = await readJsonFile(progressPath, {
     fallback: { version: 3, items: {} },
     label: "出图进度",
@@ -412,7 +402,8 @@ try {
   }
   const routingFingerprint = sha256(routesRaw);
 
-  const eligibilityFingerprint = `formal:${formalAssetSource.sha256}`;
+  const sourceFields = imageQueueAssetSourceFields(formalAssetSource);
+  const { eligibilityFingerprint } = sourceFields;
 
   const previousBuiltinBatch = previousQueue?.builtinPromptBatch;
   const reusablePreviousBuiltinBatch =
@@ -720,7 +711,7 @@ try {
     routingConfig: path.relative(skillRoot, routesPath).split(path.sep).join("/"),
     routingFingerprint,
     routingResourceFingerprints,
-    eligibilityFingerprint,
+    ...sourceFields,
     items,
   };
   if (!referenceRedrawMode && items.length === 0) {

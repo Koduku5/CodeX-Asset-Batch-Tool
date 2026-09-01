@@ -243,6 +243,7 @@ export const createExternalAssetRegistrationService = ({
     await materializeProjectRuntime({ projectId: id, projectRoot });
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目缓存目录不安全', { status: 409 });
+    const storage = screenplayStoragePaths(cacheRoot);
     const tempDirectory = await mkdtemp(join(tmpdir(), 'ka-external-assets-'));
     const tempWorkbook = join(tempDirectory, 'workbook.xlsx');
     try {
@@ -253,7 +254,6 @@ export const createExternalAssetRegistrationService = ({
         filename: safeFilename,
         registeredAt: timestamp.toISOString()
       });
-      const storage = screenplayStoragePaths(cacheRoot);
       try {
         await recoverTransaction(cacheRoot);
       } catch (error) {

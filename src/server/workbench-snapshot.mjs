@@ -1,5 +1,6 @@
 import { lstat, readdir, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import {
   classifyProjectExecutionLease,
   normalizeProjectExecutionLease
@@ -7,11 +8,16 @@ import {
 import {
   withRecoveredPipelineTransactionSnapshot
 } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
-import { derivePipelineContinuation } from './pipeline-task/continuation.mjs';
 import { deriveAssetCounts } from './workbench-snapshot/asset-counts.mjs';
 import { deriveAnalysisProgressSnapshot } from './workbench-snapshot/analysis-progress.mjs';
 import { statusCounts, taskFromImageLock } from './workbench-snapshot/batch-status.mjs';
-import { buildPipelineStages, deriveExternalAssetRoute, deriveSnapshotPipelinePhase, externalRegistrationSummary, idleBatchForPendingExternalRegistration } from './workbench-snapshot/pipeline-stages.mjs';
+import { buildPipelineStages, deriveExternalAssetRoute, externalRegistrationSummary, idleBatchForPendingExternalRegistration } from './workbench-snapshot/pipeline-stages.mjs';
+import {
+  deriveExecutionProjection,
+  safeTime,
+  taskFromExecutionLease
+} from './workbench-snapshot/execution-projection.mjs';
+import { createJsonSourceReader } from './workbench-snapshot/json-source-reader.mjs';
 import { createWorkbookSummaryReader } from './workbench-snapshot/workbook-summary.mjs';
 import {
   MAX_SCREENPLAY_FILES,
@@ -19,37 +25,19 @@ import {
   WORKBENCH_FILES as FILES
 } from './workbench-snapshot/storage-layout.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
+import {
+  isPublishedCurrentFormalAssets,
+  projectApprovedAssetIdentities
+} from './screenplay-pipeline/approved-formal-boundary.mjs';
+import { IdentitySealStore } from './screenplay-pipeline/identity-seal-store.mjs';
+import { createEpisodeJsonDocument } from './screenplay-pipeline/episode-json-service.mjs';
 
 export const WORKBENCH_SNAPSHOT_SCHEMA_VERSION = 3;
 const POLL_AFTER_MS = 1000;
-const RETRIES = 3;
 const RETRY_DELAY_MS = 20;
-const EXECUTION_STAGE_IDS = new Set([
-  'split',
-  'analysis',
-  'world-overview',
-  'asset-visual-specs',
-  'excel',
-  'generation'
-]);
-const delay = (milliseconds) => new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
 const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const cleanText = (value, maxLength = 160) => typeof value === 'string'
   ? value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLength) : '';
-const safeTime = (value) => Number.isFinite(value) && value > 0 ? new Date(value).toISOString() : null;
-const taskFromExecutionLease = (execution) => {
-  if (!execution) return null;
-  return {
-    taskId: execution.taskId || `execution:${execution.owner}:${execution.phase}`,
-    label: execution.label,
-    assetId: null,
-    assetName: null,
-    sheetName: null,
-    backend: execution.owner === 'builtin-imagegen' ? 'builtin' : null,
-    startedAt: execution.startedAt,
-    progress: { mode: 'indeterminate' }
-  };
-};
 
 /**
  * Builds a redacted snapshot from the package's fixed progress files while the
@@ -88,38 +76,11 @@ export function createWorkbenchSnapshotReader(root, {
   };
   const readWorkbookSummary = createWorkbookSummaryReader(resolve(rootPath, FILES.workbook));
 
-  const sourceEntry = async (key, warnings) => {
-    try {
-      const info = await lstat(await absolute(key));
-      if (info.isSymbolicLink()) {
-        warnings.push(`SOURCE_LINK_REJECTED:${key}`);
-        return { state: 'rejected', mtimeMs: null, size: 0 };
-      }
-      return { state: info.isFile() ? 'present' : info.isDirectory() ? 'directory' : 'rejected', mtimeMs: info.mtimeMs, size: info.size };
-    } catch (error) {
-      if (error?.code === 'ENOENT') return { state: 'missing', mtimeMs: null, size: 0 };
-      warnings.push(`SOURCE_UNREADABLE:${key}`);
-      return { state: 'unreadable', mtimeMs: null, size: 0 };
-    }
-  };
-
-  const readJson = async (key, warnings) => {
-    const source = await sourceEntry(key, warnings);
-    if (source.state !== 'present') return { value: null, source };
-    const cached = jsonCache.get(key);
-    if (cached && cached.mtimeMs === source.mtimeMs && cached.size === source.size) return { value: cached.value, source };
-    for (let attempt = 0; attempt < RETRIES; attempt += 1) {
-      try {
-        const value = JSON.parse(await readFile(await absolute(key), 'utf8'));
-        jsonCache.set(key, { mtimeMs: source.mtimeMs, size: source.size, value });
-        return { value, source };
-      } catch (error) {
-        if (attempt + 1 < RETRIES) await delay(retryDelayMs);
-      }
-    }
-    warnings.push(`SOURCE_INVALID_JSON:${key}`);
-    return { value: null, source: { ...source, state: 'invalid' } };
-  };
+  const { readJson, sourceEntry } = createJsonSourceReader({
+    absolute,
+    cache: jsonCache,
+    retryDelayMs
+  });
 
   const countDirectoryFiles = async (key, warnings) => {
     const source = await sourceEntry(key, warnings);
@@ -141,6 +102,64 @@ export function createWorkbenchSnapshotReader(root, {
       warnings.push(`SOURCE_UNREADABLE:${key}`);
       return { count: null, known: false, source: { ...source, state: 'unreadable' } };
     }
+  };
+
+  const inspectEpisodeOriginals = async (reading, warnings) => {
+    const source = await sourceEntry('originals', warnings);
+    if (source.state === 'missing') return { count: 0, known: true, source };
+    if (source.state !== 'directory') return { count: null, known: false, source };
+    const expectedEpisodes = Array.isArray(reading?.episodes)
+      ? reading.episodes.filter((episode) => (
+          Number.isSafeInteger(episode?.episodeIndex) && episode.episodeIndex >= 1
+        ))
+      : [];
+    const sourceFingerprint = typeof reading?.sourceFingerprint === 'string'
+      && /^[a-f0-9]{64}$/u.test(reading.sourceFingerprint)
+      ? reading.sourceFingerprint
+      : null;
+    if (expectedEpisodes.length !== reading?.episodes?.length || sourceFingerprint === null
+      || typeof reading?.normalizedText !== 'string' || !Array.isArray(reading?.sourceManifest)) {
+      warnings.push('SCREENPLAY_EPISODE_JSON_INVALID');
+      return { count: 0, known: true, source };
+    }
+    const directory = await absolute('originals');
+    try {
+      const entries = await readdir(directory, { withFileTypes: true });
+      if (entries.some((entry) => entry.isSymbolicLink())) {
+        warnings.push('SOURCE_LINK_REJECTED:originals');
+        return { count: null, known: false, source: { ...source, state: 'rejected' } };
+      }
+    } catch {
+      warnings.push('SOURCE_UNREADABLE:originals');
+      return { count: null, known: false, source: { ...source, state: 'unreadable' } };
+    }
+    let count = 0;
+    for (const sourceEpisode of expectedEpisodes) {
+      const episodeIndex = sourceEpisode.episodeIndex;
+      const target = join(directory, `第${String(episodeIndex).padStart(4, '0')}集.json`);
+      try {
+        const info = await lstat(target);
+        if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > 8 * 1024 * 1024) {
+          warnings.push('SCREENPLAY_EPISODE_JSON_INVALID');
+          continue;
+        }
+        const bytes = await readFile(target);
+        if (bytes.length !== info.size) {
+          warnings.push('SCREENPLAY_EPISODE_JSON_CHANGED');
+          continue;
+        }
+        const episode = JSON.parse(bytes.toString('utf8'));
+        const expected = createEpisodeJsonDocument(reading, sourceEpisode);
+        if (!isDeepStrictEqual(episode, expected)) {
+          warnings.push('SCREENPLAY_EPISODE_JSON_INVALID');
+          continue;
+        }
+        count += 1;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') warnings.push('SCREENPLAY_EPISODE_JSON_INVALID');
+      }
+    }
+    return { count, known: true, source };
   };
 
   const readScreenplays = async (warnings, preferredSources = []) => {
@@ -231,7 +250,10 @@ export function createWorkbenchSnapshotReader(root, {
     };
   };
 
-  const getSnapshotUnlocked = async () => {
+  const getSnapshotUnlocked = async ({
+    approvedRevision = null,
+    approvedQueueUnavailable = false
+  } = {}) => {
     const warnings = [];
     const sources = {};
     const capture = async (key) => {
@@ -247,12 +269,29 @@ export function createWorkbenchSnapshotReader(root, {
       capture('mainQueue'), capture('mainProgress'), capture('redrawQueue'), capture('redrawProgress'), capture('worldRecords'),
       capture('workbookReceipt')
     ]);
+    const currentPipelineReading = reading?.owner === 'screenplay-pipeline'
+      && ['ready', 'frozen'].includes(reading?.phase)
+      && Array.isArray(reading?.episodes);
     const [originals, analyses, workbookSource, lockResult, executionLockResult] = await Promise.all([
-      countDirectoryFiles('originals', warnings), countDirectoryFiles('analyses', warnings),
+      currentPipelineReading
+        ? inspectEpisodeOriginals(reading, warnings)
+        : countDirectoryFiles('originals', warnings),
+      countDirectoryFiles('analyses', warnings),
       sourceEntry('workbook', warnings), readJson('lock', warnings), readJson('executionLock', warnings)
     ]);
-    const screenplay = await readScreenplays(warnings, reading?.sources);
-    const visibleMainQueue = mainQueue;
+    const screenplay = await readScreenplays(warnings, reading?.sources ?? reading?.sourceManifest);
+    if (currentPipelineReading && approvedQueueUnavailable) {
+      warnings.push('APPROVED_ASSET_QUEUE_UNAVAILABLE');
+    }
+    const currentApprovedAssets = projectApprovedAssetIdentities(approvedRevision);
+    const currentFormalPublished = currentPipelineReading
+      && isPublishedCurrentFormalAssets(formalAssets, currentApprovedAssets);
+    const visibleFormalAssets = currentPipelineReading && !currentFormalPublished
+      ? null
+      : formalAssets;
+    const visibleMainQueue = currentPipelineReading && !currentFormalPublished
+      ? null
+      : mainQueue;
     const lockSource = lockResult.source;
     sources.screenplays = screenplay.source;
     sources.originals = originals.source; sources.analyses = analyses.source; sources.workbook = workbookSource; sources.lock = lockSource;
@@ -260,7 +299,7 @@ export function createWorkbenchSnapshotReader(root, {
     const assetCounts = deriveAssetCounts({
       projection: assetCountProjection,
       reading,
-      formalAssets,
+      formalAssets: visibleFormalAssets,
       formalAssetsSource: sources.formalAssets,
       worldRecords,
       warnings
@@ -291,8 +330,8 @@ export function createWorkbenchSnapshotReader(root, {
       visibleMainQueue,
       cleanText
     );
-    const externalAssetRegistration = externalAssetRoute.registration;
-    const externalRegistrationPendingBuild = externalAssetRoute.pendingBuild;
+    const externalAssetRegistration = currentPipelineReading ? null : externalAssetRoute.registration;
+    const externalRegistrationPendingBuild = currentPipelineReading ? false : externalAssetRoute.pendingBuild;
     let mainBatch = statusCounts(visibleMainQueue, mainProgress, 'main', warnings);
     if (externalRegistrationPendingBuild) {
       mainBatch = idleBatchForPendingExternalRegistration();
@@ -322,14 +361,26 @@ export function createWorkbenchSnapshotReader(root, {
     else if (mainBatch.counts.known) batch = mainBatch;
     else batch = { scope: 'none', operation: null, mode: 'none', integrity: 'status-only', counts: { known: false }, backend: 'none', backendCounts: {}, activeTask: null };
 
-    const readingStatus = cleanText(reading?.status, 32);
+    const currentPipelineEpisodes = currentPipelineReading
+      ? reading.episodes.map((episode) => Number(episode?.episodeIndex)).filter(Number.isInteger)
+      : [];
     const discovered = Array.isArray(reading?.discoveredEpisodes)
       ? [...new Set(reading.discoveredEpisodes.map(Number).filter(Number.isInteger))]
-      : [];
+      : [...new Set(currentPipelineEpisodes)];
     const episodeTotal = discovered.length || (originals.known ? originals.count : 0);
-    const splitDone = originals.known ? Math.min(originals.count, episodeTotal || originals.count) : null;
+    const splitDone = originals.known
+      ? Math.min(originals.count, episodeTotal || originals.count)
+      : null;
     const splitComplete = episodeTotal > 0 && splitDone === episodeTotal;
-    const {
+    const currentFormalAssets = currentFormalPublished && Array.isArray(visibleFormalAssets?.assets)
+      ? visibleFormalAssets.assets
+      : null;
+    const readingStatus = cleanText(reading?.status, 32) || (currentPipelineReading
+      ? currentApprovedAssets !== null && analyses.known && analyses.count >= episodeTotal
+        ? 'complete'
+        : analyses.known && analyses.count > 0 ? 'in_progress' : ''
+      : '');
+    let {
       analysisComplete,
       analysisDetail,
       analysisStageProgress,
@@ -338,27 +389,52 @@ export function createWorkbenchSnapshotReader(root, {
     } = deriveAnalysisProgressSnapshot({
       reading, readingStatus, discovered, episodeTotal, analyses
     });
-    const splitState = splitComplete ? 'complete' : episodeTotal > 0 ? 'active' : 'idle';
+    if (currentPipelineReading) {
+      analysisComplete = currentApprovedAssets !== null
+        && analyses.known && analyses.count >= episodeTotal;
+      if (analysisComplete) {
+        analysisStageProgress = { mode: 'determinate', done: episodeTotal, total: episodeTotal };
+      }
+    }
+    const splitState = splitComplete
+      ? 'complete'
+      : episodeTotal > 0
+        ? currentPipelineReading ? 'waiting' : 'active'
+        : 'idle';
     const analysisState = analysisComplete ? 'complete' : readingStatus === 'in_progress' ? 'active' : splitComplete ? 'waiting' : 'idle';
-    const overviewComplete = isObject(pagination) && pagination.complete === true && cleanText(overview?.content, 1).length > 0;
+    const overviewComplete = cleanText(overview?.content, 1).length > 0
+      && ((isObject(pagination) && pagination.complete === true) || currentPipelineReading);
     const { ready: workbookReady } = await readWorkbookSummary({
       workbookSource, receiptSource: sources.workbookReceipt,
       receiptValue: workbookReceiptValue, warnings
     });
+    const currentWorkbookReady = currentPipelineReading
+      ? currentFormalPublished && workbookReady
+      : workbookReady;
     const pageSize = Number.isInteger(pagination?.pageSize) && pagination.pageSize > 0 ? pagination.pageSize : 40;
     const pageTotal = Number.isInteger(pagination?.totalRecords) && pagination.totalRecords >= 0
       ? Math.ceil(pagination.totalRecords / pageSize) : null;
     const pageDone = Array.isArray(pagination?.coveredOffsets) ? pagination.coveredOffsets.length : null;
     const overviewState = overviewComplete ? 'complete' : analysisComplete && pagination ? 'active' : analysisComplete ? 'waiting' : 'idle';
-    const visualTotal = Number.isInteger(visualSpecs?.total) && visualSpecs.total >= 0 ? visualSpecs.total : null;
-    const visualCompleted = Array.isArray(visualSpecs?.completedAssetIds)
+    const visualTotal = currentApprovedAssets !== null
+      ? currentApprovedAssets.length
+      : Number.isInteger(visualSpecs?.total) && visualSpecs.total >= 0 ? visualSpecs.total : null;
+    const visualCompleted = currentFormalAssets !== null
+      ? currentFormalAssets.length
+      : currentApprovedAssets !== null
+        ? Array.isArray(visualSpecs?.completedAssetIds)
+          ? visualSpecs.completedAssetIds.filter((value) => typeof value === 'string' && value.trim()).length
+          : 0
+        : Array.isArray(visualSpecs?.completedAssetIds)
       ? visualSpecs.completedAssetIds.filter((value) => typeof value === 'string' && value.trim()).length
       : null;
-    const visualComplete = visualSpecs?.status === 'complete'
-      && visualTotal !== null && visualCompleted !== null && visualCompleted === visualTotal;
-    const visualActive = visualSpecs?.status === 'in_progress';
+    const visualComplete = currentPipelineReading
+      ? currentFormalPublished && overviewComplete
+      : visualTotal !== null && visualCompleted !== null && visualCompleted === visualTotal
+        && visualSpecs?.status === 'complete';
+    const visualActive = visualSpecs?.status === 'in_progress' && !visualComplete;
     const visualState = visualComplete ? 'complete' : visualActive ? 'active' : overviewComplete ? 'waiting' : 'idle';
-    const excelState = workbookReady ? 'complete' : visualComplete ? 'waiting' : 'idle';
+    const excelState = currentWorkbookReady ? 'complete' : visualComplete ? 'waiting' : 'idle';
     const generationState = batch.mode === 'active' ? 'active' : batch.mode === 'complete' ? 'complete' : batch.mode === 'warning' ? 'warning' : 'waiting';
     const stages = buildPipelineStages({
       splitState, analysisState, overviewState, visualState, excelState, generationState,
@@ -369,73 +445,25 @@ export function createWorkbenchSnapshotReader(root, {
     });
 
     const startedAtMs = Date.parse(reading?.pipelineStartedAt || '');
-    const visualCurrent = isObject(visualSpecs?.current) ? visualSpecs.current : null;
-    const visualAssetId = cleanText(visualCurrent?.assetId, 64);
-    const visualCategoryLabel = cleanText(visualCurrent?.categoryLabel, 32);
-    const visualTask = visualActive && visualAssetId
-      ? {
-          taskId: `visual:${visualAssetId}`,
-          label: `${visualCategoryLabel || '资产'} ${visualAssetId}`,
-          scope: 'asset-visual-specs',
-          backend: 'codex-sdk',
-          startedAt: safeTime(Date.parse(visualCurrent?.startedAt || '')),
-          progress: { mode: 'indeterminate' },
-          assetId: visualAssetId,
-          assetName: cleanText(visualCurrent?.assetName, 128) || null,
-          sheetName: visualCategoryLabel || null
-        }
-      : null;
-    const phase = deriveSnapshotPipelinePhase({
-      batchMode: batch.mode, externalRegistration: externalAssetRegistration, readingStatus,
-      splitComplete, analysisComplete, overviewComplete, visualComplete, workbookReady
-    });
-    const liveExecutionLease = executionLeaseState === 'active' ? executionLease : null;
-    const executionKnown = executionLockResult.source.state === 'missing'
-      || (executionLockResult.source.state === 'present' && executionLeaseValidated);
-    const executionActive = executionKnown && Boolean(liveExecutionLease);
-    const resumable = executionKnown && !executionActive && (
-      readingStatus === 'in_progress'
-      || visualActive
-      || overviewState === 'active'
-    );
-    const executionStageId = executionActive
-      ? EXECUTION_STAGE_IDS.has(liveExecutionLease.phase) ? liveExecutionLease.phase : null
-      : resumable && EXECUTION_STAGE_IDS.has(phase) ? phase : null;
-    const execution = {
-      liveness: executionKnown ? executionActive ? 'live' : 'stopped' : 'unknown',
-      resumable,
-      owner: liveExecutionLease?.owner ?? (executionActive ? 'unknown' : null),
-      stageId: executionKnown ? executionStageId : null,
-      taskId: liveExecutionLease?.taskId ?? null,
-      startedAt: liveExecutionLease?.startedAt ?? (executionActive
-        ? batch.activeTask?.startedAt ?? visualTask?.startedAt ?? analysisTask?.startedAt ?? null
-        : null)
-    };
-    const observedTask = batch.activeTask
-      ? { ...batch.activeTask, scope: batch.scope }
-      : visualTask ?? analysisTask;
-    const currentTask = liveExecutionLease
-      ? observedTask
-        ? {
-            ...observedTask,
-            taskId: liveExecutionLease.taskId || `execution:${liveExecutionLease.owner}:${liveExecutionLease.phase}`,
-            startedAt: liveExecutionLease.startedAt
-          }
-        : {
-            ...taskFromExecutionLease(liveExecutionLease),
-            scope: executionStageId ?? (liveExecutionLease.owner === 'server-operation' ? 'operation' : null)
-          }
-      : observedTask;
-    const control = derivePipelineContinuation({
-      phase,
-      executionActive,
-      executionKnown,
-      canPause: liveExecutionLease?.owner === 'pipeline' && Boolean(liveExecutionLease.taskId),
-      pendingKnown: pendingSummary.known,
-      pendingCount: pendingSummary.count,
-      screenplayKnown: screenplay.known,
-      screenplayCount: screenplay.count
-    });
+    const { control, currentTask, execution, executionActive, executionKnown, phase } =
+      deriveExecutionProjection({
+        analysisTask,
+        batch,
+        currentWorkbookReady,
+        executionLease,
+        executionLeaseState,
+        executionLeaseValidated,
+        executionLockSource: executionLockResult.source,
+        externalAssetRegistration,
+        pendingSummary,
+        pipelinePhaseInputs: {
+          splitComplete, analysisComplete, overviewComplete, overviewState, visualComplete
+        },
+        readingStatus,
+        screenplay,
+        visualActive,
+        visualSpecs
+      });
     return {
       schemaVersion: WORKBENCH_SNAPSHOT_SCHEMA_VERSION,
       observedAt: timestamp instanceof Date ? timestamp.toISOString() : new Date(timestamp).toISOString(),
@@ -489,7 +517,23 @@ export function createWorkbenchSnapshotReader(root, {
       throw error;
     }
     if (!info.isDirectory() || info.isSymbolicLink()) return getSnapshotUnlocked();
-    return withRecoveredPipelineTransactionSnapshot(cacheRoot, getSnapshotUnlocked);
+    const approvedStore = new IdentitySealStore(rootPath);
+    let approvedRevision = null;
+    let approvedQueueUnavailable = false;
+    try {
+      const currentInfo = await lstat(approvedStore.currentPath);
+      if (!currentInfo.isFile() || currentInfo.isSymbolicLink()) {
+        approvedQueueUnavailable = true;
+      } else {
+        approvedRevision = await approvedStore.readCurrent();
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') approvedQueueUnavailable = true;
+    }
+    return withRecoveredPipelineTransactionSnapshot(
+      cacheRoot,
+      () => getSnapshotUnlocked({ approvedRevision, approvedQueueUnavailable })
+    );
   };
   return Object.freeze({ getSnapshot });
 }

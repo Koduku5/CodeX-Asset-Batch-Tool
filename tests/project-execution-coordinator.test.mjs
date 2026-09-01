@@ -219,7 +219,7 @@ test('external asset registration is rejected by a pausing screenplay run author
   assert.equal(await readPipelineLock(storage.operationLock), null);
 });
 
-test('project deletion is rejected by a paused screenplay run authority', async (context) => {
+test('project deletion passes a paused screenplay run to the operation-owned quiescence boundary', async (context) => {
   const { cacheDir, coordinator } = await makeFixture(context);
   const storage = screenplayStoragePaths(cacheDir);
   await mkdir(path.dirname(storage.screenplayRunState), { recursive: true });
@@ -230,14 +230,226 @@ test('project deletion is rejected by a paused screenplay run authority', async 
   }), 'utf8');
   let deletionCalls = 0;
 
+  const result = await coordinator.withProjectDeletion('project-a', async () => {
+    deletionCalls += 1;
+    return 'quiesced-and-deleted';
+  });
+
+  assert.equal(result, 'quiesced-and-deleted');
+  assert.equal(deletionCalls, 1);
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
+test('project deletion accepts terminal screenplay run authorities', async (context) => {
+  for (const lifecycle of ['completed', 'cancelled']) {
+    await context.test(lifecycle, async (subtest) => {
+      const { cacheDir, coordinator } = await makeFixture(subtest);
+      const storage = screenplayStoragePaths(cacheDir);
+      await mkdir(path.dirname(storage.screenplayRunState), { recursive: true });
+      await writeFile(storage.screenplayRunState, json({
+        protocolVersion: 1,
+        runId: `screenplay-run-${lifecycle}`,
+        lifecycle
+      }), 'utf8');
+
+      const result = await coordinator.withProjectDeletion(
+        'project-a',
+        async () => `deleted-${lifecycle}`
+      );
+
+      assert.equal(result, `deleted-${lifecycle}`);
+      assert.equal(await readProjectExecutionLease(cacheDir), null);
+    });
+  }
+});
+
+test('screenplay workbook deletion guard drains only its owned lock without an execution lease', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const storage = screenplayStoragePaths(cacheDir);
+  const workbookLock = await acquirePipelineLock(storage.pipelineLock, {
+    kind: 'workbook_build', key: 'current-formal', leaseMode: 'transient'
+  });
   await assert.rejects(
-    coordinator.withProjectDeletion('project-a', async () => {
-      deletionCalls += 1;
-    }),
+    coordinator.withProjectExecution('project-a', async () => {}),
     (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
   );
-  assert.equal(deletionCalls, 0);
+  const result = await coordinator.withProjectDeletion('project-a', async () => {
+    assert.equal(await readProjectExecutionLease(cacheDir), null);
+    const deletionGuard = await readPipelineLock(storage.operationLock);
+    assert.equal(deletionGuard.kind, 'project_deletion');
+    assert.equal(deletionGuard.key, 'project-a');
+    await assert.rejects(
+      coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'split' }),
+      (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+    );
+    await releasePipelineLock(storage.pipelineLock, {
+      kind: 'workbook_build', key: 'current-formal', token: workbookLock.token
+    });
+    return 'drained-and-deleted';
+  });
+
+  assert.equal(result, 'drained-and-deleted');
+  assert.equal(await readPipelineLock(storage.pipelineLock), null);
+  assert.equal(await readPipelineLock(storage.operationLock), null);
   assert.equal(await readProjectExecutionLease(cacheDir), null);
+});
+
+test('screenplay workbook deletion guard releases its operation lock when quiescence fails', async (context) => {
+  const { cacheDir, coordinator } = await makeFixture(context);
+  const storage = screenplayStoragePaths(cacheDir);
+  const workbookLock = await acquirePipelineLock(storage.pipelineLock, {
+    kind: 'workbook_build', key: 'current-formal', leaseMode: 'transient'
+  });
+  const failure = Object.assign(new Error('quiescence failed'), { code: 'QUIESCENCE_FAILED' });
+
+  await assert.rejects(
+    coordinator.withProjectDeletion('project-a', async () => { throw failure; }),
+    (error) => error === failure
+  );
+
+  assert.equal((await readPipelineLock(storage.pipelineLock)).token, workbookLock.token);
+  assert.equal(await readPipelineLock(storage.operationLock), null);
+  assert.equal(await readProjectExecutionLease(cacheDir), null);
+  await releasePipelineLock(storage.pipelineLock, { token: workbookLock.token });
+});
+
+test('completed workbook repair admission and project deletion authority exclude each other', async (context) => {
+  const { coordinator } = await makeFixture(context);
+  let releaseRepair;
+  let reportRepairEntered;
+  const repairGate = new Promise((resolve) => { releaseRepair = resolve; });
+  const repairEntered = new Promise((resolve) => { reportRepairEntered = resolve; });
+  const repairing = coordinator.withScreenplayWorkbookRepair('project-a', async () => {
+    reportRepairEntered();
+    await repairGate;
+  });
+  await repairEntered;
+  await assert.rejects(
+    coordinator.withProjectDeletion('project-a', async () => {}),
+    { code: 'PROJECT_TASK_BUSY' }
+  );
+  releaseRepair();
+  await repairing;
+
+  let releaseDeletion;
+  let reportDeletionEntered;
+  const deletionGate = new Promise((resolve) => { releaseDeletion = resolve; });
+  const deletionEntered = new Promise((resolve) => { reportDeletionEntered = resolve; });
+  const deleting = coordinator.withProjectDeletion('project-a', async () => {
+    reportDeletionEntered();
+    await deletionGate;
+  });
+  await deletionEntered;
+  await assert.rejects(
+    coordinator.withScreenplayWorkbookRepair('project-a', async () => {}),
+    { code: 'PROJECT_TASK_BUSY' }
+  );
+  releaseDeletion();
+  await deleting;
+});
+
+test('screenplay workbook deletion guard fails closed for competing project state', async (context) => {
+  const cases = [
+    {
+      name: 'active execution lease',
+      prepare: async ({ cacheDir }) => {
+        const lease = await acquireProjectExecutionLease(cacheDir, {
+          executionId: `execution-${'9'.repeat(32)}`,
+          owner: 'builtin-imagegen',
+          state: 'prepared',
+          phase: 'generation',
+          label: 'competing generation',
+          startedAt: '2026-08-10T01:00:00.000Z',
+          expiresAt: '2026-08-10T01:15:00.000Z'
+        });
+        return async () => releaseProjectExecutionLease(cacheDir, {
+          executionId: lease.executionId, owner: lease.owner, token: lease.token
+        });
+      }
+    },
+    {
+      name: 'pending transaction',
+      fixtureOptions: { recoverTransaction: async () => undefined },
+      prepare: async ({ storage }) => {
+        await writeFile(storage.transactionJournal, json({ state: 'pending' }), 'utf8');
+        return async () => rm(storage.transactionJournal, { force: true });
+      }
+    },
+    {
+      name: 'active image progress',
+      prepare: async ({ storage }) => {
+        await writeFile(storage.imageProgress, json({
+          version: 3,
+          items: { asset: { backend: 'builtin', status: 'generating' } }
+        }), 'utf8');
+        return async () => rm(storage.imageProgress, { force: true });
+      }
+    },
+    {
+      name: 'competing operation lock',
+      expectedOperationLockKind: 'gallery_mutation',
+      prepare: async ({ storage }) => {
+        const lock = await acquirePipelineLock(storage.operationLock, {
+          kind: 'gallery_mutation', key: 'project-a', leaseMode: 'transient'
+        });
+        return async () => releasePipelineLock(storage.operationLock, { token: lock.token });
+      }
+    }
+  ];
+
+  for (const scenario of cases) {
+    await context.test(scenario.name, async (subtest) => {
+      const fixture = await makeFixture(subtest, scenario.fixtureOptions);
+      const storage = screenplayStoragePaths(fixture.cacheDir);
+      const workbookLock = await acquirePipelineLock(storage.pipelineLock, {
+        kind: 'workbook_build', key: 'current-formal', leaseMode: 'transient'
+      });
+      const cleanupBlocker = await scenario.prepare({ ...fixture, storage });
+      let deletionCalls = 0;
+
+      await assert.rejects(
+        fixture.coordinator.withProjectDeletion('project-a', async () => {
+          deletionCalls += 1;
+        }),
+        (error) => error.code === 'PROJECT_TASK_BUSY'
+          || error.code === 'PROJECT_TRANSACTION_RECOVERY_FAILED'
+      );
+
+      assert.equal(deletionCalls, 0);
+      assert.equal((await readPipelineLock(storage.pipelineLock)).token, workbookLock.token);
+      assert.equal(
+        (await readPipelineLock(storage.operationLock))?.kind ?? null,
+        scenario.expectedOperationLockKind ?? null
+      );
+      await cleanupBlocker();
+      await releasePipelineLock(storage.pipelineLock, { token: workbookLock.token });
+    });
+  }
+});
+
+test('project deletion rejects workbook-like and unknown main locks outside the screenplay whitelist', async (context) => {
+  const cases = [
+    { name: 'legacy workbook', kind: 'workbook_build', key: 'workbook', leaseMode: 'transient' },
+    { name: 'durable current formal', kind: 'workbook_build', key: 'current-formal', leaseMode: 'durable' },
+    { name: 'unknown lock', kind: 'unknown_work', key: 'current-formal', leaseMode: 'transient' }
+  ];
+  for (const scenario of cases) {
+    await context.test(scenario.name, async (subtest) => {
+      const { cacheDir, coordinator } = await makeFixture(subtest);
+      const storage = screenplayStoragePaths(cacheDir);
+      const lock = await acquirePipelineLock(storage.pipelineLock, scenario);
+      let deletionCalls = 0;
+
+      await assert.rejects(
+        coordinator.withProjectDeletion('project-a', async () => { deletionCalls += 1; }),
+        (error) => error.code === 'PROJECT_TASK_BUSY' && error.status === 409
+      );
+
+      assert.equal(deletionCalls, 0);
+      assert.equal(await readPipelineLock(storage.operationLock), null);
+      await releasePipelineLock(storage.pipelineLock, { token: lock.token });
+    });
+  }
 });
 
 test('external asset registration rejects every live ImageGen execution before mutation', async (context) => {

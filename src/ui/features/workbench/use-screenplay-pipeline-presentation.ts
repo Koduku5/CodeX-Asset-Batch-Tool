@@ -1,0 +1,97 @@
+import * as React from "react"
+
+import type { CurrentBatchPresentation } from "@/features/workbench/workbench-command-center-types"
+import type { ScreenplayPipelineTaskControl } from "@/features/workbench/screenplay-pipeline-model"
+import type { ScreenplayPipelineController } from "@/features/workbench/use-screenplay-pipeline-controller"
+
+export function useScreenplayPipelinePresentation({
+  controller,
+  onTaskControlChange,
+  onProgressChange,
+}: {
+  controller: ScreenplayPipelineController
+  onTaskControlChange?: (control: ScreenplayPipelineTaskControl | null) => void
+  onProgressChange?: (progress: CurrentBatchPresentation | null) => void
+}) {
+  const {
+    projectId, screenplayAvailable, taskControl, cases, completedEpisodes,
+    deliveryFinished, stageBusy, review, episodes, committedBlocks,
+    mergeBlocks, lifecycle, scheduling,
+  } = controller
+
+  React.useEffect(() => {
+    if (!projectId || !screenplayAvailable) {
+      onTaskControlChange?.(null)
+      return
+    }
+    onTaskControlChange?.(taskControl)
+  }, [
+    cases.length, completedEpisodes, deliveryFinished, onTaskControlChange,
+    projectId, screenplayAvailable, taskControl,
+  ])
+
+  React.useEffect(() => {
+    if (!projectId || !screenplayAvailable || deliveryFinished) {
+      onProgressChange?.(null)
+      return
+    }
+    if (stageBusy) {
+      const copy = {
+        split: ["剧本切分", "正在生成逐集结构化 JSON"],
+        "world-overview": ["世界观总览", "正在生成世界观总览"],
+        "asset-visual-specs": ["资产设定", "正在生成制作说明并发布当前正式资产 JSON"],
+        excel: ["Excel 制表", "正在从当前正式资产 JSON 生成 Excel"],
+        delivery: ["交付收尾", "正在依次生成世界观、制作说明、当前正式资产 JSON 与最终 Excel"],
+      }[stageBusy] ?? ["剧本资产流程", "正在处理当前阶段"]
+      onProgressChange?.({
+        phase: "preparing",
+        label: copy[0],
+        message: copy[1],
+        completed: 0,
+        failed: 0,
+        progress: { mode: "indeterminate" },
+        state: "running",
+        statusLabel: "处理中",
+      })
+      return
+    }
+    if (review) {
+      onProgressChange?.({
+        phase: "attention-required",
+        label: "等待人工审核",
+        message: cases.length > 0 ? `还有 ${cases.length} 个归并结果待确认` : "审核修改已完成，请确认人工审核结果",
+        completed: 0,
+        failed: 0,
+        progress: { mode: "determinate", done: 1, total: 1, percent: 100 },
+        state: "paused",
+        statusLabel: cases.length > 0 ? "待审核" : "可继续",
+      })
+      return
+    }
+    const extractionTotal = episodes.length
+    const extractionDone = Math.min(completedEpisodes, extractionTotal)
+    const extractionPending = extractionTotal === 0 || extractionDone < extractionTotal
+    const done = extractionPending ? extractionDone : committedBlocks
+    const total = Math.max(1, extractionPending ? extractionTotal : mergeBlocks.length)
+    const percent = Math.min(100, Math.round((done / total) * 100))
+    const paused = lifecycle === "paused"
+    onProgressChange?.({
+      phase: paused ? "paused" : taskControl.running ? "preparing" : "idle",
+      label: extractionPending ? "候选提取" : "逐块归并",
+      message: extractionPending
+        ? `已完成 ${extractionDone} / ${extractionTotal || "—"} 集候选提取`
+        : `已完成 ${committedBlocks} / ${mergeBlocks.length || "—"} 个归并块`,
+      completed: 0,
+      failed: 0,
+      progress: extractionTotal === 0 && mergeBlocks.length === 0
+        ? { mode: "none" }
+        : { mode: "determinate", done, total, percent },
+      state: paused ? "paused" : taskControl.running ? "running" : "idle",
+      statusLabel: paused ? "已暂停" : taskControl.running ? "运行中" : "等待开始",
+    })
+  }, [
+    cases.length, committedBlocks, completedEpisodes, deliveryFinished,
+    episodes.length, lifecycle, mergeBlocks.length, onProgressChange,
+    projectId, review, scheduling, screenplayAvailable, stageBusy, taskControl.running,
+  ])
+}

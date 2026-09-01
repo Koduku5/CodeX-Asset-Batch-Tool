@@ -7,11 +7,11 @@ const projectRoot = process.cwd()
 const read = (relativePath) => readFile(join(projectRoot, relativePath), "utf8")
 
 test("workbench loads Prompt Studio only on demand and exposes an intent prefetch", async () => {
-  const [app, destinations, shell, summary, loader] = await Promise.all([
+  const [app, destinations, shell, sidebar, loader] = await Promise.all([
     read("src/ui/features/workbench/workbench-app.tsx"),
     read("src/ui/features/workbench/workbench-destination-surfaces.tsx"),
     read("src/ui/features/workbench/workbench-shell.tsx"),
-    read("src/ui/features/workbench/workbench-project-summary.tsx"),
+    read("src/ui/features/workbench/workbench-command-sidebar.tsx"),
     read("src/ui/features/prompt-studio/prompt-studio-loader.tsx"),
   ])
 
@@ -31,8 +31,8 @@ test("workbench loads Prompt Studio only on demand and exposes an intent prefetc
   const openBranch = shell.slice(openBranchStart, shell.indexOf("} else {", openBranchStart))
   assert.ok(openBranchStart >= 0)
   assert.match(openBranch, /setDrawerMounted\(true\)[\s\S]*setDrawerOpen\(true\)/u)
-  assert.match(summary, /onPointerEnter=\{preloadPromptStudioDrawer\}/u)
-  assert.match(summary, /onFocus=\{preloadPromptStudioDrawer\}/u)
+  assert.match(sidebar, /onPointerEnter=\{item\.id === "prompt" \? preloadPromptStudioDrawer : undefined\}/u)
+  assert.match(sidebar, /onFocus=\{item\.id === "prompt" \? preloadPromptStudioDrawer : undefined\}/u)
   assert.equal((loader.match(/import\(["']@\/features\/prompt-studio\/prompt-studio-drawer["']\)/gu) ?? []).length, 1)
   assert.match(loader, /promptStudioDrawerPromise[\s\S]*if \(!promptStudioDrawerPromise\)/u)
   assert.match(loader, /useLayoutEffect[\s\S]*getElementById\("prompt-studio-drawer"\)\?\.focus/u)

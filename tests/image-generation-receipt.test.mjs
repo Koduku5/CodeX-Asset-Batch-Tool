@@ -10,7 +10,7 @@ import {
   readFile,
   readdir,
   rename,
-  rm,
+  rm as removePath,
   stat,
   symlink,
   writeFile,
@@ -20,6 +20,13 @@ import path from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+const rm = (target, options = {}) => removePath(target, {
+  ...options,
+  ...(process.platform === 'win32' && options.recursive === true
+    ? { maxRetries: 10, retryDelay: 100 }
+    : {}),
+});
 
 import {
   acquireProjectExecutionLease,
@@ -43,6 +50,7 @@ import {
 } from "../engine/scripts/lib/image-job/worker-receipt.mjs";
 import { loadImageJobQueueContext } from "../engine/scripts/lib/image-job/queue-context.mjs";
 import { createCurrentFormalAssetsDocument } from "../engine/scripts/lib/formal-assets-contract.mjs";
+import { screenplayStoragePaths } from "../engine/scripts/lib/project-storage-layout.mjs";
 import {
   configuredConcurrencyFor,
   openContext as openPooledGenerationContext,
@@ -152,6 +160,12 @@ const PNG_DIFFERENT = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
   "base64",
 );
+const removeCrashFixture = (root) => rm(root, {
+  recursive: true,
+  force: true,
+  maxRetries: process.platform === 'win32' ? 10 : 0,
+  retryDelay: process.platform === 'win32' ? 100 : 0,
+});
 const SHEETS = ["角色", "生物", "群演", "场景", "道具"];
 const TEST_RUNTIME_GENERATION = "a".repeat(32);
 
@@ -512,9 +526,19 @@ test("built-in queue loading accepts seasonal IDs from current formal fields and
   const formalAssetsText = `${JSON.stringify(formalAssets, null, 2)}\n`;
   delete queue.validationReceipt;
   queue.eligibilityFingerprint = `formal:${sha256(formalAssetsText)}`;
+  queue.assetRegistration = {
+    version: 1,
+    source: "external-workbook",
+    filename: "第一版.xlsx",
+    sha256: "7".repeat(64),
+    registeredAt: "2026-08-21T01:00:00.000Z",
+    assetCount: 1,
+  };
+  const registrationPath = screenplayStoragePaths(cacheDir).externalAssetRegistration;
   await Promise.all([
     writeJson(queuePath, queue),
     writeFile(path.join(cacheDir, "正式资产.json"), formalAssetsText, "utf8"),
+    writeJson(registrationPath, queue.assetRegistration),
   ]);
 
   const loadContext = () => loadImageJobQueueContext({
@@ -533,6 +557,14 @@ test("built-in queue loading accepts seasonal IDs from current formal fields and
 
   const context = await loadContext();
   assert.equal(context.itemByKey.get(item.key)?.assetId, "CHR-001-S07");
+
+  await writeJson(registrationPath, {
+    ...queue.assetRegistration,
+    filename: "第二版.xlsx",
+    sha256: "8".repeat(64),
+    registeredAt: "2026-08-21T02:00:00.000Z",
+  });
+  await assert.rejects(loadContext(), /外部资产注册已变化/u);
 
   await writeJson(path.join(cacheDir, "正式资产.json"), createCurrentFormalAssetsDocument([]));
   await assert.rejects(loadContext(), /当前正式资产已变化/u);
@@ -563,6 +595,13 @@ test("an inactive candidate needs no final request and cannot advance the active
   const claimed = await runJson(getScript, [project.root]);
   assert.equal(claimed.job.key, project.item.key);
   assert.equal(Object.hasOwn(inactive, "builtinRequest"), false);
+  const generationStarted = JSON.parse(await readFile(
+    screenplayStoragePaths(path.join(project.root, "cache")).imageGenerationStarted,
+    "utf8",
+  ));
+  assert.equal(generationStarted.kind, "image-generation-started");
+  assert.equal(generationStarted.lane, "generation");
+  assert.equal(generationStarted.backend, "builtin");
 
   const progressBefore = await readFile(progressPath, "utf8");
   await assert.rejects(
@@ -2860,7 +2899,7 @@ test("formal candidate preparation preserves unowned crash objects and reuses du
   for (const [crashStage, publicationId, ownedBeforeCrash] of stages) {
     await t.test(crashStage, async (child) => {
       const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-create-phase-"));
-      child.after(() => rm(root, { recursive: true, force: true }));
+      child.after(() => removeCrashFixture(root));
       const stagedPath = path.join(root, "staged.png");
       const outputRoot = path.join(root, "formal");
       const outputPath = path.join(outputRoot, "result.png");
@@ -2924,7 +2963,7 @@ test("formal publication replays every durable owner-scaffold retirement phase",
   for (const [crashStage, publicationId] of stages) {
     await t.test(crashStage, async (child) => {
       const root = await mkdtemp(path.join(os.tmpdir(), "imagegen-output-retire-phase-"));
-      child.after(() => rm(root, { recursive: true, force: true }));
+      child.after(() => removeCrashFixture(root));
       const stagedPath = path.join(root, "staged.png");
       const outputRoot = path.join(root, "formal");
       const outputPath = path.join(outputRoot, "result.png");

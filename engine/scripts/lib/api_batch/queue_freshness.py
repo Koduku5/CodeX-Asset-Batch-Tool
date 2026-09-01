@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
-from api_batch.file_runtime import cached_file_sha256, is_within
+from api_batch.file_runtime import cached_file_sha256, is_within, read_json
 from api_batch.image_validation import valid_reference_image
 from api_batch.progress_store import clean_text
 from api_batch.queue_validation import queue_operation, safe_relative_parts, valid_api_prompt_batch
@@ -15,24 +16,61 @@ from project_storage_layout import screenplay_storage_paths
 
 
 FORMAL_ELIGIBILITY_PREFIX = "formal:"
+ASSET_TABLE_ELIGIBILITY_PREFIX = "asset-table:"
 
 
-def external_asset_registration_valid(queue: dict) -> bool:
-    registration = queue.get("assetRegistration")
+def external_asset_registration_binding(value) -> dict | None:
+    registration = value
     if not isinstance(registration, dict):
-        return False
+        return None
     sha256 = registration.get("sha256")
-    return (
-        registration.get("version") == 1
+    if not (
+        set(registration) == {
+            "version", "source", "filename", "sha256", "registeredAt", "assetCount",
+        }
+        and registration.get("version") == 1
         and registration.get("source") == "external-workbook"
         and isinstance(registration.get("filename"), str)
         and bool(registration["filename"].strip())
         and isinstance(sha256, str)
         and len(sha256) == 64
-        and all(character in "0123456789abcdef" for character in sha256.lower())
-        and queue.get("eligibilityFingerprint") == f"external:{sha256}"
-        and queue.get("registrationPendingBuild") is not True
-    )
+        and all(character in "0123456789abcdef" for character in sha256)
+        and isinstance(registration.get("registeredAt"), str)
+        and bool(registration["registeredAt"].strip())
+        and isinstance(registration.get("assetCount"), int)
+        and not isinstance(registration["assetCount"], bool)
+        and 1 <= registration["assetCount"] <= 50_000
+    ):
+        return None
+    try:
+        datetime.fromisoformat(registration["registeredAt"].replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dict(registration)
+
+
+def asset_table_source_binding(value) -> dict | None:
+    if not isinstance(value, dict) or set(value) != {
+        "version", "source", "filename", "sha256", "importedAt", "assetCount",
+    }:
+        return None
+    if (
+        value.get("version") != 1
+        or value.get("source") != "selected-asset-workbook"
+        or not clean_text(value.get("filename"))
+        or not isinstance(value.get("sha256"), str)
+        or len(value["sha256"]) != 64
+        or any(character not in "0123456789abcdef" for character in value["sha256"])
+        or not isinstance(value.get("assetCount"), int)
+        or isinstance(value["assetCount"], bool)
+        or not 1 <= value["assetCount"] <= 50_000
+    ):
+        return None
+    try:
+        datetime.fromisoformat(str(value.get("importedAt", "")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dict(value)
 
 def resolve_skill_file(relative_path: str, label: str, skill_root: Path) -> Path:
     if not clean_text(relative_path):
@@ -145,8 +183,36 @@ def queue_freshness_errors(
         else:
             if eligibility != f"{FORMAL_ELIGIBILITY_PREFIX}{current}":
                 errors.append("当前正式资产已变化，请重新经过 Prompt Studio 生成出图队列")
-    elif not external_asset_registration_valid(queue):
-        errors.append("出图队列未绑定当前正式资产，请重新经过 Prompt Studio 生成")
+    elif eligibility.startswith(ASSET_TABLE_ELIGIBILITY_PREFIX):
+        binding = asset_table_source_binding(queue.get("assetTableSource"))
+        if binding is None:
+            errors.append("出图队列的资产表来源绑定无效，请重新根据资产表建立批量队列")
+        elif eligibility != f"{ASSET_TABLE_ELIGIBILITY_PREFIX}{binding['sha256']}":
+            errors.append("出图队列的资产表来源指纹不一致，请重新根据资产表建立批量队列")
+        elif len(queue.get("items", [])) != binding["assetCount"]:
+            errors.append("出图队列的资产数量与资产表来源不一致")
+    else:
+        errors.append("出图队列未绑定正式资产或所选资产表，请重新建立批量队列")
+
+    if eligibility.startswith(FORMAL_ELIGIBILITY_PREFIX):
+        storage = screenplay_storage_paths(cache_dir)
+        try:
+            current_registration = read_json(storage.external_asset_registration)
+        except FileNotFoundError:
+            current_binding = None
+        except (OSError, json.JSONDecodeError):
+            errors.append("当前外部资产注册不存在或无法读取")
+            current_binding = None
+        else:
+            current_binding = external_asset_registration_binding(current_registration)
+            if current_binding is None:
+                errors.append("当前外部资产注册无效")
+        queue_has_binding = "assetRegistration" in queue
+        queue_binding = external_asset_registration_binding(queue.get("assetRegistration"))
+        if queue_has_binding and queue_binding is None:
+            errors.append("队列外部资产注册绑定无效")
+        if current_binding != queue_binding:
+            errors.append("外部资产注册已变化，请重新经过 Prompt Studio 生成出图队列")
 
     if valid_api_prompt_batch(queue, image_sheet_order):
         resources = queue.get("routingResourceFingerprints")
@@ -202,6 +268,8 @@ def queue_execution_fingerprint(queue: dict, *, api_fingerprint: str) -> str:
         "builtAt": queue.get("builtAt"),
         "routingFingerprint": queue.get("routingFingerprint"),
         "eligibilityFingerprint": queue.get("eligibilityFingerprint"),
+        "assetRegistration": queue.get("assetRegistration"),
+        "assetTableSource": queue.get("assetTableSource"),
         "validationReceipt": queue.get("validationReceipt"),
         "apiExecutionFingerprint": api_fingerprint,
         "items": item_payloads,

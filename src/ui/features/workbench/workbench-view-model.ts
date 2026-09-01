@@ -14,6 +14,9 @@ import {
   builtinGenerationRunProgress,
   deriveTaskProgress,
 } from "@/services/task-progress.mjs"
+import {
+  PIPELINE_STAGE_DESCRIPTORS,
+} from "@/../shared/pipeline-stage-descriptors.mjs"
 
 export { deriveVisibleWorkbenchTask }
 
@@ -143,14 +146,15 @@ export function derivePipelinePresentation({
   const pendingAssetCount = snapshot?.pending?.known === true
     ? Math.max(0, Number(snapshot.pending.count) || 0)
     : 0
-  const pipelineStages = snapshot?.pipeline?.stages ?? [
-    { id: "split", label: "剧本切分", state: "idle" },
-    { id: "analysis", label: "分析与累计", state: "idle" },
-    { id: "world-overview", label: "世界观总览", state: "idle" },
-    { id: "asset-visual-specs", label: "资产设定", state: "idle" },
-    { id: "excel", label: "Excel 制表", state: "idle" },
-    { id: "generation", label: "资产出图", state: "idle" },
-  ]
+  const pipelineStages = snapshot?.pipeline?.stages ?? PIPELINE_STAGE_DESCRIPTORS.map(({
+    id, label, action, interaction,
+  }) => ({
+    id,
+    label,
+    state: "idle",
+    ...(action === null ? {} : { action }),
+    ...(interaction === null ? {} : { interaction }),
+  }))
   const pendingAssetsReady = pendingAssetCount > 0
     && pipelineStages.find((stage: JsonRecord) => stage.id === "analysis")?.state === "complete"
     && pipelineStages.find((stage: JsonRecord) => stage.id === "world-overview")?.state === "complete"
@@ -239,9 +243,15 @@ export function derivePipelinePresentation({
     : null
   const showVisualSpecsCard = pipelineActuallyRunning && (currentPipelinePhase === "asset-visual-specs"
     || visualSpecsStage?.state === "active")
-  const screenplaySource = snapshot?.screenplay?.label
-    ?? snapshot?.screenplay?.filename
-    ?? "尚未导入剧本"
+  const externalAssetFilename = snapshot?.pipeline?.externalAssetRegistration?.filename
+  const externalAssetRoute = pipelineStages.slice(0, 4).every((stage: JsonRecord) => (
+    stage.state === "skipped"
+  ))
+  const screenplaySource = Number(snapshot?.screenplay?.count) > 0
+    ? snapshot?.screenplay?.label ?? snapshot?.screenplay?.filename ?? "已导入剧本"
+    : (typeof externalAssetFilename === "string" && externalAssetFilename.trim()
+      ? `外部资产表：${externalAssetFilename.trim()}`
+      : externalAssetRoute ? "外部资产表" : "尚未导入剧本")
   const completedStageCount = displayPipelineStages.filter((stage: JsonRecord) => (
     ["complete", "registered", "skipped"].includes(String(stage.state))
   )).length

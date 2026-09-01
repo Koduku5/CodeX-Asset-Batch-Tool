@@ -98,15 +98,32 @@ test('external asset import is rejected when Gallery already contains an image',
   assert.equal(await exists(fixture.registrationPath), false);
 });
 
-test('external asset import is allowed when Gallery and recycle bin are empty even if purge tombstones remain', async (context) => {
+test('external asset replacement ignores historical generation facts after Gallery and recycle bin are empty', async (context) => {
   const fixture = await makeFixture(context);
+  const storage = screenplayStoragePaths(fixture.cacheRoot);
   const purgeDirectory = join(fixture.projectRoot, '.ka', 'state', 'gallery', 'trash-purges');
-  await mkdir(purgeDirectory, { recursive: true });
-  await writeJson(join(purgeDirectory, 'delete-0001.json'), {
-    version: 1,
-    kind: 'gallery-trash-purge',
-    purgedImageIds: [`img-${'d'.repeat(64)}`]
-  });
+  const revisionDirectory = join(fixture.projectRoot, '.ka', 'state', 'image-revisions');
+  await Promise.all([
+    mkdir(purgeDirectory, { recursive: true }),
+    mkdir(revisionDirectory, { recursive: true })
+  ]);
+  await Promise.all([
+    writeJson(storage.imageGenerationStarted, {
+      version: 1, kind: 'image-generation-started',
+      startedAt: '2026-09-01T01:02:03.000Z', lane: 'generation', backend: 'builtin'
+    }),
+    writeJson(storage.imageProgress, {
+      version: 3,
+      items: { '角色:CHAR-001': { backend: 'api', status: 'completed', attempts: 1 } }
+    }),
+    writeJson(join(revisionDirectory, 'progress.json'), {
+      version: 2, kind: 'image-revision-progress', updatedAt: '2026-09-01T01:02:03.000Z',
+      items: { 'img-old-failure': { status: 'failed', attempts: 1 } }
+    }),
+    writeJson(join(purgeDirectory, 'delete-0001.json'), {
+      version: 1, kind: 'gallery-trash-purge', purgedImageIds: [`img-${'d'.repeat(64)}`]
+    })
+  ]);
 
   const service = createService(fixture);
   await service.registerWorkbook({

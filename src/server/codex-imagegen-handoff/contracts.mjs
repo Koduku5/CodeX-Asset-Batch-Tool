@@ -8,6 +8,11 @@ import {
 } from '../../../engine/scripts/lib/image_queue_item_builder.mjs';
 import { MAX_IMAGE_ATTEMPTS, matchesAssetId } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import { makeImagegenOrchestratorHandoffText } from '../imagegen-orchestrator-ticket.mjs';
+import {
+  inspectImageQueueAssetSource
+} from './queue-source-contracts.mjs';
+
+export { validPendingExternalAssetRegistration } from './queue-source-contracts.mjs';
 
 export const CODEX_IMAGEGEN_HANDOFF_SUMMARY_VERSION = 3;
 export const MAX_STATE_BYTES = 64 * 1024 * 1024;
@@ -30,34 +35,7 @@ const PROGRESS_STATUSES = new Set(['generating', 'completed', 'failed', 'classif
 const PROGRESS_BACKENDS = new Set(['builtin', 'api']);
 const TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
-const FORMAL_ELIGIBILITY_PATTERN = /^formal:[a-f0-9]{64}$/u;
 const RUN_ID_PATTERN = /^builtin-run-[a-f0-9]{32}$/u;
-
-const validExternalAssetRegistrationRecord = (registration) => isObject(registration)
-  && registration.version === 1
-  && registration.source === 'external-workbook'
-  && cleanText(registration.filename)
-  && SHA256_PATTERN.test(cleanText(registration.sha256))
-  && Number.isFinite(Date.parse(registration.registeredAt))
-  && Number.isInteger(registration.assetCount)
-  && registration.assetCount >= 1
-  && registration.assetCount <= 50_000;
-
-export const validPendingExternalAssetRegistration = (queue) => {
-  const registration = queue?.assetRegistration;
-  return validExternalAssetRegistrationRecord(registration)
-    && queue?.version === 4
-    && queue?.registrationPendingBuild === true
-    && Array.isArray(queue?.items)
-    && queue.items.length <= MAX_QUEUE_ITEMS;
-};
-
-const validExternalAssetRegistration = (queue) => {
-  const registration = queue?.assetRegistration;
-  return validExternalAssetRegistrationRecord(registration)
-    && queue?.eligibilityFingerprint === `external:${registration.sha256}`
-    && queue?.registrationPendingBuild !== true;
-};
 
 const REASON_MESSAGES = Object.freeze({
   READY: '项目已具备交给 Codex 执行单项内置出图的基本状态',
@@ -118,17 +96,18 @@ const isSafeRelativePath = (value, { prefix = null } = {}) => {
 };
 
 export const validateQueue = (queue) => {
-  const externalRegistration = validExternalAssetRegistration(queue);
-  const usesCurrentFormalAssets = FORMAL_ELIGIBILITY_PATTERN.test(
-    cleanText(queue?.eligibilityFingerprint)
-  );
+  const {
+    assetRegistration,
+    assetTableSource,
+    usesCurrentFormalAssets,
+    usesSelectedAssetTable,
+    valid: validAssetSource
+  } = inspectImageQueueAssetSource(queue);
   if (
     ![4, QUEUE_VERSION].includes(queue.version)
+    || !validAssetSource
     || !Number.isFinite(Date.parse(queue.builtAt))
     || !SHA256_PATTERN.test(cleanText(queue.routingFingerprint))
-    || (!externalRegistration
-      && !SHA256_PATTERN.test(cleanText(queue.eligibilityFingerprint))
-      && !FORMAL_ELIGIBILITY_PATTERN.test(cleanText(queue.eligibilityFingerprint)))
     || !Array.isArray(queue.items)
     || queue.items.length > MAX_QUEUE_ITEMS
   ) {
@@ -145,7 +124,7 @@ export const validateQueue = (queue) => {
       || !SHEET_SET.has(item.sheetName)
       || !cleanText(item.assetId)
       || !matchesAssetId(item.sheetName, cleanText(item.assetId), {
-        externalAssetSource: Boolean(externalRegistration) || usesCurrentFormalAssets
+        externalAssetSource: usesCurrentFormalAssets || usesSelectedAssetTable
       })
       || typeof item.assetName !== 'string'
       || typeof item.productionNotes !== 'string'
@@ -162,6 +141,9 @@ export const validateQueue = (queue) => {
     }
     keys.add(item.key);
     itemsByKey.set(item.key, item);
+  }
+  if (assetTableSource && queue.items.length !== assetTableSource.assetCount) {
+    fail('STATE_INVALID', '资产表来源数量与出图队列不一致');
   }
   const scopedQueue = operation === 'generate' && isObject(queue.builtinPromptBatch);
   if (scopedQueue) {
@@ -256,6 +238,9 @@ export const validateQueue = (queue) => {
       claimableKeys: new Set(scope.itemKeys.filter((key) => !classificationFailedKeys.has(key))),
       classificationFailedKeys,
       enabledSheets,
+      assetRegistration,
+      assetTableSource,
+      usesCurrentFormalAssets,
       itemsByKey
     });
   }
@@ -271,6 +256,9 @@ export const validateQueue = (queue) => {
     claimableKeys: new Set(),
     classificationFailedKeys: new Set(),
     enabledSheets: new Set(),
+    assetRegistration,
+    assetTableSource,
+    usesCurrentFormalAssets,
     itemsByKey
   });
 };

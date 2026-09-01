@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 
+import { PIPELINE_STAGE_ID_BY_TASK_ACTION } from '../../shared/pipeline-stage-descriptors.mjs';
 import { DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH } from '../software-skill-layout.mjs';
 
 const CODEX_AGENT_WORKER_PATH = fileURLToPath(
@@ -7,22 +8,6 @@ const CODEX_AGENT_WORKER_PATH = fileURLToPath(
 );
 
 export { DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH };
-
-const PIPELINE_STAGE_BY_ACTION = Object.freeze({
-  'environment-check': 'split',
-  split: 'split',
-  'analyze-screenplay': 'analysis',
-  'build-world-overview': 'world-overview',
-  'complete-asset-visual-specs': 'asset-visual-specs',
-  'finalize-after-confirmation': 'asset-visual-specs',
-  'validate-and-build-workbook': 'excel',
-  'build-builtin-queue': 'excel',
-  'run-split-stage': 'split',
-  'run-analysis-stage': 'analysis',
-  'run-world-overview-stage': 'world-overview',
-  'run-asset-visual-specs-stage': 'asset-visual-specs',
-  'run-excel-stage': 'excel'
-});
 
 const makeCodexAgentCommand = (
   action,
@@ -286,7 +271,7 @@ const makeSequencedActionSpec = (actions) => {
         if (id === 'split' && Number.isInteger(taskOptions?.resumeAnalysisEpisode)) return [];
         const pipelineStage = id === 'environment-check'
           ? null
-          : spec.pipelineStage ?? PIPELINE_STAGE_BY_ACTION[id] ?? null;
+          : spec.pipelineStage ?? PIPELINE_STAGE_ID_BY_TASK_ACTION[id] ?? null;
         return spec.makeCommands(projectRoot, stepFiles, softwareSkillsRegistryPath, taskOptions)
           .map((command) => pipelineStage ? { ...command, pipelineStage } : command);
       });
@@ -322,6 +307,8 @@ export const resolvePipelineActionSpec = (action, {
   return ACTION_SPECS[action] ?? null;
 };
 
-export const pipelinePhaseForTaskAction = (action) => PIPELINE_STAGE_BY_ACTION[action] ?? null;
+export const pipelinePhaseForTaskAction = (action) => (
+  PIPELINE_STAGE_ID_BY_TASK_ACTION[action] ?? null
+);
 
 export const PIPELINE_TASK_ACTIONS = Object.freeze(Object.keys(ACTION_SPECS));

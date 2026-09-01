@@ -23,12 +23,17 @@ import {
   validateBuiltinPromptDefinition
 } from '../pipeline_runtime.mjs';
 import { imageQueueScopeIsValid } from '../image_queue_item_builder.mjs';
-import { readCurrentFormalAssetRecords } from '../image_queue_asset_source.mjs';
+import {
+  assetTableQueueSourceFromQueue,
+  externalAssetRegistrationBindingFromQueue,
+  readCurrentFormalAssetRecords,
+} from '../image_queue_asset_source.mjs';
 import { validateFinalBuiltinRequest } from './final-request.mjs';
 
 const VIEWER_SAFE_REFERENCE_MAX_BYTES = 3 * 1024 * 1024;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const CURRENT_FORMAL_FINGERPRINT_PATTERN = /^formal:[a-f0-9]{64}$/u;
+const ASSET_TABLE_FINGERPRINT_PATTERN = /^asset-table:[a-f0-9]{64}$/u;
 const NORMALIZER_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..', '..', 'pipeline', 'normalize_reference_image.py'
@@ -117,6 +122,9 @@ export async function loadImageJobQueueContext({
   const usesCurrentFormalAssets = CURRENT_FORMAL_FINGERPRINT_PATTERN.test(
     cleanText(queue?.eligibilityFingerprint)
   );
+  const usesSelectedAssetTable = ASSET_TABLE_FINGERPRINT_PATTERN.test(
+    cleanText(queue?.eligibilityFingerprint)
+  );
   if (
     !isObject(queue)
     || ![4, 5].includes(queue.version)
@@ -130,14 +138,22 @@ export async function loadImageJobQueueContext({
   if (cleanText(queue.operation) && queue.operation !== 'generate') {
     throw new Error('当前队列属于 API 参考图批量重绘，不能交给内置 image_gen 执行');
   }
-  if (!usesCurrentFormalAssets) {
-    throw new Error('当前出图队列未绑定唯一正式资产文件，请重新建立出图队列');
+  if (!usesCurrentFormalAssets && !usesSelectedAssetTable) {
+    throw new Error('当前出图队列未绑定正式资产或所选资产表，请重新建立出图队列');
   }
-  const currentFormal = await readCurrentFormalAssetRecords(cacheDir, [
-    '角色', '生物', '群演', '场景', '道具'
-  ]);
-  if (queue.eligibilityFingerprint !== `formal:${currentFormal.sha256}`) {
-    throw new Error('当前正式资产已变化，请重新建立出图队列');
+  if (usesCurrentFormalAssets) {
+    const currentFormal = await readCurrentFormalAssetRecords(cacheDir, [
+      '角色', '生物', '群演', '场景', '道具'
+    ]);
+    if (queue.eligibilityFingerprint !== `formal:${currentFormal.sha256}`) {
+      throw new Error('当前正式资产已变化，请重新建立出图队列');
+    }
+    const queueRegistration = externalAssetRegistrationBindingFromQueue(queue);
+    if (canonicalSha256(queueRegistration) !== canonicalSha256(currentFormal.assetRegistration)) {
+      throw new Error('外部资产注册已变化，请重新建立出图队列');
+    }
+  } else {
+    assetTableQueueSourceFromQueue(queue, ['角色', '生物', '群演', '场景', '道具']);
   }
   const validationReceipt = null;
   if (queue.items.length === 0) {
@@ -275,7 +291,7 @@ export async function loadImageJobQueueContext({
       batchCandidateKeys.add(item.key);
     }
     if (!matchesAssetId(item.sheetName, cleanText(item.assetId), {
-      externalAssetSource: usesCurrentFormalAssets
+      externalAssetSource: usesCurrentFormalAssets || usesSelectedAssetTable
     })) {
       throw new Error(`任务资产ID无效：${item.key}；请重新建立出图队列`);
     }

@@ -10,6 +10,9 @@ import {
 } from '../src/server/imagegen-production-lane-ports.mjs';
 import * as generationWorkerModule from '../engine/scripts/lib/image-job/pooled-worker.mjs';
 import * as galleryWorkerModule from '../engine/scripts/lib/image-revision/pooled-worker.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
+import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
+import { resolveProjectScreenplayRoot } from '../src/server/project-storage/layout.mjs';
 
 const RUNTIME = 'a'.repeat(32);
 const fence = (lane, executionId = 'execution-0123456789abcdef0123456789abcdef') => ({
@@ -88,6 +91,7 @@ test('pooled claim authority is branded, frozen, and absent from public start su
 test('generation lane port consumes only the sidecar action channel and forwards exact fences', async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-generation-port-'));
   context.after(() => rm(root, { recursive: true, force: true }));
+  await ensureCurrentProjectLayoutV4(root);
   const calls = [];
   const stagedPath = path.join(root, 'claim-staging', 'generated-output.png');
   let originalGateCalls = 0;
@@ -208,6 +212,18 @@ test('generation lane port consumes only the sidecar action channel and forwards
   assert.equal(calls.filter(([kind]) => kind === 'claim').length, claimsBeforeMismatch);
   const claimed = await port.claimNext({ execution, slot: 1, claimFence });
   assert.equal(claimed.queueItemKey, 'asset-a');
+  const cacheDir = await resolveProjectScreenplayRoot(root);
+  const started = JSON.parse(
+    await readFile(screenplayStoragePaths(cacheDir).imageGenerationStarted, 'utf8')
+  );
+  assert.equal(Number.isFinite(Date.parse(started.startedAt)), true);
+  assert.deepEqual({ ...started, startedAt: '<timestamp>' }, {
+    version: 1,
+    kind: 'image-generation-started',
+    startedAt: '<timestamp>',
+    lane: 'generation',
+    backend: 'builtin'
+  });
   const rehydrated = await port.rehydrateClaim({ execution, claimFence });
   assert.equal(rehydrated.queueItemKey, 'asset-a');
   const replacementFence = { ...claimFence, claimId: 'claim-b', nonce: 'nonce-b', fenceEpoch: 1 };
@@ -601,6 +617,7 @@ test('generation finalization reconciles committed renewals and releases with un
 test('Gallery revision and derivation ports retain distinct canonical lanes over one supervisor', async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-ports-'));
   context.after(() => rm(root, { recursive: true, force: true }));
+  await ensureCurrentProjectLayoutV4(root);
   const calls = [];
   const revisionBatch = `rev-batch-${'1'.repeat(32)}`;
   const derivationBatch = `rev-batch-${'2'.repeat(32)}`;
@@ -680,7 +697,13 @@ test('Gallery revision and derivation ports retain distinct canonical lanes over
   const revisionFence = fence('gallery-revision', revisionExecution.executionId);
   const derivationFence = fence('gallery-derivation', derivationExecution.executionId);
   await revision.claimNext({ execution: revisionExecution, slot: 1, claimFence: revisionFence });
+  const cacheDir = await resolveProjectScreenplayRoot(root);
+  const startedPath = screenplayStoragePaths(cacheDir).imageGenerationStarted;
+  const firstStarted = JSON.parse(await readFile(startedPath, 'utf8'));
+  assert.equal(firstStarted.lane, 'gallery-revision');
+  assert.equal(firstStarted.backend, 'builtin');
   await derivation.claimNext({ execution: derivationExecution, slot: 1, claimFence: derivationFence });
+  assert.deepEqual(JSON.parse(await readFile(startedPath, 'utf8')), firstStarted);
   await revision.rehydrateClaim({ execution: revisionExecution, claimFence: revisionFence });
   await derivation.rehydrateClaim({ execution: derivationExecution, claimFence: derivationFence });
   const claimCalls = calls.filter(([kind]) => kind === 'claim');

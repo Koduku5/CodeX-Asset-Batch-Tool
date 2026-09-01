@@ -246,6 +246,7 @@ def run_item(
             not in {"submitting", "submission_unknown", "submission_visibility_check"},
         )
         store.set(key, dict(state))
+        store.record_generation_started("api")
     else:
         request_id = "asset-" + uuid.uuid4().hex
         task_id = request_id
@@ -280,6 +281,7 @@ def run_item(
         }
         transitions.state = state
         store.set(key, dict(state))
+        store.record_generation_started("api")
         return submit_task(auth, item, reference_urls, request_id)
 
     try:

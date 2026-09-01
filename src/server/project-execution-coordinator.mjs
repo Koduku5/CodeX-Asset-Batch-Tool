@@ -1,158 +1,37 @@
-import { lstat, readFile, realpath } from 'node:fs/promises';
-import { relative, resolve } from 'node:path';
-
 import {
   acquirePipelineLock,
   acquireProjectExecutionLease,
   classifyProjectExecutionLease,
   normalizeProjectExecutionLease,
   releasePipelineLock,
+  releasePipelineLockIfPresent,
   releaseProjectExecutionLease,
   renewProjectExecutionLease,
   runWithProjectExecutionContext
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { PipelineTransactionProtocolError, recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
-import { PipelineTaskRunnerError, escapesRoot } from './pipeline-task/contracts.mjs';
+import { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
 import {
+  isDrainableScreenplayWorkbookLock,
   isResumablePipelineAction,
   projectExecutionBlocked
 } from './project-execution-blockers.mjs';
-import {
-  canonicalProjectRoot,
-  resumableAnalysisEpisode,
-  rootPathFromResolution
-} from './pipeline-task/runtime-resolution.mjs';
+import { resumableAnalysisEpisode } from './pipeline-task/runtime-resolution.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { assertCurrentProjectLayoutV4 } from './project-storage/current-project-layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
-import { getImageRevisionPaths } from '../../engine/scripts/lib/image-revision/paths.mjs';
-import {
-  makeEmptyImageRevisionQueue,
-  validateImageRevisionQueue
-} from '../../engine/scripts/lib/image-revision/queue-contracts.mjs';
-import {
-  makeEmptyImageRevisionProgress,
-  validateImageRevisionProgress
-} from '../../engine/scripts/lib/image-revision/progress-contracts.mjs';
-import { validateSupervisorStore } from './gallery/revision-supervisor-state.mjs';
 import { createExternalAssetRegistrationAdmission } from './external-asset-registration-admission.mjs';
 import { createProjectExecutionLeaseFacade } from './project-execution-lease-facade.mjs';
-const MAX_STATE_BYTES = 16 * 1024 * 1024;
-const MAX_LOCK_BYTES = 64 * 1024;
-const API_BATCH_OPERATIONS = new Set(['generate', 'directory_redraw']);
-const DERIVATION_OPERATIONS = new Set(['derivation', 'derivation_revision']);
-const GALLERY_IMAGEGEN_LANES = new Set(['gallery-revision', 'gallery-derivation']);
-
-const busy = (message = '该项目已有任务或出图会话正在运行') => {
-  throw new PipelineTaskRunnerError('PROJECT_TASK_BUSY', message, { status: 409 });
-};
-
-const directJson = async (cacheDir, targetValue, { required = false, maxBytes = MAX_STATE_BYTES } = {}) => {
-  const target = resolve(targetValue);
-  const expectedRelative = relative(cacheDir, target);
-  if (!expectedRelative || escapesRoot(expectedRelative)) {
-    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', '项目执行状态文件越出 Cache', { status: 409 });
-  }
-  let info;
-  try {
-    info = await lstat(target);
-  } catch (error) {
-    if (!required && error?.code === 'ENOENT') return null;
-    throw new PipelineTaskRunnerError('PROJECT_STATE_UNAVAILABLE', '项目执行状态不可读取', { status: 503 });
-  }
-  if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > maxBytes) {
-    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', '项目执行状态文件不安全', { status: 409 });
-  }
-  const canonical = await realpath(target);
-  if (escapesRoot(relative(cacheDir, canonical)) || relative(cacheDir, canonical) !== expectedRelative) {
-    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', '项目执行状态文件越出 Cache', { status: 409 });
-  }
-  try {
-    return JSON.parse(await readFile(canonical, 'utf8'));
-  } catch {
-    throw new PipelineTaskRunnerError('PROJECT_STATE_INVALID', '项目执行状态不是有效 JSON', { status: 409 });
-  }
-};
-
-const cacheForProject = async (
-  projectId, resolveProjectRoot, resolveProjectCache, migrateProjectLayout
-) => {
-  const projectRoot = await canonicalProjectRoot(rootPathFromResolution(await resolveProjectRoot(projectId)));
-  const resolveContainedCache = async () => {
-    const cacheDir = await realpath(await resolveProjectCache(projectRoot, { create: true }));
-    if (escapesRoot(relative(projectRoot, cacheDir)) || relative(projectRoot, cacheDir) === '') {
-      throw new PipelineTaskRunnerError(
-        'PROJECT_STATE_UNSAFE',
-        '项目缓存目录越出项目根目录',
-        { status: 409 }
-      );
-    }
-    return cacheDir;
-  };
-  await resolveContainedCache();
-  await migrateProjectLayout(projectRoot);
-  const cacheDir = await resolveContainedCache();
-  return { projectRoot, cacheDir };
-};
-
-const optionalProjectJson = async (projectRoot, target, label, maxBytes = MAX_STATE_BYTES) => {
-  const containment = relative(projectRoot, target);
-  if (!containment || escapesRoot(containment)) {
-    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', `${label}越出项目根`, { status: 409 });
-  }
-  let info;
-  try { info = await lstat(target); } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw error;
-  }
-  if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > maxBytes) {
-    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', `${label}不是安全 JSON 文件`, { status: 409 });
-  }
-  const canonical = await realpath(target);
-  if (escapesRoot(relative(projectRoot, canonical))) {
-    throw new PipelineTaskRunnerError('PROJECT_STATE_UNSAFE', `${label}越出项目根`, { status: 409 });
-  }
-  try { return JSON.parse(await readFile(canonical, 'utf8')); } catch {
-    throw new PipelineTaskRunnerError('PROJECT_STATE_INVALID', `${label}不是有效 JSON`, { status: 409 });
-  }
-};
-
-const galleryActivityKinds = async (projectRoot) => {
-  const paths = getImageRevisionPaths(projectRoot);
-  const supervisorPath = resolve(paths.revisionCacheDir, 'supervisor.json');
-  const [rawQueue, rawProgress, rawSupervisor] = await Promise.all([
-    optionalProjectJson(projectRoot, paths.queuePath, '图库队列'),
-    optionalProjectJson(projectRoot, paths.progressPath, '图库进度'),
-    optionalProjectJson(projectRoot, supervisorPath, '图库调度状态')
-  ]);
-  if (!rawQueue && !rawProgress && !rawSupervisor) return new Set();
-  const queue = validateImageRevisionQueue(rawQueue ?? makeEmptyImageRevisionQueue());
-  const progress = validateImageRevisionProgress(rawProgress ?? makeEmptyImageRevisionProgress());
-  const supervisor = rawSupervisor ? validateSupervisorStore(rawSupervisor) : null;
-  const activeBatchIds = new Set(Object.values(progress.items)
-    .filter((state) => ['claim_pending', 'generating'].includes(state?.status))
-    .map((state) => state.batchId));
-  for (const [batchId, record] of Object.entries(supervisor?.batches ?? {})) {
-    if (['dispatched', 'active'].includes(record.status)
-      || ['pending', 'recovering', 'retry_wait', 'blocked'].includes(record.recovery?.state)) {
-      activeBatchIds.add(batchId);
-    }
-  }
-  const result = new Set();
-  for (const batchId of activeBatchIds) {
-    const items = queue.items.filter((item) => item.batchId === batchId);
-    if (!items.length) throw new PipelineTaskRunnerError(
-      'PROJECT_STATE_INVALID', '图库活动批次不属于当前队列', { status: 409 }
-    );
-    const derivation = items.every((item) => DERIVATION_OPERATIONS.has(item.operation));
-    const revision = items.every((item) => !DERIVATION_OPERATIONS.has(item.operation));
-    if (!derivation && !revision) throw new PipelineTaskRunnerError(
-      'PROJECT_STATE_INVALID', '图库活动批次混用了返修与衍生任务', { status: 409 }
-    );
-    result.add(derivation ? 'derivation' : 'revision');
-  }
-  return result;
-};
+import {
+  API_BATCH_OPERATIONS,
+  GALLERY_IMAGEGEN_LANES,
+  MAX_PROJECT_LOCK_BYTES as MAX_LOCK_BYTES,
+  MAX_PROJECT_STATE_BYTES as MAX_STATE_BYTES,
+  projectExecutionBusy as busy,
+  readDirectProjectJson as directJson,
+  readGalleryActivityKinds as galleryActivityKinds,
+  resolveProjectExecutionCache as cacheForProject
+} from './project-execution-state-inspection.mjs';
 
 export function createProjectExecutionCoordinator({
   resolveProjectRoot,
@@ -207,6 +86,92 @@ export function createProjectExecutionCoordinator({
     return projectExecutionBlocked({
       mainLock, operationLock, progress, request, allowAnalysisResume
     });
+  };
+
+  const withDrainableScreenplayWorkbookDeletion = async (
+    projectId,
+    operation,
+    { projectRoot, cacheDir }
+  ) => {
+    const storage = screenplayStoragePaths(cacheDir);
+    const request = {
+      owner: 'server-operation',
+      action: 'delete-project',
+      apiBatchOperation: null
+    };
+    const galleryKindsBeforeGuard = await galleryActivityKinds(projectRoot);
+    if (galleryKindsBeforeGuard.size > 0) {
+      busy('项目存在不兼容的图库任务，当前操作已保留等待');
+    }
+
+    const existingValue = await directJson(cacheDir, storage.executionLock, {
+      maxBytes: MAX_LOCK_BYTES
+    });
+    if (existingValue) busy();
+
+    try {
+      await recoverTransaction(cacheDir);
+    } catch (error) {
+      if (error instanceof PipelineTransactionProtocolError
+        && /still owned by a live process/u.test(error.message)) busy();
+      throw new PipelineTaskRunnerError(
+        'PROJECT_TRANSACTION_RECOVERY_FAILED',
+        '项目事务恢复失败，请检查项目状态后重试',
+        { status: 503 }
+      );
+    }
+
+    let guard = null;
+    try {
+      try {
+        guard = await acquirePipelineLock(storage.operationLock, {
+          kind: 'project_deletion',
+          key: projectId,
+          leaseMode: 'transient'
+        });
+      } catch (error) {
+        if (error?.code === 'PIPELINE_LOCKED'
+          || error?.code === 'PIPELINE_TRANSACTION_PENDING') busy();
+        throw error;
+      }
+
+      const [mainLock, operationLock, progress, executionValue, transaction, galleryKinds] = (
+        await Promise.all([
+          directJson(cacheDir, storage.pipelineLock, { maxBytes: MAX_LOCK_BYTES }),
+          directJson(cacheDir, storage.operationLock, { maxBytes: MAX_LOCK_BYTES }),
+          directJson(cacheDir, storage.imageProgress),
+          directJson(cacheDir, storage.executionLock, { maxBytes: MAX_LOCK_BYTES }),
+          directJson(cacheDir, storage.transactionJournal, { maxBytes: MAX_STATE_BYTES }),
+          galleryActivityKinds(projectRoot)
+        ])
+      );
+      if (!operationLock
+        || operationLock.token !== guard.token
+        || operationLock.kind !== 'project_deletion'
+        || operationLock.key !== projectId) {
+        busy('项目删除门禁在核对期间发生变化，请重试');
+      }
+      if (executionValue) busy();
+      if (transaction) busy('项目存在未完成事务，当前操作已保留等待');
+      if (galleryKinds.size > 0) {
+        busy('项目存在不兼容的图库任务，当前操作已保留等待');
+      }
+      if (await projectExecutionBlocked({
+        mainLock,
+        operationLock: null,
+        progress,
+        request,
+        allowScreenplayWorkbookDrain: true
+      })) busy();
+
+      return await operation();
+    } finally {
+      if (guard) {
+        await releasePipelineLockIfPresent(storage.operationLock, {
+          kind: 'project_deletion', key: projectId, token: guard.token
+        });
+      }
+    }
   };
 
   const claim = async ({
@@ -506,24 +471,36 @@ export function createProjectExecutionCoordinator({
     });
   };
 
-  const assertNoScreenplayRun = async (projectId, message) => {
-    const { cacheDir } = await cacheForProject(
+  const withScreenplayWorkbookRepair = (projectId, operation) => {
+    if (typeof operation !== 'function') throw new TypeError('operation must be a function');
+    return runServerOperation(projectId, operation, {
+      phase: 'operation',
+      label: '修复剧本最终 Excel',
+      action: 'repair-screenplay-workbook'
+    });
+  };
+
+  const withProjectDeletion = async (projectId, operation) => {
+    if (typeof operation !== 'function') throw new TypeError('operation must be a function');
+    const projectContext = await cacheForProject(
       projectId,
       resolveProjectRoot,
       resolveProjectCache,
       migrateProjectLayout
     );
-    const storage = screenplayStoragePaths(cacheDir);
-    if (await directJson(cacheDir, storage.screenplayRunState)) busy(message);
-  };
-
-  const withProjectDeletion = async (projectId, operation) => {
-    const blockedMessage = '剧本资产 run 正在运行或暂停收尾，项目未删除';
-    await assertNoScreenplayRun(projectId, blockedMessage);
-    return runServerOperation(projectId, async () => {
-      await assertNoScreenplayRun(projectId, blockedMessage);
-      return operation();
-    }, {
+    const mainLock = await directJson(
+      projectContext.cacheDir,
+      screenplayStoragePaths(projectContext.cacheDir).pipelineLock,
+      { maxBytes: MAX_LOCK_BYTES }
+    );
+    if (isDrainableScreenplayWorkbookLock(mainLock)) {
+      return withDrainableScreenplayWorkbookDeletion(
+        projectId,
+        operation,
+        projectContext
+      );
+    }
+    return runServerOperation(projectId, operation, {
       phase: 'operation', label: '删除项目', action: 'delete-project'
     });
   };
@@ -541,7 +518,7 @@ export function createProjectExecutionCoordinator({
     canDispatchGalleryImagegen, withGalleryImagegenAdmission, withGalleryMutationAdmission,
     canDispatchGalleryDerivation, withGalleryDerivationAdmission,
     release, renew,
-    withProjectExecution, withProjectDeletion, withApiBatchExecution,
+    withProjectExecution, withScreenplayWorkbookRepair, withProjectDeletion, withApiBatchExecution,
     withExternalAssetRegistrationAdmission
   });
 }

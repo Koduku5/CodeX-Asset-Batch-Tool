@@ -2,25 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createProjectExecutionLeaseFacade } from '../src/server/project-execution-lease-facade.mjs';
+import { PIPELINE_STAGE_ID_BY_TASK_ACTION } from '../src/shared/pipeline-stage-descriptors.mjs';
 
-const ACTION_PHASE = Object.freeze({
-  'environment-check': 'split',
-  split: 'split',
-  'analyze-screenplay': 'analysis',
-  'build-world-overview': 'world-overview',
-  'complete-asset-visual-specs': 'asset-visual-specs',
-  'finalize-after-confirmation': 'asset-visual-specs',
-  'validate-and-build-workbook': 'excel',
-  'build-scoped-workbook': 'split',
-  'build-builtin-queue': 'excel',
-  'classify-prompt-branches': 'excel',
-  'run-full-pipeline': 'split',
-  'run-split-stage': 'split',
-  'run-analysis-stage': 'analysis',
-  'run-world-overview-stage': 'world-overview',
-  'run-asset-visual-specs-stage': 'asset-visual-specs',
-  'run-excel-stage': 'excel'
-});
+const ACTION_PHASE = PIPELINE_STAGE_ID_BY_TASK_ACTION;
 
 test('pipeline and prepared ImageGen claims preserve their exact lease contracts', () => {
   const claims = [];

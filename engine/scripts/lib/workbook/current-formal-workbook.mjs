@@ -12,6 +12,7 @@ import {
   acquirePipelineLock,
   assertExcelCellValue,
   assertSafeOutputPath,
+  readJsonFile,
   readStableFileSnapshot,
   releasePipelineLock
 } from '../pipeline_runtime.mjs';
@@ -21,7 +22,10 @@ import {
   prepareWorkbookDelivery,
   recoverWorkbookDelivery
 } from './delivery-transaction.mjs';
-import { createWorkbookScopeReceipt } from './scope-receipt.mjs';
+import {
+  createWorkbookScopeReceipt,
+  parseWorkbookScopeReceipt
+} from './scope-receipt.mjs';
 
 const SHEET_SPECS = Object.freeze([
   Object.freeze({
@@ -49,6 +53,7 @@ const DELIVERY_SHEET_NAMES = Object.freeze(['剧本解析', ...SHEET_SPECS.map((
 const CORE_HEADERS = Object.freeze(['资产ID', '资产名称', '制作说明', '外观设定', '出场次数']);
 const CORE_COLUMN_WIDTHS = Object.freeze([18, 24, 54, 48, 12]);
 const MAX_WORLD_OVERVIEW_BYTES = 5 * 1024 * 1024;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 
 const cleanText = (value) => typeof value === 'string' ? value.normalize('NFC').trim() : '';
 const cellHasValue = (value) => value !== null && value !== undefined
@@ -65,6 +70,19 @@ const columnName = (zeroBasedIndex) => {
 };
 const snapshotsMatch = (left, right) => left.exists === right.exists
   && (!left.exists || (left.size === right.size && left.sha256 === right.sha256));
+const completionIsValid = (value) => value !== null
+  && typeof value === 'object'
+  && !Array.isArray(value)
+  && Object.keys(value).sort().join('\0') === [
+    'assetCount', 'formalAssetsSha256', 'workbookSha256', 'worldOverviewSha256'
+  ].sort().join('\0')
+  && Number.isSafeInteger(value.assetCount)
+  && value.assetCount >= 0
+  && [
+    value.formalAssetsSha256,
+    value.workbookSha256,
+    value.worldOverviewSha256
+  ].every((fingerprint) => SHA256_PATTERN.test(fingerprint ?? ''));
 
 const readWorldOverview = async (target) => {
   const before = await readStableFileSnapshot(target);
@@ -239,8 +257,74 @@ const backupExistingWorkbook = async ({ projectRoot, workbookPath, expectedSnaps
   return backupPath;
 };
 
-export const buildCurrentFormalWorkbook = async ({ projectRoot } = {}) => {
-  if (typeof projectRoot !== 'string' || !projectRoot.trim()) {
+export const reconcileCurrentFormalWorkbookCompletion = async ({
+  projectRoot,
+  completion
+} = {}) => {
+  if (typeof projectRoot !== 'string' || !projectRoot.trim() || !completionIsValid(completion)) {
+    throw new TypeError('projectRoot and completion must identify a valid workbook delivery');
+  }
+  const root = path.resolve(projectRoot);
+  const cacheRoot = path.join(root, 'cache', 'screenplay');
+  const storage = currentScreenplayStoragePaths(cacheRoot);
+  const workbookPath = path.join(root, '输出', '剧本资产制表.xlsx');
+  const lock = await acquirePipelineLock(storage.pipelineLock, {
+    kind: 'workbook_build', key: 'current-formal', leaseMode: 'transient'
+  });
+  try {
+    await Promise.all([
+      assertSafeOutputPath(root, workbookPath),
+      assertSafeOutputPath(root, storage.workbookScope),
+      assertSafeOutputPath(root, storage.workbookDeliveryTransaction)
+    ]);
+    await recoverWorkbookDelivery({
+      journalPath: storage.workbookDeliveryTransaction,
+      workbookPath,
+      receiptPath: storage.workbookScope
+    });
+    const [formal, world, workbook, rawReceipt] = await Promise.all([
+      readCurrentFormalAssetsFile(storage.formalAssets, { optional: false }),
+      readWorldOverview(storage.worldOverview),
+      readStableFileSnapshot(workbookPath),
+      readJsonFile(storage.workbookScope, {
+        fallback: null,
+        label: '资产表范围记录'
+      })
+    ]);
+    if (!workbook.exists || rawReceipt === null) return 'aborted';
+    const receipt = parseWorkbookScopeReceipt(rawReceipt);
+    return formal.document.assets.length === completion.assetCount
+      && formal.sha256 === completion.formalAssetsSha256
+      && world.sha256 === completion.worldOverviewSha256
+      && workbook.sha256 === completion.workbookSha256
+      && receipt.mode === 'full'
+      && receipt.sourceFingerprint === completion.formalAssetsSha256
+      && receipt.validationFingerprint === completion.worldOverviewSha256
+      && receipt.workbookSha256 === completion.workbookSha256
+      ? 'committed'
+      : 'aborted';
+  } finally {
+    await releasePipelineLock(storage.pipelineLock, {
+      kind: 'workbook_build', key: 'current-formal', token: lock.token
+    });
+  }
+};
+
+export const buildCurrentFormalWorkbook = async ({
+  projectRoot,
+  expectedCompletion = null,
+  authorizeCompletion = async () => {},
+  deliveryMaybeFault = async () => {},
+  commit = async (operation) => {
+    await authorizeCompletion();
+    return operation();
+  }
+} = {}) => {
+  if (typeof projectRoot !== 'string' || !projectRoot.trim()
+    || !(expectedCompletion === null || completionIsValid(expectedCompletion))
+    || typeof authorizeCompletion !== 'function'
+    || typeof deliveryMaybeFault !== 'function'
+    || typeof commit !== 'function') {
     throw new TypeError('projectRoot must be a non-empty path');
   }
   const root = path.resolve(projectRoot);
@@ -268,6 +352,13 @@ export const buildCurrentFormalWorkbook = async ({ projectRoot } = {}) => {
       readWorldOverview(storage.worldOverview),
       readStableFileSnapshot(workbookPath)
     ]);
+    if (expectedCompletion !== null && (
+      formal.document.assets.length !== expectedCompletion.assetCount
+      || formal.sha256 !== expectedCompletion.formalAssetsSha256
+      || world.sha256 !== expectedCompletion.worldOverviewSha256
+    )) {
+      throw new Error('已完成剧本 run 的正式资产或世界观发生变化，禁止修复最终 Excel');
+    }
     assertReadyFormalAssets(formal.document);
     const artifactTool = await loadArtifactTool();
     const preserved = existingWorkbookSnapshot.exists
@@ -319,28 +410,37 @@ export const buildCurrentFormalWorkbook = async ({ projectRoot } = {}) => {
       validationFingerprint: world.sha256,
       workbookSha256: tempSnapshot.sha256
     });
-    const prepared = await prepareWorkbookDelivery({
-      journalPath: storage.workbookDeliveryTransaction,
-      tempWorkbookPath: tempPath,
-      workbookPath,
-      receiptPath: storage.workbookScope,
-      nextReceipt: receipt,
-      expectedPreviousWorkbookSnapshot: existingWorkbookSnapshot
-    });
-    await commitPreparedWorkbookDelivery({
-      journalPath: storage.workbookDeliveryTransaction,
-      tempWorkbookPath: tempPath,
-      workbookPath,
-      receiptPath: storage.workbookScope,
-      token: prepared.token
-    });
-    tempPath = null;
-    return Object.freeze({
-      workbookPath,
+    const completion = Object.freeze({
       assetCount: formal.document.assets.length,
       formalAssetsSha256: formal.sha256,
       worldOverviewSha256: world.sha256,
-      workbookSha256: tempSnapshot.sha256,
+      workbookSha256: tempSnapshot.sha256
+    });
+    await commit(async () => {
+      const prepared = await prepareWorkbookDelivery({
+        journalPath: storage.workbookDeliveryTransaction,
+        tempWorkbookPath: tempPath,
+        workbookPath,
+        receiptPath: storage.workbookScope,
+        nextReceipt: receipt,
+        expectedPreviousWorkbookSnapshot: existingWorkbookSnapshot
+      });
+      await commitPreparedWorkbookDelivery({
+        journalPath: storage.workbookDeliveryTransaction,
+        tempWorkbookPath: tempPath,
+        workbookPath,
+        receiptPath: storage.workbookScope,
+        token: prepared.token
+      });
+      await deliveryMaybeFault('after_workbook_delivery_commit', Object.freeze({
+        completion: structuredClone(completion),
+        workbookPath
+      }));
+    }, completion);
+    tempPath = null;
+    return Object.freeze({
+      workbookPath,
+      ...completion,
       backupPath
     });
   } finally {

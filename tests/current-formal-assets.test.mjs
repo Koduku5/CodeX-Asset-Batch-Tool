@@ -13,6 +13,7 @@ import {
 import {
   CurrentFormalAssetsError,
   readCurrentFormalAssets,
+  withdrawIncompleteCurrentFormalAssets,
   writeCurrentFormalAssets
 } from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
@@ -153,4 +154,27 @@ test('current formal asset store provides create-only, CAS update and operation 
   assert.deepEqual(persisted, updated.document);
   assert.equal(Object.hasOwn(persisted, 'operationId'), false);
   assert.equal(Object.hasOwn(persisted, 'publicationReference'), false);
+});
+
+test('an incomplete current formal document is withdrawn only at its exact CAS hash', async (context) => {
+  const projectRoot = await mkdtemp(join(tmpdir(), 'ka-current-formal-withdraw-'));
+  context.after(() => rm(projectRoot, { recursive: true, force: true }));
+  await ensureCurrentProjectLayoutV4(projectRoot);
+  const created = await writeCurrentFormalAssets(projectRoot, {
+    expectedSha256: null,
+    operationId: 'create-incomplete-formal-assets',
+    assets: internalAssets()
+  });
+
+  await assert.rejects(
+    withdrawIncompleteCurrentFormalAssets(projectRoot, { expectedSha256: 'f'.repeat(64) }),
+    (error) => error instanceof CurrentFormalAssetsError
+      && error.code === 'FORMAL_ASSETS_CURRENT_MISMATCH'
+  );
+  assert.deepEqual(await readCurrentFormalAssets(projectRoot), created);
+
+  await withdrawIncompleteCurrentFormalAssets(projectRoot, {
+    expectedSha256: created.sha256
+  });
+  assert.equal(await readCurrentFormalAssets(projectRoot), null);
 });

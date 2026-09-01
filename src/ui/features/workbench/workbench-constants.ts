@@ -4,6 +4,10 @@ import {
   SHEETS as SHARED_SHEETS,
   STYLES as SHARED_STYLES,
 } from "@/lib/asset-catalog"
+import {
+  PIPELINE_STAGE_DESCRIPTORS,
+  PIPELINE_STAGE_ID_BY_TASK_ACTION,
+} from "@/../shared/pipeline-stage-descriptors.mjs"
 
 // Compatibility facade while feature callers migrate to the shared catalog.
 export const STYLES = SHARED_STYLES
@@ -19,40 +23,18 @@ export const OPERATION_LABELS: Record<string, string> = {
 }
 
 export const PHASE_LABELS: Record<string, string> = {
-  split: "剧本切分",
-  analysis: "资产分析",
-  "world-overview": "世界观总览",
-  "asset-visual-specs": "资产设定",
-  excel: "Excel 制表",
-  generation: "批量出图",
+  ...Object.fromEntries(PIPELINE_STAGE_DESCRIPTORS.map(({ id, label }) => [id, label])),
   "waiting-generation": "等待出图配置",
   complete: "全部完成",
 }
 
 export const CURRENT_STAGE_LABELS: Record<string, string> = {
-  split: "剧本切分中",
-  analysis: "剧本分析与累计",
-  "world-overview": "世界观总览生成中",
-  "asset-visual-specs": "资产设定生成中",
-  excel: "Excel 制表中",
-  generation: "资产生成中",
+  ...Object.fromEntries(PIPELINE_STAGE_DESCRIPTORS.map(({ id, label }) => [id, `${label}中`])),
   "waiting-generation": "等待资产生成",
   complete: "流水线已完成",
 }
 
-export const TASK_STAGE_BY_ACTION: Record<string, string> = {
-  "environment-check": "split",
-  split: "split",
-  "analyze-screenplay": "analysis",
-  "build-scoped-workbook": "analysis",
-  "build-world-overview": "world-overview",
-  "complete-asset-visual-specs": "asset-visual-specs",
-  "finalize-after-confirmation": "asset-visual-specs",
-  "validate-and-build-workbook": "excel",
-  "build-builtin-queue": "generation",
-  "claim-next-builtin-image": "generation",
-  "classify-prompt-branches": "generation",
-}
+export const TASK_STAGE_BY_ACTION: Record<string, string> = PIPELINE_STAGE_ID_BY_TASK_ACTION
 
 export const STATE_LABELS: Record<string, string> = {
   active: "运行中",

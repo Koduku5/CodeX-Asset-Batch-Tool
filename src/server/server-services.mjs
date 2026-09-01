@@ -11,6 +11,7 @@ import {
 } from '../../engine/scripts/lib/prompt_catalog.mjs';
 import { recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { createBuiltinBatchService } from './builtin-batch-service.mjs';
+import { createAssetTableQueueService } from './asset-table-queue-service.mjs';
 import { createBuiltinGenerationSupervisor } from './builtin-generation-supervisor.mjs';
 import { createCodexAppServerManager } from './codex-app-server-manager.mjs';
 import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs';
@@ -61,8 +62,8 @@ import {
 } from './prompt-branch-classification/attempt-store.mjs';
 import { createReferenceImageStore } from './reference-image-store.mjs';
 import { createSoftwareWorkspace } from './software-workspace.mjs';
+import { createProjectReaderResolver, createScreenplayServerServices, createServerReadyGate } from './server-service-foundation.mjs';
 import { createStageTimingService } from './stage-timing-service.mjs';
-import { createWorkbenchSnapshotReader } from './workbench-snapshot.mjs';
 
 const serverRoot = fileURLToPath(new URL('.', import.meta.url));
 const applicationRoot = resolve(serverRoot, '../..');
@@ -239,42 +240,29 @@ export const createServerServices = (options = {}) => {
     : resolve(options.installationRoot ?? resolvedEngineRoot);
   const projectIndex = createProjectRootIndex(resolvedInstallationRoot, { includeLegacy: !softwareWorkspace });
   const recoverTransaction = options.recoverPendingTransaction ?? recoverPendingTransaction;
-  let readyPromise = null;
-  const ensureReady = softwareWorkspace
-    ? () => {
-      if (readyPromise === null) {
-        readyPromise = (async () => {
-          await softwareWorkspace.initialize();
-          await recoverIsolatedProjectTransactions({ projectIndex, recoverTransaction });
-        })().catch((error) => {
-          readyPromise = null;
-          throw error;
-        });
-      }
-      return readyPromise;
-    }
-    : async () => undefined;
+  const ensureReady = createServerReadyGate({
+    softwareWorkspace,
+    projectIndex,
+    recoverTransactions: ({ projectIndex: index }) => (
+      recoverIsolatedProjectTransactions({ projectIndex: index, recoverTransaction })
+    )
+  });
   const resolveProjectRecord = async (projectId) => projectIndex.resolveProject(projectId);
   const resolveProjectRoot = async (projectId) => (await resolveProjectRecord(projectId)).rootPath;
   const projectExecutionCoordinator = softwareWorkspace ? createProjectExecutionCoordinator({
     resolveProjectRoot,
     recoverTransaction
   }) : null;
-  const legacyWorkbenchReader = createWorkbenchSnapshotReader(resolvedInstallationRoot);
+  const { legacyReader: legacyWorkbenchReader, getProjectReader } = createProjectReaderResolver(resolvedInstallationRoot);
   const codexRuntimeConfigStore = options.codexRuntimeConfigStore
     ?? createCodexRuntimeConfigStore({ softwareRoot: resolvedSoftwareRoot });
-  const projectReaders = new Map();
-  const getProjectReader = (project) => {
-    if (project.metadata.storageMode === 'legacy-root') return legacyWorkbenchReader;
-    const cacheKey = `${project.metadata.storageMode}:${project.metadata.projectId}`;
-    const cached = projectReaders.get(cacheKey);
-    if (cached && cached.rootPath === project.rootPath && cached.identity === project.identity) {
-      return cached.reader;
-    }
-    const reader = createWorkbenchSnapshotReader(project.rootPath);
-    projectReaders.set(cacheKey, { rootPath: project.rootPath, identity: project.identity, reader });
-    return reader;
-  };
+  let codexAppServerManager = null;
+  const { screenplayCodexTurnPorts, screenplayPipelineSupervisor, screenplayPipelineDeliveryService } =
+    createScreenplayServerServices({
+    softwareWorkspace, options, codexRuntimeConfigStore, serverRoot,
+    getCodexAppServerManager: () => codexAppServerManager,
+    projectExecutionCoordinator
+  });
   const taskRunner = softwareWorkspace ? createPipelineTaskRunner({
     resolveProjectRoot,
     materializeProjectRuntime: async ({ projectId }) => softwareWorkspace.materializeProjectRuntime(projectId),
@@ -352,7 +340,7 @@ export const createServerServices = (options = {}) => {
     imagegenProductionCoordinator?.hasActivity() === true
       || await projectRuntimeActivityOracle()
   );
-  const codexAppServerManager = options.codexAppServerManager ?? (
+  codexAppServerManager = options.codexAppServerManager ?? (
     options.desktopMode === true && !options.codexStatusService
       ? createCodexAppServerManager({
         softwareRoot: resolvedSoftwareRoot,
@@ -596,6 +584,13 @@ export const createServerServices = (options = {}) => {
     materializeProjectRuntime,
     parseWorkbook: externalAssetWorkbookParser.parseWorkbook
   }) : null;
+  const assetTableQueueService = softwareWorkspace
+    ? options.assetTableQueueService ?? createAssetTableQueueService({
+        resolveProjectRoot,
+        materializeProjectRuntime,
+        parseWorkbook: externalAssetWorkbookParser.parseWorkbook
+      })
+    : null;
   const stageTimingService = softwareWorkspace ? createStageTimingService({ resolveProjectRoot }) : null;
   const promptPresetStateStore = softwareWorkspace && options.desktopMode === true
     ? createPromptPresetStateStore({ softwareRoot: resolvedSoftwareRoot })
@@ -629,6 +624,9 @@ export const createServerServices = (options = {}) => {
     projectExecutionCoordinator,
     taskRunner,
     codexRuntimeConfigStore,
+    screenplayCodexTurnPorts,
+    screenplayPipelineSupervisor,
+    screenplayPipelineDeliveryService,
     codexAppServerManager,
     managedCodexWorkspace,
     managedCodexThreadStartCoordinator,
@@ -654,6 +652,7 @@ export const createServerServices = (options = {}) => {
     galleryRevisionHandoffService,
     pendingAssetService,
     externalAssetRegistrationService,
+    assetTableQueueService,
     externalAssetWorkbookParser,
     stageTimingService,
     promptPresetStateStore,

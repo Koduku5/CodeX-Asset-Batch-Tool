@@ -1,0 +1,101 @@
+import { fail } from './contracts.mjs';
+import { readMergeBlocks } from './first-merge-block-state.mjs';
+import {
+  applyIdentityReviewCommand,
+  sealIdentityReview,
+  startIdentityReview,
+  undoIdentityReview
+} from './identity-review-service.mjs';
+import {
+  admitScreenplayCall,
+  withScreenplayCallCommit,
+  withScreenplayCallSettlement
+} from './run-control.mjs';
+
+export const createScreenplayIdentityReviewController = ({
+  withFrozenProjectSource,
+  trackAdmittedWork,
+  reviewMaybeFault,
+  sealMaybeFault
+}) => {
+  const runReviewMutation = async ({ projectId, operationId = null }, operation) => {
+    if (typeof operation !== 'function') throw new TypeError('review operation must be a function');
+    return trackAdmittedWork(projectId, withFrozenProjectSource(
+      projectId,
+      async ({ project, document }) => {
+        const blocks = await readMergeBlocks(project.projectRoot, document);
+        const effectiveOperationId = operationId ?? `review-start-${document.sourceFingerprint}`;
+        const admission = await admitScreenplayCall(project.projectRoot, document, blocks, {
+          kind: 'review', key: 'identity', operationId: effectiveOperationId
+        });
+        return withScreenplayCallSettlement(
+          project.projectRoot,
+          document,
+          blocks,
+          admission,
+          () => withScreenplayCallCommit(
+            project.projectRoot,
+            document,
+            blocks,
+            admission,
+            () => operation({ project, document })
+          )
+        );
+      }
+    ));
+  };
+
+  const startReview = async ({ projectId } = {}) => (
+    runReviewMutation({ projectId }, ({ project, document }) => startIdentityReview({
+      projectRoot: project.projectRoot,
+      document,
+      maybeFault: reviewMaybeFault ?? undefined
+    }))
+  );
+
+  const applyReviewCommand = async ({
+    projectId, sourceRevision, operationId, command
+  } = {}) => runReviewMutation({ projectId, operationId }, ({ project, document }) => (
+    applyIdentityReviewCommand({
+      projectRoot: project.projectRoot,
+      document,
+      sourceRevision,
+      operationId,
+      command,
+      maybeFault: reviewMaybeFault ?? undefined
+    })
+  ));
+
+  const undoReview = async ({
+    projectId, sourceRevision, operationId
+  } = {}) => runReviewMutation({ projectId, operationId }, ({ project, document }) => (
+    undoIdentityReview({
+      projectRoot: project.projectRoot,
+      document,
+      sourceRevision,
+      operationId,
+      maybeFault: reviewMaybeFault ?? undefined
+    })
+  ));
+
+  const sealReview = async (request = {}) => {
+    const allowed = ['operationId', 'projectId', 'sourceRevision'];
+    if (!request || typeof request !== 'object' || Array.isArray(request)
+      || Object.keys(request).sort().join('\0') !== allowed.sort().join('\0')) {
+      fail('IDENTITY_SEAL_ID_AUTHORITY_VIOLATION', '正式 ID 只能由宿主在 seal commit 边界分配');
+    }
+    const { projectId, sourceRevision, operationId } = request;
+    return runReviewMutation({ projectId, operationId }, ({ project, document }) => (
+      sealIdentityReview({
+        projectRoot: project.projectRoot,
+        document,
+        sourceRevision,
+        operationId,
+        reviewMaybeFault: reviewMaybeFault ?? undefined,
+        sealMaybeFault: sealMaybeFault ?? undefined
+      })
+    ));
+  };
+
+  return Object.freeze({ startReview, applyReviewCommand, undoReview, sealReview });
+};

@@ -66,6 +66,7 @@ export const createMergeBlockRunner = ({
   runMergeTurn = null, partitionMaybeFault = null, mergeMaybeFault = async () => {}
 } = {}) => (
   async ({
+    projectId = null,
     projectRoot,
     document,
     blockId,
@@ -74,7 +75,12 @@ export const createMergeBlockRunner = ({
     expectedRunFence,
     runFence = null,
     authorizeCompletion = async () => {},
+    commit = async (operation) => {
+      await authorizeCompletion();
+      return operation();
+    },
     authorizeNewWork = async (operation) => operation(),
+    recordInvocationIdentity = async () => {},
     acquireMergeClaim = acquireProjectMergeClaim,
     onCommitted = null
   }) => {
@@ -128,25 +134,29 @@ export const createMergeBlockRunner = ({
       await mergeMaybeFault('after_ready');
       const replayed = await store.findOperation(operationId, prepared.invocation);
       if (replayed !== null) {
-        await clearMergeAttemptState(projectRoot, blockId);
-        await clearMergeExecutionState(projectRoot, blockId);
+        await commit(async () => {
+          await clearMergeAttemptState(projectRoot, blockId);
+          await clearMergeExecutionState(projectRoot, blockId);
+        });
         return complete(committedBlockStatus(block, replayed, predecessorBlockId));
       }
       const noOp = prepared.invocation.failedMembers.length === prepared.invocation.members.length;
       if (noOp) {
-        await authorizeCompletion();
-        const partition = await store.publish({
-          invocation: prepared.invocation,
-          operationId,
-          operationHash: jsonSha256({
-            type: 'noop_checkpoint',
-            inputFingerprint: prepared.invocation.inputFingerprint
-          }),
-          groups: structuredClone(predecessorPartition?.groups ?? []),
-          checkpointType: 'noop'
+        const partition = await commit(async () => {
+          const published = await store.publish({
+            invocation: prepared.invocation,
+            operationId,
+            operationHash: jsonSha256({
+              type: 'noop_checkpoint',
+              inputFingerprint: prepared.invocation.inputFingerprint
+            }),
+            groups: structuredClone(predecessorPartition?.groups ?? []),
+            checkpointType: 'noop'
+          });
+          await clearMergeAttemptState(projectRoot, blockId);
+          await clearMergeExecutionState(projectRoot, blockId);
+          return published;
         });
-        await clearMergeAttemptState(projectRoot, blockId);
-        await clearMergeExecutionState(projectRoot, blockId);
         return complete(committedBlockStatus(block, partition, predecessorBlockId));
       }
       const binding = {
@@ -204,13 +214,15 @@ export const createMergeBlockRunner = ({
       let attempts = existingAttempt?.attempts ?? 0;
       let reduced;
       const recordFailedAttempt = async (error) => {
-        await clearMergeExecutionState(projectRoot, blockId);
-        const attemptState = await recordMergeAttemptFailure(projectRoot, {
-          blockId,
-          operationId,
-          inputFingerprint: prepared.invocation.inputFingerprint,
-          errorCode: error?.code ?? 'MERGE_AGENT_FAILURE',
-          previousBinding
+        const attemptState = await commit(async () => {
+          await clearMergeExecutionState(projectRoot, blockId);
+          return recordMergeAttemptFailure(projectRoot, {
+            blockId,
+            operationId,
+            inputFingerprint: prepared.invocation.inputFingerprint,
+            errorCode: error?.code ?? 'MERGE_AGENT_FAILURE',
+            previousBinding
+          });
         });
         if (attemptState.status === 'blocked') {
           fail('MERGE_BLOCK_BLOCKED', '归并块 retry 已耗尽，后续 merge 不得跨越该缺口', error);
@@ -232,7 +244,9 @@ export const createMergeBlockRunner = ({
           return null;
         }
         await mergeMaybeFault('before_reduction_persist');
-        return recordMergeReduction(projectRoot, executionBinding, returned, reduction);
+        return commit(() => recordMergeReduction(
+          projectRoot, executionBinding, returned, reduction
+        ));
       };
       if (previousBinding !== null) {
         if (execution.stage === 'claimed') {
@@ -272,9 +286,12 @@ export const createMergeBlockRunner = ({
           if (typeof runMergeTurn !== 'function') {
             throw new TypeError('runMergeTurn must be configured before block merge');
           }
+          let response;
           try {
-            const response = await runMergeTurn(agentInvocation, Object.freeze({
+            response = await runMergeTurn(agentInvocation, Object.freeze({
               attempt: execution.attempt,
+              projectId,
+              recordInvocationIdentity,
               threadMode: execution.attempt === 1 ? 'initial' : 'new_thread'
             }));
             assertAgentMergeInvocationIntact(
@@ -283,15 +300,28 @@ export const createMergeBlockRunner = ({
               prepared.episodeCandidateResults,
               prepared.predecessorGroups
             );
-            execution = await recordMergeTurnResult(projectRoot, binding, execution, response);
           } catch (error) {
             if (error?.code === 'MERGE_INVOCATION_TAMPERED') {
-              await clearMergeExecutionState(projectRoot, blockId);
+              await commit(() => clearMergeExecutionState(projectRoot, blockId));
               throw error;
+            }
+            if (error?.outcomeUnknown === true) {
+              const uncertain = new Error(
+                'merge exact turn 尚未证明终态，禁止启动新的 attempt',
+                { cause: error }
+              );
+              uncertain.code = 'MERGE_TURN_OUTCOME_UNKNOWN';
+              uncertain.outcomeUnknown = true;
+              if (typeof error.threadId === 'string') uncertain.threadId = error.threadId;
+              if (typeof error.turnId === 'string') uncertain.turnId = error.turnId;
+              throw uncertain;
             }
             attempts = await recordFailedAttempt(error);
             continue;
           }
+          execution = await commit(() => recordMergeTurnResult(
+            projectRoot, binding, execution, response
+          ));
           await mergeMaybeFault('after_turn');
         }
         if (execution.stage === 'turn_started') {
@@ -305,15 +335,17 @@ export const createMergeBlockRunner = ({
         reduced = execution.reduction;
         break;
       }
-      await authorizeCompletion();
-      const partition = await store.publish({
-        invocation: prepared.invocation,
-        operationId,
-        operationHash: reduced.operationHash,
-        groups: reduced.groups
+      const partition = await commit(async () => {
+        const published = await store.publish({
+          invocation: prepared.invocation,
+          operationId,
+          operationHash: reduced.operationHash,
+          groups: reduced.groups
+        });
+        await clearMergeAttemptState(projectRoot, blockId);
+        await clearMergeExecutionState(projectRoot, blockId);
+        return published;
       });
-      await clearMergeAttemptState(projectRoot, blockId);
-      await clearMergeExecutionState(projectRoot, blockId);
       return complete(committedBlockStatus(block, partition, predecessorBlockId));
     } finally {
       await projectClaim.release();

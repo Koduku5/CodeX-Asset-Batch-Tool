@@ -18,6 +18,7 @@ import { createPromptBranchClassificationSession } from './prompt-branch-classif
 import { builtinPresetSummary } from './builtin-batch/preset-summary.mjs';
 import { createClassificationCacheActions } from './builtin-batch/classification-cache.mjs';
 import { freezeBuiltinGenerationCandidates } from './builtin-batch/candidate-freeze.mjs';
+import { prepareLazyClassificationScope } from './builtin-batch/lazy-window-continuation.mjs';
 import { selectLazyClassificationScope } from './prompt-branch-classification/lazy-scope.mjs';
 
 export const BUILTIN_BATCH_REQUEST_VERSION = 3;
@@ -79,7 +80,6 @@ const SEALED_REBUILD_PRESET_KEYS = Object.freeze([
 const REBUILD_DECISION_KEYS = Object.freeze([
   'version', 'pendingRunId', 'decision', 'createdAt'
 ]);
-
 export class BuiltinBatchServiceError extends Error {
   constructor(code, message, { status = 400, cause = null } = {}) {
     super(message, cause ? { cause } : undefined);
@@ -927,33 +927,11 @@ export function createBuiltinBatchService({
         { status: 409 }
       );
     }
-    const classificationScope = selectClassificationScope({
-      scopeVersion: 1,
-      batchConfirmedAt: frozen.batchConfirmedAt,
-      completionPolicy: frozen.completionPolicy,
-      generationLimit: frozen.generationLimit,
-      analysisConcurrency: frozen.analysisConcurrency,
-      cursor: 0,
-      candidates: frozen.candidates,
-      previousWindow: null
-    });
-    if (classificationScope.candidateFingerprint !== frozen.candidateFingerprint) {
-      fail(
-        'FROZEN_CANDIDATE_SNAPSHOT_MISMATCH',
-        '分类窗口与冻结候选指纹不一致',
-        { status: 409 }
-      );
-    }
-    return Object.freeze({
-      classificationScope,
-      candidateSnapshotReference: Object.freeze({
-        version: 1,
-        runId: frozen.runId,
-        batchConfirmedAt: frozen.batchConfirmedAt,
-        batchFingerprint: frozen.batchFingerprint,
-        candidateFingerprint: frozen.candidateFingerprint,
-        scopeStartCursor: 0
-      })
+    return prepareLazyClassificationScope({
+      cacheRoot,
+      frozen,
+      selectClassificationScope,
+      fail
     });
   });
 

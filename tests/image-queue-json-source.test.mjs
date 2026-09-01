@@ -133,6 +133,14 @@ test('image queue reads the current formal asset fields without treating Excel a
       writeJson(path.join(cache, '世界观分页进度.json'), { complete: true }),
       writeJson(path.join(cache, '世界观总览.json'), { content: '测试总览' }),
       writeJson(path.join(cache, '视觉规格回填进度.json'), { complete: true }),
+      writeJson(path.join(cache, '外部资产注册.json'), {
+        version: 1,
+        source: 'external-workbook',
+        filename: '测试资产表.xlsx',
+        sha256: 'e'.repeat(64),
+        registeredAt: '2026-08-21T00:00:00.000Z',
+        assetCount: 4
+      }),
       writeJson(path.join(records, '世界观记录.json'), []),
       writeJson(path.join(records, '角色记录.json'), [
         {
@@ -207,7 +215,14 @@ test('image queue reads the current formal asset fields without treating Excel a
     assert.equal(queue.apiPromptBatch.version, 2);
     assert.match(queue.eligibilityFingerprint, /^formal:[a-f0-9]{64}$/u);
     assert.equal(Object.hasOwn(queue, 'validationReceipt'), false);
-    assert.equal(Object.hasOwn(queue, 'assetRegistration'), false);
+    assert.deepEqual(queue.assetRegistration, {
+      version: 1,
+      source: 'external-workbook',
+      filename: '测试资产表.xlsx',
+      sha256: 'e'.repeat(64),
+      registeredAt: '2026-08-21T00:00:00.000Z',
+      assetCount: 4
+    });
     assert.equal(Object.hasOwn(queue.apiPromptBatch, 'sourceWorkbookFingerprint'), false);
 
     const storage = screenplayStoragePaths(cache);

@@ -3,6 +3,7 @@ import { fail } from './contracts.mjs';
 import { EPISODE_CANDIDATE_CATEGORIES, jsonSha256 } from './episode-candidate-schema.mjs';
 import {
   exactKeys,
+  MERGE_REVIEW_REASONS,
   mergeBindingFingerprint,
   mergeBindingFrom,
   sameJson
@@ -11,6 +12,7 @@ import {
 const GROUP_KEYS = Object.freeze([
   'candidateIds', 'category', 'groupId', 'referenceCandidateId'
 ]);
+const CURRENT_GROUP_KEYS = Object.freeze([...GROUP_KEYS, 'reviewReasons']);
 const RECEIPT_BINDING_KEYS = Object.freeze(['episodeIndex', 'receiptHash']);
 const SHA256 = /^[a-f0-9]{64}$/u;
 
@@ -77,12 +79,16 @@ export const prepareMergeInvocation = ({
   const predecessorCandidates = [];
   const predecessorCandidateIds = new Set();
   for (const group of predecessorGroups) {
-    if (!exactKeys(group, GROUP_KEYS)
+    const legacyGroup = exactKeys(group, GROUP_KEYS);
+    if ((!legacyGroup && !exactKeys(group, CURRENT_GROUP_KEYS))
       || typeof group.groupId !== 'string'
       || !EPISODE_CANDIDATE_CATEGORIES.includes(group.category)
       || !Array.isArray(group.candidateIds)
       || group.candidateIds.length === 0
-      || !group.candidateIds.includes(group.referenceCandidateId)) {
+      || !group.candidateIds.includes(group.referenceCandidateId)
+      || (!legacyGroup && (!Array.isArray(group.reviewReasons)
+        || group.reviewReasons.some((reason) => !MERGE_REVIEW_REASONS.includes(reason))
+        || new Set(group.reviewReasons).size !== group.reviewReasons.length))) {
       fail('MERGE_PARTITION_STATE_INVALID', 'predecessor partition group 结构无效');
     }
     for (const candidateId of group.candidateIds) {

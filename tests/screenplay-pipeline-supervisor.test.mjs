@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,6 +11,27 @@ import {
   projectOwnerPath
 } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
+import {
+  EPISODE_CANDIDATE_CATEGORIES
+} from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
+import { readMergeBlocks } from '../src/server/screenplay-pipeline/first-merge-block-state.mjs';
+import { acquireProjectMergeClaim } from '../src/server/screenplay-pipeline/merge-lock-execution.mjs';
+import {
+  recordScreenplayCancelInterruptions,
+  requestScreenplayCancel
+} from '../src/server/screenplay-pipeline/run-control.mjs';
+import { readScreenplayPipelineState } from '../src/server/screenplay-pipeline/state-store.mjs';
+import {
+  acquirePipelineLock,
+  readPipelineLock,
+  releasePipelineLock
+} from '../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
+import {
+  admitScreenplaySchedulerProject,
+  configureEpisodeTicketLimit,
+  screenplaySchedulerStatePaths,
+  withScreenplayPoolCapacity
+} from '../src/server/screenplay-pipeline/scheduler-state.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 import { createAppServerNotificationRouter } from '../src/server/codex-app-server/notification-router.mjs';
 import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agent-prompts.mjs';
@@ -73,8 +94,9 @@ const writeStoredDocxBody = async (docxPath, normalizedByteLength, { leadingBom 
 };
 
 const createFixture = async (context, {
-  extractDocxText, runCategoryTurn, reconcileCategoryTurn, categoryAttemptIdentity,
-  runMergeTurn, partitionMaybeFault, mergeMaybeFault
+  extractDocxText, runEpisodeSession, runCategoryTurn, reconcileCategoryTurn, categoryAttemptIdentity,
+  runMergeTurn, partitionMaybeFault, mergeMaybeFault, interruptProjectTurns,
+  reconcileExcelCompletion
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-pipeline-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -106,14 +128,268 @@ const createFixture = async (context, {
     workspace,
     clock: () => new Date('2026-08-30T01:02:03.000Z'),
     ...(extractDocxText ? { extractDocxText } : {}),
+    ...(runEpisodeSession ? { runEpisodeSession } : {}),
     ...(controlledRunCategoryTurn ? { runCategoryTurn: controlledRunCategoryTurn } : {}),
     ...(reconcileCategoryTurn ? { reconcileCategoryTurn } : {}),
+    ...(interruptProjectTurns ? { interruptProjectTurns } : {}),
+    ...(reconcileExcelCompletion ? { reconcileExcelCompletion } : {}),
     ...(runMergeTurn ? { runMergeTurn } : {}),
     ...(mergeMaybeFault ? { mergeMaybeFault } : {}),
     ...(partitionMaybeFault ? { partitionMaybeFault } : {})
   });
   return { root, engineRoot, softwareRoot, workspace, supervisor };
 };
+
+test('episode and merge work share one twelve-session capacity boundary', async (context) => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), 'ka-screenplay-shared-capacity-'));
+  context.after(() => rm(workspaceRoot, { recursive: true, force: true }));
+  const projects = Array.from({ length: 13 }, (_, index) => `project-${index + 1}`);
+  await Promise.all(projects.map((projectId) => (
+    admitScreenplaySchedulerProject(workspaceRoot, projectId)
+  )));
+  let releaseFirstWave;
+  let reportFirstWave;
+  const firstWave = new Promise((resolve) => { releaseFirstWave = resolve; });
+  const firstWaveStarted = new Promise((resolve) => { reportFirstWave = resolve; });
+  let started = 0;
+  const active = projects.slice(0, 12).map((projectId, index) => (
+    withScreenplayPoolCapacity(workspaceRoot, {
+      pool: index === 11 ? 'world' : index === 10 ? 'production_note' : 'episode',
+      projectId,
+      operationId: `shared-agent-${index + 1}`
+    }, async () => {
+      started += 1;
+      if (started === 12) reportFirstWave();
+      await firstWave;
+    })
+  ));
+  await firstWaveStarted;
+  let mergeStarted = false;
+  const merge = withScreenplayPoolCapacity(workspaceRoot, {
+    pool: 'merge', projectId: projects[12], operationId: 'shared-merge-13'
+  }, async () => { mergeStarted = true; });
+
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(mergeStarted, false);
+  releaseFirstWave();
+  await Promise.all([...active, merge]);
+  assert.equal(mergeStarted, true);
+});
+
+test('a waiting project receives the next shared slot before a large project requeues', async (context) => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), 'ka-screenplay-fair-capacity-'));
+  context.after(() => rm(workspaceRoot, { recursive: true, force: true }));
+  await admitScreenplaySchedulerProject(workspaceRoot, 'large-project');
+  await admitScreenplaySchedulerProject(workspaceRoot, 'small-project');
+  await configureEpisodeTicketLimit(workspaceRoot, {
+    projectId: 'large-project', limit: 12, operationId: 'large-limit-twelve'
+  });
+  let releaseOne;
+  let releaseRest;
+  let started = 0;
+  const oneRelease = new Promise((resolve) => { releaseOne = resolve; });
+  const restRelease = new Promise((resolve) => { releaseRest = resolve; });
+  context.after(() => {
+    releaseOne();
+    releaseRest();
+  });
+  let firstWaveReady;
+  const firstWave = new Promise((resolve) => { firstWaveReady = resolve; });
+  const active = Array.from({ length: 12 }, (_, index) => withScreenplayPoolCapacity(
+    workspaceRoot,
+    { pool: 'production_note', projectId: 'large-project', operationId: `large-active-${index}` },
+    async () => {
+      started += 1;
+      if (started === 12) firstWaveReady();
+      if (index === 0) await oneRelease;
+      else await restRelease;
+    }
+  ));
+  await firstWave;
+  let largeRequeued = false;
+  let smallStarted = false;
+  const largeWaiter = withScreenplayPoolCapacity(workspaceRoot, {
+    pool: 'production_note', projectId: 'large-project', operationId: 'large-requeued'
+  }, async () => { largeRequeued = true; });
+  const smallWaiter = withScreenplayPoolCapacity(workspaceRoot, {
+    pool: 'production_note', projectId: 'small-project', operationId: 'small-first-grant'
+  }, async () => { smallStarted = true; });
+
+  const waiterDirectory = screenplaySchedulerStatePaths(workspaceRoot).capacityWaiters;
+  const countPublishedWaiters = async () => readdir(waiterDirectory).then((entries) => (
+    entries.filter((name) => /^waiter-[a-f0-9]{32}\.lock\.json$/u.test(name)).length
+  ), () => 0);
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const waiterCount = await countPublishedWaiters();
+    if (waiterCount === 2) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(await countPublishedWaiters(), 2);
+
+  releaseOne();
+  for (let attempt = 0; attempt < 100 && !smallStarted && !largeRequeued; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(smallStarted, true);
+  assert.equal(largeRequeued, false);
+
+  releaseRest();
+  await Promise.all([...active, largeWaiter, smallWaiter]);
+});
+
+test('a saturated episode waiter cannot hide a runnable merge from the same project', async (context) => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), 'ka-screenplay-runnable-waiter-'));
+  context.after(() => rm(workspaceRoot, { recursive: true, force: true }));
+  await admitScreenplaySchedulerProject(workspaceRoot, 'mixed-project');
+  await configureEpisodeTicketLimit(workspaceRoot, {
+    projectId: 'mixed-project', limit: 1, operationId: 'mixed-limit-one'
+  });
+  let releaseActive;
+  let activeStarted;
+  const activeGate = new Promise((resolve) => { releaseActive = resolve; });
+  const activeEntered = new Promise((resolve) => { activeStarted = resolve; });
+  const active = withScreenplayPoolCapacity(workspaceRoot, {
+    pool: 'episode', projectId: 'mixed-project', operationId: 'mixed-active-episode'
+  }, async () => {
+    activeStarted();
+    await activeGate;
+  });
+  await activeEntered;
+
+  let blockedEpisodeStarted = false;
+  const blockedEpisode = withScreenplayPoolCapacity(workspaceRoot, {
+    pool: 'episode', projectId: 'mixed-project', operationId: 'mixed-blocked-episode'
+  }, async () => { blockedEpisodeStarted = true; });
+  let mergeStarted;
+  const mergeEntered = new Promise((resolve) => { mergeStarted = resolve; });
+  const merge = withScreenplayPoolCapacity(workspaceRoot, {
+    pool: 'merge', projectId: 'mixed-project', operationId: 'mixed-runnable-merge'
+  }, async () => { mergeStarted(); });
+
+  const mergeStartedPromptly = await Promise.race([
+    mergeEntered.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 500))
+  ]);
+  const blockedEpisodeStartedEarly = blockedEpisodeStarted;
+  releaseActive();
+  await Promise.all([active, blockedEpisode, merge]);
+  assert.equal(mergeStartedPromptly, true);
+  assert.equal(blockedEpisodeStartedEarly, false);
+  assert.equal(blockedEpisodeStarted, true);
+});
+
+test('capacity waiting is interrupted by run authorization instead of a fixed timeout', async (context) => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), 'ka-screenplay-interruptible-wait-'));
+  context.after(() => rm(workspaceRoot, { recursive: true, force: true }));
+  const projects = Array.from({ length: 13 }, (_, index) => `interrupt-project-${index + 1}`);
+  await Promise.all(projects.map((projectId) => admitScreenplaySchedulerProject(
+    workspaceRoot, projectId
+  )));
+  let releaseActive;
+  let activeCount = 0;
+  let allActive;
+  const activeGate = new Promise((resolve) => { releaseActive = resolve; });
+  const activeEntered = new Promise((resolve) => { allActive = resolve; });
+  const active = projects.slice(0, 12).map((projectId, index) => (
+    withScreenplayPoolCapacity(workspaceRoot, {
+      pool: 'episode', projectId, operationId: `interrupt-active-${index + 1}`
+    }, async () => {
+      activeCount += 1;
+      if (activeCount === 12) allActive();
+      await activeGate;
+    })
+  ));
+  await activeEntered;
+  let authorizationChecks = 0;
+  const waiting = withScreenplayPoolCapacity(workspaceRoot, {
+    pool: 'episode',
+    projectId: projects[12],
+    operationId: 'interrupt-waiter',
+    authorizeWait: async () => {
+      authorizationChecks += 1;
+      if (authorizationChecks >= 2) {
+        const error = new Error('剧本 run 已取消');
+        error.code = 'SCREENPLAY_RUN_CANCELLED';
+        throw error;
+      }
+    }
+  }, async () => 'must-not-run');
+
+  const waitOutcome = await Promise.race([
+    waiting.then(
+      (value) => ({ status: 'fulfilled', value }),
+      (error) => ({ status: 'rejected', code: error?.code })
+    ),
+    new Promise((resolve) => setTimeout(() => resolve({ status: 'timed_out' }), 500))
+  ]);
+  releaseActive();
+  await Promise.all(active);
+  await waiting.catch(() => undefined);
+  assert.deepEqual(waitOutcome, { status: 'rejected', code: 'SCREENPLAY_RUN_CANCELLED' });
+  assert.ok(authorizationChecks >= 2);
+});
+
+test('capacity owner classification is bounded and never holds the scheduler mutation lock', async (context) => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), 'ka-screenplay-owner-classification-'));
+  context.after(() => rm(workspaceRoot, { recursive: true, force: true }));
+  await admitScreenplaySchedulerProject(workspaceRoot, 'classification-project');
+  await admitScreenplaySchedulerProject(workspaceRoot, 'configuration-project');
+  let reportClassification;
+  const classificationEntered = new Promise((resolve) => { reportClassification = resolve; });
+  const capacity = withScreenplayPoolCapacity(workspaceRoot, {
+    pool: 'episode',
+    projectId: 'classification-project',
+    operationId: 'bounded-owner-classification',
+    ownerClassificationTimeoutMs: 500,
+    classifyOwner: async () => {
+      reportClassification();
+      return new Promise(() => {});
+    }
+  }, async () => 'capacity-acquired');
+  await classificationEntered;
+
+  const configuration = configureEpisodeTicketLimit(workspaceRoot, {
+    projectId: 'configuration-project',
+    limit: 2,
+    operationId: 'configure-during-owner-classification'
+  });
+  const mutationWasIndependent = await Promise.race([
+    configuration.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 250))
+  ]);
+
+  assert.equal(mutationWasIndependent, true);
+  assert.equal(await capacity, 'capacity-acquired');
+});
+
+test('scheduler mutation waits past the former ten-second ceiling and then succeeds', {
+  timeout: 20_000
+}, async (context) => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), 'ka-screenplay-long-mutation-wait-'));
+  context.after(() => rm(workspaceRoot, { recursive: true, force: true }));
+  await admitScreenplaySchedulerProject(workspaceRoot, 'long-wait-project');
+  const target = screenplaySchedulerStatePaths(workspaceRoot).mutationLock;
+  const held = await acquirePipelineLock(target, {
+    kind: 'screenplay_scheduler_state_test_hold',
+    key: 'global',
+    leaseMode: 'transient'
+  }, { checkTransaction: false, recoverStale: false });
+  const waiting = withScreenplayPoolCapacity(workspaceRoot, {
+    pool: 'episode',
+    projectId: 'long-wait-project',
+    operationId: 'long-mutation-wait'
+  }, async () => 'acquired-after-wait');
+  let releaseTimer;
+  const delayedRelease = new Promise((resolve, reject) => {
+    releaseTimer = setTimeout(() => {
+      releasePipelineLock(target, { token: held.token }).then(resolve, reject);
+    }, 10_500);
+  });
+  context.after(() => clearTimeout(releaseTimer));
+
+  const [result] = await Promise.all([waiting, delayedRelease]);
+  assert.equal(result, 'acquired-after-wait');
+});
 
 test('episode ticket limits default to three and persist the inclusive 1..12 project bounds', async (context) => {
   const fixture = await createFixture(context);
@@ -147,6 +423,201 @@ test('episode ticket limits default to three and persist the inclusive 1..12 pro
   await assert.rejects(fixture.supervisor.configureEpisodeTickets({
     projectId: projects[0][0], limit: 13, operationId: 'configure-thirteen'
   }), { code: 'INVALID_EPISODE_TICKET_LIMIT' });
+});
+
+test('global scheduler prunes cancelled projects, skips paused projects, and still runs eligible work', async (context) => {
+  const callsByFingerprint = new Map();
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      callsByFingerprint.set(
+        invocation.sourceFingerprint,
+        (callsByFingerprint.get(invocation.sourceFingerprint) ?? 0) + 1
+      );
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+  const projects = [];
+  for (const name of ['调度已取消项目', '调度已暂停项目', '调度活动项目']) {
+    const created = await fixture.supervisor.createProject({
+      displayName: name,
+      screenplay: { filename: `${name}.txt`, buffer: Buffer.from(screenplayEpisodes(1)) }
+    });
+    const started = await fixture.supervisor.start({ projectId: created.projectId });
+    projects.push({ ...created, sourceFingerprint: started.sourceFingerprint });
+  }
+  await fixture.supervisor.cancel({
+    projectId: projects[0].projectId,
+    operationId: 'cancel-stale-scheduler-project'
+  });
+  await fixture.supervisor.pause({
+    projectId: projects[1].projectId,
+    operationId: 'pause-stale-scheduler-project'
+  });
+
+  const result = await fixture.supervisor.runScheduler({
+    operationId: 'run-with-ineligible-projects'
+  });
+
+  assert.equal(result.maximumActiveEpisodes, 1);
+  assert.equal(callsByFingerprint.get(projects[0].sourceFingerprint) ?? 0, 0);
+  assert.equal(callsByFingerprint.get(projects[1].sourceFingerprint) ?? 0, 0);
+  assert.equal(callsByFingerprint.get(projects[2].sourceFingerprint), 5);
+  const schedulerStatus = await fixture.supervisor.getSchedulerStatus();
+  assert.equal(schedulerStatus.projects.some(({ projectId }) => (
+    projectId === projects[0].projectId
+  )), false);
+  assert.equal(schedulerStatus.projects.some(({ projectId }) => (
+    projectId === projects[1].projectId
+  )), true);
+});
+
+test('pausing one active scheduler project does not stop another ready project', async (context) => {
+  let releasePausedProject;
+  let reportPausedProjectStarted;
+  const pausedProjectGate = new Promise((resolve) => { releasePausedProject = resolve; });
+  const pausedProjectStarted = new Promise((resolve) => { reportPausedProjectStarted = resolve; });
+  const projectByFingerprint = new Map();
+  const calls = new Map();
+  let pausedProjectId = null;
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const projectId = projectByFingerprint.get(invocation.sourceFingerprint);
+      const key = `${projectId}:${invocation.episodeIndex}`;
+      calls.set(key, (calls.get(key) ?? 0) + 1);
+      if (projectId === pausedProjectId) {
+        reportPausedProjectStarted();
+        await pausedProjectGate;
+      }
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+  const pausedProject = await fixture.supervisor.createProject({
+    displayName: '调度活动暂停隔离',
+    screenplay: { filename: 'paused.txt', buffer: Buffer.from(screenplayEpisodes(2)) }
+  });
+  pausedProjectId = pausedProject.projectId;
+  const pausedStatus = await fixture.supervisor.start({ projectId: pausedProject.projectId });
+  projectByFingerprint.set(pausedStatus.sourceFingerprint, pausedProject.projectId);
+  await fixture.supervisor.configureEpisodeTickets({
+    projectId: pausedProject.projectId,
+    limit: 1,
+    operationId: 'configure-active-pause-one'
+  });
+  const continuingProject = await fixture.supervisor.createProject({
+    displayName: '调度活动继续项目',
+    screenplay: { filename: 'continuing.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  const continuingStatus = await fixture.supervisor.start({ projectId: continuingProject.projectId });
+  projectByFingerprint.set(continuingStatus.sourceFingerprint, continuingProject.projectId);
+
+  const scheduling = fixture.supervisor.runScheduler({ operationId: 'active-pause-isolation' });
+  await pausedProjectStarted;
+  await fixture.supervisor.pause({
+    projectId: pausedProject.projectId,
+    operationId: 'pause-active-scheduler-project'
+  });
+  releasePausedProject();
+  const result = await scheduling;
+
+  assert.ok(result.maximumActiveEpisodes >= 1);
+  assert.equal(calls.get(`${continuingProject.projectId}:1`), 5);
+  assert.equal(calls.get(`${pausedProject.projectId}:2`) ?? 0, 0);
+  assert.equal((await fixture.supervisor.getStatus({
+    projectId: pausedProject.projectId
+  })).run.lifecycle, 'paused');
+});
+
+test('cancelling one active scheduler project does not stop another ready project', async (context) => {
+  let releaseCancelledProject;
+  let reportCancelledProjectStarted;
+  const cancelledProjectGate = new Promise((resolve) => { releaseCancelledProject = resolve; });
+  const cancelledProjectStarted = new Promise((resolve) => {
+    reportCancelledProjectStarted = resolve;
+  });
+  const projectByFingerprint = new Map();
+  const calls = new Map();
+  let cancelledProjectId = null;
+  const fixture = await createFixture(context, {
+    interruptProjectTurns: async ({ retiredCalls }) => {
+      releaseCancelledProject();
+      return retiredCalls.map(() => ({
+        status: 'interrupt_requested_before_identity', threadId: null, turnId: null
+      }));
+    },
+    runCategoryTurn: async (invocation) => {
+      const projectId = projectByFingerprint.get(invocation.sourceFingerprint);
+      const key = `${projectId}:${invocation.episodeIndex}`;
+      calls.set(key, (calls.get(key) ?? 0) + 1);
+      if (projectId === cancelledProjectId) {
+        reportCancelledProjectStarted();
+        await cancelledProjectGate;
+      }
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+  const cancelledProject = await fixture.supervisor.createProject({
+    displayName: '调度活动取消隔离',
+    screenplay: { filename: 'cancelled.txt', buffer: Buffer.from(screenplayEpisodes(2)) }
+  });
+  cancelledProjectId = cancelledProject.projectId;
+  const cancelledStatus = await fixture.supervisor.start({ projectId: cancelledProject.projectId });
+  projectByFingerprint.set(cancelledStatus.sourceFingerprint, cancelledProject.projectId);
+  await fixture.supervisor.configureEpisodeTickets({
+    projectId: cancelledProject.projectId,
+    limit: 1,
+    operationId: 'configure-active-cancel-one'
+  });
+  const continuingProject = await fixture.supervisor.createProject({
+    displayName: '调度取消后继续项目',
+    screenplay: { filename: 'continuing.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  const continuingStatus = await fixture.supervisor.start({ projectId: continuingProject.projectId });
+  projectByFingerprint.set(continuingStatus.sourceFingerprint, continuingProject.projectId);
+
+  const scheduling = fixture.supervisor.runScheduler({ operationId: 'active-cancel-isolation' });
+  await cancelledProjectStarted;
+  await fixture.supervisor.cancel({
+    projectId: cancelledProject.projectId,
+    operationId: 'cancel-active-scheduler-project'
+  });
+  const result = await scheduling;
+
+  assert.ok(result.maximumActiveEpisodes >= 1);
+  assert.equal(calls.get(`${continuingProject.projectId}:1`), 5);
+  assert.equal(calls.get(`${cancelledProject.projectId}:2`) ?? 0, 0);
+  assert.equal((await fixture.supervisor.getStatus({
+    projectId: cancelledProject.projectId
+  })).run.lifecycle, 'cancelled');
+  assert.equal((await fixture.supervisor.getSchedulerStatus()).projects.some(({ projectId }) => (
+    projectId === cancelledProject.projectId
+  )), false);
 });
 
 test('the global episode pool caps a 12-ticket by five-turn soak without losing durable outcomes', async (context) => {
@@ -220,7 +691,7 @@ test('the global episode pool caps a 12-ticket by five-turn soak without losing 
   assert.equal(status.episodeExtractions.flatMap(({ checkpoints }) => checkpoints).length, 75);
 });
 
-test('the merge pool runs four projects and returns a completed project behind older ready peers', async (context) => {
+test('shared capacity runs ready merges fairly without a separate four-slot ceiling', async (context) => {
   const projectByFingerprint = new Map();
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => ({
@@ -267,7 +738,7 @@ test('the merge pool runs four projects and returns a completed project behind o
       activeProjects.add(projectId);
       callOrder.push({ projectId, blockId: invocation.blockId });
       maximumActiveMerges = Math.max(maximumActiveMerges, activeProjects.size);
-      if (activeProjects.size === 4) releaseFirstWave();
+      if (activeProjects.size === 5) releaseFirstWave();
       await firstWave;
       activeProjects.delete(projectId);
       return { operations: [] };
@@ -276,8 +747,8 @@ test('the merge pool runs four projects and returns a completed project behind o
 
   const result = await scheduler.runScheduler({ operationId: 'run-five-project-merges' });
 
-  assert.equal(result.maximumActiveMerges, 4);
-  assert.equal(maximumActiveMerges, 4);
+  assert.equal(result.maximumActiveMerges, 5);
+  assert.equal(maximumActiveMerges, 5);
   assert.equal(callOrder.length, 10);
   assert.deepEqual(new Set(callOrder.slice(0, 5).map(({ projectId }) => projectId)), new Set(projects));
   assert.ok(callOrder.slice(0, 5).every(({ blockId }) => blockId === 'block-001'));
@@ -329,7 +800,9 @@ test('oldest-ready merge order survives an admission order in the opposite direc
   assert.deepEqual(mergeOrder, [readyFirst.projectId, admittedFirst.projectId]);
 });
 
-test('a ready merge uses its independent pool while a successor episode ticket is still active', async (context) => {
+test('a ready merge overlaps a successor episode while shared capacity still has room', {
+  timeout: 30_000
+}, async (context) => {
   let releaseEpisode;
   let reportEpisodeStarted;
   let reportMergeStarted;
@@ -374,44 +847,39 @@ test('a ready merge uses its independent pool while a successor episode ticket i
 
   const scheduling = fixture.supervisor.runScheduler({ operationId: 'run-overlapping-pools' });
   await episodeStarted;
-  const overlapped = await Promise.race([
-    mergeStarted.then(() => true),
-    new Promise((resolve) => setTimeout(() => resolve(false), 250))
-  ]);
+  await mergeStarted;
   releaseEpisode();
   const result = await scheduling;
 
-  assert.equal(overlapped, true);
   assert.equal(result.maximumActiveEpisodes, 1);
   assert.equal(result.maximumActiveMerges, 1);
   assert.deepEqual(mergedBlocks, ['block-001', 'block-002']);
 });
 
-test('episode grants advance ready projects fairly before a large project may borrow spare capacity', async (context) => {
+test('episode grants advance ready projects fairly before a large project may borrow spare capacity', {
+  timeout: 30_000
+}, async (context) => {
   let releaseFirstWave;
   const firstWaveRelease = new Promise((resolve) => { releaseFirstWave = resolve; });
+  let reportFirstWave;
+  const firstWaveEntered = new Promise((resolve) => { reportFirstWave = resolve; });
   const projectByFingerprint = new Map();
   const firstWaveTickets = new Set();
   let firstWaveSnapshot = null;
   const fixture = await createFixture(context, {
-    runCategoryTurn: async (invocation) => {
+    runCategoryTurn: async () => {
+      throw new Error('session-level fairness fixture must own category dispatch');
+    },
+    runEpisodeSession: async (invocation) => {
       const projectId = projectByFingerprint.get(invocation.sourceFingerprint);
       const ticket = `${projectId}:${invocation.episodeIndex}`;
       firstWaveTickets.add(ticket);
       if (firstWaveTickets.size === 12 && firstWaveSnapshot === null) {
         firstWaveSnapshot = new Set(firstWaveTickets);
-        releaseFirstWave();
+        reportFirstWave();
       }
       await firstWaveRelease;
-      return {
-        output: {
-          episodeIndex: invocation.episodeIndex,
-          category: invocation.category,
-          sourceFingerprint: invocation.sourceFingerprint,
-          candidates: []
-        },
-        toolCalls: []
-      };
+      return EPISODE_CANDIDATE_CATEGORIES.map(() => 'paused');
     },
     runMergeTurn: async () => ({ operations: [] })
   });
@@ -431,8 +899,22 @@ test('episode grants advance ready projects fairly before a large project may bo
   const smallStatus = await fixture.supervisor.start({ projectId: small.projectId });
   projectByFingerprint.set(smallStatus.sourceFingerprint, small.projectId);
 
-  const result = await fixture.supervisor.runScheduler({ operationId: 'run-fair-episode-projects' });
+  const scheduling = fixture.supervisor.runScheduler({ operationId: 'run-fair-episode-projects' });
+  await firstWaveEntered;
+  await Promise.all([
+    fixture.supervisor.pause({
+      projectId: large.projectId,
+      operationId: 'pause-fair-large-after-first-wave'
+    }),
+    fixture.supervisor.pause({
+      projectId: small.projectId,
+      operationId: 'pause-fair-small-after-first-wave'
+    })
+  ]);
+  releaseFirstWave();
+  const result = await scheduling;
 
+  assert.equal(firstWaveSnapshot.size, 12);
   assert.equal(result.maximumActiveEpisodes, 12);
   assert.ok(firstWaveSnapshot.has(`${small.projectId}:1`));
   assert.ok(firstWaveSnapshot.has(`${small.projectId}:2`));
@@ -466,12 +948,22 @@ test('scheduler operation replay survives restart and conflicts with a different
   });
   await fixture.supervisor.start({ projectId: created.projectId });
 
-  const completed = await fixture.supervisor.runScheduler({ operationId: 'scheduler-replay' });
+  const completed = await fixture.supervisor.runScheduler({
+    projectId: created.projectId,
+    operationId: 'scheduler-replay'
+  });
   const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
-  const replayed = await restarted.runScheduler({ operationId: 'scheduler-replay' });
+  const replayed = await restarted.runScheduler({
+    projectId: created.projectId,
+    operationId: 'scheduler-replay'
+  });
 
   assert.deepEqual(replayed, completed);
   assert.equal(categoryCalls, 5);
+  await assert.rejects(restarted.runScheduler({
+    projectId: 'other-project',
+    operationId: 'scheduler-replay'
+  }), { code: 'SCREENPLAY_SCHEDULER_OPERATION_CONFLICT' });
   await restarted.configureEpisodeTickets({
     projectId: created.projectId, limit: 1, operationId: 'shared-scheduler-operation'
   });
@@ -580,7 +1072,7 @@ test('direct episode calls share the global 12-ticket capacity authority', async
   assert.equal(categoryCalls, 65);
 });
 
-test('direct merge calls share the global four-ticket capacity authority', async (context) => {
+test('direct merge calls share the global capacity authority without a four-turn ceiling', async (context) => {
   const projectByFingerprint = new Map();
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => ({
@@ -612,9 +1104,9 @@ test('direct merge calls share the global four-ticket capacity authority', async
     ready.push({ projectId: created.projectId, block: status.mergeBlocks[0] });
   }
   let releaseMerges;
-  let reportFourStarted;
+  let reportFiveStarted;
   const mergesRelease = new Promise((resolve) => { releaseMerges = resolve; });
-  const fourStarted = new Promise((resolve) => { reportFourStarted = resolve; });
+  const fiveStarted = new Promise((resolve) => { reportFiveStarted = resolve; });
   const activeProjects = new Set();
   let mergeCalls = 0;
   let maximumActive = 0;
@@ -624,7 +1116,7 @@ test('direct merge calls share the global four-ticket capacity authority', async
       mergeCalls += 1;
       activeProjects.add(projectByFingerprint.get(invocation.sourceFingerprint));
       maximumActive = Math.max(maximumActive, activeProjects.size);
-      if (activeProjects.size === 4) reportFourStarted();
+      if (activeProjects.size === 5) reportFiveStarted();
       await mergesRelease;
       activeProjects.delete(projectByFingerprint.get(invocation.sourceFingerprint));
       return { operations: [] };
@@ -638,14 +1130,14 @@ test('direct merge calls share the global four-ticket capacity authority', async
     expectedPredecessor: block.predecessor,
     expectedRunFence: block.runFence
   }));
-  await fourStarted;
+  await fiveStarted;
   await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(mergeCalls, 4);
+  assert.equal(mergeCalls, 5);
   releaseMerges();
   await Promise.all(merges);
 
   assert.equal(mergeCalls, 5);
-  assert.equal(maximumActive, 4);
+  assert.equal(maximumActive, 5);
 });
 
 test('a failed scheduler run releases global capacity and resumes its operation after restart', async (context) => {
@@ -1113,6 +1605,7 @@ test('successor merges extend a persisted identity through the full predecessor 
         category: 'characters',
         candidateIds,
         referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+        reviewReasons: [],
         inputFingerprint: invocation.inputFingerprint,
         rulesFingerprint: invocation.rules.fingerprint
       }] };
@@ -1193,7 +1686,8 @@ test('successor merges extend a persisted identity through the full predecessor 
     groupId: 'block-001-CHAR-0001',
     category: 'characters',
     candidateIds: ['CAND-EP0001-CHAR-0001'],
-    referenceCandidateId: 'CAND-EP0001-CHAR-0001'
+    referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+    reviewReasons: []
   }]);
   assert.deepEqual(partition.groups[0].candidateIds, [
     'CAND-EP0001-CHAR-0001', 'CAND-EP0007-CHAR-0001'
@@ -1369,6 +1863,7 @@ test('first merge invocation binds successful receipts and confirmed failed memb
           category: 'characters',
           candidateIds: ['CAND-EP0001-CHAR-0001'],
           referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+          reviewReasons: [],
           inputFingerprint: invocation.inputFingerprint,
           rulesFingerprint: invocation.rules.fingerprint
         }]
@@ -1416,7 +1911,16 @@ test('first merge invocation binds successful receipts and confirmed failed memb
     inputFingerprint: invocations[0]?.inputFingerprint,
     episodeCandidateResults: invocations[0]?.episodeCandidateResults,
     predecessorGroups: [],
+    outputSchema: invocations[0]?.outputSchema,
     prompt: 'merge test prompt\n'
+  });
+  assert.deepEqual(invocations[0].outputSchema.properties.operations.items.properties.reviewReasons, {
+    type: 'array',
+    uniqueItems: true,
+    items: {
+      type: 'string',
+      enum: ['identity', 'visual_form', 'category', 'name', 'production_qualification']
+    }
   });
   assert.equal('candidates' in invocations[0], false);
   assert.equal(invocations[0].episodeCandidateResults.length, 1);
@@ -1455,7 +1959,8 @@ test('first merge invocation binds successful receipts and confirmed failed memb
     groupId: 'block-001-CHAR-0001',
     category: 'characters',
     candidateIds: ['CAND-EP0001-CHAR-0001'],
-    referenceCandidateId: 'CAND-EP0001-CHAR-0001'
+    referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+    reviewReasons: []
   }]);
   assert.equal(Object.hasOwn(partition, 'operations'), false);
   const project = await fixture.workspace.getProject(created.projectId);
@@ -1508,6 +2013,7 @@ test('merge rereads the editable prompt for every retry without persisting promp
           category: 'characters',
           candidateIds: ['CAND-EP0001-CHAR-0001'],
           referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+          reviewReasons: [],
           inputFingerprint: invocation.inputFingerprint,
           rulesFingerprint: invocation.rules.fingerprint
         }]
@@ -1607,6 +2113,7 @@ const validMergeOperations = (invocation) => [{
   category: 'characters',
   candidateIds: ['CAND-EP0001-CHAR-0001'],
   referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+  reviewReasons: [],
   inputFingerprint: invocation.inputFingerprint,
   rulesFingerprint: invocation.rules.fingerprint
 }, {
@@ -1614,6 +2121,7 @@ const validMergeOperations = (invocation) => [{
   category: 'props',
   candidateIds: ['CAND-EP0001-PROP-0001'],
   referenceCandidateId: 'CAND-EP0001-PROP-0001',
+  reviewReasons: [],
   inputFingerprint: invocation.inputFingerprint,
   rulesFingerprint: invocation.rules.fingerprint
 }];
@@ -1881,6 +2389,7 @@ test('a successor no-op checkpoint binds its fixed failed member and predecessor
         category: 'characters',
         candidateIds: ['CAND-EP0001-CHAR-0001'],
         referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+        reviewReasons: [],
         inputFingerprint: invocation.inputFingerprint,
         rulesFingerprint: invocation.rules.fingerprint
       }] };
@@ -1937,7 +2446,8 @@ test('a successor no-op checkpoint binds its fixed failed member and predecessor
     groupId: 'block-001-CHAR-0001',
     category: 'characters',
     candidateIds: ['CAND-EP0001-CHAR-0001'],
-    referenceCandidateId: 'CAND-EP0001-CHAR-0001'
+    referenceCandidateId: 'CAND-EP0001-CHAR-0001',
+    reviewReasons: []
   }]);
 });
 
@@ -1956,7 +2466,12 @@ test('merge retries are bounded, persist blocked, and successor extraction canno
     }),
     runMergeTurn: async (_invocation, control) => {
       mergeCalls += 1;
-      attemptControls.push(control);
+      attemptControls.push({
+        attempt: control.attempt,
+        threadMode: control.threadMode,
+        projectId: control.projectId,
+        recordsIdentity: typeof control.recordInvocationIdentity === 'function'
+      });
       return { operations: [], unexpected: true };
     }
   });
@@ -1981,10 +2496,12 @@ test('merge retries are bounded, persist blocked, and successor extraction canno
     expectedRunFence: frozen.mergeBlocks[0].runFence
   }), { code: 'MERGE_BLOCK_BLOCKED' });
   assert.equal(mergeCalls, 3);
-  assert.deepEqual(attemptControls, [{ attempt: 1, threadMode: 'initial' }, {
-    attempt: 2, threadMode: 'new_thread'
+  assert.deepEqual(attemptControls, [{
+    attempt: 1, threadMode: 'initial', projectId: created.projectId, recordsIdentity: true
   }, {
-    attempt: 3, threadMode: 'new_thread'
+    attempt: 2, threadMode: 'new_thread', projectId: created.projectId, recordsIdentity: true
+  }, {
+    attempt: 3, threadMode: 'new_thread', projectId: created.projectId, recordsIdentity: true
   }]);
 
   const extracted = await fixture.supervisor.extractEpisode({
@@ -2376,9 +2893,10 @@ test('one frozen episode persists five category checkpoints and canonical appear
   const restarted = createScreenplayPipelineSupervisor({ workspace: fixture.workspace });
   const status = await restarted.getStatus({ projectId: created.projectId });
 
-  assert.deepEqual(invocations.map(({ category }) => category), [
-    'characters', 'extras', 'scenes', 'props', 'creatures'
-  ]);
+  assert.deepEqual(
+    invocations.map(({ category }) => category).sort(),
+    [...EPISODE_CANDIDATE_CATEGORIES].sort()
+  );
   assert.equal(invocations.every(({ outputSchema, schemaId, schemaSha256, prompt,
     inputFingerprint }) => outputSchema.$id === schemaId
       && /^[a-f0-9]{64}$/u.test(schemaSha256)
@@ -3913,12 +4431,12 @@ test('run start freezes the complete raw source fingerprint and changed bytes re
   assert.equal(frozen.phase, 'frozen');
   assert.equal(frozen.sourceFingerprint, ready.sourceFingerprint);
   assert.equal(frozen.sourceFrozenAt, '2026-08-30T01:02:03.000Z');
-  assert.deepEqual(
-    await createScreenplayPipelineSupervisor({ workspace: fixture.workspace }).getStatus({
-      projectId: created.projectId
-    }),
-    frozen
-  );
+  const restartedStatus = await createScreenplayPipelineSupervisor({ workspace: fixture.workspace }).getStatus({
+    projectId: created.projectId
+  });
+  assert.equal(restartedStatus.schedulerActive, false);
+  const { schedulerActive: _schedulerActive, ...restartedFrozen } = restartedStatus;
+  assert.deepEqual(restartedFrozen, frozen);
 
   await assert.rejects(
     fixture.workspace.importScreenplay(created.projectId, {
@@ -3929,10 +4447,10 @@ test('run start freezes the complete raw source fingerprint and changed bytes re
     (error) => error?.code === 'SCREENPLAY_SOURCE_CHANGED'
       && /新建项目/u.test(error.message)
   );
-  assert.deepEqual(
-    await fixture.supervisor.getStatus({ projectId: created.projectId }),
-    frozen
-  );
+  const unchangedStatus = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  assert.equal(unchangedStatus.schedulerActive, false);
+  const { schedulerActive: _unchangedSchedulerActive, ...unchangedFrozen } = unchangedStatus;
+  assert.deepEqual(unchangedFrozen, frozen);
   assert.deepEqual(await fixture.supervisor.start({ projectId: created.projectId }), frozen);
 
   const project = await fixture.workspace.getProject(created.projectId);
@@ -3946,7 +4464,10 @@ test('run start freezes the complete raw source fingerprint and changed bytes re
     fixture.supervisor.start({ projectId: created.projectId }),
     { code: 'SCREENPLAY_SOURCE_CHANGED' }
   );
-  assert.deepEqual(await fixture.supervisor.getStatus({ projectId: created.projectId }), frozen);
+  const changedSourceStatus = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  assert.equal(changedSourceStatus.schedulerActive, false);
+  const { schedulerActive: _changedSourceSchedulerActive, ...changedSourceFrozen } = changedSourceStatus;
+  assert.deepEqual(changedSourceFrozen, frozen);
 });
 
 test('layout 1.2 project returns LEGACY_PROJECT_UNSUPPORTED without scanning or mutating its directory', async (context) => {
@@ -4077,6 +4598,1124 @@ test('pause drains started category turns while closing episode retry and merge 
   assert.equal(mergeCalls, 0);
 });
 
+test('pause keeps world and production-note work admitted until their exact fence drains', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '暂停排空交付 Agent',
+    screenplay: { filename: 'delivery-pause.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  let releaseWorld;
+  let worldStarted;
+  const worldGate = new Promise((resolve) => { releaseWorld = resolve; });
+  const worldEntered = new Promise((resolve) => { worldStarted = resolve; });
+  const running = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'world-admission-1'
+  }, async ({ authorizeNewWork, authorizeCompletion }) => {
+    await authorizeNewWork();
+    worldStarted();
+    await worldGate;
+    await authorizeCompletion();
+    return 'completed';
+  });
+  await worldEntered;
+
+  const pausing = await fixture.supervisor.pause({
+    projectId: created.projectId,
+    operationId: 'pause-world-admission'
+  });
+  assert.equal(pausing.run.lifecycle, 'pausing');
+  assert.deepEqual(pausing.run.activeCalls.map(({ kind, key }) => ({ kind, key })), [
+    { kind: 'world', key: 'world-overview' }
+  ]);
+  await assert.rejects(fixture.supervisor.continue({
+    projectId: created.projectId,
+    operationId: 'continue-before-world-drain'
+  }), { code: 'SCREENPLAY_RUN_NOT_PAUSED' });
+
+  releaseWorld();
+  assert.equal(await running, 'completed');
+  assert.equal((await fixture.supervisor.getStatus({ projectId: created.projectId })).run.lifecycle, 'paused');
+});
+
+test('cancel cannot pass an admitted call and then race a persistent commit', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '取消与提交线性化',
+    screenplay: { filename: 'commit-fence.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  let releaseCommitAttempt;
+  let workReady;
+  const commitGate = new Promise((resolve) => { releaseCommitAttempt = resolve; });
+  const ready = new Promise((resolve) => { workReady = resolve; });
+  let writes = 0;
+  const running = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'commit-fence-world'
+  }, async ({ authorizeCompletion, commit }) => {
+    await authorizeCompletion();
+    workReady();
+    await commitGate;
+    return commit(async () => {
+      writes += 1;
+      return 'published';
+    });
+  });
+  await ready;
+
+  const cancelled = await fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'cancel-before-commit'
+  });
+  releaseCommitAttempt();
+
+  assert.equal(cancelled.run.lifecycle, 'cancelled');
+  await assert.rejects(running, { code: 'SCREENPLAY_RUN_FENCE_RETIRED' });
+  assert.equal(writes, 0);
+});
+
+test('Excel publishes its workbook and completes the run in one admission fence', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: 'Excel 发布完成线性化',
+    screenplay: { filename: 'excel-completion-fence.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  let releaseWorkbookCommit;
+  let reportWorkbookCommitEntered;
+  let reportWorldEntered;
+  const workbookCommitGate = new Promise((resolve) => { releaseWorkbookCommit = resolve; });
+  const workbookCommitEntered = new Promise((resolve) => { reportWorkbookCommitEntered = resolve; });
+  const worldEntered = new Promise((resolve) => { reportWorldEntered = resolve; });
+  context.after(() => releaseWorkbookCommit());
+  let workbookPublished = false;
+  const completion = {
+    assetCount: 1,
+    formalAssetsSha256: 'a'.repeat(64),
+    worldOverviewSha256: 'b'.repeat(64),
+    workbookSha256: 'c'.repeat(64)
+  };
+
+  const excel = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'excel',
+    key: 'excel',
+    operationId: 'excel-linearized-work'
+  }, async ({ complete }) => complete({
+    operationId: 'excel-linearized-completion',
+    completion,
+    commitOperation: async () => {
+      reportWorkbookCommitEntered();
+      await workbookCommitGate;
+      workbookPublished = true;
+    }
+  }));
+  const commitWasEntered = await Promise.race([
+    workbookCommitEntered.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 250))
+  ]);
+  assert.equal(commitWasEntered, true);
+
+  const world = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'world-must-not-pass-excel-completion'
+  }, async () => { reportWorldEntered(); });
+  const worldOutcome = world.then(
+    () => ({ code: null }),
+    (error) => ({ code: error?.code })
+  );
+  const worldPassedCompletionFence = await Promise.race([
+    worldEntered.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 100))
+  ]);
+  assert.equal(worldPassedCompletionFence, false);
+
+  releaseWorkbookCommit();
+  await excel;
+  assert.deepEqual(await worldOutcome, { code: 'SCREENPLAY_RUN_COMPLETED' });
+  assert.equal(workbookPublished, true);
+  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  assert.equal(status.run.lifecycle, 'completed');
+  assert.deepEqual(status.run.completion, completion);
+  assert.deepEqual(status.run.activeCalls, []);
+});
+
+test('Excel completion replay recovers a post-commit response loss without publishing twice', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: 'Excel 发布后响应丢失恢复',
+    screenplay: { filename: 'excel-post-commit-loss.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const completion = {
+    assetCount: 1,
+    formalAssetsSha256: 'a'.repeat(64),
+    worldOverviewSha256: 'b'.repeat(64),
+    workbookSha256: 'c'.repeat(64)
+  };
+  let workbookPublications = 0;
+
+  await assert.rejects(fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'excel',
+    key: 'excel',
+    operationId: 'excel-post-commit-work'
+  }, async ({ complete }) => complete({
+    operationId: 'excel-post-commit-completion',
+    completion,
+    commitOperation: async () => {
+      workbookPublications += 1;
+      throw Object.assign(new Error('workbook commit response was lost'), {
+        code: 'WORKBOOK_COMMIT_RESPONSE_LOST'
+      });
+    }
+  })), { code: 'WORKBOOK_COMMIT_RESPONSE_LOST' });
+
+  const recovered = await fixture.supervisor.reconcileExcelCompletion({
+    projectId: created.projectId,
+    reconcileCompletion: async (candidate) => {
+      assert.deepEqual(candidate, completion);
+      return 'committed';
+    }
+  });
+
+  assert.equal(workbookPublications, 1);
+  assert.equal(recovered.outcome, 'committed');
+  assert.equal(recovered.run.lifecycle, 'completed');
+  assert.deepEqual(recovered.run.completion, completion);
+  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  assert.equal(status.run.lifecycle, 'completed');
+  assert.deepEqual(status.run.completion, completion);
+  assert.deepEqual(status.run.activeCalls, []);
+});
+
+test('completed Excel repair replay settles a published workbook without rebuilding it', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: 'Excel 终态修复响应丢失',
+    screenplay: { filename: 'excel-repair-response-loss.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const original = {
+    assetCount: 1,
+    formalAssetsSha256: 'a'.repeat(64),
+    worldOverviewSha256: 'b'.repeat(64),
+    workbookSha256: 'c'.repeat(64)
+  };
+  const repaired = { ...original, workbookSha256: 'd'.repeat(64) };
+  await fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'excel',
+    key: 'excel',
+    operationId: 'excel-before-terminal-repair'
+  }, async ({ complete }) => complete({
+    operationId: 'excel-before-terminal-repair:complete',
+    completion: original,
+    commitOperation: async () => {}
+  }));
+  let workbookPublications = 0;
+
+  await assert.rejects(fixture.supervisor.repairExcelCompletion({
+    projectId: created.projectId,
+    operationId: 'excel-terminal-repair',
+    expectedCompletion: original,
+    completion: repaired,
+    commitOperation: async () => {
+      workbookPublications += 1;
+      throw Object.assign(new Error('repaired workbook commit response was lost'), {
+        code: 'WORKBOOK_COMMIT_RESPONSE_LOST'
+      });
+    }
+  }), { code: 'WORKBOOK_COMMIT_RESPONSE_LOST' });
+  assert.deepEqual((await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).run.completion, original);
+
+  const recovered = await fixture.supervisor.reconcileExcelRepair({
+    projectId: created.projectId,
+    reconcileCompletion: async (candidate) => {
+      assert.deepEqual(candidate, repaired);
+      return 'committed';
+    }
+  });
+  assert.equal(recovered.outcome, 'committed');
+  assert.deepEqual(recovered.run.completion, repaired);
+  assert.equal(workbookPublications, 1);
+  assert.equal((await fixture.supervisor.reconcileExcelRepair({
+    projectId: created.projectId,
+    reconcileCompletion: async () => {
+      throw new Error('settled repair must not reconcile or publish again');
+    }
+  })).outcome, 'none');
+  assert.equal(workbookPublications, 1);
+});
+
+test('project deletion settles a published completed-workbook repair before quiescence', async (context) => {
+  const original = {
+    assetCount: 1,
+    formalAssetsSha256: 'a'.repeat(64),
+    worldOverviewSha256: 'b'.repeat(64),
+    workbookSha256: 'c'.repeat(64)
+  };
+  const repaired = { ...original, workbookSha256: 'd'.repeat(64) };
+  let reconciliations = 0;
+  const fixture = await createFixture(context, {
+    reconcileExcelCompletion: async ({ completion }) => {
+      reconciliations += 1;
+      assert.deepEqual(completion, repaired);
+      return 'committed';
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '删除前核销 Excel 终态修复',
+    screenplay: { filename: 'delete-terminal-repair.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'excel',
+    key: 'excel',
+    operationId: 'excel-before-delete-repair'
+  }, async ({ complete }) => complete({
+    operationId: 'excel-before-delete-repair:complete',
+    completion: original,
+    commitOperation: async () => {}
+  }));
+  await assert.rejects(fixture.supervisor.repairExcelCompletion({
+    projectId: created.projectId,
+    operationId: 'excel-repair-before-delete',
+    expectedCompletion: original,
+    completion: repaired,
+    commitOperation: async () => {
+      throw Object.assign(new Error('published repair response lost'), {
+        code: 'WORKBOOK_COMMIT_RESPONSE_LOST'
+      });
+    }
+  }), { code: 'WORKBOOK_COMMIT_RESPONSE_LOST' });
+
+  await fixture.supervisor.coordinateProjectDeletion({
+    projectId: created.projectId,
+    operationId: 'delete-after-terminal-repair'
+  });
+
+  assert.equal(reconciliations, 1);
+  assert.deepEqual((await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).run.completion, repaired);
+});
+
+test('an aborted Excel completion intent is cleared before a fresh admission publishes', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: 'Excel 未发布事务重试',
+    screenplay: { filename: 'excel-aborted-intent.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const completion = {
+    assetCount: 1,
+    formalAssetsSha256: 'a'.repeat(64),
+    worldOverviewSha256: 'b'.repeat(64),
+    workbookSha256: 'c'.repeat(64)
+  };
+
+  await assert.rejects(fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'excel',
+    key: 'excel',
+    operationId: 'excel-aborted-work'
+  }, async ({ complete }) => complete({
+    operationId: 'excel-aborted-completion',
+    completion,
+    commitOperation: async () => {
+      throw Object.assign(new Error('workbook was not published'), {
+        code: 'WORKBOOK_PRECOMMIT_FAILED'
+      });
+    }
+  })), { code: 'WORKBOOK_PRECOMMIT_FAILED' });
+
+  const reconciled = await fixture.supervisor.reconcileExcelCompletion({
+    projectId: created.projectId,
+    reconcileCompletion: async () => 'aborted'
+  });
+  assert.equal(reconciled.outcome, 'aborted');
+  assert.equal(reconciled.run.lifecycle, 'running');
+
+  let publications = 0;
+  await fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'excel',
+    key: 'excel',
+    operationId: 'excel-fresh-work'
+  }, async ({ complete }) => complete({
+    operationId: 'excel-fresh-completion',
+    completion,
+    commitOperation: async () => { publications += 1; }
+  }));
+
+  assert.equal(publications, 1);
+  assert.equal((await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).run.lifecycle, 'completed');
+});
+
+test('project deletion reconciles a committed Excel intent before quiescing the completed run', async (context) => {
+  const completion = {
+    assetCount: 1,
+    formalAssetsSha256: 'a'.repeat(64),
+    worldOverviewSha256: 'b'.repeat(64),
+    workbookSha256: 'c'.repeat(64)
+  };
+  let reconciliations = 0;
+  let interruptions = 0;
+  const fixture = await createFixture(context, {
+    reconcileExcelCompletion: async ({ completion: expected }) => {
+      reconciliations += 1;
+      assert.deepEqual(expected, completion);
+      return 'committed';
+    },
+    interruptProjectTurns: async () => {
+      interruptions += 1;
+      return [];
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '删除前恢复已发布 Excel',
+    screenplay: { filename: 'delete-committed-excel.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const project = await fixture.workspace.getProject(created.projectId);
+  await assert.rejects(fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'excel',
+    key: 'excel',
+    operationId: 'delete-committed-excel-work'
+  }, async ({ complete }) => complete({
+    operationId: 'delete-committed-excel-completion',
+    completion,
+    commitOperation: async () => {
+      throw Object.assign(new Error('published response lost'), {
+        code: 'WORKBOOK_COMMIT_RESPONSE_LOST'
+      });
+    }
+  })), { code: 'WORKBOOK_COMMIT_RESPONSE_LOST' });
+
+  await fixture.supervisor.coordinateProjectDeletion({
+    projectId: created.projectId,
+    operationId: 'delete-after-committed-excel'
+  });
+
+  assert.equal(reconciliations, 1);
+  assert.equal(interruptions, 0);
+  assert.equal((await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).run.lifecycle, 'completed');
+  await fixture.workspace.deleteProject(created.projectId);
+  assert.equal(await lstat(project.projectRoot).then(() => true, () => false), false);
+});
+
+test('project deletion clears an aborted Excel intent before cancelling and quiescing', async (context) => {
+  const completion = {
+    assetCount: 1,
+    formalAssetsSha256: 'a'.repeat(64),
+    worldOverviewSha256: 'b'.repeat(64),
+    workbookSha256: 'c'.repeat(64)
+  };
+  const fixture = await createFixture(context, {
+    reconcileExcelCompletion: async () => 'aborted'
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '删除前回滚未发布 Excel',
+    screenplay: { filename: 'delete-aborted-excel.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const project = await fixture.workspace.getProject(created.projectId);
+  await assert.rejects(fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'excel',
+    key: 'excel',
+    operationId: 'delete-aborted-excel-work'
+  }, async ({ complete }) => complete({
+    operationId: 'delete-aborted-excel-completion',
+    completion,
+    commitOperation: async () => {
+      throw Object.assign(new Error('precommit failed'), { code: 'WORKBOOK_PRECOMMIT_FAILED' });
+    }
+  })), { code: 'WORKBOOK_PRECOMMIT_FAILED' });
+
+  await fixture.supervisor.coordinateProjectDeletion({
+    projectId: created.projectId,
+    operationId: 'delete-after-aborted-excel'
+  });
+
+  assert.equal((await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).run.lifecycle, 'cancelled');
+  await fixture.workspace.deleteProject(created.projectId);
+  assert.equal(await lstat(project.projectRoot).then(() => true, () => false), false);
+});
+
+test('project deletion fails closed when Excel completion evidence is unknown or unreadable', async (context) => {
+  for (const [suffix, reconcileExcelCompletion, expectedCode] of [
+    ['missing', null, 'SCREENPLAY_RUN_COMPLETION_RECOVERY_REQUIRED'],
+    ['unknown', async () => 'unknown', 'SCREENPLAY_RUN_COMPLETION_RECOVERY_INVALID'],
+    ['error', async () => {
+      throw Object.assign(new Error('workbook evidence unreadable'), {
+        code: 'WORKBOOK_COMPLETION_EVIDENCE_UNREADABLE'
+      });
+    }, 'WORKBOOK_COMPLETION_EVIDENCE_UNREADABLE']
+  ]) {
+    await context.test(suffix, async (subcontext) => {
+      const fixture = await createFixture(subcontext, { reconcileExcelCompletion });
+      const created = await fixture.supervisor.createProject({
+        displayName: `删除前证据${suffix}`,
+        screenplay: { filename: `delete-${suffix}-excel.txt`, buffer: Buffer.from(screenplayEpisodes(1)) }
+      });
+      await fixture.supervisor.start({ projectId: created.projectId });
+      const project = await fixture.workspace.getProject(created.projectId);
+      const completion = {
+        assetCount: 1,
+        formalAssetsSha256: 'a'.repeat(64),
+        worldOverviewSha256: 'b'.repeat(64),
+        workbookSha256: 'c'.repeat(64)
+      };
+      await assert.rejects(fixture.supervisor.runAdmittedWork({
+        projectId: created.projectId,
+        kind: 'excel',
+        key: 'excel',
+        operationId: `delete-${suffix}-excel-work`
+      }, async ({ complete }) => complete({
+        operationId: `delete-${suffix}-excel-completion`,
+        completion,
+        commitOperation: async () => {
+          throw Object.assign(new Error('completion response lost'), {
+            code: 'WORKBOOK_COMMIT_RESPONSE_LOST'
+          });
+        }
+      })), { code: 'WORKBOOK_COMMIT_RESPONSE_LOST' });
+
+      await assert.rejects(fixture.supervisor.coordinateProjectDeletion({
+        projectId: created.projectId,
+        operationId: `delete-${suffix}-must-fail-closed`
+      }), { code: expectedCode });
+      assert.equal(await lstat(project.projectRoot).then(() => true, () => false), true);
+      assert.equal((await fixture.supervisor.getStatus({
+        projectId: created.projectId
+      })).run.lifecycle, 'running');
+    });
+  }
+});
+
+test('project deletion waits for interrupted direct world work before removing its workspace', async (context) => {
+  let releaseWorld;
+  let reportWorldStarted;
+  const worldGate = new Promise((resolve) => { releaseWorld = resolve; });
+  const worldStarted = new Promise((resolve) => { reportWorldStarted = resolve; });
+  const fixture = await createFixture(context, {
+    interruptProjectTurns: async ({ retiredCalls }) => {
+      releaseWorld();
+      return retiredCalls.map(() => ({
+        status: 'interrupt_requested_before_identity', threadId: null, turnId: null
+      }));
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '删除等待世界观调用',
+    screenplay: { filename: 'delete-world.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const project = await fixture.workspace.getProject(created.projectId);
+  let workSettled = false;
+  const running = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'delete-blocked-world'
+  }, async () => {
+    reportWorldStarted();
+    await worldGate;
+  }).finally(() => { workSettled = true; });
+  const runningOutcome = running.then(
+    () => ({ code: null }),
+    (error) => ({ code: error?.code })
+  );
+  await worldStarted;
+
+  const deletionSupervisor = createScreenplayPipelineSupervisor({
+    workspace: fixture.workspace,
+    interruptProjectTurns: async ({ retiredCalls }) => {
+      releaseWorld();
+      return retiredCalls.map(() => ({
+        status: 'interrupt_requested_before_identity', threadId: null, turnId: null
+      }));
+    }
+  });
+  await deletionSupervisor.coordinateProjectDeletion({
+    projectId: created.projectId,
+    operationId: 'delete-running-world'
+  });
+
+  assert.equal(workSettled, true);
+  assert.deepEqual(await runningOutcome, { code: 'SCREENPLAY_RUN_FENCE_RETIRED' });
+  await fixture.workspace.deleteProject(created.projectId);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(await lstat(project.projectRoot).then(() => true, (error) => {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }), false);
+});
+
+test('deleting one scheduled project quiesces only that project while another keeps running', async (context) => {
+  let releaseDeletedProject;
+  let releaseContinuingProject;
+  let reportDeletedProjectStarted;
+  let reportContinuingProjectStarted;
+  const deletedGate = new Promise((resolve) => { releaseDeletedProject = resolve; });
+  const continuingGate = new Promise((resolve) => { releaseContinuingProject = resolve; });
+  context.after(() => {
+    releaseDeletedProject();
+    releaseContinuingProject();
+  });
+  const deletedStarted = new Promise((resolve) => { reportDeletedProjectStarted = resolve; });
+  const continuingStarted = new Promise((resolve) => { reportContinuingProjectStarted = resolve; });
+  const projectByFingerprint = new Map();
+  let deletedProjectId = null;
+  const fixture = await createFixture(context, {
+    interruptProjectTurns: async ({ retiredCalls }) => {
+      releaseDeletedProject();
+      return retiredCalls.map(() => ({
+        status: 'interrupt_requested_before_identity', threadId: null, turnId: null
+      }));
+    },
+    runCategoryTurn: async (invocation) => {
+      const projectId = projectByFingerprint.get(invocation.sourceFingerprint);
+      if (projectId === deletedProjectId) {
+        reportDeletedProjectStarted();
+        await deletedGate;
+      } else {
+        reportContinuingProjectStarted();
+        await continuingGate;
+      }
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+  const deletedProject = await fixture.supervisor.createProject({
+    displayName: '删除活动调度项目',
+    screenplay: { filename: 'deleted.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  deletedProjectId = deletedProject.projectId;
+  const deletedStatus = await fixture.supervisor.start({ projectId: deletedProject.projectId });
+  projectByFingerprint.set(deletedStatus.sourceFingerprint, deletedProject.projectId);
+  const continuingProject = await fixture.supervisor.createProject({
+    displayName: '删除时继续调度项目',
+    screenplay: { filename: 'continuing.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  const continuingStatus = await fixture.supervisor.start({ projectId: continuingProject.projectId });
+  projectByFingerprint.set(continuingStatus.sourceFingerprint, continuingProject.projectId);
+  const deletedProjectRoot = (await fixture.workspace.getProject(deletedProject.projectId)).projectRoot;
+
+  const scheduling = fixture.supervisor.runScheduler({ operationId: 'delete-one-active-scheduler' });
+  await Promise.all([deletedStarted, continuingStarted]);
+  await fixture.supervisor.coordinateProjectDeletion({
+    projectId: deletedProject.projectId,
+    operationId: 'delete-active-scheduler-project'
+  });
+  assert.equal((await fixture.supervisor.getSchedulerStatus()).projects.some(({ projectId }) => (
+    projectId === deletedProject.projectId
+  )), false);
+  await fixture.workspace.deleteProject(deletedProject.projectId);
+  releaseContinuingProject();
+  await scheduling;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(await lstat(deletedProjectRoot).then(() => true, (error) => {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }), false);
+});
+
+test('cancel fences a merge turn result before its persistent journal can advance', async (context) => {
+  let releaseTurn;
+  let turnStarted;
+  const gate = new Promise((resolve) => { releaseTurn = resolve; });
+  const entered = new Promise((resolve) => { turnStarted = resolve; });
+  const setup = await createReadyMergeFixture(context, async (invocation) => {
+    turnStarted();
+    await gate;
+    return { operations: validMergeOperations(invocation) };
+  });
+  const merging = setup.merge();
+  await entered;
+  assert.equal((await setup.fixture.supervisor.getStatus({
+    projectId: setup.created.projectId
+  })).mergeBlocks[0].mergeExecution.stage, 'turn_started');
+
+  await setup.fixture.supervisor.cancel({
+    projectId: setup.created.projectId,
+    operationId: 'cancel-before-merge-turn-journal'
+  });
+  releaseTurn();
+
+  await assert.rejects(merging, { code: 'SCREENPLAY_RUN_FENCE_RETIRED' });
+  const after = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
+  assert.equal(after.mergeBlocks[0].mergeExecution.stage, 'turn_started');
+  assert.equal(after.mergeBlocks[0].partitionRevision, null);
+});
+
+test('cancel replay retains exact admitted turn identities for restart interruption', async (context) => {
+  const interruptionRequests = [];
+  const fixture = await createFixture(context, {
+    interruptProjectTurns: async (request) => {
+      interruptionRequests.push(structuredClone(request));
+      return [{
+        status: 'terminal_reconciled',
+        threadId: 'thread-persisted',
+        turnId: 'turn-persisted',
+        turnStatus: 'interrupted'
+      }];
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '取消重放保留精确 turn',
+    screenplay: { filename: 'cancel-replay.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  let releaseWork;
+  let identityRecorded;
+  const gate = new Promise((resolve) => { releaseWork = resolve; });
+  const recorded = new Promise((resolve) => { identityRecorded = resolve; });
+  const running = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'persisted-world-turn'
+  }, async ({ recordInvocationIdentity }) => {
+    await recordInvocationIdentity({ threadId: 'thread-persisted', turnId: 'turn-persisted' });
+    identityRecorded();
+    await gate;
+  });
+  await recorded;
+
+  const first = await fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'cancel-with-persisted-turn'
+  });
+  const replay = await fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'cancel-with-persisted-turn'
+  });
+
+  assert.deepEqual(first.run, replay.run);
+  assert.equal(interruptionRequests.length, 1);
+  for (const request of interruptionRequests) {
+    assert.deepEqual(request.retiredCalls[0].turns, [{
+      threadId: 'thread-persisted', turnId: 'turn-persisted'
+    }]);
+  }
+  releaseWork();
+  await assert.rejects(running, { code: 'SCREENPLAY_RUN_FENCE_RETIRED' });
+});
+
+test('cancel interruption ledger preserves final evidence and the original operation revision', async (context) => {
+  let releaseWork;
+  let identityRecorded;
+  const gate = new Promise((resolve) => { releaseWork = resolve; });
+  const recorded = new Promise((resolve) => { identityRecorded = resolve; });
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '取消证据单调账本',
+    screenplay: { filename: 'cancel-ledger.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const running = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'cancel-ledger-world'
+  }, async ({ recordInvocationIdentity }) => {
+    await recordInvocationIdentity({ threadId: 'thread-ledger', turnId: 'turn-ledger' });
+    identityRecorded();
+    await gate;
+  });
+  const runningOutcome = running.then(
+    () => ({ code: null }),
+    (error) => ({ code: error?.code })
+  );
+  context.after(async () => {
+    releaseWork();
+    await runningOutcome;
+  });
+  await recorded;
+  const project = await fixture.workspace.getProject(created.projectId);
+  const persisted = await readScreenplayPipelineState(project.projectRoot, created.projectId);
+  const blocks = await readMergeBlocks(project.projectRoot, persisted.document);
+  const cancellation = await requestScreenplayCancel(
+    project.projectRoot,
+    persisted.document,
+    blocks,
+    'cancel-ledger-operation',
+    { releaseRetiredLeases: false }
+  );
+  const observedOperationRevision = cancellation.run.revision;
+  const finalEvidence = [{
+    status: 'interrupt_requested_before_identity', threadId: null, turnId: null
+  }, {
+    status: 'terminal_reconciled',
+    threadId: 'thread-ledger',
+    turnId: 'turn-ledger',
+    turnStatus: 'interrupted'
+  }];
+
+  const finalized = await recordScreenplayCancelInterruptions(
+    project.projectRoot,
+    persisted.document,
+    blocks,
+    {
+      operationId: 'cancel-ledger-operation',
+      observedOperationRevision,
+      interruptions: finalEvidence
+    }
+  );
+  const merged = await recordScreenplayCancelInterruptions(
+    project.projectRoot,
+    persisted.document,
+    blocks,
+    {
+      operationId: 'cancel-ledger-operation',
+      observedOperationRevision,
+      interruptions: [{
+        status: 'outcome_unknown', threadId: 'thread-ledger', turnId: 'turn-ledger'
+      }, {
+        status: 'interrupt_requested', threadId: 'thread-new', turnId: 'turn-new'
+      }]
+    }
+  );
+
+  assert.equal(finalized.run.revision, observedOperationRevision);
+  assert.equal(merged.run.revision, observedOperationRevision);
+  assert.deepEqual(merged.interruptions, [...finalEvidence, {
+    status: 'interrupt_requested', threadId: 'thread-new', turnId: 'turn-new'
+  }]);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const durableState = JSON.parse(await readFile(storage.screenplayRunState, 'utf8'));
+  const cancelOperation = durableState.operations.find(({ operationId }) => (
+    operationId === 'cancel-ledger-operation'
+  ));
+  assert.equal(cancelOperation.revision, observedOperationRevision);
+  assert.deepEqual(cancelOperation.result.interruptions, merged.interruptions);
+  await assert.rejects(recordScreenplayCancelInterruptions(
+    project.projectRoot,
+    persisted.document,
+    blocks,
+    {
+      operationId: 'cancel-ledger-operation',
+      observedOperationRevision: observedOperationRevision + 1,
+      interruptions: merged.interruptions
+    }
+  ), { code: 'SCREENPLAY_RUN_OPERATION_CONFLICT' });
+
+  releaseWork();
+  assert.deepEqual(await runningOutcome, { code: 'SCREENPLAY_RUN_FENCE_RETIRED' });
+});
+
+test('concurrent cancel callers cannot downgrade terminal interruption evidence', async (context) => {
+  let releaseWork;
+  let identityRecorded;
+  let releaseTerminal;
+  let releaseStaleUnknown;
+  let firstInterruptionStarted;
+  let secondInterruptionStarted;
+  const workGate = new Promise((resolve) => { releaseWork = resolve; });
+  const recorded = new Promise((resolve) => { identityRecorded = resolve; });
+  const terminalGate = new Promise((resolve) => { releaseTerminal = resolve; });
+  const staleUnknownGate = new Promise((resolve) => { releaseStaleUnknown = resolve; });
+  const firstStarted = new Promise((resolve) => { firstInterruptionStarted = resolve; });
+  const secondStarted = new Promise((resolve) => { secondInterruptionStarted = resolve; });
+  context.after(async () => {
+    releaseWork();
+    releaseTerminal();
+    releaseStaleUnknown();
+    await runningOutcome;
+  });
+  let interruptionCallCount = 0;
+  const fixture = await createFixture(context, {
+    interruptProjectTurns: async () => {
+      const callIndex = interruptionCallCount;
+      interruptionCallCount += 1;
+      if (callIndex === 0) {
+        firstInterruptionStarted();
+        await terminalGate;
+        return [{
+          status: 'terminal_reconciled',
+          threadId: 'thread-concurrent-cancel',
+          turnId: 'turn-concurrent-cancel',
+          turnStatus: 'interrupted'
+        }];
+      }
+      secondInterruptionStarted();
+      await staleUnknownGate;
+      return [{
+        status: 'outcome_unknown',
+        threadId: 'thread-concurrent-cancel',
+        turnId: 'turn-concurrent-cancel'
+      }];
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '并发取消证据单调',
+    screenplay: {
+      filename: 'concurrent-cancel-ledger.txt', buffer: Buffer.from(screenplayEpisodes(1))
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const running = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'concurrent-cancel-world'
+  }, async ({ recordInvocationIdentity }) => {
+    await recordInvocationIdentity({
+      threadId: 'thread-concurrent-cancel', turnId: 'turn-concurrent-cancel'
+    });
+    identityRecorded();
+    await workGate;
+  });
+  const runningOutcome = running.then(
+    () => ({ code: null }),
+    (error) => ({ code: error?.code })
+  );
+  await recorded;
+
+  const firstCancel = fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'concurrent-cancel-operation'
+  });
+  await firstStarted;
+  const staleCancel = fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'concurrent-cancel-operation'
+  });
+  await secondStarted;
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const createdState = JSON.parse(await readFile(storage.screenplayRunState, 'utf8'));
+  const observedOperationRevision = createdState.operations.find(({ operationId }) => (
+    operationId === 'concurrent-cancel-operation'
+  )).revision;
+  releaseTerminal();
+  const firstResult = await firstCancel;
+  releaseStaleUnknown();
+  const staleResult = await staleCancel;
+
+  assert.deepEqual(firstResult.interruptions, [{
+    status: 'terminal_reconciled',
+    threadId: 'thread-concurrent-cancel',
+    turnId: 'turn-concurrent-cancel',
+    turnStatus: 'interrupted'
+  }]);
+  assert.deepEqual(staleResult.interruptions, firstResult.interruptions);
+  const finalState = JSON.parse(await readFile(storage.screenplayRunState, 'utf8'));
+  const cancelOperation = finalState.operations.find(({ operationId }) => (
+    operationId === 'concurrent-cancel-operation'
+  ));
+  assert.equal(cancelOperation.revision, observedOperationRevision);
+  assert.deepEqual(cancelOperation.result.interruptions, firstResult.interruptions);
+
+  releaseWork();
+  assert.deepEqual(await runningOutcome, { code: 'SCREENPLAY_RUN_FENCE_RETIRED' });
+});
+
+test('tokenless cancel replay never deletes an ABA replacement admission lock', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '取消重放锁替换保护',
+    screenplay: { filename: 'cancel-lock-replay.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  let releaseWork;
+  let workEntered;
+  const gate = new Promise((resolve) => { releaseWork = resolve; });
+  const entered = new Promise((resolve) => { workEntered = resolve; });
+  const running = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'cancel-lock-original-work'
+  }, async () => {
+    workEntered();
+    await gate;
+  });
+  await entered;
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const beforeCancel = JSON.parse(await readFile(storage.screenplayRunState, 'utf8'));
+  const admitted = beforeCancel.activeCalls[0];
+  await fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'cancel-lock-replay'
+  });
+  const lockPath = join(storage.screenplayRunCallLocks, `${admitted.admissionId}.json`);
+  releaseWork();
+  await running.catch(() => undefined);
+  const replacement = await acquirePipelineLock(lockPath, {
+    kind: 'screenplay_world_admission',
+    key: admitted.key,
+    operationId: admitted.operationId,
+    executionId: admitted.runFence.executionId,
+    fenceEpoch: admitted.runFence.fenceEpoch,
+    runId: admitted.runFence.runId,
+    leaseMode: 'transient'
+  }, { checkTransaction: false, recoverStale: false });
+
+  await fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'cancel-lock-replay'
+  });
+  assert.equal((await readPipelineLock(lockPath)).token, replacement.token);
+  await releasePipelineLock(lockPath, { token: replacement.token });
+});
+
+test('legacy active run calls and operation snapshots gain empty turn journals on read', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '旧活动 run 迁移',
+    screenplay: { filename: 'legacy-active-run.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  let releaseWork;
+  let workEntered;
+  const gate = new Promise((resolve) => { releaseWork = resolve; });
+  const entered = new Promise((resolve) => { workEntered = resolve; });
+  const running = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'legacy-active-world'
+  }, async () => {
+    workEntered();
+    await gate;
+  });
+  await entered;
+  await fixture.supervisor.pause({
+    projectId: created.projectId,
+    operationId: 'legacy-active-pause'
+  });
+
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const state = JSON.parse(await readFile(storage.screenplayRunState, 'utf8'));
+  delete state.completion;
+  delete state.completionIntent;
+  for (const call of state.activeCalls) delete call.turns;
+  for (const operation of state.operations) {
+    for (const call of operation.result.activeCalls) delete call.turns;
+  }
+  await writeFile(storage.screenplayRunState, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+
+  const migrated = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  assert.equal(migrated.run.lifecycle, 'pausing');
+  assert.deepEqual(migrated.run.activeCalls[0].turns, []);
+  releaseWork();
+  await running;
+  assert.equal((await fixture.supervisor.getStatus({
+    projectId: created.projectId
+  })).run.lifecycle, 'paused');
+});
+
+test('legacy cancel_requested authority migrates to replayable cancelled state for deletion', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '旧取消 run 迁移',
+    screenplay: { filename: 'legacy-cancelled-run.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  await fixture.supervisor.pause({
+    projectId: created.projectId,
+    operationId: 'legacy-cancel-pause'
+  });
+  await fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'legacy-cancel-operation'
+  });
+
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const state = JSON.parse(await readFile(storage.screenplayRunState, 'utf8'));
+  delete state.completion;
+  delete state.completionIntent;
+  state.lifecycle = 'cancel_requested';
+  const cancelOperation = state.operations.find(({ action }) => action === 'cancel');
+  cancelOperation.result = {
+    lifecycle: 'cancel_requested',
+    runFence: cancelOperation.result.runFence,
+    activeCalls: cancelOperation.result.retiredCalls.map(({ turns: _turns, ...call }) => call)
+  };
+  for (const operation of state.operations) {
+    for (const call of operation.result.activeCalls) delete call.turns;
+  }
+  await writeFile(storage.screenplayRunState, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+
+  const migrated = await fixture.supervisor.getStatus({ projectId: created.projectId });
+  assert.equal(migrated.run.lifecycle, 'cancelled');
+  await fixture.supervisor.coordinateProjectDeletion({
+    projectId: created.projectId,
+    operationId: 'legacy-cancel-delete'
+  });
+});
+
+test('tampered admission ids fail before cancellation can resolve a path outside the call-lock directory', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '非法 admission 路径',
+    screenplay: { filename: 'admission-path.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  let releaseWork;
+  let workEntered;
+  const gate = new Promise((resolve) => { releaseWork = resolve; });
+  const entered = new Promise((resolve) => { workEntered = resolve; });
+  const running = fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'world',
+    key: 'world-overview',
+    operationId: 'tampered-admission-work'
+  }, async () => {
+    workEntered();
+    await gate;
+  });
+  await entered;
+  const project = await fixture.workspace.getProject(created.projectId);
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const state = JSON.parse(await readFile(storage.screenplayRunState, 'utf8'));
+  state.activeCalls[0].admissionId = '../escape';
+  await writeFile(storage.screenplayRunState, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  const sentinel = join(storage.screenplayRunCallLocks, '..', 'escape.json');
+  await writeFile(sentinel, 'do-not-delete\n', 'utf8');
+
+  await assert.rejects(fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'cancel-tampered-admission'
+  }), { code: 'SCREENPLAY_RUN_STATE_INVALID' });
+  assert.equal(await readFile(sentinel, 'utf8'), 'do-not-delete\n');
+  releaseWork();
+  await running.catch(() => undefined);
+});
+
 test('pausing gates write commands, permits cancel upgrade, and drains an active merge', async (context) => {
   let mergeStarted;
   let releaseMerge;
@@ -4127,11 +5766,157 @@ test('pausing gates write commands, permits cancel upgrade, and drains an active
     projectId: setup.created.projectId,
     operationId: 'upgrade-paused-to-cancel'
   });
-  assert.equal(cancelled.run.lifecycle, 'cancel_requested');
+  assert.equal(cancelled.run.lifecycle, 'cancelled');
   assert.deepEqual(await setup.fixture.supervisor.cancel({
     projectId: setup.created.projectId,
     operationId: 'upgrade-paused-to-cancel'
   }), cancelled);
+});
+
+test('cancel directly retires the run fence, interrupts active calls, and rejects late completion', async (context) => {
+  let categoryStarted;
+  let releaseCategories;
+  const entered = new Promise((resolve) => { categoryStarted = resolve; });
+  const gate = new Promise((resolve) => { releaseCategories = resolve; });
+  const interruptions = [];
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      if (invocation.category === 'characters') categoryStarted();
+      await gate;
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    interruptProjectTurns: async (request) => {
+      interruptions.push(request);
+      return request.retiredCalls.map(() => ({
+        status: 'interrupt_requested_before_identity', threadId: null, turnId: null
+      }));
+    }
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '直接取消活动调用',
+    screenplay: {
+      filename: 'cancel.txt',
+      buffer: Buffer.from(screenplayEpisodes(1))
+    }
+  });
+  const started = await fixture.supervisor.start({ projectId: created.projectId });
+  const extraction = fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'cancel-active-episode'
+  });
+  const extractionOutcome = extraction.then(
+    (value) => ({ value, error: null }),
+    (error) => ({ value: null, error })
+  );
+  await entered;
+
+  const cancelled = await fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'cancel-directly'
+  });
+
+  assert.equal(cancelled.run.lifecycle, 'cancelled');
+  assert.deepEqual(cancelled.run.activeCalls, []);
+  assert.equal(cancelled.run.runFence.fenceEpoch, started.run.runFence.fenceEpoch + 1);
+  assert.notEqual(cancelled.run.runFence.executionId, started.run.runFence.executionId);
+  assert.equal(interruptions.length, 1);
+  assert.deepEqual(interruptions[0].retiredCalls.map(({ kind, key, operationId }) => ({
+    kind, key, operationId
+  })), [{ kind: 'episode', key: '1', operationId: 'cancel-active-episode' }]);
+
+  releaseCategories();
+  assert.equal((await extractionOutcome).error?.code, 'SCREENPLAY_RUN_FENCE_RETIRED');
+  await assert.rejects(fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'cancel-must-not-readmit'
+  }), { code: 'SCREENPLAY_RUN_CANCELLED' });
+});
+
+test('cancel drains every category branch before settling the episode admission', async (context) => {
+  let reportAllCategories;
+  let releaseFirstCategory;
+  let releasePeerCategories;
+  const allCategoriesStarted = new Promise((resolve) => { reportAllCategories = resolve; });
+  const firstCategoryGate = new Promise((resolve) => { releaseFirstCategory = resolve; });
+  const peerCategoryGate = new Promise((resolve) => { releasePeerCategories = resolve; });
+  const startedCategories = new Set();
+  context.after(() => {
+    releaseFirstCategory();
+    releasePeerCategories();
+  });
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      startedCategories.add(invocation.category);
+      if (startedCategories.size === EPISODE_CANDIDATE_CATEGORIES.length) {
+        reportAllCategories();
+      }
+      await firstCategoryGate;
+      if (invocation.category !== EPISODE_CANDIDATE_CATEGORIES[0]) {
+        await peerCategoryGate;
+      }
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: []
+        },
+        toolCalls: []
+      };
+    },
+    interruptProjectTurns: async (request) => request.retiredCalls.map(() => ({
+      status: 'interrupt_requested_before_identity', threadId: null, turnId: null
+    }))
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '取消排空类别分支',
+    screenplay: {
+      filename: 'cancel-drain.txt',
+      buffer: Buffer.from(screenplayEpisodes(1))
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+  const extraction = fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'cancel-drain-episode'
+  });
+  const extractionOutcome = extraction.then(
+    (value) => ({ value, error: null }),
+    (error) => ({ value: null, error })
+  );
+  await allCategoriesStarted;
+  await fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'cancel-drain-run'
+  });
+
+  releaseFirstCategory();
+  const earlyOutcome = await Promise.race([
+    extractionOutcome.then(() => 'settled'),
+    new Promise((resolve) => setTimeout(() => resolve('draining'), 1000))
+  ]);
+  releasePeerCategories();
+  await new Promise((resolve) => setImmediate(resolve));
+  await fixture.supervisor.cancel({
+    projectId: created.projectId,
+    operationId: 'cancel-drain-run'
+  });
+  const settled = await extractionOutcome;
+
+  assert.equal(earlyOutcome, 'draining');
+  assert.equal(settled.error?.code, 'SCREENPLAY_RUN_FENCE_RETIRED');
+  assert.equal(startedCategories.size, EPISODE_CANDIDATE_CATEGORIES.length);
 });
 
 test('continue preserves the run DAG and checkpoints while rotating execution and fence epoch', async (context) => {
@@ -4748,13 +6533,11 @@ test('pause wins the post-admission race before a project merge claim is persist
   assert.equal(mergeCalls, 0);
 });
 
-test('a contended project merge claim retries outside run control so Pause can drain', async (context) => {
-  let firstMergeEntered;
-  let releaseFirstMerge;
-  let secondPreClaimEntered;
-  const firstEntered = new Promise((resolve) => { firstMergeEntered = resolve; });
-  const firstGate = new Promise((resolve) => { releaseFirstMerge = resolve; });
-  const secondEntered = new Promise((resolve) => { secondPreClaimEntered = resolve; });
+test('a contended project merge claim retries outside run control so Pause can drain', {
+  timeout: 30_000
+}, async (context) => {
+  let mergePreClaimEntered;
+  const mergeEntered = new Promise((resolve) => { mergePreClaimEntered = resolve; });
   let preClaimCount = 0;
   let mergeCalls = 0;
   const fixture = await createFixture(context, {
@@ -4769,16 +6552,12 @@ test('a contended project merge claim retries outside run control so Pause can d
     }),
     runMergeTurn: async () => {
       mergeCalls += 1;
-      if (mergeCalls === 1) {
-        firstMergeEntered();
-        await firstGate;
-      }
       return { operations: [] };
     },
     mergeMaybeFault: (phase) => {
       if (phase === 'before_project_claim') {
         preClaimCount += 1;
-        if (preClaimCount === 2) secondPreClaimEntered();
+        if (preClaimCount === 1) mergePreClaimEntered();
       }
     }
   });
@@ -4797,25 +6576,24 @@ test('a contended project merge claim retries outside run control so Pause can d
       operationId: `contended-claim-extract-${episodeIndex}`
     });
   }
-  const firstMerge = fixture.supervisor.merge({
+  const project = await fixture.workspace.getProject(created.projectId);
+  const heldClaim = await acquireProjectMergeClaim(project.projectRoot, {
+    blockId: 'external-owner',
+    operationId: 'external-contended-owner',
+    runFence: started.run.runFence
+  });
+  context.after(() => heldClaim.release().catch(() => undefined));
+  const merging = fixture.supervisor.merge({
     projectId: created.projectId,
     blockId: 'block-001',
     operationId: 'contended-claim-block-001',
-    expectedPredecessor: null,
-    expectedRunFence: started.run.runFence
-  });
-  await firstEntered;
-  const secondMerge = fixture.supervisor.merge({
-    projectId: created.projectId,
-    blockId: 'block-002',
-    operationId: 'contended-claim-block-002',
     expectedPredecessor: null,
     expectedRunFence: started.run.runFence
   }).then(
     () => ({ status: 'fulfilled' }),
     (error) => ({ status: 'rejected', code: error?.code })
   );
-  await secondEntered;
+  await mergeEntered;
 
   const pause = fixture.supervisor.pause({
     projectId: created.projectId,
@@ -4824,21 +6602,16 @@ test('a contended project merge claim retries outside run control so Pause can d
     (value) => ({ status: 'fulfilled', value }),
     (error) => ({ status: 'rejected', code: error?.code })
   );
-  const pauseEnteredPromptly = await Promise.race([
-    pause.then(() => true),
-    new Promise((resolve) => setTimeout(() => resolve(false), 250))
-  ]);
-  releaseFirstMerge();
-  assert.equal((await firstMerge).status, 'committed');
   const paused = await pause;
-  await secondMerge;
+  await heldClaim.release();
+  const mergeResult = await merging;
 
-  assert.equal(pauseEnteredPromptly, true);
   assert.equal(paused.status, 'fulfilled');
   assert.equal(paused.value.run.lifecycle, 'pausing');
+  assert.deepEqual(mergeResult, { status: 'rejected', code: 'SCREENPLAY_RUN_PAUSED' });
   assert.equal((await fixture.supervisor.getStatus({ projectId: created.projectId }))
     .run.lifecycle, 'paused');
-  assert.equal(mergeCalls, 1);
+  assert.equal(mergeCalls, 0);
 });
 
 test('common Chinese separators and episode-scene slug lines are recognized as original labels', async (context) => {

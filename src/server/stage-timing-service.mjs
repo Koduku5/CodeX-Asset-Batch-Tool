@@ -1,6 +1,7 @@
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { CANONICAL_PIPELINE_STAGE_IDS } from '../shared/pipeline-stage-descriptors.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import {
   ProjectStorageLayoutError,
@@ -9,7 +10,7 @@ import {
 
 export const STAGE_TIMING_VERSION = 1;
 export const STAGE_TIMING_FILENAME = '阶段用时.json';
-const STAGE_IDS = Object.freeze(['split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation']);
+const STAGE_IDS = CANONICAL_PIPELINE_STAGE_IDS;
 const STAGE_ID_SET = new Set(STAGE_IDS);
 const MAX_STAGE_ELAPSED_SECONDS = 365 * 24 * 60 * 60;
 

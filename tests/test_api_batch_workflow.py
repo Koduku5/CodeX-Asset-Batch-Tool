@@ -29,6 +29,7 @@ class ApiBatchWorkflowTest(unittest.TestCase):
     def config(self, *, only_key: str = "") -> workflow.BatchWorkflowConfig:
         return workflow.BatchWorkflowConfig(
             progress_path=Path("progress.json"),
+            generation_started_path=Path("generation-started.json"),
             progress_version=3,
             directory_redraw_mode=False,
             only_key=only_key,

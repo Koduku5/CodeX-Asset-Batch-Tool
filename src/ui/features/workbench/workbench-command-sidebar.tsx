@@ -40,11 +40,6 @@ const SIDEBAR_SECTION_TRANSITION = {
   ease: [0.22, 1, 0.36, 1] as const,
 }
 
-const suppressDisabledImportEvent = (event: React.SyntheticEvent) => {
-  event.preventDefault()
-  event.stopPropagation()
-}
-
 function SidebarAction({
   children,
   disabled,
@@ -100,6 +95,7 @@ export function WorkbenchCommandSidebar({
   onCreate,
   onDelete,
   onDestination,
+  onImportScreenplay,
   onOpenOutputDirectory,
   onOpenProjectDirectory,
   onRename,
@@ -118,6 +114,7 @@ export function WorkbenchCommandSidebar({
   onCreate: () => void
   onDelete: () => void
   onDestination: (destination: WorkbenchDestination) => void
+  onImportScreenplay: (file: File) => void
   onOpenOutputDirectory: () => void
   onOpenProjectDirectory: () => void
   onRename: () => void
@@ -359,23 +356,36 @@ export function WorkbenchCommandSidebar({
         {!projectsLoading && !projects.length && expanded && <p className="px-2 py-4 text-center text-xs text-muted-foreground">还没有项目</p>}
       </nav>
 
-      <input ref={fileInputRef} className="sr-only" type="file" accept=".txt,.md,.docx" aria-label="导入剧本文件，实验功能，1.3.0 暂未开放" disabled />
+      <input
+        ref={fileInputRef}
+        className="sr-only"
+        type="file"
+        accept=".txt,.md,.docx"
+        aria-label="导入剧本文件"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0]
+          if (file) onImportScreenplay(file)
+        }}
+      />
       <Tooltip>
         <TooltipTrigger asChild>
           <button
             type="button"
-            aria-label="导入剧本及新建，实验功能，1.3.0 暂未开放"
-            aria-disabled="true"
-            onClick={suppressDisabledImportEvent}
-            onDragOver={suppressDisabledImportEvent}
-            onDrop={suppressDisabledImportEvent}
+            aria-label="导入剧本并新建项目"
+            onClick={() => fileInputRef.current?.click()}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault()
+              const file = event.dataTransfer.files?.[0]
+              if (file) onImportScreenplay(file)
+            }}
             className="command-import-project"
           >
             <span className="command-import-icon"><Plus className="size-4" /></span>
-            {expanded && <span className="min-w-0 text-left"><strong className="block truncate text-sm">导入剧本及新建</strong><small className="text-[10px] text-warning">实验功能 · 1.3.0 暂未开放</small></span>}
+            {expanded && <span className="min-w-0 text-left"><strong className="block truncate text-sm">导入剧本及新建</strong><small className="text-[10px] text-muted-foreground">TXT / Markdown / DOCX</small></span>}
           </button>
         </TooltipTrigger>
-        {!expanded && <TooltipContent side="right">导入剧本及新建：实验功能，1.3.0 暂未开放</TooltipContent>}
+        {!expanded && <TooltipContent side="right">导入剧本及新建</TooltipContent>}
       </Tooltip>
 
     </m.aside>

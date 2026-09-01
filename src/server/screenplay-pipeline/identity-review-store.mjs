@@ -22,7 +22,9 @@ import {
 
 const REFERENCE_KEYS = ['draftHash', 'revisionId'];
 const SOURCE_KEYS = ['partitionHash', 'revisionId'];
-const ASSET_KEYS = ['assetName', 'candidateIds', 'category', 'draftAssetId'];
+const ASSET_KEYS = [
+  'appearanceSetting', 'assetName', 'candidateIds', 'category', 'draftAssetId'
+];
 const REVISION_KEYS = [
   'assets', 'deletedCandidateIds', 'draftHash', 'kind', 'operationHash', 'operationId',
   'parentReference', 'resolvedConflictIds', 'revisionId', 'sourcePartition', 'version'
@@ -68,6 +70,7 @@ const validateAssets = (assets, deletedCandidateIds) => {
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || draftIds.has(asset.draftAssetId)
       || typeof asset.assetName !== 'string' || !asset.assetName.trim()
+      || typeof asset.appearanceSetting !== 'string'
       || !EPISODE_CANDIDATE_CATEGORIES.includes(asset.category)
       || !Array.isArray(asset.candidateIds) || asset.candidateIds.length === 0) {
       fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft 视觉资产字段无效');

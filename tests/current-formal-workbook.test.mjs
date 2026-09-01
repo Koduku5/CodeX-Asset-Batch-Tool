@@ -6,7 +6,10 @@ import test from 'node:test';
 
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
-import { buildCurrentFormalWorkbook } from '../engine/scripts/lib/workbook/current-formal-workbook.mjs';
+import {
+  buildCurrentFormalWorkbook,
+  reconcileCurrentFormalWorkbookCompletion
+} from '../engine/scripts/lib/workbook/current-formal-workbook.mjs';
 
 const writeJson = (target, value) => writeFile(
   target,
@@ -105,10 +108,72 @@ test('rebuilding final workbook preserves workflow cells by asset ID and backs u
   edited.worksheets.getItem('角色').getRange('G2').values = [['美术甲']];
   await writeFile(first.workbookPath, (await SpreadsheetFile.exportXlsx(edited)).data);
 
-  const rebuilt = await buildCurrentFormalWorkbook({ projectRoot });
+  const rebuilt = await buildCurrentFormalWorkbook({
+    projectRoot,
+    expectedCompletion: {
+      assetCount: first.assetCount,
+      formalAssetsSha256: first.formalAssetsSha256,
+      worldOverviewSha256: first.worldOverviewSha256,
+      workbookSha256: first.workbookSha256
+    }
+  });
 
   assert.ok(rebuilt.backupPath);
   await access(rebuilt.backupPath);
   const delivered = await SpreadsheetFile.importXlsx(await FileBlob.load(rebuilt.workbookPath));
   assert.equal(delivered.worksheets.getItem('角色').getRange('G2').values[0][0], '美术甲');
+});
+
+test('completed-run workbook repair refuses changed formal sources', async (context) => {
+  const original = [{
+    assetId: 'CHAR-001', category: 'characters', assetName: '陆沉',
+    appearanceSetting: '', appearanceCount: 3, sourceOrder: 1,
+    productionNotes: '黑色短发，穿深灰分层保暖服。'
+  }];
+  const projectRoot = await makeProject(context, original);
+  const first = await buildCurrentFormalWorkbook({ projectRoot });
+  await writeJson(
+    path.join(projectRoot, 'cache', 'screenplay', '正式资产.json'),
+    createCurrentFormalAssetsDocument([{ ...original[0], assetName: '被篡改的名称' }])
+  );
+
+  await assert.rejects(buildCurrentFormalWorkbook({
+    projectRoot,
+    expectedCompletion: {
+      assetCount: first.assetCount,
+      formalAssetsSha256: first.formalAssetsSha256,
+      worldOverviewSha256: first.worldOverviewSha256,
+      workbookSha256: first.workbookSha256
+    }
+  }), /正式资产或世界观发生变化/u);
+});
+
+test('final workbook exposes durable committed evidence after its commit response is lost', async (context) => {
+  const projectRoot = await makeProject(context, [{
+    assetId: 'CHAR-001', category: 'characters', assetName: '陆沉',
+    appearanceSetting: '', appearanceCount: 3, sourceOrder: 1,
+    productionNotes: '黑色短发，穿深灰分层保暖服。'
+  }]);
+  let expectedCompletion = null;
+
+  await assert.rejects(buildCurrentFormalWorkbook({
+    projectRoot,
+    commit: async (operation, completion) => {
+      expectedCompletion = structuredClone(completion);
+      await operation();
+    },
+    deliveryMaybeFault: async (stage) => {
+      if (stage === 'after_workbook_delivery_commit') {
+        throw Object.assign(new Error('delivery response lost after commit'), {
+          code: 'WORKBOOK_COMMIT_RESPONSE_LOST'
+        });
+      }
+    }
+  }), { code: 'WORKBOOK_COMMIT_RESPONSE_LOST' });
+
+  assert.notEqual(expectedCompletion, null);
+  assert.equal(await reconcileCurrentFormalWorkbookCompletion({
+    projectRoot,
+    completion: expectedCompletion
+  }), 'committed');
 });

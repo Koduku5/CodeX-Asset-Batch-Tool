@@ -1,3 +1,9 @@
+import {
+  CANONICAL_PIPELINE_STAGE_IDS
+} from '../../shared/pipeline-stage-descriptors.mjs';
+import { createProjectControlAssetTableClient } from './project-control-asset-table-client.mjs';
+import { createProjectControlScreenplayClient } from './project-control-screenplay-client.mjs';
+
 export const PROJECT_CONTROL_ACTIONS = Object.freeze([
   'environment-check',
   'split',
@@ -26,8 +32,7 @@ const WORKBOOK_ASSET_TYPES = new Set(['characters', 'creatures', 'extras', 'scen
 const STATUSES = new Set([
   'queued', 'running', 'pausing', 'succeeded', 'failed', 'paused', 'waiting_for_review'
 ]);
-const PIPELINE_STAGE_IDS = Object.freeze(['split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation']);
-const PIPELINE_STAGE_ID_SET = new Set(PIPELINE_STAGE_IDS);
+const PIPELINE_STAGE_ID_SET = new Set(CANONICAL_PIPELINE_STAGE_IDS);
 const MAX_STAGE_ELAPSED_SECONDS = 365 * 24 * 60 * 60;
 
 export class ProjectControlError extends Error {
@@ -102,31 +107,6 @@ const deletedProjectDto = (value) => {
   if (value.deleted !== true) fail('INVALID_RESPONSE', '删除项目回执无效');
   return Object.freeze({ projectId: projectId(value.projectId), deleted: true });
 };
-const screenplayDto = (value) => {
-  exactKeys(value, ['projectId', 'filename', 'size'], [], 'screenplay');
-  const filename = shortText(value.filename, 'filename', 180);
-  if (!/\.(?:txt|md|docx)$/iu.test(filename) || /[\\/]/u.test(filename)) fail('INVALID_RESPONSE', '剧本文件名无效');
-  if (!Number.isSafeInteger(value.size) || value.size <= 0 || value.size > MAX_SCREENPLAY_BYTES) {
-    fail('INVALID_RESPONSE', '剧本大小无效');
-  }
-  return Object.freeze({ projectId: projectId(value.projectId), filename, size: value.size });
-};
-const externalAssetRegistrationDto = (value) => {
-  exactKeys(value, ['projectId', 'registration'], [], 'externalAssetRegistration');
-  if (!isRecord(value.registration)) fail('INVALID_RESPONSE', '资产表注册结果无效');
-  exactKeys(value.registration, ['filename', 'sha256', 'registeredAt', 'assetCount'], [], 'externalAssetRegistration.registration');
-  const filename = shortText(value.registration.filename, '资产表文件名', 180);
-  if (!/\.xlsx$/iu.test(filename) || /[\\/]/u.test(filename)) fail('INVALID_RESPONSE', '资产表文件名无效');
-  if (!/^[a-f0-9]{64}$/u.test(value.registration.sha256)) fail('INVALID_RESPONSE', '资产表指纹无效');
-  timestamp(value.registration.registeredAt, '资产表注册时间');
-  if (!Number.isSafeInteger(value.registration.assetCount) || value.registration.assetCount < 1 || value.registration.assetCount > 50_000) {
-    fail('INVALID_RESPONSE', '资产表资产数量无效');
-  }
-  return Object.freeze({
-    projectId: projectId(value.projectId),
-    registration: Object.freeze({ ...value.registration })
-  });
-};
 const taskDto = (value) => {
   exactKeys(value, [
     'taskId', 'projectId', 'action', 'status', 'queuedAt', 'startedAt', 'finishedAt', 'exitCode', 'log'
@@ -187,7 +167,7 @@ const stageTimings = (value, label = 'stages') => {
     fail('INVALID_STAGE_TIMINGS', `${label} 无效`);
   }
   const result = {};
-  for (const stageId of PIPELINE_STAGE_IDS) {
+  for (const stageId of CANONICAL_PIPELINE_STAGE_IDS) {
     if (!Object.hasOwn(value, stageId)) continue;
     const seconds = value[stageId];
     if (!Number.isInteger(seconds) || seconds < 0 || seconds > MAX_STAGE_ELAPSED_SECONDS) {
@@ -223,28 +203,28 @@ const displayNameInput = (value) => {
   return normalized;
 };
 
-const screenplayInput = (file) => {
-  if (!file || typeof file !== 'object') fail('INVALID_SCREENPLAY', '请选择剧本文件');
-  const filename = String(file.name || '');
-  if (!filename || filename.length > 180 || /[\\/\u0000-\u001f\u007f]/u.test(filename) || !/\.(?:txt|md|docx)$/iu.test(filename)) {
-    fail('INVALID_SCREENPLAY', '只允许导入文件名安全的 TXT、Markdown 或 DOCX 剧本');
-  }
-  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_SCREENPLAY_BYTES) {
-    fail('INVALID_SCREENPLAY', '剧本必须非空且不超过 200 MiB');
-  }
-  return { filename, file };
-};
-const externalAssetWorkbookInput = (file) => {
-  if (!file || typeof file !== 'object') fail('INVALID_EXTERNAL_ASSET_WORKBOOK', '请选择 XLSX 资产表');
-  const filename = String(file.name || '');
-  if (!filename || filename.length > 180 || /[\\/\u0000-\u001f\u007f]/u.test(filename) || !/\.xlsx$/iu.test(filename)) {
-    fail('INVALID_EXTERNAL_ASSET_WORKBOOK', '只允许导入文件名安全的 XLSX 资产表');
-  }
-  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_EXTERNAL_ASSET_WORKBOOK_BYTES) {
-    fail('INVALID_EXTERNAL_ASSET_WORKBOOK', '资产表必须非空且不超过 50 MiB');
-  }
-  return { filename, file };
-};
+const assetTableClient = createProjectControlAssetTableClient({
+  asTransportError,
+  exactKeys,
+  fail,
+  isRecord,
+  maximumBytes: MAX_EXTERNAL_ASSET_WORKBOOK_BYTES,
+  projectId,
+  shortText,
+  timestamp
+});
+const screenplayClient = createProjectControlScreenplayClient({
+  asTransportError,
+  displayNameInput,
+  envelopeData,
+  exactKeys,
+  fail,
+  isRecord,
+  maximumBytes: MAX_SCREENPLAY_BYTES,
+  projectDto,
+  projectId,
+  shortText
+});
 
 export class ProjectControlAdapter {
   constructor({ bridge = defaultBridge(), fetchImpl = globalThis.fetch?.bind(globalThis), baseUrl = '' } = {}) {
@@ -263,6 +243,10 @@ export class ProjectControlAdapter {
     } catch (error) {
       throw asTransportError(error, 'CREATE_PROJECT_FAILED', '新建项目失败');
     }
+  }
+
+  async createProjectFromScreenplay({ displayName, file }) {
+    return screenplayClient.create(this, { displayName, file });
   }
 
   async renameProject({ projectId: requestedProjectId, displayName }) {
@@ -339,62 +323,85 @@ export class ProjectControlAdapter {
   }
 
   async uploadScreenplay({ projectId: requestedProjectId, file, overwrite = false }) {
-    const id = projectId(requestedProjectId);
-    const source = screenplayInput(file);
-    if (typeof overwrite !== 'boolean') fail('INVALID_OVERWRITE', 'overwrite 必须是布尔值');
-    try {
-      if (typeof this.bridge?.uploadScreenplay === 'function') {
-        const result = envelopeData(
-          await this.bridge.uploadScreenplay({ projectId: id, file: source.file, overwrite }),
-          screenplayDto,
-          'uploadScreenplay'
-        );
-        if (result.projectId !== id) fail('PROJECT_MISMATCH', '上传结果不属于请求项目');
-        return result;
-      }
-      const result = await this.requestJson(
-        `/api/projects/${encodeURIComponent(id)}/screenplay`,
-        {
-          method: 'PUT',
-          headers: {
-            'content-type': source.file.type || 'application/octet-stream',
-            'x-ka-filename': encodeURIComponent(source.filename),
-            'x-ka-overwrite': overwrite ? 'true' : 'false'
-          },
-          body: source.file
-        },
-        screenplayDto,
-        'uploadScreenplay'
-      );
-      if (result.projectId !== id) fail('PROJECT_MISMATCH', '上传结果不属于请求项目');
-      return result;
-    } catch (error) {
-      throw asTransportError(error, 'UPLOAD_SCREENPLAY_FAILED', '导入剧本失败');
-    }
+    return screenplayClient.upload(this, {
+      projectId: requestedProjectId, file, overwrite
+    });
+  }
+
+  async getScreenplayPipelineStatus({ projectId: requestedProjectId }) {
+    return screenplayClient.pipeline(this, 'status', { projectId: requestedProjectId });
+  }
+
+  async startScreenplayPipeline({ projectId: requestedProjectId }) {
+    return screenplayClient.pipeline(this, 'start', { projectId: requestedProjectId });
+  }
+
+  async scheduleScreenplayPipeline({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'schedule', { projectId: requestedProjectId, operationId });
+  }
+
+  async pauseScreenplayPipeline({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'pause', { projectId: requestedProjectId, operationId });
+  }
+
+  async continueScreenplayPipeline({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'continue', { projectId: requestedProjectId, operationId });
+  }
+
+  async cancelScreenplayPipeline({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'cancel', { projectId: requestedProjectId, operationId });
+  }
+
+  async recoverScreenplayPipeline({ projectId: requestedProjectId }) {
+    return screenplayClient.pipeline(this, 'recover', { projectId: requestedProjectId });
+  }
+
+  async startScreenplayReview({ projectId: requestedProjectId }) {
+    return screenplayClient.pipeline(this, 'review', { projectId: requestedProjectId });
+  }
+
+  async applyScreenplayReviewCommand({
+    projectId: requestedProjectId, sourceRevision, operationId, command
+  }) {
+    return screenplayClient.pipeline(this, 'reviewCommand', {
+      projectId: requestedProjectId, sourceRevision, operationId, command
+    });
+  }
+
+  async undoScreenplayReview({ projectId: requestedProjectId, sourceRevision, operationId }) {
+    return screenplayClient.pipeline(this, 'reviewUndo', {
+      projectId: requestedProjectId, sourceRevision, operationId
+    });
+  }
+
+  async sealScreenplayReview({ projectId: requestedProjectId, sourceRevision, operationId }) {
+    return screenplayClient.pipeline(this, 'reviewSeal', {
+      projectId: requestedProjectId, sourceRevision, operationId
+    });
+  }
+
+  async generateScreenplayWorldOverview({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'world', { projectId: requestedProjectId, operationId });
+  }
+
+  async generateScreenplayProductionNotes({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'notes', { projectId: requestedProjectId, operationId });
+  }
+
+  async generateScreenplayExcel({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'excel', { projectId: requestedProjectId, operationId });
+  }
+
+  async finishScreenplayPipeline({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'finish', { projectId: requestedProjectId, operationId });
   }
 
   async registerExternalAssetWorkbook({ projectId: requestedProjectId, file }) {
-    const id = projectId(requestedProjectId);
-    const source = externalAssetWorkbookInput(file);
-    try {
-      const result = await this.requestJson(
-        `/api/projects/${encodeURIComponent(id)}/asset-queue-registration`,
-        {
-          method: 'PUT',
-          headers: {
-            'content-type': source.file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-            'x-ka-filename': encodeURIComponent(source.filename)
-          },
-          body: source.file
-        },
-        externalAssetRegistrationDto,
-        'registerExternalAssetWorkbook'
-      );
-      if (result.projectId !== id) fail('PROJECT_MISMATCH', '资产表注册结果不属于请求项目');
-      return result;
-    } catch (error) {
-      throw asTransportError(error, 'REGISTER_EXTERNAL_ASSET_WORKBOOK_FAILED', '注册资产表失败');
-    }
+    return assetTableClient.register(this, { projectId: requestedProjectId, file });
+  }
+
+  async buildQueueFromAssetTable({ projectId: requestedProjectId, file }) {
+    return assetTableClient.buildQueue(this, { projectId: requestedProjectId, file });
   }
 
   async startTask({

@@ -27,8 +27,8 @@ function AssetPillChart({ completion, status }: {
           <p className="command-production-total"><strong>{completion.total}</strong><span>个资产</span></p>
         </div>
         <div className="command-pill-card-actions">
-          {status === "loading" && <span className="command-asset-status" role="status">同步图库中</span>}
-          {status === "error" && <span className="command-asset-status is-error" role="alert">完成度暂不可用 · 显示上次数据</span>}
+          {status === "loading" && <span className="command-asset-status" role="status">同步正式资产与图库</span>}
+          {status === "error" && <span className="command-asset-status is-error" role="alert">正式资产或完成度暂不可用 · 显示上次数据</span>}
           <div className="command-segmented" role="group" aria-label="资产图表排列方向">
             {(["vertical", "horizontal"] as const).map((value) => (
               <button key={value} type="button" aria-pressed={layout === value} onClick={() => setLayout(value)} className="command-segmented-button">
@@ -186,7 +186,7 @@ function AssetGauge({ completion, projectId, reducedMotion, status }: {
 function CurrentBatch({ batch }: { batch: CurrentBatchPresentation }) {
   const determinateProgress = batch.progress.mode === "determinate" ? batch.progress : null
   const percent = determinateProgress?.percent ?? null
-  const stateLabel = batch.state === "complete" ? "已完成" : batch.state === "paused" ? "已暂停" : batch.state === "failed" ? "需处理" : batch.state === "cancelled" ? "已取消" : batch.state === "idle" ? "等待配置" : "运行中"
+  const stateLabel = batch.statusLabel ?? (batch.state === "complete" ? "已完成" : batch.state === "paused" ? "已暂停" : batch.state === "failed" ? "需处理" : batch.state === "cancelled" ? "已取消" : batch.state === "idle" ? "等待配置" : "运行中")
   return (
     <section className="command-panel command-batch" aria-labelledby="current-batch-title">
       <div className="command-section-head">

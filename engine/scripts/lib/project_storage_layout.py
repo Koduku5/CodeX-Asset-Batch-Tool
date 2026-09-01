@@ -77,6 +77,8 @@ class ScreenplayStoragePaths:
     formal_assets: Path
     image_queue: Path
     image_progress: Path
+    image_generation_started: Path
+    external_asset_registration: Path
     directory_redraw: Path
     builtin_generation: Path
     builtin_prompt_preset: Path
@@ -236,6 +238,8 @@ def _screenplay_paths(root: Path, configured: dict[str, tuple[str, ...]]) -> Scr
         formal_assets=values["formalAssets"],
         image_queue=values["imageQueue"],
         image_progress=values["imageProgress"],
+        image_generation_started=values["imageGenerationStarted"],
+        external_asset_registration=values["externalAssetRegistration"],
         directory_redraw=values["directoryRedraw"],
         builtin_generation=values["builtinGeneration"],
         builtin_prompt_preset=values["builtinPromptPreset"],

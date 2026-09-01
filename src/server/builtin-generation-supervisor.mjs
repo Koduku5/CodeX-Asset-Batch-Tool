@@ -26,7 +26,7 @@ import {
   bindGenerationControl,
   stopBoundGenerationClaims
 } from './builtin-generation/generation-control-port.mjs';
-import { createPendingRebuildConfig } from './builtin-generation/pending-rebuild-config-contract.mjs';
+import { createPendingRebuildConfig, pendingRebuildPreparationJobKey, pendingRebuildPreparationKey, samePendingRebuildPreparation, shutdownPendingRebuildPreparations } from './builtin-generation/pending-rebuild-config-contract.mjs';
 import {
   createUnavailableQuarantineActionResolver,
   validateQuarantineActionResolution
@@ -163,23 +163,12 @@ export function createBuiltinGenerationSupervisor({
   });
 
   const pendingRebuildPreparationJobs = new Map();
-  const preparationKey = (run) => run?.pendingRebuildPreparation
-    ? `${run.runId}\0${run.pendingRebuildPreparation.pendingRunId}`
-    : null;
-  const samePreparation = (run, expectedRunId, expected) => (
-    run?.runId === expectedRunId
-    && run?.postCancelIntent === 'rebuild'
-    && run?.desiredState === 'cancelled'
-    && run?.pendingRebuildPreparation?.pendingRunId === expected.pendingRunId
-    && run.pendingRebuildPreparation.confirmedAt === expected.confirmedAt
-    && run.pendingRebuildPreparation.requestedAt === expected.requestedAt
-    && run.pendingRebuildPreparation.deadlineAt === expected.deadlineAt
-  );
+  let shuttingDown = false;
   const markRebuildPreparationFailure = async (projectId, expectedRunId, expected, error) => (
     withProjectSerial(projectId, async () => {
       return withRunFileLock(projectId, async () => {
         const current = await readRun(projectId);
-        if (!samePreparation(current, expectedRunId, expected)) return false;
+        if (!samePendingRebuildPreparation(current, expectedRunId, expected)) return false;
         const next = updateBuiltinGenerationRun(current, {
           phase: 'attention-required',
           nextRetryAt: null,
@@ -191,11 +180,14 @@ export function createBuiltinGenerationSupervisor({
     })
   );
   const ensurePendingRebuildPreparation = (projectId, observedRun) => {
+    if (shuttingDown) return null;
     const expected = observedRun?.pendingRebuildPreparation;
-    const key = preparationKey(observedRun);
+    const key = pendingRebuildPreparationKey(observedRun);
     if (!expected || !key) return null;
-    const existing = pendingRebuildPreparationJobs.get(projectId);
-    if (existing?.key === key) return existing.promise;
+    const jobKey = pendingRebuildPreparationJobKey(projectId, key);
+    const existing = pendingRebuildPreparationJobs.get(jobKey);
+    if (existing) return existing.promise;
+    const controller = new AbortController();
     const promise = (async () => {
       let pendingConfig;
       try {
@@ -229,20 +221,23 @@ export function createBuiltinGenerationSupervisor({
         const frozenCandidates = await builtinBatchService.freezeSealedRebuildCandidates({
           projectId,
           pendingRunId: expected.pendingRunId,
-          expectedBatchFingerprint: sealed.configBasis.batchFingerprint
+          expectedBatchFingerprint: sealed.configBasis.batchFingerprint,
+          signal: controller.signal
         });
         pendingConfig = createPendingRebuildConfig({
           ...sealed.configBasis,
           candidateFingerprint: frozenCandidates.candidateFingerprint
         });
       } catch (error) {
-        await markRebuildPreparationFailure(projectId, observedRun.runId, expected, error);
+        if (!controller.signal.aborted) {
+          await markRebuildPreparationFailure(projectId, observedRun.runId, expected, error);
+        }
         return;
       }
       const committed = await withProjectSerial(projectId, async () => {
         return withRunFileLock(projectId, async () => {
           const current = await readRun(projectId);
-          if (!samePreparation(current, observedRun.runId, expected)) return false;
+        if (!samePendingRebuildPreparation(current, observedRun.runId, expected)) return false;
           const next = updateBuiltinGenerationRun(current, {
             pendingRebuildConfig: pendingConfig,
             pendingRebuildPreparation: null
@@ -253,13 +248,17 @@ export function createBuiltinGenerationSupervisor({
       });
       if (committed) await reconcileCore(projectId);
     })().finally(() => {
-      if (pendingRebuildPreparationJobs.get(projectId)?.promise === promise) {
-        pendingRebuildPreparationJobs.delete(projectId);
+      if (pendingRebuildPreparationJobs.get(jobKey)?.promise === promise) {
+        pendingRebuildPreparationJobs.delete(jobKey);
       }
     });
-    pendingRebuildPreparationJobs.set(projectId, { key, promise });
+    pendingRebuildPreparationJobs.set(jobKey, { key, promise, controller });
     promise.catch(() => {});
     return promise;
+  };
+  const shutdown = () => {
+    shuttingDown = true;
+    return shutdownPendingRebuildPreparations(pendingRebuildPreparationJobs, shutdownClassificationTasks);
   };
   const reconcile = async (projectId) => {
     const run = await readRun(projectId);
@@ -375,7 +374,7 @@ export function createBuiltinGenerationSupervisor({
       } catch (error) {
         drainingRun = await withRunFileLock(projectId, async () => {
           const current = await readRun(projectId);
-          if (!samePreparation(
+          if (!samePendingRebuildPreparation(
             current,
             drainingRun.runId,
             drainingRun.pendingRebuildPreparation
@@ -755,6 +754,6 @@ export function createBuiltinGenerationSupervisor({
     withGalleryCreationAdmission,
     withExternalAssetRegistrationAdmission,
     withProjectDeletionAdmission,
-    shutdown: shutdownClassificationTasks
+    shutdown
   });
 }

@@ -23,6 +23,16 @@ const readUiFiles = async (relativeDirectory = 'src/ui') => {
 
 const readUiSource = async () => (await readUiFiles()).map(({ source }) => source).join('\n');
 
+const readScreenplayPipelineSource = async () => (await Promise.all([
+  read('src/ui/features/workbench/screenplay-pipeline-panel.tsx'),
+  read('src/ui/features/workbench/screenplay-pipeline-model.ts'),
+  read('src/ui/features/workbench/screenplay-pipeline-runtime.tsx'),
+  read('src/ui/features/workbench/screenplay-review-workspace.tsx'),
+  read('src/ui/features/workbench/use-screenplay-pipeline-actions.ts'),
+  read('src/ui/features/workbench/use-screenplay-pipeline-controller.ts'),
+  read('src/ui/features/workbench/use-screenplay-pipeline-presentation.ts'),
+])).join('\n');
+
 const readWorkbenchSource = async () => (await Promise.all([
   read('src/ui/features/workbench/workbench-types.ts'),
   read('src/ui/features/workbench/workbench-adapters.ts'),
@@ -41,12 +51,10 @@ const readWorkbenchSource = async () => (await Promise.all([
   read('src/ui/features/workbench/use-workbench-tasks.ts'),
   read('src/ui/features/workbench/workbench-status-bar.tsx'),
   read('src/ui/features/workbench/workbench-project-actions.tsx'),
-  read('src/ui/features/workbench/workbench-project-panel.tsx'),
   read('src/ui/features/workbench/workbench-pipeline-overview.tsx'),
   read('src/ui/features/workbench/workbench-stage-card.tsx'),
   read('src/ui/features/workbench/external-asset-workbook-registration.tsx'),
   read('src/ui/features/workbench/use-workbench-stage-card-actions.ts'),
-  read('src/ui/features/workbench/workbench-project-summary.tsx'),
   read('src/ui/features/workbench/workbench-task-activity.tsx'),
   read('src/ui/features/workbench/workbench-project-dialogs.tsx')
 ])).join('\n');
@@ -70,18 +78,20 @@ const readComponentSource = async (name) => {
 };
 
 test('React desktop shell exposes the 1.2.4 production command center contract', async () => {
-  const [app, shell, destinations, sidebar, dashboard, pipeline, inspector, runtime, monitorBackground, lightPillar, css] = await Promise.all([
+  const [app, shell, destinations, sidebar, dashboard, pipeline, stageCard, inspector, runtime, monitorBackground, lightPillar, css, screenplayRuntime] = await Promise.all([
     read('src/ui/features/workbench/workbench-app.tsx'),
     read('src/ui/features/workbench/workbench-shell.tsx'),
     read('src/ui/features/workbench/workbench-destination-surfaces.tsx'),
     read('src/ui/features/workbench/workbench-command-sidebar.tsx'),
     read('src/ui/features/workbench/workbench-asset-dashboard.tsx'),
     read('src/ui/features/workbench/workbench-pipeline-overview.tsx'),
+    read('src/ui/features/workbench/workbench-stage-card.tsx'),
     read('src/ui/features/workbench/workbench-command-inspector.tsx'),
     read('src/ui/features/workbench/workbench-runtime-controls.tsx'),
     read('src/ui/features/workbench/workbench-monitor-background.tsx'),
     read('src/ui/components/ui/light-pillar.tsx'),
     read('src/ui/styles/globals.css'),
+    read('src/ui/features/workbench/use-workbench-screenplay-runtime.ts'),
   ]);
 
   assert.match(app, /<WorkbenchCommandSidebar[\s\S]*<WorkbenchAssetDashboard[\s\S]*<WorkbenchPipelineOverview[\s\S]*<WorkbenchCommandInspector/u);
@@ -108,7 +118,7 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(lightPillar, /\}, \[animationDurationMs, bottomColor, glowAmount, interactive, noiseIntensity, pillarHeight, pillarRotation, pillarWidth, quality, reducedMotion, topColor, webGLSupported\]\)/u);
   assert.match(lightPillar, /forceContextLoss/u);
   assert.match(css, /\.command-monitor-visual \{[\s\S]*position: absolute;[\s\S]*pointer-events: none;[\s\S]*\.command-monitor-workspace > \.command-main \{ position: relative; z-index: 1; \}/u);
-  assert.match(app, /deriveCurrentBatchPresentation/u);
+  assert.match(screenplayRuntime, /deriveCurrentBatchPresentation/u);
   assert.match(app, /useWorkbenchAssetCompletion/u);
   assert.match(destinations, /initialSurface=\{destination === "trash" \? "trash" : "gallery"\}/u);
   assert.match(app, /destination === "monitor"[\s\S]*command-monitor-workspace/u);
@@ -161,13 +171,19 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(dashboard, /reducedMotion \|\| from === to \|\| document\.hidden/u);
   assert.match(dashboard, /当前批次进度/u);
   assert.match(pipeline, /grid-cols-6/u);
+  assert.match(pipeline, /stage\.state === "complete"[\s\S]*stage\.state === "skipped"[\s\S]*stage\.state === "registered"/u);
+  assert.match(stageCard, /disabled=\{!activeProjectAvailable \|\| interactionDisabled\}/u);
+  assert.match(stageCard, /isSettled && "is-settled"/u);
   assert.match(css, /\.command-stage-card::after \{[^}]*position: absolute[^}]*z-index: 1[^}]*border: 1px solid[^}]*content: ""[^}]*opacity: 0/u);
   assert.match(css, /\.command-stage-card > \* \{ position: relative; z-index: 2/u);
+  assert.match(css, /\.command-stage-card:not\(:disabled\):hover/u);
+  assert.match(css, /\.command-stage-card:disabled \{[^}]*transition: none/u);
   assert.match(pipeline, /taskRunning \? pause : start/u);
   assert.match(runtime, /onWheel[\s\S]*onKeyDown[\s\S]*onPointerDown[\s\S]*onPointerMove/u);
   assert.match(runtime, /思考等级/u);
   assert.match(runtime, /处理速度[\s\S]*路/u);
   assert.match(inspector, /Codex 运行时与任务日志/u);
+  assert.match(app, /const \[inspectorOpen, setInspectorOpen\] = React\.useState\(false\)/u);
   assert.match(inspector, /command-inspector-log[\s\S]*command-log/u);
   assert.match(css, /\.command-inspector \{ position: absolute; inset: 0 0 0 auto;[\s\S]*display: flex;[\s\S]*flex-direction: column;/u);
   assert.match(css, /\.command-inspector-toggle \{ position: absolute;/u);
@@ -235,8 +251,6 @@ test('workbench separates controllers, shared domains and app orchestration', as
   const batchCustomFieldsStore = await read('src/ui/features/generation/configuration/batch-custom-fields-store.mjs');
   const pipelineOverview = await read('src/ui/features/workbench/workbench-pipeline-overview.tsx');
   const stageContextMenu = await read('src/ui/features/workbench/workbench-stage-context-menu.tsx');
-  const projectPanel = await read('src/ui/features/workbench/workbench-project-panel.tsx');
-  const projectSummary = await read('src/ui/features/workbench/workbench-project-summary.tsx');
   const projectDialogs = await read('src/ui/features/workbench/workbench-project-dialogs.tsx');
   const statusBar = await read('src/ui/features/workbench/workbench-status-bar.tsx');
   const taskActivity = await read('src/ui/features/workbench/workbench-task-activity.tsx');
@@ -260,8 +274,6 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.doesNotMatch(app, /<Dialog open=|<AlertDialog open=|<Progress|id="active-task-log"|Codex SDK 授权状态检测|title="项目任务"|saveStageTimingsWithRetry|stageTimingSaveQueues|workspaceAdapter\.listProjects|controlAdapter\.createProject|controlAdapter\.getTask|controlAdapter\.listTasks/u);
   assert.match(pipelineOverview, /export function WorkbenchPipelineOverview/u);
   assert.match(stageContextMenu, /createPortal[\s\S]*className="[^"]*fixed z-\[100\][\s\S]*document\.body/u);
-  assert.match(projectPanel, /export function WorkbenchProjectPanel/u);
-  assert.match(projectSummary, /export function PromptStudioLauncher/u);
   assert.match(projectDialogs, /export function WorkbenchProjectDialogs/u);
   assert.match(statusBar, /export function WorkbenchStatusBar[\s\S]*export function CodexStatusCard/u);
   assert.match(taskActivity, /export function WorkbenchTaskActivity/u);
@@ -281,7 +293,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.equal((stageTimings.match(/createStageTimingClock\(\)/gu) ?? []).length, 1);
   assert.match(stageTimings, /dynamic \? stageTimingDisplay\.getSnapshot\(\) : 0/u);
   assert.match(stageTimings, /nowMs - lastCheckpointAt >= CHECKPOINT_INTERVAL_MS[\s\S]{0,160}checkpointAll\(nowMs\)/u);
-  assert.match(app, /<WorkbenchPipelineOverview[\s\S]{0,760}stageTimingDisplay,/u);
+  assert.match(app, /<WorkbenchPipelineOverview[\s\S]{0,1400}stageTimingDisplay,/u);
   assert.equal((`${statusBar}\n${pipelineOverview}`.match(/useProjectStageTimingDisplay\(/gu) ?? []).length, 2);
   assert.match(taskController, /export function useWorkbenchTasks[\s\S]*taskRevisionByProject[\s\S]*watchTaskWithRecovery[\s\S]*controlAdapter\.getTask[\s\S]*controlAdapter\.listTasks/u);
   assert.match(adapters, /export const workspaceAdapter = new ProjectWorkspaceAdapter\(\)[\s\S]*export const galleryAdapter/u);
@@ -304,35 +316,32 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(promptPresetState, /export function readStoredPresets[\s\S]*export function usePromptPresetState/u);
 });
 
-test('asset overview exposes candidate, formal, partial and waiting states without becoming interactive', async () => {
-  const source = await read('src/ui/features/workbench/workbench-project-summary.tsx');
-  const component = (await readComponentSource('AssetOverview'))
-    .split('export function PromptStudioLauncher', 1)[0];
-  for (const text of ['候选 · 分析中', '正式', '部分可用', '待统计', '不可用']) {
-    assert.match(source, new RegExp(text, 'u'));
-  }
-  assert.match(component, /assetCounts\.byType/u);
-  assert.doesNotMatch(component, /<button|onClick|role="button"|cursor-pointer/u);
-});
-
 test('pipeline keeps six stages in one row and preserves timing and stage actions', async () => {
   const app = await readWorkbenchSource();
   const stageCard = await read('src/ui/features/workbench/workbench-stage-card.tsx');
-  assert.match(app, /剧本切分中/u);
-  assert.match(app, /剧本分析与累计/u);
+  const screenplayPanel = await readScreenplayPipelineSource();
+  const descriptors = await read('src/shared/pipeline-stage-descriptors.mjs');
+  assert.match(app, /PIPELINE_STAGE_DESCRIPTORS/u);
+  assert.match(descriptors, /label: '剧本切分'/u);
+  assert.match(descriptors, /label: '分析与消解'/u);
   assert.match(app, /剧本分析 - 第 \$\{currentAnalysisEpisode\} 集分析中/u);
   assert.match(app, /analysisStage\.currentEpisode/u);
   assert.match(app, /当前阶段：资产设定生成中/u);
   assert.match(app, /正在处理：/u);
   assert.match(app, /grid grid-cols-6 gap-\[10px\]/u);
-  assert.match(app, /Excel 制表中/u);
-  assert.match(app, /资产生成中/u);
+  assert.match(descriptors, /label: 'Excel 制表'/u);
+  assert.match(descriptors, /label: '资产出图'/u);
   assert.match(app, /isRunning[\s\S]*IntersectingRings/u);
   assert.match(app, /stage\.state === "complete"[\s\S]*此阶段已完成/u);
+  assert.doesNotMatch(app, /尚未导入内部剧本。|可导入剧本启动完整流程/u);
   assert.doesNotMatch(stageCard, /WorkbenchStageContextMenu|onContextMenu|打开外部资产表注册|Excel 制表注册|注册 \/ 更新/u);
   assert.match(app, /onExternalWorkbook=\{openExternalAssetWorkbookPicker\}/u);
   assert.doesNotMatch(app, /animate-ping/u);
   assert.doesNotMatch(app, /indicatorClassName=\{activePipelineStage/u);
+  assert.match(screenplayPanel, /runPipeline = async \(\{ finishWhenUnblocked = true \} = \{\}\)/u);
+  assert.match(screenplayPanel, /startOrContinue[\s\S]*await runPipeline\(\)/u);
+  assert.match(screenplayPanel, /stageId === "analysis"[\s\S]*finishWhenUnblocked: false/u);
+  assert.match(screenplayPanel, /visibleAssets = assets\.filter/u);
 });
 
 test('Prompt Studio keeps three authoring workspaces while the monitor dock owns batch execution', async () => {
@@ -352,6 +361,10 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   const apiController = await read('src/ui/features/generation/backends/use-api-generation.ts');
   const apiStatus = await read('src/ui/features/generation/backends/use-api-batch-status.ts');
   const generationDockStyles = await read('src/ui/features/workbench/workbench-generation-batch-workspace.css');
+
+  assert.match(generationWorkspace, /根据资产表建立批量队列/u);
+  assert.match(generationWorkspace, /generationProjectAdapter\.buildQueueFromAssetTable/u);
+  assert.doesNotMatch(generationWorkspace, /registerExternalAssetWorkbook/u);
 
   for (const text of [
     '基础提示词',

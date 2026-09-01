@@ -1,187 +1,42 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-
-import {
-  acquirePipelineLock,
-  classifyTransientPipelineLockOwner,
-  readPipelineLock,
-  releasePipelineLockIfPresent,
-  releasePipelineLock
-} from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
-import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
-import { fail, screenplayPipelinePaths } from './contracts.mjs';
+import { fail } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 import { sameJson } from './first-merge-contracts.mjs';
+import {
+  completionIsValid,
+  initialState,
+  interruptionIsValid,
+  mergeCancelInterruptions,
+  publicCallFrom,
+  readState,
+  withControlLock,
+  writeState
+} from './run-control-state.mjs';
+import {
+  assertActiveAdmission,
+  publicScreenplayRun,
+  releaseScreenplayCallLease
+} from './run-control-admission.mjs';
 
-const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
-const CALL_KINDS = new Set(['episode', 'merge']);
-const LIFECYCLES = new Set(['running', 'pausing', 'paused', 'cancel_requested']);
-const MAX_CONTROL_ATTEMPTS = 1000;
-const MAX_RUN_STATE_BYTES = 1024 * 1024;
-const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).sort().join('\0') === [...keys].sort().join('\0');
-const publicCallFrom = ({ leaseToken: _leaseToken, ...call }) => structuredClone(call);
-
-const runFenceIsValid = (value, runId = null) => value
-  && exactKeys(value, ['executionId', 'fenceEpoch', 'runId'])
-  && value.runId === (runId ?? value.runId)
-  && typeof value.runId === 'string'
-  && value.runId.length > 0
-  && EXECUTION_ID.test(value.executionId ?? '')
-  && Number.isSafeInteger(value.fenceEpoch)
-  && value.fenceEpoch >= 1;
-
-const planFingerprint = (document, blocks) => jsonSha256({
-  sourceFingerprint: document.sourceFingerprint,
-  blocks: blocks.map(({ blockId, members, rules }) => ({ blockId, members, rules }))
-});
-
-const validateState = (value, document, blocks) => {
-  const expectedPlanFingerprint = planFingerprint(document, blocks);
-  if (!exactKeys(value, [
-    'activeCalls', 'lifecycle', 'operations', 'planFingerprint', 'protocolVersion',
-    'revision', 'runFence', 'runId', 'sourceFingerprint'
-  ])
-    || value.protocolVersion !== 1
-    || value.sourceFingerprint !== document.sourceFingerprint
-    || value.planFingerprint !== expectedPlanFingerprint
-    || !runFenceIsValid(value.runFence)
-    || value.runId !== value.runFence.runId
-    || !LIFECYCLES.has(value.lifecycle)
-    || !Number.isSafeInteger(value.revision) || value.revision < 1
-    || !Array.isArray(value.activeCalls)
-    || !Array.isArray(value.operations)) {
-    fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run 持久 authority 无效');
-  }
-  const admissionIds = new Set();
-  for (const call of value.activeCalls) {
-    if (!exactKeys(call, [
-      'admissionId', 'key', 'kind', 'leaseToken', 'operationId', 'runFence'
-    ])
-      || typeof call.admissionId !== 'string' || admissionIds.has(call.admissionId)
-      || !CALL_KINDS.has(call.kind)
-      || typeof call.key !== 'string' || !call.key
-      || !episodeOperationIdIsValid(call.operationId)
-      || typeof call.leaseToken !== 'string' || !call.leaseToken
-      || !runFenceIsValid(call.runFence, value.runId)
-      || call.runFence.fenceEpoch > value.runFence.fenceEpoch) {
-      fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run 活动调用 authority 无效');
-    }
-    admissionIds.add(call.admissionId);
-  }
-  if ((value.lifecycle === 'paused') !== (value.activeCalls.length === 0
-    && value.operations.at(-1)?.action === 'pause')) {
-    fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run paused 状态与活动调用不一致');
-  }
-  const operationIds = new Set();
-  for (const operation of value.operations) {
-    if (!exactKeys(operation, ['action', 'operationId', 'result', 'revision'])
-      || !episodeOperationIdIsValid(operation.operationId)
-      || operationIds.has(operation.operationId)
-      || !['pause', 'continue', 'cancel'].includes(operation.action)
-      || !Number.isSafeInteger(operation.revision) || operation.revision < 1
-      || operation.revision > value.revision
-      || !exactKeys(operation.result, ['activeCalls', 'lifecycle', 'runFence'])
-      || !LIFECYCLES.has(operation.result.lifecycle)
-      || !runFenceIsValid(operation.result.runFence, value.runId)
-      || operation.result.runFence.fenceEpoch > value.runFence.fenceEpoch
-      || !Array.isArray(operation.result.activeCalls)
-      || operation.result.activeCalls.some((call) => !exactKeys(call, [
-        'admissionId', 'key', 'kind', 'operationId', 'runFence'
-      ])
-        || typeof call.admissionId !== 'string'
-        || !CALL_KINDS.has(call.kind)
-        || typeof call.key !== 'string' || !call.key
-        || !episodeOperationIdIsValid(call.operationId)
-        || !runFenceIsValid(call.runFence, value.runId)
-        || call.runFence.fenceEpoch > operation.result.runFence.fenceEpoch)
-      || (operation.action === 'pause'
-        && !['pausing', 'paused'].includes(operation.result.lifecycle))
-      || (operation.action === 'continue' && operation.result.lifecycle !== 'running')
-      || (operation.action === 'cancel' && operation.result.lifecycle !== 'cancel_requested')) {
-      fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run operation ledger 无效');
-    }
-    operationIds.add(operation.operationId);
-  }
-  return structuredClone(value);
-};
-
-const readState = async (projectRoot, document, blocks) => {
-  const target = screenplayPipelinePaths(projectRoot).screenplayRunState;
-  try {
-    const info = await lstat(target);
-    if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_RUN_STATE_BYTES) {
-      fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run authority 不是有界普通文件');
-    }
-    return validateState(JSON.parse(await readFile(target, 'utf8')), document, blocks);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    if (error?.code === 'SCREENPLAY_RUN_STATE_INVALID') throw error;
-    fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run 持久 authority 无法读取', error);
-  }
-};
-
-const withControlLock = async (projectRoot, operation) => {
-  const lockPath = screenplayPipelinePaths(projectRoot).screenplayRunControlLock;
-  let lock = null;
-  for (let attempt = 0; attempt < MAX_CONTROL_ATTEMPTS; attempt += 1) {
-    try {
-      lock = await acquirePipelineLock(lockPath, {
-        kind: 'screenplay_run_control',
-        key: 'authority',
-        leaseMode: 'transient'
-      }, { checkTransaction: false, recoverStale: attempt % 100 === 0 });
-      break;
-    } catch (error) {
-      if (error?.code !== 'PIPELINE_LOCKED') throw error;
-      await wait(10);
-    }
-  }
-  if (lock === null) fail('SCREENPLAY_RUN_CONTROL_BUSY', '剧本 run authority 正忙');
-  try {
-    return await operation();
-  } finally {
-    await releasePipelineLock(lockPath, { token: lock.token });
-  }
-};
-
-const writeState = async (projectRoot, state, document, blocks) => {
-  const validated = validateState(state, document, blocks);
-  if (Buffer.byteLength(JSON.stringify(validated), 'utf8') > MAX_RUN_STATE_BYTES) {
-    fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run authority 超过持久上限');
-  }
-  await writeJsonFileAtomic(screenplayPipelinePaths(projectRoot).screenplayRunState, validated);
-  return validated;
-};
-
-const initialState = (document, blocks) => {
-  const runFence = structuredClone(blocks[0].runFence);
-  return {
-    protocolVersion: 1,
-    runId: runFence.runId,
-    sourceFingerprint: document.sourceFingerprint,
-    planFingerprint: planFingerprint(document, blocks),
-    lifecycle: 'running',
-    runFence,
-    revision: 1,
-    activeCalls: [],
-    operations: []
-  };
-};
-
-const callLeasePath = (projectRoot, admissionId) => join(
-  screenplayPipelinePaths(projectRoot).screenplayRunCallLocks,
-  `${admissionId}.json`
-);
+export {
+  admitScreenplayCall,
+  assertScreenplayCallActive,
+  publicScreenplayRun,
+  recordScreenplayCallIdentity,
+  recoverDeadScreenplayCalls,
+  settleScreenplayCall,
+  withScreenplayCallCommit,
+  withScreenplayCallSettlement,
+  withScreenplayNewWork
+} from './run-control-admission.mjs';
 
 const controlResultFrom = (state, operation) => Object.freeze({
   runId: state.runId,
   sourceFingerprint: state.sourceFingerprint,
   planFingerprint: state.planFingerprint,
   lifecycle: operation.result.lifecycle,
+  completion: structuredClone(operation.result.completion ?? null),
   runFence: structuredClone(operation.result.runFence),
   revision: operation.revision,
   activeCalls: structuredClone(operation.result.activeCalls)
@@ -212,6 +67,9 @@ const applyControlTransition = (
   if (replay) {
     if (replay.action !== action) fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'operationId 已用于其他 run 命令');
     return controlResultFrom(state, replay);
+  }
+  if (state.completionIntent !== null) {
+    fail('SCREENPLAY_RUN_COMPLETION_RECOVERY_REQUIRED', 'Excel 完成事务必须先恢复后才能执行其他 run 命令');
   }
   transition(state);
   state.revision += 1;
@@ -245,6 +103,11 @@ export const pauseScreenplayRun = async (
 
 export const assertScreenplayRunWritable = async (projectRoot, document, blocks) => {
   const state = await readScreenplayRun(projectRoot, document, blocks);
+  if (state.lifecycle === 'cancelled') fail('SCREENPLAY_RUN_CANCELLED', '剧本 run 已取消，禁止继续写入');
+  if (state.lifecycle === 'completed') fail('SCREENPLAY_RUN_COMPLETED', '最终 Excel 已交付，禁止继续写入');
+  if (state.completionIntent !== null) {
+    fail('SCREENPLAY_RUN_COMPLETION_RECOVERY_REQUIRED', 'Excel 完成事务必须先恢复后才能继续写入');
+  }
   if (state.lifecycle !== 'running') fail('SCREENPLAY_RUN_PAUSED', '暂停收尾期间禁止写命令');
   return state;
 };
@@ -268,152 +131,316 @@ export const continueScreenplayRun = async (
 });
 
 export const requestScreenplayCancel = async (
-  projectRoot, document, blocks, operationId
-) => applyControlTransition(projectRoot, document, blocks, {
-  operationId,
-  action: 'cancel',
-  transition: (state) => {
-    if (!['pausing', 'paused'].includes(state.lifecycle)) {
-      fail('SCREENPLAY_CANCEL_UPGRADE_NOT_ALLOWED', 'Ticket 11 只允许从暂停收尾升级 cancel');
-    }
-    state.lifecycle = 'cancel_requested';
-  }
-});
-
-export const admitScreenplayCall = async (
-  projectRoot, document, blocks, { kind, key, operationId }
+  projectRoot, document, blocks, operationId, { releaseRetiredLeases = true } = {}
 ) => {
-  if (!CALL_KINDS.has(kind) || typeof key !== 'string' || !key
-    || !episodeOperationIdIsValid(operationId)) {
-    fail('SCREENPLAY_RUN_ADMISSION_INVALID', '剧本 run admission 身份无效');
+  if (typeof releaseRetiredLeases !== 'boolean') {
+    throw new TypeError('releaseRetiredLeases must be a boolean');
   }
-  for (let attempt = 0; attempt < MAX_CONTROL_ATTEMPTS; attempt += 1) {
-    const admitted = await withControlLock(projectRoot, async () => {
-      const state = await readState(projectRoot, document, blocks);
-      if (state === null) fail('SCREENPLAY_RUN_STATE_INVALID', '冻结计划缺少持久 run authority');
-      if (state.lifecycle !== 'running') fail('SCREENPLAY_RUN_PAUSED', '剧本 run 已停止接收新工作');
-      const conflict = state.activeCalls.find((call) => call.kind === kind && call.key === key);
-      if (conflict) {
-        if (kind === 'episode') {
-          fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集正在执行不同 operation 的候选提取');
-        }
-        return null;
+  const cancellation = await withControlLock(projectRoot, async () => {
+    if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
+    const state = await readState(projectRoot, document, blocks);
+    if (state === null) fail('SCREENPLAY_RUN_STATE_INVALID', '冻结计划缺少持久 run authority');
+    const replay = state.operations.find((operation) => operation.operationId === operationId);
+    if (replay) {
+      if (replay.action !== 'cancel') {
+        fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'operationId 已用于其他 run 命令');
       }
-      const admission = {
-        admissionId: randomUUID(),
-        kind,
-        key,
-        operationId,
-        runFence: structuredClone(state.runFence),
-        leaseToken: null
+      return {
+        run: controlResultFrom(state, replay),
+        retiredCalls: structuredClone(replay.result.retiredCalls),
+        interruptions: structuredClone(replay.result.interruptions ?? [])
       };
-      const lease = await acquirePipelineLock(callLeasePath(projectRoot, admission.admissionId), {
-        kind: `screenplay_${kind}_admission`,
-        key,
-        operationId,
-        executionId: state.runFence.executionId,
-        fenceEpoch: state.runFence.fenceEpoch,
-        runId: state.runId,
-        leaseMode: 'transient'
-      }, { checkTransaction: false, recoverStale: false });
-      admission.leaseToken = lease.token;
-      state.revision += 1;
-      state.activeCalls.push(admission);
-      try {
-        await writeState(projectRoot, state, document, blocks);
-      } catch (error) {
-        await releasePipelineLock(callLeasePath(projectRoot, admission.admissionId), {
-          token: lease.token
-        });
-        throw error;
+    }
+    if (state.lifecycle === 'cancelled') {
+      fail('SCREENPLAY_RUN_OPERATION_CONFLICT', '当前 run 已由其他 cancel operation 取消');
+    }
+    if (state.lifecycle === 'completed') {
+      fail('SCREENPLAY_RUN_COMPLETED', '最终 Excel 已交付，不能再取消剧本 run');
+    }
+    if (state.completionIntent !== null) {
+      fail('SCREENPLAY_RUN_COMPLETION_RECOVERY_REQUIRED', 'Excel 完成事务必须先恢复后才能取消 run');
+    }
+    const retiredCalls = structuredClone(state.activeCalls);
+    state.lifecycle = 'cancelled';
+    state.runFence = {
+      runId: state.runId,
+      executionId: `execution-${randomUUID().replaceAll('-', '')}`,
+      fenceEpoch: state.runFence.fenceEpoch + 1
+    };
+    state.activeCalls = [];
+    state.revision += 1;
+    const recorded = {
+      action: 'cancel',
+      operationId,
+      revision: state.revision,
+      result: {
+        lifecycle: state.lifecycle,
+        runFence: structuredClone(state.runFence),
+        activeCalls: [],
+        retiredCalls: retiredCalls.map(publicCallFrom),
+        interruptions: []
       }
-      return structuredClone(admission);
-    });
-    if (admitted !== null) return admitted;
-    await wait(10);
-  }
-  fail('MERGE_BUSY', '项目已有活动 merge owner');
-};
-
-const assertActiveAdmission = (state, admission) => {
-  const active = state?.activeCalls.find(({ admissionId }) => admissionId === admission.admissionId);
-  if (!active || !sameJson(active, admission)) {
-    fail('SCREENPLAY_RUN_FENCE_RETIRED', '调用不再持有精确 run admission');
-  }
-  return active;
-};
-
-export const assertScreenplayCallActive = async (
-  projectRoot, document, blocks, admission, { newWork = false } = {}
-) => withControlLock(projectRoot, async () => {
-  const state = await readState(projectRoot, document, blocks);
-  assertActiveAdmission(state, admission);
-  if (newWork && state.lifecycle !== 'running') {
-    fail('SCREENPLAY_RUN_PAUSED', 'Pause 后禁止创建新 attempt');
-  }
-  return state;
-});
-
-export const withScreenplayNewWork = (
-  projectRoot, document, blocks, admission, operation
-) => withControlLock(projectRoot, async () => {
-  const state = await readState(projectRoot, document, blocks);
-  assertActiveAdmission(state, admission);
-  if (state.lifecycle !== 'running') {
-    fail('SCREENPLAY_RUN_PAUSED', 'Pause 后禁止创建新 attempt');
-  }
-  return operation();
-});
-
-export const settleScreenplayCall = async (
-  projectRoot, document, blocks, admission
-) => withControlLock(projectRoot, async () => {
-  const state = await readState(projectRoot, document, blocks);
-  const index = state?.activeCalls.findIndex(({ admissionId }) => admissionId === admission.admissionId) ?? -1;
-  if (index < 0 || !sameJson(state.activeCalls[index], admission)) {
-    fail('SCREENPLAY_RUN_FENCE_RETIRED', '不能结算不再活动的 run admission');
-  }
-  state.activeCalls.splice(index, 1);
-  state.revision += 1;
-  if (state.lifecycle === 'pausing' && state.activeCalls.length === 0) state.lifecycle = 'paused';
-  const written = await writeState(projectRoot, state, document, blocks);
-  await releasePipelineLockIfPresent(callLeasePath(projectRoot, admission.admissionId), {
-    token: admission.leaseToken
+    };
+    state.operations.push(recorded);
+    await writeState(projectRoot, state, document, blocks);
+    return { run: controlResultFrom(state, recorded), retiredCalls, interruptions: [] };
   });
-  return written;
-});
+  if (releaseRetiredLeases) {
+    await Promise.all(cancellation.retiredCalls.filter(({ leaseToken }) => (
+      leaseToken !== undefined
+    )).map((call) => (
+      releaseScreenplayCallLease(projectRoot, call)
+    )));
+  }
+  return cancellation;
+};
 
-export const recoverDeadScreenplayCalls = async (
-  projectRoot, document, blocks
+const finalizeScreenplayCompletion = (state, intent) => {
+  const unrelatedCalls = state.activeCalls.filter(({ admissionId }) => (
+    admissionId !== intent.admission.admissionId
+  ));
+  if (unrelatedCalls.length > 0) {
+    fail('SCREENPLAY_RUN_COMPLETION_BUSY', 'Excel 完成恢复期间出现其他活动调用');
+  }
+  state.activeCalls = [];
+  state.lifecycle = 'completed';
+  state.completion = structuredClone(intent.completion);
+  state.completionIntent = null;
+  state.runFence = {
+    runId: state.runId,
+    executionId: `execution-${randomUUID().replaceAll('-', '')}`,
+    fenceEpoch: state.runFence.fenceEpoch + 1
+  };
+  state.revision += 1;
+  const recorded = {
+    action: 'complete',
+    operationId: intent.operationId,
+    revision: state.revision,
+    result: {
+      lifecycle: state.lifecycle,
+      completion: structuredClone(state.completion),
+      runFence: structuredClone(state.runFence),
+      activeCalls: []
+    }
+  };
+  state.operations.push(recorded);
+  return recorded;
+};
+
+export const completeScreenplayCall = async (
+  projectRoot, document, blocks, admission, operationId, completion, commitOperation = null
 ) => withControlLock(projectRoot, async () => {
+  if (!episodeOperationIdIsValid(operationId) || !completionIsValid(completion)) {
+    fail('SCREENPLAY_RUN_COMPLETION_INVALID', '剧本 run 完成操作或 Excel 交付凭证无效');
+  }
+  if (commitOperation !== null && typeof commitOperation !== 'function') {
+    throw new TypeError('completion commit operation must be a function');
+  }
   const state = await readState(projectRoot, document, blocks);
   if (state === null) fail('SCREENPLAY_RUN_STATE_INVALID', '冻结计划缺少持久 run authority');
-  const retained = [];
-  for (const call of state.activeCalls) {
-    const leasePath = callLeasePath(projectRoot, call.admissionId);
-    const lease = await readPipelineLock(leasePath);
-    const owner = lease === null ? 'missing' : await classifyTransientPipelineLockOwner(lease);
-    if (['alive', 'unknown'].includes(owner)) {
-      retained.push(call);
-      continue;
+  const replay = state.operations.find((operation) => operation.operationId === operationId);
+  if (replay) {
+    if (replay.action !== 'complete' || !sameJson(replay.result.completion, completion)) {
+      fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'operationId 已绑定其他 run 操作或交付凭证');
     }
-    if (lease !== null) {
-      await releasePipelineLockIfPresent(leasePath, { token: call.leaseToken });
-    }
+    return controlResultFrom(state, replay);
   }
-  if (retained.length === state.activeCalls.length) return state;
-  state.activeCalls = retained;
-  state.revision += 1;
-  if (state.lifecycle === 'pausing' && retained.length === 0) state.lifecycle = 'paused';
-  return writeState(projectRoot, state, document, blocks);
+  let intent = state.completionIntent;
+  if (intent === null) {
+    assertActiveAdmission(state, admission);
+    if (state.lifecycle !== 'running' || state.activeCalls.length !== 1) {
+      fail('SCREENPLAY_RUN_COMPLETION_BUSY', 'Excel 必须是唯一活动调用才能完成剧本 run');
+    }
+    intent = {
+      admission: structuredClone(admission),
+      completion: structuredClone(completion),
+      operationId
+    };
+    state.completionIntent = intent;
+    state.revision += 1;
+    await writeState(projectRoot, state, document, blocks);
+  } else if (!sameJson(intent, { admission, completion, operationId })) {
+    fail('SCREENPLAY_RUN_OPERATION_CONFLICT', '已有其他 Excel 完成事务等待恢复');
+  }
+  if (commitOperation !== null) await commitOperation();
+  const recorded = finalizeScreenplayCompletion(state, intent);
+  await writeState(projectRoot, state, document, blocks);
+  await releaseScreenplayCallLease(projectRoot, admission);
+  return controlResultFrom(state, recorded);
 });
 
-export const publicScreenplayRun = (state) => Object.freeze({
-  runId: state.runId,
-  sourceFingerprint: state.sourceFingerprint,
-  planFingerprint: state.planFingerprint,
-  lifecycle: state.lifecycle,
-  runFence: structuredClone(state.runFence),
-  revision: state.revision,
-  activeCalls: state.activeCalls.map(publicCallFrom)
+export const reconcileScreenplayCompletion = async (
+  projectRoot, document, blocks, reconcileCompletion
+) => {
+  if (typeof reconcileCompletion !== 'function') {
+    throw new TypeError('completion reconciliation must be a function');
+  }
+  return withControlLock(projectRoot, async () => {
+    const state = await readState(projectRoot, document, blocks);
+    if (state === null) fail('SCREENPLAY_RUN_STATE_INVALID', '冻结计划缺少持久 run authority');
+    if (state.lifecycle === 'completed') {
+      return Object.freeze({ outcome: 'committed', run: publicScreenplayRun(state) });
+    }
+    const intent = state.completionIntent;
+    if (intent === null) {
+      return Object.freeze({ outcome: 'none', run: publicScreenplayRun(state) });
+    }
+    const outcome = await reconcileCompletion(structuredClone(intent.completion));
+    if (!['committed', 'aborted'].includes(outcome)) {
+      fail('SCREENPLAY_RUN_COMPLETION_RECOVERY_INVALID', 'Excel 完成事务恢复结果无效');
+    }
+    if (outcome === 'committed') {
+      finalizeScreenplayCompletion(state, intent);
+    } else {
+      const unrelatedCalls = state.activeCalls.filter(({ admissionId }) => (
+        admissionId !== intent.admission.admissionId
+      ));
+      if (unrelatedCalls.length > 0) {
+        fail('SCREENPLAY_RUN_COMPLETION_BUSY', 'Excel 完成回滚期间出现其他活动调用');
+      }
+      state.activeCalls = [];
+      state.completionIntent = null;
+      state.revision += 1;
+    }
+    const written = await writeState(projectRoot, state, document, blocks);
+    await releaseScreenplayCallLease(projectRoot, intent.admission);
+    return Object.freeze({ outcome, run: publicScreenplayRun(written) });
+  });
+};
+
+export const reconcileCompletedScreenplayCompletionRepair = async (
+  projectRoot, document, blocks, reconcileCompletion
+) => {
+  if (typeof reconcileCompletion !== 'function') {
+    throw new TypeError('completed workbook repair reconciliation must be a function');
+  }
+  return withControlLock(projectRoot, async () => {
+    const state = await readState(projectRoot, document, blocks);
+    if (state === null) fail('SCREENPLAY_RUN_STATE_INVALID', '冻结计划缺少持久 run authority');
+    if (state.lifecycle !== 'completed') {
+      return Object.freeze({ outcome: 'none', run: publicScreenplayRun(state) });
+    }
+    const prepared = state.operations.find(({ action, result }) => (
+      action === 'repair' && result.status === 'prepared'
+    ));
+    if (!prepared) {
+      return Object.freeze({ outcome: 'none', run: publicScreenplayRun(state) });
+    }
+    const outcome = await reconcileCompletion(structuredClone(prepared.result.completion));
+    if (!['committed', 'aborted'].includes(outcome)) {
+      fail('SCREENPLAY_RUN_COMPLETION_RECOVERY_INVALID', 'Excel 终态修复恢复结果无效');
+    }
+    state.revision += 1;
+    if (outcome === 'committed') {
+      state.completion = structuredClone(prepared.result.completion);
+      prepared.result.status = 'committed';
+    } else {
+      state.operations.splice(state.operations.indexOf(prepared), 1);
+    }
+    const written = await writeState(projectRoot, state, document, blocks);
+    return Object.freeze({ outcome, run: publicScreenplayRun(written) });
+  });
+};
+
+export const repairCompletedScreenplayCompletion = async (
+  projectRoot,
+  document,
+  blocks,
+  {
+    requestOperationId,
+    expectedCompletion,
+    completion,
+    commitOperation
+  }
+) => {
+  if (!episodeOperationIdIsValid(requestOperationId)
+    || !completionIsValid(expectedCompletion)
+    || !completionIsValid(completion)
+    || typeof commitOperation !== 'function') {
+    fail('SCREENPLAY_RUN_COMPLETION_INVALID', 'Excel 终态修复提交参数无效');
+  }
+  return withControlLock(projectRoot, async () => {
+    const state = await readState(projectRoot, document, blocks);
+    if (state === null) fail('SCREENPLAY_RUN_STATE_INVALID', '冻结计划缺少持久 run authority');
+    if (state.lifecycle !== 'completed' || state.completionIntent !== null) {
+      fail('SCREENPLAY_RUN_NOT_COMPLETED', '只有已完成剧本 run 可以修复最终 Excel');
+    }
+    if (state.operations.some(({ action, result }) => (
+      action === 'repair' && result.status === 'prepared'
+    ))) {
+      fail('SCREENPLAY_RUN_COMPLETION_RECOVERY_REQUIRED', 'Excel 终态修复事务必须先恢复');
+    }
+    if (!sameJson(state.completion, expectedCompletion)) {
+      fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'Excel 终态修复不属于当前交付凭证');
+    }
+    const operationId = `excel-repair-${jsonSha256({
+      requestOperationId,
+      expectedCompletion,
+      revision: state.revision
+    })}`;
+    if (state.operations.some((operation) => operation.operationId === operationId)) {
+      fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'Excel 终态修复 operation 已存在');
+    }
+    state.revision += 1;
+    const recorded = {
+      action: 'repair',
+      operationId,
+      revision: state.revision,
+      result: {
+        status: 'prepared',
+        lifecycle: 'completed',
+        previousCompletion: structuredClone(expectedCompletion),
+        completion: structuredClone(completion),
+        runFence: structuredClone(state.runFence),
+        activeCalls: []
+      }
+    };
+    state.operations.push(recorded);
+    await writeState(projectRoot, state, document, blocks);
+    await commitOperation();
+    state.completion = structuredClone(completion);
+    recorded.result.status = 'committed';
+    state.revision += 1;
+    const written = await writeState(projectRoot, state, document, blocks);
+    return publicScreenplayRun(written);
+  });
+};
+
+export const recordScreenplayCancelInterruptions = async (
+  projectRoot, document, blocks, {
+    operationId, observedOperationRevision, interruptions
+  } = {}
+) => withControlLock(projectRoot, async () => {
+  if (!episodeOperationIdIsValid(operationId)
+    || !Number.isSafeInteger(observedOperationRevision)
+    || observedOperationRevision < 1
+    || !Array.isArray(interruptions)
+    || interruptions.some((result) => !interruptionIsValid(result))) {
+    fail('SCREENPLAY_RUN_INTERRUPTION_INVALID', 'Cancel 精确中断结果无效');
+  }
+  const state = await readState(projectRoot, document, blocks);
+  const recorded = state?.operations.find((operation) => operation.operationId === operationId);
+  if (!recorded || recorded.action !== 'cancel') {
+    fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'Cancel operation 不属于当前 run');
+  }
+  if (recorded.revision !== observedOperationRevision) {
+    fail('SCREENPLAY_RUN_OPERATION_CONFLICT', 'Cancel interruption 不属于观察到的 operation revision');
+  }
+  const mergedInterruptions = mergeCancelInterruptions(
+    recorded.result.interruptions ?? [],
+    interruptions
+  );
+  if (sameJson(recorded.result.interruptions ?? [], mergedInterruptions)) {
+    return Object.freeze({
+      run: controlResultFrom(state, recorded),
+      interruptions: structuredClone(mergedInterruptions)
+    });
+  }
+  state.revision += 1;
+  recorded.result.interruptions = structuredClone(mergedInterruptions);
+  await writeState(projectRoot, state, document, blocks);
+  return Object.freeze({
+    run: controlResultFrom(state, recorded),
+    interruptions: structuredClone(mergedInterruptions)
+  });
 });

@@ -3,10 +3,6 @@ import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import {
-  createCurrentFormalAssetsDocument,
-  readCurrentFormalAssetsFile
-} from '../../../engine/scripts/lib/formal-assets-contract.mjs';
-import {
   recoverPendingTransaction,
   transactionalCommitJson
 } from '../../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
@@ -51,33 +47,6 @@ const revisionPayload = (value) => ({
   sourcePartition: value.sourcePartition,
   assets: value.assets
 });
-
-const formalAssetsForRevision = (revision) => createCurrentFormalAssetsDocument(
-  revision.assets.map((asset) => ({
-    assetId: asset.assetId,
-    category: asset.category,
-    assetName: asset.assetName,
-    appearanceSetting: asset.appearanceSetting,
-    appearanceCount: asset.appearanceCount,
-    sourceOrder: asset.sourceOrder
-  }))
-);
-
-const formalIdentityProjection = (document) => createCurrentFormalAssetsDocument(
-  document.assets.map((asset) => ({
-    assetId: asset.assetId,
-    category: asset.category,
-    assetName: asset.assetName,
-    appearanceSetting: asset.appearanceSetting,
-    appearanceCount: asset.appearanceCount,
-    sourceOrder: asset.sourceOrder
-  }))
-);
-
-const formalIdentityMatchesRevision = (document, revision) => sameJson(
-  formalIdentityProjection(document),
-  formalAssetsForRevision(revision)
-);
 
 const validateReference = (value) => {
   if (!exactKeys(value, REFERENCE_KEYS)
@@ -145,7 +114,6 @@ export class IdentitySealStore {
     this.currentPath = paths.identitySealCurrent;
     this.precommitPath = paths.identitySealPrecommit;
     this.lockPath = paths.identitySealLock;
-    this.formalAssetsPath = paths.formalAssets;
     this.maybeFault = maybeFault;
   }
 
@@ -208,10 +176,6 @@ export class IdentitySealStore {
     if (!sameJson(current, reference)) {
       fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 current 与 seal revision 不一致');
     }
-    const formal = await readCurrentFormalAssetsFile(this.formalAssetsPath, { optional: false });
-    if (!formalIdentityMatchesRevision(formal.document, revision)) {
-      fail('IDENTITY_SEAL_STATE_INVALID', '当前正式资产与身份封存结果不一致');
-    }
     return reference;
   }
 
@@ -220,11 +184,6 @@ export class IdentitySealStore {
     const current = await this.#readReference();
     if (current !== null && !sameJson(current, reference)) {
       fail('IDENTITY_SEAL_ALREADY_COMMITTED', '正式身份已经由其他 seal 提交');
-    }
-    const formalDocument = formalAssetsForRevision(revision);
-    const formal = await readCurrentFormalAssetsFile(this.formalAssetsPath);
-    if (formal !== null && !formalIdentityMatchesRevision(formal.document, revision)) {
-      fail('IDENTITY_SEAL_ALREADY_COMMITTED', '当前正式资产已经由其他流程写入');
     }
     const operations = [];
     if (installRevision) {
@@ -245,17 +204,8 @@ export class IdentitySealStore {
         expectedBeforeSha256: null
       });
     }
-    if (formal === null) {
-      operations.push({
-        action: 'write-json',
-        target: this.formalAssetsPath,
-        value: formalDocument,
-        expectedBeforeExists: false,
-        expectedBeforeSha256: null
-      });
-    }
     operations.push({ action: 'delete', target: this.precommitPath });
-    await transactionalCommitJson(this.cacheRoot, 'identity_seal_formal_assets', new Map(), {
+    await transactionalCommitJson(this.cacheRoot, 'identity_seal_approved_assets', new Map(), {
       operations,
       onEvent: async (event) => {
         if (event === 'target-applied') {

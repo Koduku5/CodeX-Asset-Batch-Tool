@@ -25,6 +25,11 @@ const SCREENPLAY = [
   '地下城只在午夜回应钟声。'
 ].join('\n');
 
+const expectedWorldTaskData = (approvedAssetQueue) => ({
+  approvedAssetQueue,
+  normalizedScreenplay: SCREENPLAY
+});
+
 const modelCapability = ({
   model = 'verified-model', contextWindowTokens = 8_192,
   outputReservationTokens = 1_024,
@@ -139,10 +144,28 @@ const completeAndSeal = async (fixture) => {
     expectedRunFence: frozen.mergeBlocks[0].runFence
   });
   const review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
-  await fixture.supervisor.sealReview({
+  return fixture.supervisor.sealReview({
     projectId: fixture.projectId,
     sourceRevision: review.draft.reference,
     operationId: 'seal-world'
+  });
+};
+
+const completeThroughMerge = async (fixture) => {
+  const frozen = await fixture.supervisor.start({ projectId: fixture.projectId });
+  for (const episodeIndex of [1, 2]) {
+    await fixture.supervisor.extractEpisode({
+      projectId: fixture.projectId,
+      episodeIndex,
+      operationId: `extract-review-fence-${episodeIndex}`
+    });
+  }
+  await fixture.supervisor.merge({
+    projectId: fixture.projectId,
+    blockId: 'block-001',
+    operationId: 'merge-review-fence',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
   });
 };
 
@@ -166,7 +189,51 @@ test('world analysis semantics live in the editable asset instead of business Ja
 });
 
 test('world overview stays behind the formal identity seal and binds the complete screenplay once', async (context) => {
-  const fixture = await createFixture(context);
+  const evidenceText = '林舟';
+  const evidenceStart = Buffer.byteLength(SCREENPLAY.slice(0, SCREENPLAY.indexOf(evidenceText)));
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const threadId = `${invocation.category}-thread-${invocation.attempt}`;
+      const turnId = `${invocation.category}-turn-${invocation.attempt}`;
+      await invocation.recordAttemptIdentity({ threadId, turnId });
+      return {
+        threadId,
+        turnId,
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: invocation.episodeIndex === 1 && invocation.category === 'characters'
+            ? [{
+                proposedName: '林舟',
+                appearanceSetting: '雨夜登钟楼时的深色外套',
+                evidence: [{
+                  sceneIndex: 1,
+                  startByte: evidenceStart,
+                  endByte: evidenceStart + Buffer.byteLength(evidenceText),
+                  text: evidenceText
+                }]
+              }]
+            : []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async (invocation) => {
+      const candidates = invocation.episodeCandidateResults.flatMap((result) => result.candidates);
+      return {
+        operations: candidates.length === 0 ? [] : [{
+          type: 'group',
+          category: 'characters',
+          candidateIds: candidates.map(({ candidateId }) => candidateId),
+          referenceCandidateId: candidates[0].candidateId,
+          reviewReasons: [],
+          inputFingerprint: invocation.inputFingerprint,
+          rulesFingerprint: invocation.rules.fingerprint
+        }]
+      };
+    }
+  });
   await assert.rejects(
     fixture.supervisor.generateWorldOverview({
       projectId: fixture.projectId,
@@ -176,7 +243,20 @@ test('world overview stays behind the formal identity seal and binds the complet
   );
   assert.deepEqual(fixture.calls, { resolve: 0, measure: 0, run: 0, reconcile: 0 });
 
-  await completeAndSeal(fixture);
+  const approvedAssetQueue = await completeAndSeal(fixture);
+  assert.deepEqual(approvedAssetQueue.assets.map((asset) => ({
+    assetId: asset.assetId,
+    assetName: asset.assetName,
+    category: asset.category,
+    appearanceSetting: asset.appearanceSetting,
+    candidateIds: asset.candidateIds
+  })), [{
+    assetId: 'CHAR-001',
+    assetName: '林舟',
+    category: 'characters',
+    appearanceSetting: '雨夜登钟楼时的深色外套',
+    candidateIds: ['CAND-EP0001-CHAR-0001']
+  }]);
   const result = await fixture.supervisor.generateWorldOverview({
     projectId: fixture.projectId,
     operationId: 'world-after-seal'
@@ -190,7 +270,7 @@ test('world overview stays behind the formal identity seal and binds the complet
   assert.equal(fixture.invocations.length, 1);
   const invocation = fixture.invocations[0];
   assert.equal(invocation.prompt, SCREENPLAY_WORLD_PROMPT_FIXTURE);
-  assert.deepEqual(invocation.taskData, { normalizedScreenplay: SCREENPLAY });
+  assert.deepEqual(invocation.taskData, expectedWorldTaskData(approvedAssetQueue));
   assert.deepEqual(invocation.outputSchema, {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
     $id: 'https://ka.local/schemas/screenplay-world-overview/v1',
@@ -211,6 +291,135 @@ test('world overview stays behind the formal identity seal and binds the complet
     taskData: invocation.taskData,
     outputSchema: invocation.outputSchema
   });
+});
+
+test('cancel permanently fences review initialization, edits, undo, and formal identity seal', async (context) => {
+  const fixture = await createFixture(context);
+  await completeThroughMerge(fixture);
+  const review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(
+    projectOwnerPath(project.projectRoot, 'screenplay')
+  );
+  const reviewCurrentBeforeCancel = await readFile(storage.identityReviewCurrent, 'utf8');
+
+  await fixture.supervisor.cancel({
+    projectId: fixture.projectId,
+    operationId: 'cancel-before-review-write'
+  });
+
+  await assert.rejects(
+    fixture.supervisor.startReview({ projectId: fixture.projectId }),
+    { code: 'SCREENPLAY_RUN_CANCELLED' }
+  );
+  await assert.rejects(fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'cancelled-review-edit',
+    command: { type: 'confirm', draftAssetId: 'missing' }
+  }), { code: 'SCREENPLAY_RUN_CANCELLED' });
+  await assert.rejects(fixture.supervisor.undoReview({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'cancelled-review-undo'
+  }), { code: 'SCREENPLAY_RUN_CANCELLED' });
+  await assert.rejects(fixture.supervisor.sealReview({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'cancelled-review-seal'
+  }), { code: 'SCREENPLAY_RUN_CANCELLED' });
+
+  assert.equal(await readFile(storage.identityReviewCurrent, 'utf8'), reviewCurrentBeforeCancel);
+  await assert.rejects(access(storage.identitySealCurrent), (error) => error?.code === 'ENOENT');
+});
+
+test('merge never retries an exact turn whose terminal outcome is unknown', async (context) => {
+  let turns = 0;
+  const fixture = await createFixture(context, {
+    runMergeTurn: async (_invocation, control) => {
+      turns += 1;
+      const identity = {
+        threadId: 'merge-thread-unknown',
+        turnId: 'merge-turn-unknown'
+      };
+      await control.recordInvocationIdentity(identity);
+      throw Object.assign(new Error('remote merge turn may still be running'), {
+        code: 'CODEX_TURN_OUTCOME_UNKNOWN',
+        outcomeUnknown: true,
+        ...identity
+      });
+    }
+  });
+  const frozen = await fixture.supervisor.start({ projectId: fixture.projectId });
+  for (const episodeIndex of [1, 2]) {
+    await fixture.supervisor.extractEpisode({
+      projectId: fixture.projectId,
+      episodeIndex,
+      operationId: `extract-unknown-merge-${episodeIndex}`
+    });
+  }
+  const request = {
+    projectId: fixture.projectId,
+    blockId: 'block-001',
+    operationId: 'merge-unknown-outcome',
+    expectedPredecessor: null,
+    expectedRunFence: frozen.mergeBlocks[0].runFence
+  };
+
+  await assert.rejects(fixture.supervisor.merge(request), {
+    code: 'MERGE_TURN_OUTCOME_UNKNOWN',
+    outcomeUnknown: true,
+    threadId: 'merge-thread-unknown',
+    turnId: 'merge-turn-unknown'
+  });
+  await assert.rejects(fixture.supervisor.merge(request), {
+    code: 'MERGE_TURN_OUTCOME_UNKNOWN'
+  });
+  assert.equal(turns, 1);
+});
+
+test('cancel fences a returned world turn before any post-cancel terminal or CURRENT write', async (context) => {
+  let releaseTurn;
+  let identityPersisted;
+  const gate = new Promise((resolve) => { releaseTurn = resolve; });
+  const entered = new Promise((resolve) => { identityPersisted = resolve; });
+  const fixture = await createFixture(context, {
+    runWorldTurn: async (invocation) => {
+      await invocation.recordInvocationIdentity({
+        threadId: 'world-cancel-thread',
+        turnId: 'world-cancel-turn',
+        threadMode: 'new_thread'
+      });
+      identityPersisted();
+      await gate;
+      return {
+        status: 'completed',
+        threadId: 'world-cancel-thread',
+        turnId: 'world-cancel-turn',
+        output: { genre: '悬疑', content: '取消后不得提交。' },
+        toolCalls: []
+      };
+    }
+  });
+  await completeAndSeal(fixture);
+  const running = fixture.supervisor.generateWorldOverview({
+    projectId: fixture.projectId,
+    operationId: 'world-cancel-before-publish'
+  });
+  await entered;
+
+  await fixture.supervisor.cancel({
+    projectId: fixture.projectId,
+    operationId: 'cancel-active-world'
+  });
+  releaseTurn();
+  await assert.rejects(running, { code: 'SCREENPLAY_RUN_FENCE_RETIRED' });
+
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(
+    projectOwnerPath(project.projectRoot, 'screenplay')
+  );
+  await assert.rejects(access(storage.worldOverviewCurrent), (error) => error?.code === 'ENOENT');
 });
 
 test('the first world attempt rejects a port that reuses an existing thread', async (context) => {
@@ -266,7 +475,7 @@ test('each of at most three world turns uses a new thread and the current editab
   editablePromptPath = join(
     fixture.workspace.sharedAssetsRoot, '剧本资产分析', '世界观.md'
   );
-  await completeAndSeal(fixture);
+  const approvedAssetQueue = await completeAndSeal(fixture);
 
   assert.deepEqual(await fixture.supervisor.generateWorldOverview({
     projectId: fixture.projectId,
@@ -287,13 +496,14 @@ test('each of at most three world turns uses a new thread and the current editab
     threadMode: 'new_thread',
     prompt: 'world retry 2 prompt\n'
   }]);
-  assert.equal(seen.every(({ taskData }) => (
-    taskData.normalizedScreenplay === SCREENPLAY
-  )), true);
+  for (const invocation of seen) {
+    assert.deepEqual(invocation.taskData, expectedWorldTaskData(approvedAssetQueue));
+  }
+  const taskData = expectedWorldTaskData(approvedAssetQueue);
   assert.deepEqual(fixture.measurements.map(({ prompt, taskData }) => ({ prompt, taskData })), [
-    { prompt: SCREENPLAY_WORLD_PROMPT_FIXTURE, taskData: { normalizedScreenplay: SCREENPLAY } },
-    { prompt: 'world retry 1 prompt\n', taskData: { normalizedScreenplay: SCREENPLAY } },
-    { prompt: 'world retry 2 prompt\n', taskData: { normalizedScreenplay: SCREENPLAY } }
+    { prompt: SCREENPLAY_WORLD_PROMPT_FIXTURE, taskData },
+    { prompt: 'world retry 1 prompt\n', taskData },
+    { prompt: 'world retry 2 prompt\n', taskData }
   ]);
 });
 
@@ -360,6 +570,69 @@ test('a world retry cannot reuse an earlier thread identity', async (context) =>
     projectId: fixture.projectId,
     operationId: 'world-reused-thread'
   }), { code: 'WORLD_OVERVIEW_THREAD_REUSED' });
+});
+
+test('pause between a terminal failure and retry preparation cannot create a new attempt', async (context) => {
+  let releaseRetryPreparation;
+  let reportRetryPreparation;
+  const retryPreparationReleased = new Promise((resolve) => {
+    releaseRetryPreparation = resolve;
+  });
+  const retryPreparationStarted = new Promise((resolve) => {
+    reportRetryPreparation = resolve;
+  });
+  let measurements = 0;
+  let worldTurns = 0;
+  const fixture = await createFixture(context, {
+    measureWorldInvocation: async ({ model, capabilityFingerprint }) => {
+      measurements += 1;
+      if (measurements === 2) {
+        reportRetryPreparation();
+        await retryPreparationReleased;
+      }
+      return {
+        model,
+        capabilityFingerprint,
+        certainty: 'upper_bound',
+        inputTokensUpperBound: 2_048
+      };
+    },
+    runWorldTurn: async (invocation) => {
+      worldTurns += 1;
+      const identity = {
+        threadId: `paused-retry-thread-${invocation.attempt}`,
+        turnId: `paused-retry-turn-${invocation.attempt}`,
+        threadMode: 'new_thread'
+      };
+      await invocation.recordInvocationIdentity(identity);
+      return { status: 'failed', ...identity, output: null, toolCalls: [] };
+    }
+  });
+  await completeAndSeal(fixture);
+
+  const running = fixture.supervisor.generateWorldOverview({
+    projectId: fixture.projectId,
+    operationId: 'world-pause-before-retry'
+  });
+  await retryPreparationStarted;
+  await fixture.supervisor.pause({
+    projectId: fixture.projectId,
+    operationId: 'pause-world-before-retry'
+  });
+  releaseRetryPreparation();
+
+  await assert.rejects(running, { code: 'SCREENPLAY_RUN_PAUSED' });
+  assert.equal(worldTurns, 1);
+  const project = await fixture.workspace.getProject(fixture.projectId);
+  const storage = currentScreenplayStoragePaths(
+    projectOwnerPath(project.projectRoot, 'screenplay')
+  );
+  const transaction = JSON.parse(await readFile(storage.worldOverviewTransaction, 'utf8'));
+  assert.equal(transaction.attempt, 1);
+  assert.equal(transaction.phase, 'running');
+  assert.equal((await fixture.supervisor.getStatus({
+    projectId: fixture.projectId
+  })).run.lifecycle, 'paused');
 });
 
 test('committed world data excludes prompt binding metadata and survives later prompt edits', async (context) => {
@@ -600,13 +873,14 @@ test('CURRENT and fixed overview projection crash windows recover without anothe
 
 test('recovery after exact invocation persistence reconciles that turn and never starts another', async (context) => {
   let injected = false;
+  let approvedAssetQueue;
   const fixture = await createFixture(context, {
     reconcileWorldTurn: async (request) => {
       assert.equal(request.operationId, 'world-reconcile-exact-turn');
       assert.equal(request.threadId, 'world-thread-1');
       assert.equal(request.turnId, 'world-turn-1');
       assert.equal(request.prompt, SCREENPLAY_WORLD_PROMPT_FIXTURE);
-      assert.deepEqual(request.taskData, { normalizedScreenplay: SCREENPLAY });
+      assert.deepEqual(request.taskData, expectedWorldTaskData(approvedAssetQueue));
       return {
         status: 'completed',
         threadId: request.threadId,
@@ -627,7 +901,7 @@ test('recovery after exact invocation persistence reconciles that turn and never
     fixture.calls.reconcile += 1;
     return originalReconcile(request);
   };
-  await completeAndSeal(fixture);
+  approvedAssetQueue = await completeAndSeal(fixture);
   const request = {
     projectId: fixture.projectId,
     operationId: 'world-reconcile-exact-turn'
@@ -1008,7 +1282,7 @@ test('blocked, cancelled, and incomplete turns stop without retry or a partial w
       assert.equal(turns, 1);
       assert.equal(fixture.calls.reconcile, 0);
       await assert.rejects(lateIdentityRegistration(firstIdentity), {
-        code: 'WORLD_OVERVIEW_OPERATION_RETIRED'
+        code: 'SCREENPLAY_RUN_FENCE_RETIRED'
       });
       await assert.rejects(fixture.supervisor.generateWorldOverview({
         projectId: fixture.projectId,
@@ -1092,7 +1366,7 @@ test('terminal receipt recovery retires the old run fence exactly once after a c
   });
   assert.equal(turns, 1);
   await assert.rejects(lateIdentityRegistration(firstIdentity), {
-    code: 'WORLD_OVERVIEW_OPERATION_RETIRED'
+    code: 'SCREENPLAY_RUN_FENCE_RETIRED'
   });
 
   const restarted = createScreenplayPipelineSupervisor(fixture.supervisorOptions);
@@ -1108,12 +1382,12 @@ test('terminal receipt recovery retires the old run fence exactly once after a c
   assert.equal(turns, 2);
 });
 
-test('a committed operation rejects another operation and leaves formal assets unchanged', async (context) => {
+test('a committed operation rejects another operation without publishing formal assets', async (context) => {
   const fixture = await createFixture(context);
   await completeAndSeal(fixture);
   const project = await fixture.workspace.getProject(fixture.projectId);
   const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
-  const formalAssetsBefore = await readFile(storage.formalAssets, 'utf8');
+  await assert.rejects(access(storage.formalAssets), { code: 'ENOENT' });
   await fixture.supervisor.generateWorldOverview({
     projectId: fixture.projectId,
     operationId: 'world-authoritative-operation'
@@ -1124,10 +1398,7 @@ test('a committed operation rejects another operation and leaves formal assets u
   }), { code: 'WORLD_OVERVIEW_ALREADY_COMMITTED' });
   assert.equal(fixture.calls.run, 1);
 
-  assert.equal(await readFile(storage.formalAssets, 'utf8'), formalAssetsBefore);
-  assert.equal(JSON.parse(formalAssetsBefore).assets.every((asset) => (
-    !Object.hasOwn(asset, 'productionNotes')
-  )), true);
+  await assert.rejects(access(storage.formalAssets), { code: 'ENOENT' });
   await assert.rejects(access(storage.visualSpecProgress), { code: 'ENOENT' });
   assert.deepEqual(JSON.parse(await readFile(storage.worldOverview, 'utf8')), {
     genre: '哥特奇幻',

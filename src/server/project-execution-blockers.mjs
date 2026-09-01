@@ -60,9 +60,27 @@ const apiResumeAllowed = (lock, progress, request) => {
     && apiResumeProgressCompatible(progress);
 };
 
+export const isDrainableScreenplayWorkbookLock = (lock) => (
+  validPipelineLock(lock)
+  && lock.leaseMode === 'transient'
+  && lock.kind === 'workbook_build'
+  && lock.key === 'current-formal'
+);
+
+const screenplayWorkbookDrainAllowed = (lock, request) => (
+  request.owner === 'server-operation'
+  && request.action === 'delete-project'
+  && isDrainableScreenplayWorkbookLock(lock)
+);
+
 const lockBlocks = async (
   lock,
-  { allowAnalysisResume = false, allowApiResume = false, allowGalleryImagegen = false } = {}
+  {
+    allowAnalysisResume = false,
+    allowApiResume = false,
+    allowGalleryImagegen = false,
+    allowScreenplayWorkbookDrain = false
+  } = {}
 ) => {
   if (!lock) return false;
   if (!validPipelineLock(lock)) return true;
@@ -73,6 +91,7 @@ const lockBlocks = async (
   if (allowAnalysisResume && lock.kind === 'analysis_episode') return false;
   if (allowGalleryImagegen && lock.leaseMode === 'durable'
     && lock.kind === 'image_generation') return false;
+  if (allowScreenplayWorkbookDrain) return false;
   return !(allowApiResume && lock.leaseMode === 'durable'
     && lock.kind === 'image_generation_batch');
 };
@@ -84,11 +103,19 @@ export async function projectExecutionBlocked({
   operationLock,
   progress,
   request,
-  allowAnalysisResume = false
+  allowAnalysisResume = false,
+  allowScreenplayWorkbookDrain = false
 }) {
   const allowApiResume = apiResumeAllowed(mainLock, progress, request);
   const allowGalleryImagegen = galleryConcurrentProgressCompatible(progress, request);
+  const screenplayWorkbookDrain = allowScreenplayWorkbookDrain
+    && screenplayWorkbookDrainAllowed(mainLock, request);
   return (!allowApiResume && !allowGalleryImagegen && progressBlocks(progress))
-    || await lockBlocks(mainLock, { allowAnalysisResume, allowApiResume, allowGalleryImagegen })
+    || await lockBlocks(mainLock, {
+      allowAnalysisResume,
+      allowApiResume,
+      allowGalleryImagegen,
+      allowScreenplayWorkbookDrain: screenplayWorkbookDrain
+    })
     || await lockBlocks(operationLock);
 }
