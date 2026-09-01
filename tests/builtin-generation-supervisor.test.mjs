@@ -2843,6 +2843,39 @@ test('destructive project operations reject every unsettled generation phase wit
   }
 });
 
+test('project deletion reconciles a requested cancellation before deciding it is still active', async (t) => {
+  const f = await fixture({ initialHandoff: handoff('ready', 'READY') });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const started = await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const startedAt = '2026-08-20T08:00:00.000Z';
+  const deadlineAt = '2026-08-20T08:01:00.000Z';
+  await f.setPersistedRun({
+    desiredState: 'cancelled',
+    phase: 'cancelling',
+    cancellation: {
+      state: 'requested', startedAt, deadlineAt, completedAt: null,
+      active: 0, recovered: 0, retryQueued: 0, blocked: 0, message: 'cancelling'
+    },
+    sessionTermination: {
+      state: 'stop_requested',
+      executionId: `execution-${started.runId.slice('builtin-run-'.length)}`,
+      requestedAt: startedAt, deadlineAt, acknowledgedAt: null,
+      activeClaims: 0, message: 'stopping'
+    }
+  });
+
+  assert.equal(await f.supervisor.withProjectDeletionAdmission(
+    'project-a',
+    async () => 'deleted'
+  ), 'deleted');
+  const settled = await f.readPersistedRun();
+  assert.equal(settled.phase, 'cancelled');
+  assert.equal(settled.cancellation.state, 'completed');
+});
+
 test('unresolved quarantine blocks destructive operations until the terminal run is fully clear', async (t) => {
   const f = await fixture();
   t.after(() => rm(f.root, { recursive: true, force: true }));
