@@ -25,6 +25,11 @@ import {
 } from './app-server-attempt.mjs';
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+// A normal field-analysis turn has no wall-clock deadline. Its terminal state
+// comes from the App Server lifecycle; callers may inject a deadline only for
+// controlled recovery tests or an explicitly configured policy.
+export const DEFAULT_CLASSIFICATION_TURN_TIMEOUT_MS = null;
+export const MAX_CLASSIFICATION_PAGE_CONCURRENCY = 12;
 
 const isRecord = (value) => value !== null && typeof value === 'object'
   && !Array.isArray(value);
@@ -59,6 +64,41 @@ const throwIfAborted = (signal) => {
     '提示词分支分类已取消',
     { cause: signal.reason ?? null }
   );
+};
+
+const timeoutError = (timeoutMs) => new PromptBranchAppServerAttemptError(
+  'CODEX_CLASSIFICATION_TURN_TIMEOUT',
+  `提示词分支分类单项超过 ${Math.round(timeoutMs / 1_000)} 秒仍未完成，已安全取消该 turn`
+);
+
+const withAttemptDeadline = async (signal, timeoutMs, operation) => {
+  if (timeoutMs === null) return operation(signal);
+  const controller = new AbortController();
+  const abortFromCaller = () => controller.abort(signal.reason ?? null);
+  if (signal?.aborted) abortFromCaller();
+  else signal?.addEventListener('abort', abortFromCaller, { once: true });
+  const timer = setTimeout(() => controller.abort(timeoutError(timeoutMs)), timeoutMs);
+  try {
+    return await operation(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abortFromCaller);
+  }
+};
+
+const mapWithConcurrency = async (values, maximum, operation) => {
+  const results = new Array(values.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (true) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= values.length) return;
+      results[index] = await operation(values[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(maximum, values.length) }, worker));
+  return results;
 };
 
 const notifyProgressSafely = (onProgress, progress) => {
@@ -242,7 +282,9 @@ const validateRunnerDependencies = ({
   attemptLedgerFactory,
   settleAttempt,
   model,
-  effort
+  effort,
+  attemptTimeoutMs = DEFAULT_CLASSIFICATION_TURN_TIMEOUT_MS,
+  pageConcurrency = MAX_CLASSIFICATION_PAGE_CONCURRENCY
 }) => {
   if (typeof withClientAdmission !== 'function'
     || typeof managedCwd !== 'string' || !isAbsolute(managedCwd)
@@ -256,6 +298,10 @@ const validateRunnerDependencies = ({
     || typeof attemptIdentityFactory !== 'function'
     || typeof attemptLedgerFactory !== 'function'
     || typeof settleAttempt !== 'function'
+    || !(attemptTimeoutMs === null || (Number.isSafeInteger(attemptTimeoutMs)
+      && attemptTimeoutMs >= 1_000 && attemptTimeoutMs <= 30 * 60_000))
+    || !Number.isSafeInteger(pageConcurrency) || pageConcurrency < 1
+    || pageConcurrency > MAX_CLASSIFICATION_PAGE_CONCURRENCY
     || !(model === null || model === undefined || (typeof model === 'string' && model))
     || !(effort === null || effort === undefined || (typeof effort === 'string' && effort))) {
     throw new TypeError('classification App Server runner dependencies are invalid');
@@ -433,7 +479,9 @@ export const createPromptBranchAppServerRunner = (options = {}) => {
     attemptLedgerFactory,
     settleAttempt,
     model = null,
-    effort = null
+    effort = null,
+    attemptTimeoutMs = DEFAULT_CLASSIFICATION_TURN_TIMEOUT_MS,
+    pageConcurrency = MAX_CLASSIFICATION_PAGE_CONCURRENCY
   } = options;
 
   const run = async ({ session: rawSession, project: rawProject, signal = null, onProgress = () => {} } = {}) => {
@@ -556,30 +604,32 @@ export const createPromptBranchAppServerRunner = (options = {}) => {
             });
             throwIfAborted(signal);
             attemptCallStarted = true;
-            const result = await runPromptBranchAppServerAttempt({
-              client,
-              managedCwd,
-              attemptLedger,
-              threadStartCoordinator,
-              pinAdapter: fixedPinAdapter,
-              attemptIdentity,
-              activeName,
-              completedName,
-              failedName,
-              input,
-              outputSchema: unit.kind === 'reference'
-                ? referenceAnalysisOutputSchema
-                : unit.page.outputSchema,
-              validateAndSave: validateAndSaveForUnit,
-              settleAttempt: (settlement) => settleAttempt(Object.freeze({
-                ...settlement,
-                unit: Object.freeze({ kind: unit.kind, key: unit.key }),
-                retryIndex
-              })),
-              model,
-              effort,
-              signal
-            });
+            const result = await withAttemptDeadline(signal, attemptTimeoutMs, (attemptSignal) => (
+              runPromptBranchAppServerAttempt({
+                client,
+                managedCwd,
+                attemptLedger,
+                threadStartCoordinator,
+                pinAdapter: fixedPinAdapter,
+                attemptIdentity,
+                activeName,
+                completedName,
+                failedName,
+                input,
+                outputSchema: unit.kind === 'reference'
+                  ? referenceAnalysisOutputSchema
+                  : unit.page.outputSchema,
+                validateAndSave: validateAndSaveForUnit,
+                settleAttempt: (settlement) => settleAttempt(Object.freeze({
+                  ...settlement,
+                  unit: Object.freeze({ kind: unit.kind, key: unit.key }),
+                  retryIndex
+                })),
+                model,
+                effort,
+                signal: attemptSignal
+              })
+            ));
             const pinWarnings = [
               result.pinWarning,
               ...(Array.isArray(result.pinWarnings) ? result.pinWarnings : [])
@@ -605,15 +655,15 @@ export const createPromptBranchAppServerRunner = (options = {}) => {
                 error
               });
             }
-            if (error?.retryableToolViolation === true
-              && error?.classificationSettlementComplete === true
-              && retryIndex === 0) {
-              toolRetryCount += 1;
+            const safelyRetryable = error?.classificationSettlementComplete === true
+              && (error?.retryableToolViolation === true
+                || error?.code === 'CODEX_CLASSIFICATION_TURN_TIMEOUT'
+                || error?.code === 'CODEX_CLASSIFICATION_TURN_NOT_COMPLETED');
+            if (safelyRetryable && retryIndex === 0) {
+              if (error?.retryableToolViolation === true) toolRetryCount += 1;
               continue;
             }
-            if (error?.retryableToolViolation === true
-              && error?.classificationSettlementComplete === true
-              && retryIndex === 1) {
+            if (safelyRetryable && retryIndex === 1) {
               const failure = unitFailure({ unit, error, retryCount: 1 });
               await notifyProgressSafely(onProgress, {
                 phase: 'classification_failed',
@@ -660,27 +710,29 @@ export const createPromptBranchAppServerRunner = (options = {}) => {
       const pageResults = [];
       const pageUnits = preflightedPageUnits
         ?? pendingPageUnits.map((unit) => prepareUnitForRun({ unit, session }));
-      for (const unit of pageUnits) {
+      const pageOutcomes = await mapWithConcurrency(pageUnits, pageConcurrency, async (unit) => {
         throwIfAborted(signal);
         const missingReference = unit.page.items.some(({ referenceAnalysisFingerprint }) => (
           typeof referenceAnalysisFingerprint === 'string'
           && failedReferenceFingerprints.has(referenceAnalysisFingerprint)
         ));
         if (missingReference) {
-          failures.push(unitFailure({
+          return Object.freeze({ ok: false, failure: unitFailure({
             unit,
             error: new PromptBranchAppServerAttemptError(
               'CODEX_CLASSIFICATION_REFERENCE_REQUIRED',
               '资产依赖的参考图视觉分析已安全失败，本项未调用新的分类 turn'
             ),
             retryCount: 0
-          }));
-          continue;
+          }) });
         }
-        const outcome = await runUnit(unit, async (value) => {
+        return runUnit(unit, async (value) => {
           const validated = session.validatePageResult(unit.page, value);
           return session.savePageResult(unit.page, validated);
         });
+      });
+      for (const [index, outcome] of pageOutcomes.entries()) {
+        const unit = pageUnits[index];
         if (!outcome.ok) {
           failures.push(outcome.failure);
           continue;

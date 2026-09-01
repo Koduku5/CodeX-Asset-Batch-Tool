@@ -71,6 +71,26 @@ export function useScreenplayPipelinePresentation({
     const extractionTotal = episodes.length
     const extractionDone = Math.min(completedEpisodes, extractionTotal)
     const extractionPending = extractionTotal === 0 || extractionDone < extractionTotal
+    const blockedMerge = mergeBlocks.find((block) => block.status === "blocked")
+    if (blockedMerge) {
+      const reason = String(blockedMerge.lastErrorMessage ?? blockedMerge.lastErrorCode ?? "未知失败")
+      onProgressChange?.({
+        phase: "attention-required",
+        label: "逐块归并需要处理",
+        message: `归并 ${String(blockedMerge.blockId ?? "块")} 已连续失败 3 次：${reason}`,
+        completed: 0,
+        failed: 1,
+        progress: {
+          mode: "determinate",
+          done: committedBlocks,
+          total: Math.max(1, mergeBlocks.length),
+          percent: Math.min(100, Math.round((committedBlocks / Math.max(1, mergeBlocks.length)) * 100)),
+        },
+        state: "paused",
+        statusLabel: "归并异常",
+      })
+      return
+    }
     const done = extractionPending ? extractionDone : committedBlocks
     const total = Math.max(1, extractionPending ? extractionTotal : mergeBlocks.length)
     const percent = Math.min(100, Math.round((done / total) * 100))

@@ -63,6 +63,49 @@ test('candidate port records its thread identity and returns strict structured o
   assert.match(starts[1].prompt, /"normalizedText":"林默入画。"/u);
 });
 
+test('a screenplay turn deadline interrupts a hung event stream and releases its slot', async () => {
+  const calls = [];
+  const ports = createScreenplayCodexTurnPorts({
+    createCodex: async () => ({
+      startThread() {
+        return {
+          async runStreamed(_prompt, { signal }) {
+            return {
+              events: (async function * () {
+                yield { type: 'thread.started', thread_id: 'thread-deadline' };
+                await new Promise((resolve, reject) => {
+                  signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                });
+              })()
+            };
+          }
+        };
+      }
+    }),
+    readRuntimeConfig: async () => ({ model: null, reasoningEffort: null }),
+    resolveTurnId: async () => 'turn-deadline',
+    workingDirectory: process.cwd(),
+    turnTimeoutMs: 1_000,
+    withAppServerClient: async (operation) => operation({
+      async interruptTurn(threadId, turnId) { calls.push([threadId, turnId]); },
+      async readThread(threadId) {
+        return { thread: { id: threadId, turns: [{ id: 'turn-deadline', status: 'interrupted' }] } };
+      }
+    })
+  });
+  await assert.rejects(ports.runCategoryTurn({
+    projectId: 'project-deadline',
+    prompt: '候选占位',
+    episodeIndex: 1,
+    category: 'characters',
+    sourceFingerprint: 'a'.repeat(64),
+    episode: { normalizedText: '林默入画。' },
+    outputSchema: { type: 'object' },
+    recordAttemptIdentity: async () => {}
+  }), { code: 'SCREENPLAY_AGENT_TURN_TIMEOUT' });
+  assert.deepEqual(calls, [['thread-deadline', 'turn-deadline']]);
+});
+
 test('production identity comes from the App Server turn instead of a synthesized UUID', async () => {
   const reads = [];
   const identities = [];

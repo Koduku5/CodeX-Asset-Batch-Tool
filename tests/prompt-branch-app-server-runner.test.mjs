@@ -250,7 +250,9 @@ const createHarness = ({
   workspace,
   settlement = null,
   interruptError = null,
-  interruptResult = {}
+  interruptResult = {},
+  pageConcurrency = 1,
+  attemptTimeoutMs = 120_000
 } = {}) => {
   const events = [];
   let admissionCount = 0;
@@ -304,7 +306,9 @@ const createHarness = ({
       return context.outcome === 'completed'
         ? { capacityReleased: true }
         : { businessCommitted: true, capacityReleased: true };
-    }
+    },
+    pageConcurrency,
+    attemptTimeoutMs
   });
   const session = createSession({
     pages: pages ?? [pageFor(1)],
@@ -350,6 +354,86 @@ test('successful page classification subscribes before turn/start, saves, releas
     selectedConditionModuleIds: [],
     placeholderValues: []
   }]]);
+});
+
+test('independent page classifications start concurrently instead of waiting for a prior page', async () => {
+  const pages = [pageFor(1), pageFor(2)];
+  let releaseFirst;
+  let firstStarted;
+  let secondStarted;
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  const firstEntered = new Promise((resolve) => { firstStarted = resolve; });
+  const secondEntered = new Promise((resolve) => { secondStarted = resolve; });
+  const startOnly = (entered, gate, value) => async ({ params, emit, turnId }) => {
+    await emit({
+      method: 'turn/started',
+      params: { threadId: params.threadId, turn: turnShape(turnId, [], 'inProgress') }
+    });
+    entered();
+    await gate;
+    const item = finalAgentItem(`item-${turnId}`, value);
+    await emit({ method: 'item/started', params: { threadId: params.threadId, turnId, item } });
+    await emit({ method: 'item/completed', params: { threadId: params.threadId, turnId, item } });
+    await emit({
+      method: 'turn/completed',
+      params: { threadId: params.threadId, turn: turnShape(turnId, [item], 'completed') }
+    });
+  };
+  const harness = createHarness({
+    pages,
+    pageConcurrency: 2,
+    scripts: [
+      startOnly(firstStarted, firstGate, pageResult(pages[0])),
+      startOnly(secondStarted, Promise.resolve(), pageResult(pages[1]))
+    ]
+  });
+  const running = harness.runner.run({ session: harness.session, project: PROJECT });
+  await firstEntered;
+  const secondBeforeRelease = await Promise.race([
+    secondEntered.then(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), 100))
+  ]);
+  releaseFirst();
+  await running;
+  assert.equal(secondBeforeRelease, true);
+});
+
+test('a timed-out page turn interrupts its exact turn instead of remaining in judging state', async () => {
+  const page = pageFor(1);
+  const hanging = async ({ params, emit, turnId }) => {
+    await emit({
+      method: 'turn/started',
+      params: { threadId: params.threadId, turn: turnShape(turnId, [], 'inProgress') }
+    });
+  };
+  const harness = createHarness({ pages: [page], scripts: [hanging, hanging], attemptTimeoutMs: 1_000 });
+  const result = await harness.runner.run({ session: harness.session, project: PROJECT });
+  assert.deepEqual(result.failures.map(({ code, retryCount }) => ({ code, retryCount })), [{
+    code: 'CODEX_CLASSIFICATION_TURN_TIMEOUT', retryCount: 1
+  }]);
+  assert.equal(harness.events.filter(([kind]) => kind === 'turn/interrupt').length, 2);
+});
+
+test('a proven failed page turn retries once on a fresh thread', async () => {
+  const page = pageFor(1);
+  const terminalFailure = async ({ params, emit, turnId }) => {
+    await emit({
+      method: 'turn/started',
+      params: { threadId: params.threadId, turn: turnShape(turnId, [], 'inProgress') }
+    });
+    await emit({
+      method: 'turn/completed',
+      params: { threadId: params.threadId, turn: turnShape(turnId, [], 'failed') }
+    });
+  };
+  const harness = createHarness({
+    pages: [page],
+    scripts: [terminalFailure, successScript(() => pageResult(page))]
+  });
+  const result = await harness.runner.run({ session: harness.session, project: PROJECT });
+  assert.equal(result.failures.length, 0);
+  assert.equal(result.attemptCount, 2);
+  assert.equal(harness.events.filter(([kind]) => kind === 'turn/start').length, 2);
 });
 
 test('0.150 turn snapshots may include the inline user input without weakening output item fencing', async () => {

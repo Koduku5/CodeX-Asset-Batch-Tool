@@ -952,22 +952,23 @@ const createObserver = ({ client, expectedInput }) => {
 
   const waitForTerminal = async ({ signal = null } = {}) => {
     if (!bound) throw new TypeError('classification observer turn is not bound');
+    const abortError = () => (
+      signal?.reason instanceof PromptBranchAppServerAttemptError
+        ? signal.reason
+        : attemptFailure(
+          'CODEX_CLASSIFICATION_ABORTED',
+          '提示词分支分类已取消',
+          { cause: signal?.reason ?? null }
+        )
+    );
     if (!signal) return terminalPromise;
     if (signal.aborted) {
-      await interruptAndFail(attemptFailure(
-        'CODEX_CLASSIFICATION_ABORTED',
-        '提示词分支分类已取消',
-        { cause: signal.reason ?? null }
-      ));
+      await interruptAndFail(abortError());
       return terminalPromise;
     }
     let removeAbort = null;
     const aborted = new Promise((resolve) => {
-      const listener = () => resolve(interruptAndFail(attemptFailure(
-        'CODEX_CLASSIFICATION_ABORTED',
-        '提示词分支分类已取消',
-        { cause: signal.reason ?? null }
-      )));
+      const listener = () => resolve(interruptAndFail(abortError()));
       signal.addEventListener('abort', listener, { once: true });
       removeAbort = () => signal.removeEventListener('abort', listener);
     });

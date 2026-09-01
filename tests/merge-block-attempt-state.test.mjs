@@ -16,7 +16,8 @@ test('merge retry state beyond block-999 persists across a fresh module reader',
     blockId: 'block-1000',
     operationId: 'merge-block-1000',
     inputFingerprint: 'a'.repeat(64),
-    errorCode: 'MERGE_AGENT_FAILURE'
+    errorCode: 'MERGE_AGENT_FAILURE',
+    errorMessage: 'Codex Agent 临时不可用\n请稍后重试'
   };
 
   const first = await recordMergeAttemptFailure(projectRoot, binding);
@@ -26,6 +27,7 @@ test('merge retry state beyond block-999 persists across a fresh module reader',
     join(attemptsRoot, 'block-1000-attempts.json'),
     'utf8'
   )).blockId, binding.blockId);
+  assert.equal(first.lastErrorMessage, 'Codex Agent 临时不可用 请稍后重试');
   const { readMergeAttemptState: readAfterRestart } = await import(
     `../src/server/screenplay-pipeline/merge-block-attempt-state.mjs?restart=${Date.now()}`
   );

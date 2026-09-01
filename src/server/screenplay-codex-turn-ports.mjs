@@ -115,6 +115,7 @@ export const createScreenplayCodexTurnPorts = ({
   resolveTurnId = null,
   workingDirectory,
   maximumConcurrentTurns = 12,
+  turnTimeoutMs = null,
   withAppServerClient = null
 } = {}) => {
   if (typeof createCodex !== 'function' || typeof readRuntimeConfig !== 'function'
@@ -122,6 +123,8 @@ export const createScreenplayCodexTurnPorts = ({
     || typeof workingDirectory !== 'string'
     || !isAbsolute(workingDirectory) || !Number.isInteger(maximumConcurrentTurns)
     || maximumConcurrentTurns < 1 || maximumConcurrentTurns > 12
+    || !(turnTimeoutMs === null || (Number.isSafeInteger(turnTimeoutMs)
+      && turnTimeoutMs >= 1_000 && turnTimeoutMs <= 30 * 60_000))
     || (withAppServerClient !== null && typeof withAppServerClient !== 'function')) {
     throw new TypeError('screenplay Codex turn port dependencies are invalid');
   }
@@ -198,7 +201,12 @@ export const createScreenplayCodexTurnPorts = ({
     activeTurn.turnId = turns[0].id;
     return activeTurn.turnId;
   };
-  const requestExactInterrupt = async (client, { threadId, turnId }, previous = null) => {
+  const requestExactInterrupt = async (
+    client,
+    { threadId, turnId },
+    previous = null,
+    { requireTerminalProof = false } = {}
+  ) => {
     if (previous?.status === 'terminal_reconciled') return Object.freeze({ ...previous });
     if (['interrupt_requested', 'outcome_unknown'].includes(previous?.status)
       && typeof client.readThread === 'function') {
@@ -211,6 +219,14 @@ export const createScreenplayCodexTurnPorts = ({
     }
     try {
       await client.interruptTurn(threadId, turnId);
+      if (requireTerminalProof && typeof client.readThread === 'function') {
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          const terminal = await readExactTerminal(client, threadId, turnId);
+          if (terminal !== null) return terminal;
+          await wait(25);
+        }
+        return Object.freeze({ status: 'outcome_unknown', threadId, turnId });
+      }
       return Object.freeze({ status: 'interrupt_requested', threadId, turnId });
     } catch {
       try {
@@ -258,6 +274,8 @@ export const createScreenplayCodexTurnPorts = ({
         return requestExactInterrupt(client, {
           threadId: activeTurn.threadId,
           turnId
+        }, null, {
+          requireTerminalProof: originalError?.code === 'SCREENPLAY_AGENT_TURN_TIMEOUT'
         });
       }).catch(() => null);
     })();
@@ -309,11 +327,43 @@ export const createScreenplayCodexTurnPorts = ({
       error.code = 'SCREENPLAY_RUN_CANCELLED';
       throw error;
     };
+    const awaitTurnStep = (value) => {
+      assertNotCancelled();
+      return new Promise((resolveStep, rejectStep) => {
+        const abort = () => {
+          activeTurn.controller.signal.removeEventListener('abort', abort);
+          const reason = activeTurn.controller.signal.reason;
+          rejectStep(reason instanceof Error ? reason : new Error('SCREENPLAY_RUN_CANCELLED'));
+        };
+        activeTurn.controller.signal.addEventListener('abort', abort, { once: true });
+        if (activeTurn.controller.signal.aborted) {
+          abort();
+          return;
+        }
+        Promise.resolve(value).then(
+          (result) => {
+            activeTurn.controller.signal.removeEventListener('abort', abort);
+            resolveStep(result);
+          },
+          (error) => {
+            activeTurn.controller.signal.removeEventListener('abort', abort);
+            rejectStep(error);
+          }
+        );
+      });
+    };
+    const timeout = turnTimeoutMs === null ? null : setTimeout(() => {
+      const timeoutError = new Error(
+        `剧本 Agent 单次任务超过 ${Math.round(turnTimeoutMs / 1_000)} 秒仍未完成，已安全取消`
+      );
+      timeoutError.code = 'SCREENPLAY_AGENT_TURN_TIMEOUT';
+      activeTurn.controller.abort(timeoutError);
+    }, turnTimeoutMs);
     const operation = (async () => {
     assertNotCancelled();
-    const runtimeConfig = await readRuntimeConfig();
+    const runtimeConfig = await awaitTurnStep(readRuntimeConfig());
     assertNotCancelled();
-    const codex = await createCodex();
+    const codex = await awaitTurnStep(createCodex());
     assertNotCancelled();
     if (!codex || typeof codex.startThread !== 'function') {
       throw new Error('Codex SDK 运行时不可用');
@@ -334,10 +384,10 @@ export const createScreenplayCodexTurnPorts = ({
     });
     assertNotCancelled();
     activeTurn.dispatchAttempted = true;
-    const streamed = await thread.runStreamed(canonicalPrompt(prompt, taskData), {
+    const streamed = await awaitTurnStep(thread.runStreamed(canonicalPrompt(prompt, taskData), {
       outputSchema: jsonClone(outputSchema),
       signal: activeTurn.controller.signal
-    });
+    }));
     if (!streamed?.events || typeof streamed.events[Symbol.asyncIterator] !== 'function') {
       throw new Error('Codex SDK 未返回事件流');
     }
@@ -349,16 +399,18 @@ export const createScreenplayCodexTurnPorts = ({
     const eventIterator = streamed.events[Symbol.asyncIterator]();
     try {
       while (true) {
-        const step = await eventIterator.next();
+        const step = await awaitTurnStep(eventIterator.next());
         if (step.done) break;
         const event = step.value;
         if (event?.type === 'thread.started') {
           threadId = event.thread_id;
           activeTurn.threadId = threadId;
-          turnId = await resolveStartedTurnId({ threadId, projectId });
+          turnId = await awaitTurnStep(resolveStartedTurnId({ threadId, projectId }));
           activeTurn.turnId = turnId;
           assertNotCancelled();
-          if (typeof recordIdentity === 'function') await recordIdentity({ threadId, turnId });
+          if (typeof recordIdentity === 'function') {
+            await awaitTurnStep(recordIdentity({ threadId, turnId }));
+          }
         } else if (event?.type === 'item.completed' && event.item?.type === 'agent_message') {
           finalMessage = event.item.text;
         } else if (event?.type === 'item.completed' && [
@@ -412,7 +464,10 @@ export const createScreenplayCodexTurnPorts = ({
     return operation.catch(async (error) => {
       await interruptUnsettledTurn(activeTurn, error);
       throw error;
-    }).finally(() => unregisterActiveTurn(projectId, activeTurn));
+    }).finally(() => {
+      if (timeout !== null) clearTimeout(timeout);
+      unregisterActiveTurn(projectId, activeTurn);
+    });
   };
 
   const runCategoryChildTurn = (invocation) => runStructuredTurn({

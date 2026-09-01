@@ -226,7 +226,8 @@ export const mergeBlockStatus = (
     partitionHash: null,
     ...(attemptState === null ? {} : {
       mergeAttempts: attemptState.attempts,
-      lastErrorCode: attemptState.lastErrorCode
+      lastErrorCode: attemptState.lastErrorCode,
+      lastErrorMessage: attemptState.lastErrorMessage
     }),
     ...(executionState === null ? {} : {
       mergeExecution: {

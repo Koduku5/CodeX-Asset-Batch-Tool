@@ -226,6 +226,7 @@ export const createMergeBlockRunner = ({
             operationId,
             inputFingerprint: prepared.invocation.inputFingerprint,
             errorCode: error?.code ?? 'MERGE_AGENT_FAILURE',
+            errorMessage: error?.message,
             previousBinding
           });
         });

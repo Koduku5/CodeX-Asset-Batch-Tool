@@ -16,11 +16,15 @@ const statePath = (projectRoot, blockId) => join(
 );
 
 const validate = (value, blockId) => {
-  if (!exactKeys(value, [
+  const legacy = exactKeys(value, [
     'attempts', 'blockId', 'inputFingerprint', 'lastErrorCode', 'operationId',
     'protocolVersion', 'status'
-  ])
-    || value.protocolVersion !== 1
+  ]) && value.protocolVersion === 1;
+  const current = exactKeys(value, [
+    'attempts', 'blockId', 'inputFingerprint', 'lastErrorCode', 'lastErrorMessage', 'operationId',
+    'protocolVersion', 'status'
+  ]) && value.protocolVersion === 2;
+  if ((!legacy && !current)
     || value.blockId !== blockId
     || !BLOCK_ID.test(value.blockId ?? '')
     || !episodeOperationIdIsValid(value.operationId)
@@ -32,10 +36,14 @@ const validate = (value, blockId) => {
     || (value.status === 'blocked') !== (value.attempts === 3)
     || typeof value.lastErrorCode !== 'string'
     || value.lastErrorCode.length < 1
-    || value.lastErrorCode.length > 128) {
+    || value.lastErrorCode.length > 128
+    || (current && (typeof value.lastErrorMessage !== 'string'
+      || value.lastErrorMessage.length < 1 || value.lastErrorMessage.length > 512))) {
     fail('MERGE_ATTEMPT_STATE_INVALID', 'merge attempt 持久状态无效');
   }
-  return structuredClone(value);
+  return legacy
+    ? { ...structuredClone(value), protocolVersion: 2, lastErrorMessage: '历史运行未保留具体失败说明' }
+    : structuredClone(value);
 };
 
 export const readMergeAttemptState = async (projectRoot, blockId) => {
@@ -64,7 +72,7 @@ export const mergeAttemptMatchesBindings = (state, bindings) => bindings
 
 export const recordMergeAttemptFailure = async (
   projectRoot,
-  { blockId, operationId, inputFingerprint, errorCode, previousBinding = null }
+  { blockId, operationId, inputFingerprint, errorCode, errorMessage, previousBinding = null }
 ) => {
   const existing = await readMergeAttemptState(projectRoot, blockId);
   if (existing !== null
@@ -76,13 +84,15 @@ export const recordMergeAttemptFailure = async (
   if (existing?.status === 'blocked') return existing;
   const attempts = (existing?.attempts ?? 0) + 1;
   const state = {
-    protocolVersion: 1,
+    protocolVersion: 2,
     blockId,
     operationId,
     inputFingerprint,
     attempts,
     status: attempts === 3 ? 'blocked' : 'retrying',
-    lastErrorCode: String(errorCode ?? 'MERGE_AGENT_FAILURE').slice(0, 128)
+    lastErrorCode: String(errorCode ?? 'MERGE_AGENT_FAILURE').slice(0, 128),
+    lastErrorMessage: String(errorMessage ?? '归并 Agent 未提供具体失败说明')
+      .replace(/[\r\n\t]+/gu, ' ').slice(0, 512)
   };
   await writeJsonFileAtomic(statePath(projectRoot, blockId), state);
   return validate(state, blockId);
