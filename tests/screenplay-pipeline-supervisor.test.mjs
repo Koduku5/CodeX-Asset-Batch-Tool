@@ -12,7 +12,9 @@ import {
 } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import {
-  EPISODE_CANDIDATE_CATEGORIES
+  EPISODE_CANDIDATE_CATEGORIES,
+  jsonSha256,
+  legacyEpisodeCandidateOutputSchemaV2
 } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 import { readMergeBlocks } from '../src/server/screenplay-pipeline/first-merge-block-state.mjs';
 import { acquireProjectMergeClaim } from '../src/server/screenplay-pipeline/merge-lock-execution.mjs';
@@ -3136,6 +3138,85 @@ test('retry exhaustion waits for explicit continue disposition before becoming a
   });
   assert.deepEqual(recovered, confirmed);
   assert.equal((await restarted.getStatus({ projectId: created.projectId })).extractions, undefined);
+});
+
+test('scheduler repairs exhausted evidence validation once and continues into merge blocks', async (context) => {
+  const attempts = new Map();
+  const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const attempt = (attempts.get(invocation.category) ?? 0) + 1;
+      attempts.set(invocation.category, attempt);
+      const invalidEvidence = invocation.category === 'characters' && attempt <= 3;
+      return {
+        output: {
+          episodeIndex: invocation.episodeIndex,
+          category: invocation.category,
+          sourceFingerprint: invocation.sourceFingerprint,
+          candidates: invalidEvidence ? [{
+            proposedName: '林默',
+            appearanceSetting: '',
+            evidence: [{ sceneIndex: 1, text: '不存在的原文' }]
+          }] : []
+        },
+        toolCalls: []
+      };
+    },
+    runMergeTurn: async () => ({ operations: [] })
+  });
+  const created = await fixture.supervisor.createProject({
+    displayName: '证据定位自动补救',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 起点\n第1场 客厅\n林默推门走进客厅。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  const exhausted = await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'repair-evidence-contract'
+  });
+  assert.equal(exhausted.status, 'waiting_user_disposition');
+  assert.equal(exhausted.categories.find(({ category }) => category === 'characters').attempts.length, 3);
+
+  const project = await fixture.workspace.getProject(created.projectId);
+  const journalPath = join(
+    currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay')).coreferenceCandidates,
+    '.episode-extractions',
+    '第0001集.json'
+  );
+  const legacyJournal = JSON.parse(await readFile(journalPath, 'utf8'));
+  for (const category of legacyJournal.categories.filter(({ status }) => status === 'succeeded')) {
+    const legacySchema = legacyEpisodeCandidateOutputSchemaV2({
+      episodeIndex: 1,
+      category: category.category,
+      sourceFingerprint: legacyJournal.sourceFingerprint
+    });
+    category.checkpoint.schemaId = legacySchema.$id;
+    category.checkpoint.schemaSha256 = jsonSha256(legacySchema);
+  }
+  for (const checkpoint of legacyJournal.checkpoints) {
+    const legacySchema = legacyEpisodeCandidateOutputSchemaV2({
+      episodeIndex: 1,
+      category: checkpoint.category,
+      sourceFingerprint: legacyJournal.sourceFingerprint
+    });
+    checkpoint.schemaId = legacySchema.$id;
+    checkpoint.schemaSha256 = jsonSha256(legacySchema);
+  }
+  await writeFile(journalPath, `${JSON.stringify(legacyJournal)}\n`, 'utf8');
+
+  const scheduled = await fixture.supervisor.runScheduler({
+    projectId: created.projectId,
+    operationId: 'schedule-evidence-contract-repair'
+  });
+  const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
+
+  assert.equal(attempts.get('characters'), 4);
+  assert.equal(scheduled.maximumActiveEpisodes, 1);
+  assert.equal(status.episodeExtractions[0].status, 'succeeded');
+  assert.equal(status.mergeBlocks[0].status, 'committed');
 });
 
 test('restart recovery preserves exhausted attempts and cancel disposition is idempotent and conflicting', async (context) => {

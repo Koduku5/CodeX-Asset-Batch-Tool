@@ -15,25 +15,26 @@ const sourceSlice = (text, startByte, endByte) => new TextDecoder('utf-8', { fat
 
 const canonicalEvidence = (evidence, episode, normalizedText) => {
   const scene = episode.scenes.find(({ sceneIndex }) => sceneIndex === evidence.sceneIndex);
-  if (!scene
-    || evidence.startByte < scene.sourceSpan.startByte
-    || evidence.endByte > scene.sourceSpan.endByte
-    || evidence.startByte >= evidence.endByte) {
+  if (!scene) {
     fail('EPISODE_CANDIDATE_EVIDENCE_INVALID', '候选证据越出所选剧集场景范围');
   }
-  let actualText;
+  let sceneText;
   try {
-    actualText = sourceSlice(normalizedText, evidence.startByte, evidence.endByte);
+    sceneText = sourceSlice(normalizedText, scene.sourceSpan.startByte, scene.sourceSpan.endByte);
   } catch (error) {
-    fail('EPISODE_CANDIDATE_EVIDENCE_INVALID', '候选证据跨度未对齐 UTF-8 原文边界', error);
+    fail('EPISODE_CANDIDATE_EVIDENCE_INVALID', '候选证据所在场景无法读取', error);
   }
-  if (actualText !== evidence.text) {
-    fail('EPISODE_CANDIDATE_EVIDENCE_INVALID', '候选证据文本与冻结原文跨度不一致');
+  const characterOffset = sceneText.indexOf(evidence.text);
+  if (characterOffset < 0) {
+    fail('EPISODE_CANDIDATE_EVIDENCE_INVALID', '候选证据文本与冻结场景原文不一致');
   }
+  const startByte = scene.sourceSpan.startByte
+    + Buffer.byteLength(sceneText.slice(0, characterOffset), 'utf8');
+  const endByte = startByte + Buffer.byteLength(evidence.text, 'utf8');
   return Object.freeze({
     sceneIndex: scene.sceneIndex,
-    sourceSpan: Object.freeze({ startByte: evidence.startByte, endByte: evidence.endByte }),
-    text: actualText
+    sourceSpan: Object.freeze({ startByte, endByte }),
+    text: evidence.text
   });
 };
 

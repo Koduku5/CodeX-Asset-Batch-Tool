@@ -10,6 +10,7 @@ import {
 import { runEpisodeCategoryTurn } from './episode-category-turn.mjs';
 import {
   createEpisodeExtractionState,
+  isEvidenceContractRepairEligible,
   readEpisodeExtractionState,
   transitionEpisodeAggregateState,
   transitionReconciledAttemptFailure,
@@ -67,7 +68,10 @@ export const extractEpisodeCandidates = async ({
   if (!state && recoverOnly) {
     fail('EPISODE_EXTRACTION_RECOVERY_NOT_FOUND', '该剧集没有可恢复的类别提取状态');
   }
-  if (state && ['waiting_user_disposition', 'failed_confirmed', 'cancelled'].includes(state.status)) {
+  if (state && ['failed_confirmed', 'cancelled'].includes(state.status)) {
+    return state;
+  }
+  if (state?.status === 'waiting_user_disposition' && !isEvidenceContractRepairEligible(state)) {
     return state;
   }
   if (typeof runCategoryTurn !== 'function') {
@@ -208,7 +212,14 @@ export const extractEpisodeCandidates = async ({
       if (reconciled === 'unknown' || reconciled === 'succeeded') return reconciled;
       existingCategory = state.categories.find((entry) => entry.category === category);
     }
-    for (let attempt = existingCategory.attempts.length + 1; attempt <= 3; attempt += 1) {
+    const evidenceRepair = existingCategory.status === 'exhausted'
+      && existingCategory.attempts.length === 3
+      && existingCategory.attempts.every((entry) => (
+        entry.status === 'failed'
+        && entry.failure?.code === 'EPISODE_CANDIDATE_EVIDENCE_INVALID'
+      ));
+    const attemptLimit = evidenceRepair ? 4 : 3;
+    for (let attempt = existingCategory.attempts.length + 1; attempt <= attemptLimit; attempt += 1) {
       if (attempt > 1) {
         try {
           await authorizeCategoryAttempt({ category, attempt });
@@ -219,6 +230,8 @@ export const extractEpisodeCandidates = async ({
       }
       await updateState((current) => {
         current.categories.find((entry) => entry.category === category).status = 'running';
+        current.status = 'running';
+        current.mergeReadiness = 'not_ready';
         return current;
       });
       try {
@@ -283,7 +296,7 @@ export const extractEpisodeCandidates = async ({
           }
           entry.status = error.outcomeUnknown
             ? 'reconciling_outcome'
-            : attempt === 3 ? 'exhausted' : 'pending';
+            : attempt === attemptLimit ? 'exhausted' : 'pending';
           persistedAttempt.status = error.outcomeUnknown ? 'outcome_unknown' : 'failed';
           persistedAttempt.failure = {
               kind: error.failureKind ?? 'boundary',
@@ -291,7 +304,7 @@ export const extractEpisodeCandidates = async ({
               message: String(error.message || `单集 ${category} 候选提取失败`),
               action: error.outcomeUnknown
                 ? 'reconcile_exact_turn'
-                : attempt === 3 ? 'retry_exhausted' : 'retry_new_thread'
+                : attempt === attemptLimit ? 'retry_exhausted' : 'retry_new_thread'
             };
           if (error.outcomeUnknown) current.status = 'reconciling_outcome';
           return current;

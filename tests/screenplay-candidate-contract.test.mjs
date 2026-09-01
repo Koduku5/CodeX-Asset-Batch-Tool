@@ -132,6 +132,48 @@ test('episode candidate keeps locatable appearances while allowing an empty appe
   assert.equal(Object.hasOwn(result.candidates[0], 'visualForm'), false);
 });
 
+test('episode candidate derives canonical UTF-8 evidence spans from an exact scene quote', async (context) => {
+  const fixture = await createFixture(context, async (invocation) => ({
+    output: {
+      episodeIndex: invocation.episodeIndex,
+      category: invocation.category,
+      sourceFingerprint: invocation.sourceFingerprint,
+      candidates: invocation.category === 'characters' ? [{
+        proposedName: '林默',
+        appearanceSetting: '',
+        evidence: [{
+          sceneIndex: invocation.episode.scenes[0].sceneIndex,
+          text: '林默推门走进客厅。'
+        }]
+      }] : []
+    },
+    toolCalls: []
+  }));
+  const created = await fixture.supervisor.createProject({
+    displayName: '候选证据由服务端定位',
+    screenplay: {
+      filename: 'episode.txt',
+      buffer: Buffer.from('第一集 初见\n第1场 客厅\n林默推门走进客厅。')
+    }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  const result = await fixture.supervisor.extractEpisode({
+    projectId: created.projectId,
+    episodeIndex: 1,
+    operationId: 'derive-evidence-span'
+  });
+
+  assert.deepEqual(result.candidates[0].evidence[0], {
+    sceneIndex: 1,
+    sourceSpan: {
+      startByte: Buffer.byteLength('第一集 初见\n第1场 客厅\n'),
+      endByte: Buffer.byteLength('第一集 初见\n第1场 客厅\n林默推门走进客厅。')
+    },
+    text: '林默推门走进客厅。'
+  });
+});
+
 test('appearance setting length uses the JSON Schema Unicode code-point definition', async (context) => {
   const appearanceSetting = '🧥'.repeat(3000);
   const fixture = await createFixture(context, async (invocation) => ({

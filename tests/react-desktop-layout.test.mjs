@@ -77,6 +77,13 @@ const readComponentSource = async (name) => {
   throw new Error(`UI component source not found: ${name}`);
 };
 
+test('portalled select options keep a semantic foreground color in the dark studio theme', async () => {
+  const select = await read('src/ui/components/ui/select.tsx');
+
+  assert.match(select, /data-slot="select-content"[\s\S]*text-popover-foreground/u);
+  assert.match(select, /data-slot="select-item"[\s\S]*text-popover-foreground/u);
+});
+
 test('React desktop shell exposes the 1.2.4 production command center contract', async () => {
   const [app, shell, destinations, sidebar, dashboard, pipeline, stageCard, inspector, runtime, monitorBackground, lightPillar, css, screenplayRuntime] = await Promise.all([
     read('src/ui/features/workbench/workbench-app.tsx'),

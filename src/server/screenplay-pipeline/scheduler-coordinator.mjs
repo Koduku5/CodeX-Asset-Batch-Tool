@@ -1,6 +1,7 @@
 import { fail } from './contracts.mjs';
 import { extractEpisodeCandidates } from './episode-candidate-extraction.mjs';
 import {
+  isEvidenceContractRepairEligible,
   readEpisodeExtractionStates,
   withEpisodeExtractionClaim
 } from './episode-extraction-state.mjs';
@@ -127,7 +128,9 @@ export const createScreenplaySchedulerCoordinator = ({
       const byEpisode = new Map(states.map((entry) => [entry.episodeIndex, entry]));
       const pending = session.context.document.episodes.flatMap(({ episodeIndex }) => {
         const episodeState = byEpisode.get(episodeIndex) ?? null;
-        return episodeState === null || ['running', 'reconciling_outcome'].includes(episodeState.status)
+        return episodeState === null
+          || ['running', 'reconciling_outcome'].includes(episodeState.status)
+          || isEvidenceContractRepairEligible(episodeState)
           ? [{ episodeIndex, state: episodeState }]
           : [];
       });
