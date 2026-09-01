@@ -229,10 +229,9 @@ const main = async () => {
   const quotaDetails = (claimed = generationQuota.claimed) => ({
     generationLimit: generationQuota.generationLimit,
     generationClaimed: claimed,
-    generationRemaining:
-      generationQuota.generationLimit === 0
-        ? null
-        : Math.max(0, generationQuota.generationLimit - claimed),
+    generationRemaining: generationQuota.generationLimit === 0
+      ? null
+      : generationQuota.remaining,
   });
 
   const makeJob = (item, prior, details = {}) => {

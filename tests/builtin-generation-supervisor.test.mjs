@@ -647,7 +647,7 @@ test('one start intent classifies, dispatches and reaches a non-reusable termina
   assert.deepEqual(await f.supervisor.listPendingActions(), []);
 });
 
-test('a settled lazy window with more candidates starts the next classification window', async (t) => {
+test('a settled finite batch does not start a replacement classification window', async (t) => {
   const f = await fixture();
   t.after(() => rm(f.root, { recursive: true, force: true }));
   let status = await f.supervisor.start({
@@ -664,17 +664,8 @@ test('a settled lazy window with more candidates starts the next classification 
   }));
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
 
-  assert.equal(status.phase, 'classifying');
-  assert.equal(f.tasks.length, 2);
-  assert.equal(f.tasks[1].status, 'running');
-  assert.notEqual(f.tasks[1].taskId, f.tasks[0].taskId);
-
-  f.tasks[1].status = 'succeeded';
-  f.setHandoff(handoff('ready', 'READY', {
-    counts: counts({ total: 6, selected: 2, pending: 1, completed: 1, failed: 0 })
-  }));
-  status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'queue-ready');
+  assert.equal(f.tasks.length, 1);
 });
 
 test('two supervisors cannot create different next runs from one terminal snapshot', async (t) => {
@@ -3088,6 +3079,12 @@ test('a missing worker claim is reclaimed after the handoff window and then back
   assert.equal(status.phase, 'recovering');
   assert.equal(status.retry.attempt, 1);
   assert.equal(f.stats().cancels, 1);
+  f.advance(5_000);
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+  assert.deepEqual(await f.supervisor.listPendingActions(), [{
+    projectId: 'project-a', runId: ready.runId, action: 'dispatch'
+  }]);
 });
 
 test('an orphaned active claim is recovered automatically before redispatch', async (t) => {

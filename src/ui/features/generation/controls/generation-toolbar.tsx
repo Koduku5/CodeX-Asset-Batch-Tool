@@ -79,7 +79,7 @@ export function GenerationToolbar({ backend, builtinConcurrency, commandState, g
             <TooltipTrigger asChild>
               <Button variant="ghost" size="sm" className="h-8 gap-2 px-2" aria-label={`任务状态：${statusTitle}`}>
                 <StatusDot state={dotState} />
-                <Badge variant="outline">{formatCount(runStatus?.counts?.pending)} 待处理</Badge>
+                <Badge variant="outline" className="text-white">{formatCount(runStatus?.counts?.pending)} 待处理</Badge>
                 {lastError && <AlertTriangle className="size-3.5 text-destructive" aria-hidden="true" />}
               </Button>
             </TooltipTrigger>

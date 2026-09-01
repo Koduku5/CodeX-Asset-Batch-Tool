@@ -79,7 +79,7 @@ export function TemplateStudio({ notify }: TemplateStudioProps) {
               description={`当前配置：${styleLabel(style)} - ${assetLabel(asset)} - ${referenceLabel(referenceMode)}`}
             />
             <div className="flex shrink-0 items-center gap-2">
-              {loading ? <LoaderCircle className="size-4 animate-spin text-primary" /> : <Badge variant={hasUnsavedChanges || hasSavedDraft ? "warning" : "success"}>{hasUnsavedChanges ? "有未保存修改" : hasSavedDraft ? "已保存配置" : "默认配置"}</Badge>}
+              {loading ? <LoaderCircle className="size-4 animate-spin text-primary" /> : <Badge className="text-white" variant={hasUnsavedChanges || hasSavedDraft ? "warning" : "success"}>{hasUnsavedChanges ? "有未保存修改" : hasSavedDraft ? "已保存配置" : "默认配置"}</Badge>}
               <TemplateCustomFieldDialog
                 fields={draftFields}
                 customFieldCount={customFieldCount}

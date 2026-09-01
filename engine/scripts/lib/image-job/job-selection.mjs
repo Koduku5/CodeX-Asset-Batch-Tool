@@ -173,7 +173,10 @@ export async function selectNextImageJob({
       continue;
     }
     const alreadyClaimedThisSession = generationQuota.claimedKeys.has(item.key);
-    if (generationQuota.limitReached && !alreadyClaimedThisSession) {
+    const sheetLimitReached = generationQuota.limitReachedBySheet
+      ? generationQuota.limitReachedBySheet[item.sheetName] === true
+      : generationQuota.limitReached;
+    if (sheetLimitReached && !alreadyClaimedThisSession) {
       limited += 1;
       continue;
     }

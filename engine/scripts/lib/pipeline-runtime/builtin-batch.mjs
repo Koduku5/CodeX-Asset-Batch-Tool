@@ -356,6 +356,14 @@ export const getBuiltinGenerationQuotaState = (
   const allowedKeys = queueKeys instanceof Set ? queueKeys : null;
   const successfulKeys = new Set();
   const activeKeys = new Set();
+  const successfulBySheet = new Map();
+  const activeBySheet = new Map();
+  const sheetFor = (key, item) => {
+    const declared = cleanText(item?.sheetName);
+    if (declared) return declared;
+    const separator = String(key).indexOf(":");
+    return separator > 0 ? String(key).slice(0, separator) : String(key);
+  };
   if (resolvedGenerationSession && isObject(progressItems)) {
     for (const [key, state] of Object.entries(progressItems)) {
       if ((!allowedKeys || allowedKeys.has(key))
@@ -391,8 +399,12 @@ export const getBuiltinGenerationQuotaState = (
             continue;
           }
           successfulKeys.add(key);
+          const sheet = sheetFor(key, item);
+          successfulBySheet.set(sheet, (successfulBySheet.get(sheet) ?? 0) + 1);
         } else if (state.status === "generating" || transition !== undefined) {
           activeKeys.add(key);
+          const sheet = sheetFor(key, itemByKey instanceof Map ? itemByKey.get(key) : null);
+          activeBySheet.set(sheet, (activeBySheet.get(sheet) ?? 0) + 1);
         } else if (!["failed", "classification_failed", "blocked", "integrity_blocked", "quarantined", "isolated", "cancelled"].includes(state.status)
         ) {
           throw new Error(`当前内置出图批次包含无法证明结果的旧状态：${key}`);
@@ -407,9 +419,23 @@ export const getBuiltinGenerationQuotaState = (
   const claimed = successfulKeys.size;
   const claimedKeys = new Set([...successfulKeys, ...activeKeys]);
   const reserved = claimedKeys.size;
+  const configuredSheets = Array.isArray(batch?.enabledSheets)
+    ? batch.enabledSheets.map(cleanText).filter(Boolean)
+    : [];
+  const enabledSheets = configuredSheets.length > 0
+    ? [...new Set(configuredSheets)]
+    : [...new Set([
+      ...(allowedKeys ?? new Set(Object.keys(progressItems ?? {})))
+    ].map((key) => sheetFor(key, itemByKey instanceof Map ? itemByKey.get(key) : null)))];
+  const reservedBySheet = Object.fromEntries(enabledSheets.map((sheet) => [
+    sheet, (successfulBySheet.get(sheet) ?? 0) + (activeBySheet.get(sheet) ?? 0)
+  ]));
+  const limitReachedBySheet = Object.fromEntries(enabledSheets.map((sheet) => [
+    sheet, !unlimited && reservedBySheet[sheet] >= generationLimit
+  ]));
   return {
     generationLimit,
-    targetSuccessCount: unlimited ? null : generationLimit,
+    targetSuccessCount: unlimited ? null : generationLimit * enabledSheets.length,
     generationSession: resolvedGenerationSession,
     claimedKeys,
     claimed,
@@ -419,8 +445,12 @@ export const getBuiltinGenerationQuotaState = (
     activeKeys,
     active: activeKeys.size,
     reserved,
-    remaining: unlimited ? null : Math.max(0, generationLimit - claimed),
-    limitReached: !unlimited && reserved >= generationLimit,
+    reservedBySheet,
+    limitReachedBySheet,
+    remaining: unlimited ? null : enabledSheets.reduce(
+      (total, sheet) => total + Math.max(0, generationLimit - (successfulBySheet.get(sheet) ?? 0)), 0
+    ),
+    limitReached: !unlimited && enabledSheets.every((sheet) => limitReachedBySheet[sheet]),
   };
 };
 

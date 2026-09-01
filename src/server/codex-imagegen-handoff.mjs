@@ -273,7 +273,7 @@ export function createCodexImagegenHandoffService({
 
     const activeBackends = progressInfo.activeBackends;
     const handoffPending = executionLock?.owner === 'builtin-imagegen'
-      && executionLock.state === 'prepared'
+      && ['prepared', 'running'].includes(executionLock.state)
       && locks.length === 1
       && activeBackends.size === 0;
     if (handoffPending) {

@@ -492,7 +492,8 @@ test('classification preparation freezes one run snapshot and derives an exact f
   assert.equal(frozenInput.preset.confirmedAt, preset.confirmedAt);
   assert.equal(frozenInput.createdAt, '2026-08-04T01:03:00.000Z');
   assert.deepEqual(prepared.classificationScope.itemKeys, candidates.slice(0, 5).map(({ key }) => key));
-  assert.equal(prepared.classificationScope.hasMore, true);
+  assert.equal(prepared.classificationScope.cursor, 6);
+  assert.equal(prepared.classificationScope.hasMore, false);
   assert.deepEqual(prepared.candidateSnapshotReference, {
     version: 1,
     runId,
@@ -505,7 +506,7 @@ test('classification preparation freezes one run snapshot and derives an exact f
   assert.equal(Object.isFrozen(prepared.candidateSnapshotReference), true);
 });
 
-test('classification preparation advances a settled lazy window without repeating prior candidates', async (t) => {
+test('classification preparation never extends a settled finite batch with replacement candidates', async (t) => {
   let frozenInput = null;
   const candidates = Array.from({ length: 6 }, (_, index) => ({
     key: `角色:CHAR-${String(index + 1).padStart(3, '0')}`,
@@ -583,9 +584,10 @@ test('classification preparation advances a settled lazy window without repeatin
   });
   await writeFile(
     join(screenplayRoot, '出图进度.json'),
-    JSON.stringify(progressForSession('2026-08-04T01:02:04.000Z')),
+    JSON.stringify(progressForSession(preset.confirmedAt)),
     'utf8'
   );
+
   await assert.rejects(
     fixture.service.prepareClassificationScope({
       projectId: 'project-a',
@@ -594,25 +596,8 @@ test('classification preparation advances a settled lazy window without repeatin
       runCreatedAt
     }),
     (error) => error instanceof BuiltinBatchServiceError
-      && error.code === 'SCOPE_EXPANSION_NOT_READY'
+      && error.code === 'LAZY_SCOPE_STATE_INVALID'
   );
-  await writeFile(
-    join(screenplayRoot, '出图进度.json'),
-    JSON.stringify(progressForSession(preset.confirmedAt)),
-    'utf8'
-  );
-
-  const second = await fixture.service.prepareClassificationScope({
-    projectId: 'project-a',
-    runId,
-    expectedPresetConfirmedAt: preset.confirmedAt,
-    runCreatedAt
-  });
-
-  assert.deepEqual(second.classificationScope.itemKeys, [candidates[5].key]);
-  assert.equal(second.classificationScope.cursor, 6);
-  assert.equal(second.classificationScope.hasMore, false);
-  assert.equal(second.candidateSnapshotReference.scopeStartCursor, 5);
 });
 
 test('builtin batch configuration accepts a custom positive generation limit and rejects values above the queue bound', async (t) => {

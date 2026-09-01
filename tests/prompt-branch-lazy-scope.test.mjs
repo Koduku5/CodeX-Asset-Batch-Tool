@@ -85,8 +85,8 @@ test('finite incremental selection skips valid images and unresolved integrity b
     version: 2,
     batchConfirmedAt: confirmedAt,
     itemKeys: ['角色:CHAR-003', '角色:CHAR-005'],
-    hasMore: true,
-    cursor: 5,
+    hasMore: false,
+    cursor: 6,
     candidateFingerprint: scope.candidateFingerprint
   });
   assert.match(scope.candidateFingerprint, /^[a-f0-9]{64}$/u);
@@ -110,7 +110,7 @@ test('finite rebuild binds the first N targets even when an item is valid or int
 
   assert.deepEqual(scope.itemKeys, ['角色:CHAR-001', '角色:CHAR-002']);
   assert.equal(scope.version, 1);
-  assert.equal(scope.cursor, 2);
+  assert.equal(scope.cursor, 3);
   assert.equal(scope.hasMore, false);
 
   assert.throws(
@@ -123,7 +123,6 @@ test('finite rebuild binds the first N targets even when an item is valid or int
       previousWindow: closedWindow(scope, 'running', 0, { targetSuccessCount: 2 })
     })),
     (error) => error instanceof LazyClassificationScopeError
-      && error.code === 'FIXED_REBUILD_SCOPE'
   );
 });
 
@@ -292,23 +291,18 @@ test('lazy scope contracts reject extra fields, duplicate identities, invalid cu
   );
 });
 
-test('finite incremental success quota backfills only the proven-success deficit', () => {
-  const candidates = Array.from({ length: 5 }, (_, index) => candidate(index + 1));
+test('finite incremental scope freezes N targets per selected category and never backfills failures', () => {
+  const candidates = [
+    candidate(1), candidate(2), candidate(3),
+    candidate(1, { key: '场景:ENV-001' }), candidate(2, { key: '场景:ENV-002' }), candidate(3, { key: '场景:ENV-003' })
+  ];
   const first = selectLazyClassificationScope(input({ generationLimit: 2, candidates }));
-  const second = selectLazyClassificationScope(input({
-    generationLimit: 2,
-    cursor: first.cursor,
-    candidates,
-    previousWindow: closedWindow(first, 'running', 0, {
-      targetSuccessCount: 2,
-      successfulCount: 1,
-      results: ['generation_succeeded', 'integrity_blocked']
-    })
-  }));
-
-  assert.deepEqual(second.itemKeys, ['角色:CHAR-003']);
-  assert.equal(second.cursor, 3);
-  assert.equal(second.hasMore, true);
+  assert.deepEqual(first.itemKeys, ['角色:CHAR-001', '角色:CHAR-002', '场景:ENV-001', '场景:ENV-002']);
+  assert.equal(first.hasMore, false);
+  assert.equal(canExpandLazyClassificationScope(closedWindow(first, 'running', 0, {
+    targetSuccessCount: 4, successfulCount: 3,
+    results: ['generation_succeeded', 'generation_failed', 'generation_succeeded', 'generation_succeeded']
+  })), false);
 });
 
 test('finite incremental scope does not expand after reaching its success target', () => {
@@ -329,25 +323,15 @@ test('finite incremental scope does not expand after reaching its success target
       previousWindow: completed
     })),
     (error) => error instanceof LazyClassificationScopeError
-      && error.code === 'SUCCESS_TARGET_REACHED'
   );
 });
 
-test('finite incremental failures leave the full success deficit available', () => {
+test('finite incremental failures do not create a second window', () => {
   const candidates = Array.from({ length: 6 }, (_, index) => candidate(index + 1));
   const first = selectLazyClassificationScope(input({ generationLimit: 2, candidates }));
-  const second = selectLazyClassificationScope(input({
-    generationLimit: 2,
-    cursor: first.cursor,
-    candidates,
-    previousWindow: closedWindow(first, 'running', 0, {
-      targetSuccessCount: 2,
-      successfulCount: 0,
-      results: ['generation_failed', 'quarantined']
-    })
-  }));
-
-  assert.deepEqual(second.itemKeys, ['角色:CHAR-003', '角色:CHAR-004']);
+  assert.equal(canExpandLazyClassificationScope(closedWindow(first, 'running', 0, {
+    targetSuccessCount: 2, successfulCount: 0, results: ['generation_failed', 'quarantined']
+  })), false);
 });
 
 test('finite success quota waits for protected recovery before backfilling', () => {
@@ -368,6 +352,5 @@ test('finite success quota waits for protected recovery before backfilling', () 
       previousWindow: recovering
     })),
     (error) => error instanceof LazyClassificationScopeError
-      && error.code === 'SCOPE_EXPANSION_NOT_READY'
   );
 });

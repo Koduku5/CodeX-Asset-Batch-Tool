@@ -456,14 +456,14 @@ test('legacy recovery and cancellation retain a staged generation for the shared
   assert.equal((await lstat(fixture.storage.executionLock)).isFile(), true);
 });
 
-test('prepared desktop handoff remains cancellable without pretending a worker is active', async (context) => {
+test('an empty running desktop lease is pending, not an active worker', async (context) => {
   const fixture = await makeFixture(context);
   await acquireProjectExecutionLease(path.dirname(fixture.storage.imageQueue), {
     executionId: `execution-${'8'.repeat(32)}`,
     owner: 'builtin-imagegen',
-    state: 'prepared',
+    state: 'running',
     phase: 'generation',
-    label: '等待内置 ImageGen 接管',
+    label: '遗留的空 ImageGen 运行租约',
     expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
   });
 
@@ -720,15 +720,19 @@ test('recovered historical completions do not consume a future execution quota',
 
 test('success quota ignores failures while active work only reserves concurrent admission', () => {
   const session = '2026-08-04T01:02:03.000Z';
-  const batch = { generationLimit: 2, confirmedAt: session };
+  const batch = { generationLimit: 2, confirmedAt: session, enabledSheets: ['角色'] };
   const keys = new Set(['success', 'active', 'failed', 'blocked', 'quarantined']);
   const successItem = {
     key: 'success',
+    sheetName: '角色',
     inputFingerprint: hex('1'),
     assetFingerprint: hex('2'),
     assetInputFingerprint: hex('3')
   };
-  const itemByKey = new Map([['success', successItem]]);
+  const itemByKey = new Map([
+    ['success', successItem],
+    ['active', { key: 'active', sheetName: '角色' }]
+  ]);
   const progress = {
     success: {
       backend: 'builtin',
@@ -764,6 +768,51 @@ test('success quota ignores failures while active work only reserves concurrent 
   assert.equal(afterFailure.remaining, 1);
   assert.equal(afterFailure.reserved, 1);
   assert.equal(afterFailure.limitReached, false);
+});
+
+test('success quota gives every selected sheet its own finite allowance', () => {
+  const session = '2026-08-04T01:02:03.000Z';
+  const batch = {
+    generationLimit: 2,
+    confirmedAt: session,
+    enabledSheets: ['角色', '场景']
+  };
+  const makeItem = (key, sheetName, fingerprint) => ({
+    key,
+    sheetName,
+    inputFingerprint: hex(fingerprint),
+    assetFingerprint: hex(String(Number(fingerprint) + 1)),
+    assetInputFingerprint: hex(String(Number(fingerprint) + 2))
+  });
+  const items = [
+    makeItem('角色:CHAR-001', '角色', '1'),
+    makeItem('角色:CHAR-002', '角色', '4'),
+    makeItem('场景:ENV-001', '场景', '7'),
+    makeItem('场景:ENV-002', '场景', '2')
+  ];
+  const itemByKey = new Map(items.map((item) => [item.key, item]));
+  const completed = (item) => ({
+    backend: 'builtin', status: 'completed', builtinGenerationSession: session,
+    inputFingerprint: item.inputFingerprint,
+    assetFingerprint: item.assetFingerprint,
+    assetInputFingerprint: item.assetInputFingerprint
+  });
+  const progress = {
+    [items[0].key]: completed(items[0]),
+    [items[1].key]: completed(items[1]),
+    [items[2].key]: completed(items[2]),
+    [items[3].key]: { backend: 'builtin', status: 'generating', builtinGenerationSession: session }
+  };
+  const quota = getBuiltinGenerationQuotaState(
+    batch, progress, new Set(items.map(({ key }) => key)), session, itemByKey
+  );
+
+  assert.equal(quota.targetSuccessCount, 4);
+  assert.equal(quota.successful, 3);
+  assert.equal(quota.remaining, 1);
+  assert.deepEqual(quota.reservedBySheet, { 角色: 2, 场景: 2 });
+  assert.deepEqual(quota.limitReachedBySheet, { 角色: true, 场景: true });
+  assert.equal(quota.limitReached, true);
 });
 
 test('success quota fails closed for a current-session state with no proven result', () => {
@@ -871,7 +920,7 @@ test('a saved batch stops dispatching after its stable generation quota is exhau
     ...fixture.queue,
     activeScope: {
       ...fixture.queue.activeScope,
-      itemKeys: [item.key, pendingItem.key],
+      itemKeys: [item.key],
       cursor: 2
     },
     items: [item, pendingItem, ...fixture.queue.items.slice(1)],
@@ -901,7 +950,7 @@ test('a saved batch stops dispatching after its stable generation quota is exhau
   assert.equal(summary.reasonCode, 'GENERATION_LIMIT_REACHED');
   assert.deepEqual(summary.quota, { limit: 1, claimed: 1, remaining: 0 });
   assert.deepEqual(summary.counts, {
-    total: 2, selected: 1, unselected: 1, pending: 0, completed: 1, failed: 0, active: 0
+    total: 1, selected: 1, unselected: 0, pending: 0, completed: 1, failed: 0, active: 0
   });
   await assert.rejects(
     fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),

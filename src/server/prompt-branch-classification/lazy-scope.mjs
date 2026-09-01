@@ -205,6 +205,11 @@ export const canExpandLazyClassificationScope = (previousWindow) => {
 const incrementalEligible = (candidate) => !candidate.hasValidCurrentImage
   && candidate.integrityState !== 'integrity_blocked';
 
+const candidateCategory = (candidate) => {
+  const separator = candidate.key.indexOf(':');
+  return separator > 0 ? candidate.key.slice(0, separator) : candidate.key;
+};
+
 const hasEligibleAfter = (candidates, cursor, completionPolicy) => {
   if (completionPolicy === 'rebuild') return cursor < candidates.length;
   return candidates.slice(cursor).some(incrementalEligible);
@@ -297,17 +302,27 @@ export const selectLazyClassificationScope = (input) => {
 
   const windowSize = generationLimit === 0
     ? classificationWindowSize(analysisConcurrency)
-    : generationLimit - (previousWindow?.successfulCount ?? 0);
+    : generationLimit;
   const itemKeys = [];
-  while (cursor < candidates.length && itemKeys.length < windowSize) {
+  const claimedByCategory = new Map();
+  while (cursor < candidates.length) {
     const candidate = candidates[cursor];
     cursor += 1;
     if (completionPolicy === 'incremental' && !incrementalEligible(candidate)) continue;
+    if (generationLimit > 0) {
+      const category = candidateCategory(candidate);
+      const claimed = claimedByCategory.get(category) ?? 0;
+      if (claimed >= windowSize) continue;
+      claimedByCategory.set(category, claimed + 1);
+    } else if (itemKeys.length >= windowSize) {
+      break;
+    }
     itemKeys.push(candidate.key);
+    if (generationLimit === 0 && itemKeys.length >= windowSize) break;
   }
 
-  const fixedFiniteRebuild = completionPolicy === 'rebuild' && generationLimit > 0;
-  const hasMore = !fixedFiniteRebuild && hasEligibleAfter(candidates, cursor, completionPolicy);
+  const fixedFiniteBatch = generationLimit > 0;
+  const hasMore = !fixedFiniteBatch && hasEligibleAfter(candidates, cursor, completionPolicy);
   const frozenKeys = Object.freeze(itemKeys);
   return Object.freeze({
     version: scopeVersion,

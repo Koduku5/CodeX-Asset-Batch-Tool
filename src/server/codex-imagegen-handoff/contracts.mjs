@@ -537,6 +537,21 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
   // A finite batch is a success quota.  A claim, retry, failure or protected
   // recovery does not consume it; only a completed state bound to this stable
   // batch session is authoritative enough to count.
+  const configuredSheets = Array.isArray(batch.presetFields.enabledSheets)
+    ? batch.presetFields.enabledSheets.map(cleanText).filter(Boolean)
+    : [];
+  const sheetFor = (key, item) => {
+    const declared = cleanText(item?.sheetName);
+    if (declared) return declared;
+    const separator = String(key).indexOf(':');
+    return separator > 0 ? String(key).slice(0, separator) : String(key);
+  };
+  const enabledSheets = configuredSheets.length > 0
+    ? [...new Set(configuredSheets)]
+    : [...new Set([...queueInfo.batchCandidateKeys].map((key) => (
+      sheetFor(key, queueInfo.itemsByKey?.get(key))
+    )))];
+  const completedBySheet = new Map();
   let claimed = 0;
   for (const [key, state] of Object.entries(progress.items)) {
     if (!queueInfo.batchCandidateKeys.has(key)
@@ -569,6 +584,8 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
         fail('STATE_INVALID', `当前内置出图批次的完成身份无法证明：${key}`);
       }
       claimed += 1;
+      const sheet = sheetFor(key, item);
+      completedBySheet.set(sheet, (completedBySheet.get(sheet) ?? 0) + 1);
       continue;
     }
     if (state.status === 'generating'
@@ -577,7 +594,13 @@ export const quotaSummary = (batch, progress, queueInfo, generationSession = nul
     fail('STATE_INVALID', `当前内置出图批次包含无法证明结果的旧状态：${key}`);
   }
   const limit = batch.presetFields.generationLimit;
-  return { limit, claimed, remaining: limit === 0 ? null : Math.max(0, limit - claimed) };
+  return {
+    limit,
+    claimed,
+    remaining: limit === 0 ? null : enabledSheets.reduce(
+      (total, sheet) => total + Math.max(0, limit - (completedBySheet.get(sheet) ?? 0)), 0
+    )
+  };
 };
 
 export const generationBatchCounts = (batch, progress, queue, queueInfo, counts) => {
@@ -589,7 +612,6 @@ export const generationBatchCounts = (batch, progress, queue, queueInfo, counts)
   let completed = 0;
   let failed = 0;
   let active = 0;
-  let claimedPending = 0;
   for (const item of scopedItems) {
     const state = progress.items[item.key];
     if (!isObject(state)
@@ -600,7 +622,6 @@ export const generationBatchCounts = (batch, progress, queue, queueInfo, counts)
     else if (state.status === 'classification_failed'
       || (state.status === 'failed' && builtinFailureIsTerminal(state))) failed += 1;
     else if (state.status === 'generating' || state.transition !== undefined) active += 1;
-    else claimedPending += 1;
   }
   // Progress written before stable batch sessions used an execution id (or no
   // session at all). Preserve those active/terminal states during upgrade;
@@ -608,8 +629,10 @@ export const generationBatchCounts = (batch, progress, queue, queueInfo, counts)
   if (claimed === 0 && (counts.active > 0 || counts.pending === 0)) {
     return Object.freeze({ ...counts });
   }
-  const unclaimedPending = Math.max(0, counts.pending - claimedPending);
-  const selected = claimed + Math.min(Math.max(0, limit - claimed), unclaimedPending);
+  // A finite v1.3 scope is frozen at dispatch: it already contains up to the
+  // configured limit for every enabled sheet.  Do not collapse that fixed
+  // per-sheet membership back into a single global limit for the UI status.
+  const selected = scopedItems.length;
   return Object.freeze({
     total: counts.total,
     selected,

@@ -464,13 +464,17 @@ export const runImageGenerationWorkerCommand = async (options) => {
       opened.context.itemByKey,
     );
     const pending = [...opened.context.activeScopeKeys].some((key) => {
+      const item = opened.context.itemByKey.get(key);
+      const sheetLimitReached = quota.limitReachedBySheet
+        ? quota.limitReachedBySheet[item?.sheetName] === true
+        : quota.limitReached;
       const state = eligibleProgress.items[key];
       if (state?.status === "generating") return true;
-      if (state?.currentImageIdentityUnproven === true) return !quota.limitReached;
+      if (state?.currentImageIdentityUnproven === true) return !sheetLimitReached;
       if (state?.status === "failed" && state.terminal !== true) {
-        return quota.claimedKeys.has(key) || !quota.limitReached;
+        return quota.claimedKeys.has(key) || !sheetLimitReached;
       }
-      return !state && !quota.limitReached;
+      return !state && !sheetLimitReached;
     });
     return pending ? { done: false } : { done: true };
   }
