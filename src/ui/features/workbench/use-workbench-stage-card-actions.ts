@@ -6,6 +6,7 @@ import type { JsonRecord, ToastState } from "@/features/workbench/workbench-type
 
 export function useWorkbenchStageCardActions({
   activeProjectId,
+  externalAssetWorkbookEntryEnabled,
   readProjectSelectionIntent,
   notify,
   projectBusy,
@@ -15,6 +16,7 @@ export function useWorkbenchStageCardActions({
   openGenerationDock,
 }: {
   activeProjectId: string | null
+  externalAssetWorkbookEntryEnabled: boolean
   readProjectSelectionIntent: () => number
   notify: (message: string, tone?: ToastState["tone"]) => void
   projectBusy: boolean
@@ -65,12 +67,13 @@ export function useWorkbenchStageCardActions({
 
   const openExternalWorkbookPicker = React.useCallback(() => {
     if (!activeProjectId) return
+    if (!externalAssetWorkbookEntryEnabled) return
     if (projectBusy) {
       notify("当前项目已有任务运行，请先暂停或等待完成后再注册资产表", "warning")
       return
     }
     externalAssetWorkbookInputRef.current?.click()
-  }, [activeProjectId, notify, projectBusy])
+  }, [activeProjectId, externalAssetWorkbookEntryEnabled, notify, projectBusy])
 
   const onExternalWorkbookInputChange = React.useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0]

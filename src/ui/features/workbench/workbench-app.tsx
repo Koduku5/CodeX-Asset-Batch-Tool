@@ -20,6 +20,7 @@ import { WorkbenchCommandSidebar } from "@/features/workbench/workbench-command-
 import { WorkbenchDestinationSurfaces } from "@/features/workbench/workbench-destination-surfaces"
 import { WorkbenchGenerationDock } from "@/features/workbench/workbench-generation-dock"
 import { WorkbenchImportFocus } from "@/features/workbench/workbench-import-focus"
+import { externalAssetWorkbookEntryIsEnabled } from "@/features/workbench/workbench-import-focus-gate.mjs"
 import { WorkbenchMonitorBackground } from "@/features/workbench/workbench-monitor-background"
 import type { WorkbenchDestination } from "@/features/workbench/workbench-command-center-types"
 import { WorkbenchMotion } from "@/features/workbench/workbench-motion"
@@ -136,6 +137,13 @@ export default function App() {
     snapshot,
     watchTask,
   })
+  const screenplayState = (snapshot?.screenplay as JsonRecord | undefined)?.state
+  const externalAssetWorkbookEntryEnabled = externalAssetWorkbookEntryIsEnabled({
+    projectAvailable: Boolean(activeProject),
+    snapshotAvailable,
+    snapshotStale,
+    screenplayState: typeof screenplayState === "string" ? screenplayState : null,
+  })
   const {
     activateStage: activatePipelineStage,
     clearValidationErrors,
@@ -145,6 +153,7 @@ export default function App() {
     validationErrors: externalAssetWorkbookValidationErrors,
   } = useWorkbenchStageCardActions({
     activeProjectId,
+    externalAssetWorkbookEntryEnabled,
     readProjectSelectionIntent,
     notify,
     projectBusy,
@@ -353,6 +362,7 @@ export default function App() {
               />
 
               <WorkbenchImportFocus
+                externalAssetWorkbookEntryEnabled={externalAssetWorkbookEntryEnabled}
                 projectAvailable={Boolean(activeProject)}
                 onExternalWorkbook={openExternalAssetWorkbookPicker}
                 onPreset={quickImports.openPresetImportPicker}
