@@ -176,6 +176,30 @@ const snapshotCandidateIsEligible = (snapshot, candidate) => (
   || (!candidate.hasValidCurrentImage && candidate.integrityState !== "integrity_blocked")
 );
 
+const candidateCategory = (candidate) => {
+  const separator = candidate.key.indexOf(":");
+  return separator > 0 ? candidate.key.slice(0, separator) : candidate.key;
+};
+
+const expectedScopeItemKeys = ({ snapshot, scopeStartCursor, scope }) => {
+  const finitePerSheetLimit = snapshot.generationLimit > 0
+    ? snapshot.generationLimit
+    : null;
+  const claimedByCategory = new Map();
+  const keys = [];
+  for (const candidate of snapshot.candidates.slice(scopeStartCursor, scope.cursor)) {
+    if (!snapshotCandidateIsEligible(snapshot, candidate)) continue;
+    if (finitePerSheetLimit !== null) {
+      const category = candidateCategory(candidate);
+      const claimed = claimedByCategory.get(category) ?? 0;
+      if (claimed >= finitePerSheetLimit) continue;
+      claimedByCategory.set(category, claimed + 1);
+    }
+    keys.push(candidate.key);
+  }
+  return keys;
+};
+
 const assertScopeMatchesFrozenSnapshot = ({ scope, scopeStartCursor, snapshot }) => {
   if (!Number.isSafeInteger(scopeStartCursor)
     || scopeStartCursor < 0
@@ -183,23 +207,17 @@ const assertScopeMatchesFrozenSnapshot = ({ scope, scopeStartCursor, snapshot })
     || scope.cursor > snapshot.candidates.length) {
     throw new Error("内置出图冻结范围游标越出候选快照");
   }
-  if (snapshot.completionPolicy === "rebuild"
-    && snapshot.generationLimit > 0
-    && (scopeStartCursor !== 0
-      || scope.cursor !== Math.min(snapshot.generationLimit, snapshot.candidates.length))) {
-    throw new Error("有限 rebuild 范围必须固定为冻结候选的前 N 项");
+  const fixedFiniteScope = snapshot.generationLimit > 0;
+  if (fixedFiniteScope
+    && (scopeStartCursor !== 0 || scope.cursor !== snapshot.candidates.length)) {
+    throw new Error("有限批次范围必须扫描完整冻结候选快照");
   }
-  const expectedKeys = snapshot.candidates
-    .slice(scopeStartCursor, scope.cursor)
-    .filter((candidate) => snapshotCandidateIsEligible(snapshot, candidate))
-    .map((candidate) => candidate.key);
+  const expectedKeys = expectedScopeItemKeys({ snapshot, scopeStartCursor, scope });
   if (expectedKeys.length !== scope.itemKeys.length
     || expectedKeys.some((key, index) => key !== scope.itemKeys[index])) {
     throw new Error("内置出图冻结范围不是候选快照对应游标区间");
   }
-  const fixedFiniteRebuild = snapshot.completionPolicy === "rebuild"
-    && snapshot.generationLimit > 0;
-  const expectedHasMore = !fixedFiniteRebuild && snapshot.candidates
+  const expectedHasMore = !fixedFiniteScope && snapshot.candidates
     .slice(scope.cursor)
     .some((candidate) => snapshotCandidateIsEligible(snapshot, candidate));
   if (scope.hasMore !== expectedHasMore) {

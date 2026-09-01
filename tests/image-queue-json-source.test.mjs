@@ -480,47 +480,29 @@ test('image queue reads the current formal asset fields without treating Excel a
     });
     await rm(storage.promptBranchMatches, { force: true });
 
-    const expandedScope = selectLazyClassificationScope({
-      scopeVersion: 1,
-      batchConfirmedAt: builtinBatch.confirmedAt,
-      completionPolicy: snapshot.completionPolicy,
-      generationLimit: snapshot.generationLimit,
-      analysisConcurrency: snapshot.analysisConcurrency,
-      cursor: scope.cursor,
-      candidates: snapshot.candidates,
-      previousWindow: {
-        scope,
-        startCursor: 0,
-        desiredState: 'running',
-        targetSuccessCount: 2,
-        successfulCount: 1,
-        items: [
-          { key: completedItem.key, result: 'generation_succeeded' },
-          { key: failedItem.key, result: 'generation_failed' }
-        ]
-      }
-    });
-    await run(process.execPath, [queueBuilder, project, '--api-prompts-env', '--scope-env'], {
-      env: {
-        ...queueEnvironment,
-        KA_IMAGE_QUEUE_SCOPE_B64: encodeEnvironmentJson(expandedScope),
-        KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: encodeEnvironmentJson(
-          snapshotReference(scope.cursor)
-        )
-      },
-      windowsHide: true
-    });
-    const expandedQueue = JSON.parse(await readFile(storage.imageQueue, 'utf8'));
-    const expandedProgress = JSON.parse(await readFile(storage.imageProgress, 'utf8'));
-    assert.equal(expandedQueue.version, 4);
-    assert.deepEqual(expandedQueue.preparationScope, expandedScope);
-    assert.equal(Object.hasOwn(expandedQueue, 'activeScope'), false);
-    assert.equal(expandedProgress.items[completedItem.key].status, 'completed');
-    assert.equal(expandedProgress.items[failedItem.key].status, 'failed');
-    assert.equal(
-      expandedQueue.items.find((item) => item.key === completedItem.key)
-        .builtinRequest.promptFingerprint,
-      completedItem.builtinRequest.promptFingerprint
+    assert.throws(
+      () => selectLazyClassificationScope({
+        scopeVersion: 1,
+        batchConfirmedAt: builtinBatch.confirmedAt,
+        completionPolicy: snapshot.completionPolicy,
+        generationLimit: snapshot.generationLimit,
+        analysisConcurrency: snapshot.analysisConcurrency,
+        cursor: scope.cursor,
+        candidates: snapshot.candidates,
+        previousWindow: {
+          scope,
+          startCursor: 0,
+          desiredState: 'running',
+          targetSuccessCount: 2,
+          successfulCount: 1,
+          items: [
+            { key: completedItem.key, result: 'generation_succeeded' },
+            { key: failedItem.key, result: 'generation_failed' }
+          ]
+        }
+      }),
+      /prior classification window is not safely closed/u,
+      '有限批次不得为了补足失败项自动扩张到未选中的候选；下一批才重新冻结候选。'
     );
 
     await writeJson(storage.imageQueue, candidateQueue);

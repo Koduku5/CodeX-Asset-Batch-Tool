@@ -210,6 +210,29 @@ const candidateCategory = (candidate) => {
   return separator > 0 ? candidate.key.slice(0, separator) : candidate.key;
 };
 
+const scopeIntervalKeys = ({
+  candidates,
+  startCursor,
+  cursor,
+  completionPolicy,
+  generationLimit
+}) => {
+  const finitePerSheetLimit = generationLimit > 0 ? generationLimit : null;
+  const claimedByCategory = new Map();
+  const keys = [];
+  for (const candidate of candidates.slice(startCursor, cursor)) {
+    if (completionPolicy === 'incremental' && !incrementalEligible(candidate)) continue;
+    if (finitePerSheetLimit !== null) {
+      const category = candidateCategory(candidate);
+      const claimed = claimedByCategory.get(category) ?? 0;
+      if (claimed >= finitePerSheetLimit) continue;
+      claimedByCategory.set(category, claimed + 1);
+    }
+    keys.push(candidate.key);
+  }
+  return keys;
+};
+
 const hasEligibleAfter = (candidates, cursor, completionPolicy) => {
   if (completionPolicy === 'rebuild') return cursor < candidates.length;
   return candidates.slice(cursor).some(incrementalEligible);
@@ -275,10 +298,13 @@ export const selectLazyClassificationScope = (input) => {
     fail('SCOPE_EXPANSION_IDENTITY_MISMATCH', 'the prior window does not belong to this frozen batch scope');
   }
   if (previousWindow !== null) {
-    const replayedKeys = candidates
-      .slice(previousWindow.startCursor, previousWindow.scope.cursor)
-      .filter((candidate) => completionPolicy === 'rebuild' || incrementalEligible(candidate))
-      .map((candidate) => candidate.key);
+    const replayedKeys = scopeIntervalKeys({
+      candidates,
+      startCursor: previousWindow.startCursor,
+      cursor: previousWindow.scope.cursor,
+      completionPolicy,
+      generationLimit
+    });
     if (replayedKeys.length !== previousWindow.scope.itemKeys.length
       || replayedKeys.some((key, index) => key !== previousWindow.scope.itemKeys[index])) {
       fail(
