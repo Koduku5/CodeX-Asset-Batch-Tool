@@ -789,6 +789,15 @@ test('gallery operation policy fails closed for malformed indexes and batch cont
   assert.equal(normalizeGalleryOperationPolicy({
     ...raw, protectedImageIds: [originalImageId, originalImageId]
   }, 'project-a').available, false);
+  const historicalCancellation = normalizeGalleryOperationPolicy({
+    ...raw,
+    generation: {
+      ...raw.generation,
+      phase: 'attention-required'
+    }
+  }, 'project-a');
+  assert.equal(galleryActionAvailability(historicalCancellation, 'project_delete').allowed, true);
+  assert.equal(galleryActionAvailability(historicalCancellation, 'external_workbook_replace').allowed, false);
 });
 
 test('gallery adapter uploads Prompt-redraw references through the isolated binary route', async () => {

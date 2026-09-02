@@ -168,15 +168,19 @@ export const galleryActionAvailability = (rawPolicy, action, {
       reason: '所选图片或资产正被活动、恢复或安全收尾 claim 引用。'
     });
   }
-  if (action === 'external_workbook_replace' || action === 'project_delete') {
+  // Deletion must be admitted by the server's exact generation controller.
+  // A historical cancellation can remain `attention-required` solely because
+  // an old desktop session could not acknowledge its already-empty execution;
+  // blocking it here would prevent the server from reconciling and deleting
+  // that project. The earlier guards still protect draining claims, integrity
+  // blocks, and quarantined or referenced images.
+  if (action === 'external_workbook_replace') {
     if (!['completed', 'completed_with_failures', 'cancelled', 'idle'].includes(
       policy.generation.phase
     )) {
       return Object.freeze({
         allowed: false,
-        reason: action === 'project_delete'
-          ? '当前普通出图尚未完全结束，不能删除项目。'
-          : '当前普通出图尚未完全结束，不能替换外部资产表。'
+        reason: '当前普通出图尚未完全结束，不能替换外部资产表。'
       });
     }
     if (policy.blockedImageIds.length > 0 || policy.blockedAssetKeys.length > 0) {
