@@ -1,4 +1,3 @@
 -r engine/asset_evidence_compiler/requirements.txt
--r experiments/splink_shadow/requirements.txt
 python-docx==1.2.0
 Pillow==12.3.0

@@ -256,7 +256,6 @@ def prepare_identity_stage(
             "SELECT count(*) FROM local_subjects"
         ).fetchone()[0]),
         "exhaustive_pair_count": 0,
-        "splink_prediction_count": 0,
     }
     components, component_report = build_resolution_components(store)
     scoring["localPairSeconds"] = max(0.0, perf_counter() - pair_started)

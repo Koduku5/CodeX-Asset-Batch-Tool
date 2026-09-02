@@ -14,7 +14,6 @@ from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = ROOT / "packaging" / "runtime-contract.json"
-EXPERIMENT_REQUIREMENTS_PATH = ROOT / "experiments" / "splink_shadow" / "requirements.txt"
 IMPORT_NAMES = {
     "python-docx": "docx",
     "Pillow": "PIL",
@@ -30,14 +29,6 @@ def _parse_requirement(requirement: str) -> tuple[str, str]:
     if not separator or not name or not expected:
         raise ValueError(f"requirement must be pinned with ==: {requirement}")
     return name, expected
-
-
-def _read_experiment_requirements() -> list[str]:
-    return [
-        line.strip()
-        for line in EXPERIMENT_REQUIREMENTS_PATH.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
 
 
 def _check_pillow_webp() -> None:
@@ -95,11 +86,8 @@ def _check_production_only(requirements: list[str]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--include-experiments", action="store_true")
     parser.add_argument("--production-only", action="store_true")
     args = parser.parse_args()
-    if args.include_experiments and args.production_only:
-        parser.error("--include-experiments and --production-only are mutually exclusive")
 
     contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
     minimum = tuple(map(int, contract["requirements"]["pythonMinimum"].split(".")))
@@ -110,9 +98,6 @@ def main() -> int:
         )
 
     requirements = list(contract["requirements"]["pythonPackages"])
-    if args.include_experiments:
-        requirements.extend(_read_experiment_requirements())
-
     resolved: list[str] = []
     for requirement in requirements:
         package_name, expected = _parse_requirement(requirement)

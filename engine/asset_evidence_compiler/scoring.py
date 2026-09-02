@@ -21,9 +21,6 @@ class ScoringReport:
     pair_count_by_domain: dict[str, int]
     exhaustive_pair_count: int
     local_prediction_count: int
-    # Compatibility metric: online resolution must always report zero. Splink
-    # belongs to the post-run Parquet evaluation/calibration path.
-    splink_prediction_count: int
     seed_labelled_subject_count: int
     seed_entity_count: int
     terminal_state_counts: dict[str, int]
@@ -232,7 +229,6 @@ def score_all_pairs(
         pair_count_by_domain=pair_count_by_domain(subjects),
         exhaustive_pair_count=exhaustive_pair_count,
         local_prediction_count=local_prediction_count,
-        splink_prediction_count=0,
         seed_labelled_subject_count=0,
         seed_entity_count=0,
         terminal_state_counts=states,

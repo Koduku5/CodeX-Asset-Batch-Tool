@@ -406,7 +406,7 @@ CodeX-Asset-Batch-Tool/
 ### 7.1 工具链
 
 - Node.js 与 npm；Vite 8 的开发/构建环境要求 Node.js `^20.19.0` 或 `>=22.12.0`
-- Python 3.12；项目使用根目录 `.venv`，正式运行依赖与离线 Splink 原型依赖分别锁定，测试环境安装两者，桌面发行包只包含正式运行依赖
+- Python 3.12；项目使用根目录 `.venv`，桌面发行包只包含运行时合同锁定的正式依赖
 - .NET 10 SDK
 - Windows 10/11 x64 与 PowerShell
 - Inno Setup 6（只在制作安装包时需要）
@@ -489,7 +489,7 @@ npm run check:codex-runtime
 发行构建必须明确提供三份输入，不能依赖 PATH 或某个开发者的 Codex 缓存：
 
 - `NodeRuntimeRoot`：完整 Node.js 运行时根，`node.exe` 位于根目录或 `bin` 子目录，运行时合同要求 Node.js 18+；
-- `PythonRuntimeRoot`：包含根级 `python.exe` 的完整 Python 3.12+ 运行时，并精确安装 `packaging/runtime-contract.json` 列出的全部正式 Python 包；离线 Splink 原型不进入桌面运行时；
+- `PythonRuntimeRoot`：包含根级 `python.exe` 的完整 Python 3.12+ 运行时，并精确安装 `packaging/runtime-contract.json` 列出的全部正式 Python 包；
 - `NodeModulesRoot`：生产 `node_modules` 根，必须包含可解析的 `@oai/artifact-tool` 及其依赖。
 
 可以直接传参：
@@ -522,7 +522,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-release.ps
 
 `-Offline` 会使用 npm 离线缓存，并关闭 NuGet 审计、忽略不可达源；缺少所需 npm 包或 NuGet 包时仍会失败，不会临时从 PATH 或外部 Codex 目录补运行时。
 
-默认输出为 `artifacts/release/KA-Asset-Batch/`，也可通过 `-OutputRoot` 指定 `artifacts` 下的其他目录。脚本会先校验 README、根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 的版本一致，并在创建 staging 前验证 Node、Python、全部正式 Python 包和 `artifact-tool`；正式构建默认拒绝未提交源码。随后自包含发布 .NET 10 WPF、按 sidecar lockfile 安装生产依赖、写入运行时合同和包含 Git revision／dirty 状态的 `release-manifest.json`。所有烟测通过后才原子替换正式 release，失败构建不会删除上一份可用输出。发行目录禁止包含 `workspace`、`.local`、测试、离线 Splink 原型和开发 CLI。
+默认输出为 `artifacts/release/KA-Asset-Batch/`，也可通过 `-OutputRoot` 指定 `artifacts` 下的其他目录。脚本会先校验 README、根 `package.json`、`packaging/sidecar/package.json` 与桌面项目 `<Version>` 的版本一致，并在创建 staging 前验证 Node、Python、全部正式 Python 包和 `artifact-tool`；正式构建默认拒绝未提交源码。随后自包含发布 .NET 10 WPF、按 sidecar lockfile 安装生产依赖、写入运行时合同和包含 Git revision／dirty 状态的 `release-manifest.json`。所有烟测通过后才原子替换正式 release，失败构建不会删除上一份可用输出。发行目录禁止包含 `workspace`、`.local`、测试和开发 CLI。
 
 发行目录中的主要运行文件为：
 

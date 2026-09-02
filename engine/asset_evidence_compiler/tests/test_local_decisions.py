@@ -515,7 +515,6 @@ class LocalDecisionTest(unittest.TestCase):
                      surface, [surface], [], [], [f"B{index}"], category, "{}", index],
                 )
             report = score_all_pairs(store)
-            self.assertEqual(report.splink_prediction_count, 0)
             self.assertEqual(report.local_prediction_count, 6)
             states = {
                 (row[0], row[1]): row[2]

@@ -1,3 +1,0 @@
-# Offline Splink Shadow only. The packaged desktop runtime does not use it.
-networkx==3.6.1
-splink==4.0.16

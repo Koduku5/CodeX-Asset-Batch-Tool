@@ -40,7 +40,7 @@ if ($LASTEXITCODE -ne 0 -or [version]$versionText -lt [version]'3.12') {
 & $venvPython -m pip install --disable-pip-version-check -r (Join-Path $sourceRoot 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { throw "Python dependency installation failed with exit code $LASTEXITCODE" }
 
-& $venvPython -I (Join-Path $sourceRoot 'tools\check-python-environment.py') --include-experiments
+& $venvPython -I (Join-Path $sourceRoot 'tools\check-python-environment.py')
 if ($LASTEXITCODE -ne 0) { throw "Python environment verification failed with exit code $LASTEXITCODE" }
 
 Write-Host "PYTHON_ENVIRONMENT_READY=$venvPython"
