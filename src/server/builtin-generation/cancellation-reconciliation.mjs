@@ -27,21 +27,15 @@ const runtimeAdmissionUnavailable = (error) => [
 // queue, progress, durable locks and late state snapshots. It is therefore
 // safe to close a historical cancellation when its coordinator is temporarily
 // unavailable, but only when no old execution or claim remains to control.
-// QUEUE_NOT_BUILT is also such a proof: the inspector found no generation
-// queue and no durable execution or pipeline lock. This specifically repairs
-// historical cancellation snapshots left behind after their old queue was
-// removed; it does not admit a queue that is merely paused or blocked.
+// An unclaimed queue can still be blocked for stale preset/configuration
+// reasons; that is not provider work and must not make a user-owned project
+// undeletable after cancellation. A reported backend, on the other hand,
+// remains proof that the cancellation needs its normal recovery path.
 const handoffProvesNoActiveExecution = (handoff) => (
-  (
-    handoff?.status === 'ready'
-    && handoff?.reasonCode === 'READY'
-  )
-  || (
-    handoff?.status === 'blocked'
-    && handoff?.reasonCode === 'QUEUE_NOT_BUILT'
-  )
-) && Number(handoff?.counts?.active ?? 0) === 0
-  && handoff?.activeBackend === null;
+  handoff?.status !== 'active'
+  && Number(handoff?.counts?.active ?? 0) === 0
+  && handoff?.activeBackend === null
+);
 
 export async function reconcileBuiltinGenerationCancellation({
   projectId,

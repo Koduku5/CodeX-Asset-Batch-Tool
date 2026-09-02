@@ -2980,13 +2980,12 @@ test('project deletion reconciles a requested cancellation before deciding it is
   assert.equal(settled.cancellation.state, 'completed');
 });
 
-test('project deletion completes a historical cancellation when no generation queue or claim remains', async (t) => {
+test('project deletion completes a historical cancellation with an unclaimed stale queue', async (t) => {
   const f = await fixture({
     productionCoordinatorEnabled: true,
-    initialHandoff: handoff('blocked', 'QUEUE_NOT_BUILT', {
-      queueEstablished: false,
-      presetConfigured: false,
-      counts: counts({ total: 0, selected: 0, pending: 0 })
+    initialHandoff: handoff('blocked', 'BATCH_OUT_OF_SYNC', {
+      counts: counts({ total: 724, selected: 2, pending: 2, active: 0 }),
+      activeBackend: null
     }),
     resolveGenerationControlHandler: async () => {
       throw Object.assign(
