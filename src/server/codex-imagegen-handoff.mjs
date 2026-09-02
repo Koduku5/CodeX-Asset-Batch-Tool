@@ -515,6 +515,66 @@ export function createCodexImagegenHandoffService({
     return Object.freeze({ projectId, cancelled: true });
   };
 
+  // The production coordinator can be interrupted after it has acquired the
+  // durable execution lease but before it has claimed a queue item. This is
+  // intentionally narrower than cancelCurrent(): it releases only that exact
+  // empty builtin execution and preserves the batch queue.
+  const releasePreparedManagedExecution = async ({ projectId, executionId } = {}) => {
+    if (typeof executionId !== 'string' || !/^execution-[a-f0-9]{32}$/u.test(executionId)) {
+      fail('MANAGED_EXECUTION_ID_INVALID', '待回收的托管出图 execution 身份无效', { status: 400 });
+    }
+    const project = await validateProjectRoot(projectId, resolveProjectRoot);
+    const cacheTarget = await resolveProjectScreenplayRoot(project.path);
+    const cache = await inspectDirectory(dirname(cacheTarget), basename(cacheTarget));
+    const storage = screenplayStoragePaths(cache.path);
+    const executionFile = await inspectDirectFile(cache.path, storage.executionLock, {
+      required: false,
+      maxBytes: MAX_LOCK_BYTES
+    });
+    if (!executionFile) {
+      return Object.freeze({ projectId, executionId, released: false, alreadyAbsent: true });
+    }
+    const execution = normalizeProjectExecutionLease(
+      validateLock(parseJsonFile(executionFile, '项目执行租约'))
+    );
+    if (execution.owner !== 'builtin-imagegen' || execution.executionId !== executionId) {
+      fail('MANAGED_EXECUTION_CHANGED', '待回收的托管出图 execution 已变化，未释放队列', {
+        status: 409
+      });
+    }
+    const result = await forceCancelPreparedGeneration({
+      projectId,
+      projectRoot: project.path,
+      cache,
+      storage,
+      inspectDirectFile,
+      parseJsonFile,
+      validateQueue,
+      validateProgress,
+      validateLock,
+      maxLockBytes: MAX_LOCK_BYTES,
+      HandoffError: CodexImagegenHandoffError,
+      fail,
+      recoveryOnly: true,
+      preserveRetryable: true,
+      releaseExecution: async (lease) => releaseBuiltinExecution({
+        projectId,
+        cacheDir: cache.path,
+        storage,
+        execution: lease
+      })
+    });
+    if (!result?.executionIsolated || result.executionId !== executionId
+      || result.detectedDuringRecovery !== 0 || result.retryQueuedDuringRecovery !== 0) {
+      fail(
+        'MANAGED_EXECUTION_NOT_EMPTY',
+        '托管出图 execution 已有图片 claim 或恢复证据，不能作为空派发回收',
+        { status: 409 }
+      );
+    }
+    return Object.freeze({ projectId, executionId, released: true });
+  };
+
   const { recoverCurrent, abandonRecovery, resumeCurrent } = createImagegenRecoveryOperations({
     resolveProjectRoot, validateProjectRoot, inspectDirectory, inspectDirectFile, parseJsonFile,
     validateQueue, validateProgress, validateLock, maxLockBytes: MAX_LOCK_BYTES,
@@ -536,6 +596,7 @@ export function createCodexImagegenHandoffService({
 
   return Object.freeze({
     getStatus, pauseCurrent, resumeCurrent, cancelCurrent, recoverCurrent, abandonRecovery, discardQueue,
-    createNativeBridgeHandoff, createManagedImagegenExecution, resolveNativeWorkerContext
+    createNativeBridgeHandoff, createManagedImagegenExecution, releasePreparedManagedExecution,
+    resolveNativeWorkerContext
   });
 }

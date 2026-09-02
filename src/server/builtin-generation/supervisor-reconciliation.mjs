@@ -335,8 +335,30 @@ export const createBuiltinGenerationReconciliationController = ({
       return waitForPersistenceRecovery();
     }
     if (preparedByCurrentRun && handoff.reasonCode === 'HANDOFF_PENDING') {
-      const startedAt = run.dispatchStartedAt ? Date.parse(run.dispatchStartedAt) : now().getTime();
-      if (now().getTime() - startedAt >= handoffPendingMs) {
+      const startedAt = run.dispatchStartedAt ? Date.parse(run.dispatchStartedAt) : null;
+      const emptyDispatchReceipt = run.dispatchAttemptId === null || startedAt === null;
+      if (emptyDispatchReceipt && typeof controlledImagegenHandoffService.releasePreparedManagedExecution === 'function'
+        && typeof run.sessionTermination.executionId === 'string') {
+        // A retry can lose only its dispatch receipt, leaving a lease that has
+        // never claimed an item. Prove and release that exact empty lease so
+        // the unchanged finite queue can be scheduled again.
+        await controlledImagegenHandoffService.releasePreparedManagedExecution({
+          projectId,
+          executionId: run.sessionTermination.executionId
+        });
+        handoff = await controlledImagegenHandoffService.getStatus({ projectId });
+        await save({
+          phase: 'queue-ready',
+          recoveryAttempt: 0,
+          nextRetryAt: null,
+          lastError: '',
+          dispatchAttemptId: null,
+          dispatchStartedAt: null
+        });
+        return publicStatus(projectId, run, handoff, preset);
+      }
+      const effectiveStartedAt = startedAt ?? now().getTime();
+      if (now().getTime() - effectiveStartedAt >= handoffPendingMs) {
         await controlledImagegenHandoffService.cancelCurrent({ projectId });
         run = await scheduleRetry(projectId, run, new Error('Codex 会话未在接管窗口内领取任务'));
       } else {

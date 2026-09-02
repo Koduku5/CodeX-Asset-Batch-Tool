@@ -117,7 +117,8 @@ export function createBuiltinGenerationSupervisor({
         cancelCurrent: blockLegacyControl,
         recoverCurrent: blockLegacyControl,
         abandonRecovery: blockLegacyControl,
-        discardQueue: blockLegacyControl
+        discardQueue: blockLegacyControl,
+        releasePreparedManagedExecution: imagegenHandoffService.releasePreparedManagedExecution
       })
     : imagegenHandoffService;
   const withProjectSerial = createProjectSerialExecutor();

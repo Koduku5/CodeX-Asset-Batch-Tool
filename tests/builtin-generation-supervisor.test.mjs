@@ -133,6 +133,7 @@ const fixture = async ({
   quarantineActionResolver = undefined,
   productionCoordinatorEnabled = false,
   createManagedImagegenExecutionHandler = null,
+  releasePreparedManagedExecutionHandler = null,
   releaseProjectExecutionHandler = null,
   sealPendingRebuildPresetHandler = null,
   freezeSealedRebuildCandidatesHandler = null,
@@ -298,6 +299,12 @@ const fixture = async ({
         throw new Error('managed ImageGen execution was not configured for this fixture');
       }
       return createManagedImagegenExecutionHandler({ ...input, root });
+    },
+    async releasePreparedManagedExecution(input) {
+      if (!releasePreparedManagedExecutionHandler) {
+        throw new Error('prepared managed execution release was not configured for this fixture');
+      }
+      return releasePreparedManagedExecutionHandler({ ...input, root });
     },
     async resolveGenerationControl({ projectId, runId, expectedExecutionId }) {
       if (resolveGenerationControlHandler) {
@@ -795,6 +802,70 @@ test('managed dispatch resolves project lease rollback outcomes after registrati
       }
     });
   }
+});
+
+test('production reconciliation releases an empty lost dispatch lease and reopens the same queue', async (t) => {
+  let released = 0;
+  const f = await fixture({
+    productionCoordinatorEnabled: true,
+    createManagedImagegenExecutionHandler: async ({ root }) => ({
+      lane: 'generation',
+      projectId: 'project-a',
+      projectRoot: root,
+      projectRootIdentity: `fixture:${root}`,
+      projectName: 'project-a',
+      executionId: `execution-${'b'.repeat(32)}`,
+      executionLease: {
+        projectId: 'project-a',
+        cacheDir: root,
+        executionId: `execution-${'b'.repeat(32)}`,
+        owner: 'builtin-imagegen',
+        token: 'lease-token'
+      },
+      workerCount: 1
+    }),
+    releasePreparedManagedExecutionHandler: async ({ projectId, executionId }) => {
+      released += 1;
+      assert.equal(projectId, 'project-a');
+      assert.equal(executionId, `execution-${'b'.repeat(32)}`);
+      f.setHandoff(handoff('ready', 'READY'));
+      return { projectId, executionId, released: true };
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+
+  let status = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(status.phase, 'classifying');
+  f.tasks[0].status = 'succeeded';
+  f.setHandoff(handoff('ready', 'READY'));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+
+  const [action] = await f.supervisor.listPendingActions({ consumer: 'app-server-sidecar' });
+  await f.supervisor.prepareManagedDispatch(action);
+  await f.setPersistedRun({
+    // Simulates an interrupted retry which cleared the receipt after the
+    // execution lease was prepared, before the coordinator obtained a claim.
+    dispatchAttemptId: null,
+    dispatchStartedAt: null,
+    recoveryAttempt: 1
+  });
+  f.setHandoff(handoff('blocked', 'HANDOFF_PENDING'));
+
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+  assert.equal(released, 1);
+  const run = await f.readPersistedRun();
+  assert.equal(run.lastError, '');
+  assert.equal(run.dispatchAttemptId, null);
+  assert.equal(run.dispatchStartedAt, null);
+  assert.equal(run.recoveryAttempt, 0);
+  assert.equal(f.stats().cancels, 0);
+  assert.equal(f.stats().recoveries, 0);
 });
 
 test('production reconciliation uses the bound generation control port, never legacy mutations', async (t) => {
