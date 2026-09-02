@@ -668,6 +668,61 @@ test('unchanged incremental batches commit a complete classification cache witho
   assert.equal(rollbacks, 0);
 });
 
+test('classification cache reuse retains the current run frozen scope', async (t) => {
+  const runId = `builtin-run-${'f'.repeat(32)}`;
+  const candidate = {
+    key: '角色:CHAR-001',
+    assetFingerprint: 'a'.repeat(64),
+    assetInputFingerprint: 'b'.repeat(64),
+    hasValidCurrentImage: false,
+    integrityState: 'clear'
+  };
+  const candidateFingerprint = makeFrozenCandidateFingerprint([candidate]);
+  let captured = null;
+  const fixture = await makeFixture({
+    readCandidateSnapshot: async () => {
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    },
+    freezeCandidateSnapshot: async (input) => ({
+      version: 1,
+      runId: input.pendingRunId,
+      batchConfirmedAt: input.preset.confirmedAt,
+      batchFingerprint: input.batchFingerprint,
+      completionPolicy: input.preset.completionPolicy,
+      generationLimit: input.preset.generationLimit,
+      enabledSheets: input.preset.enabledSheets,
+      analysisConcurrency: input.preset.builtinConcurrency,
+      createdAt: input.createdAt,
+      candidateFingerprint,
+      candidates: [candidate]
+    }),
+    createClassificationSession: async (_root, input) => {
+      captured = input;
+      return {
+        pendingPages: [],
+        pendingReferenceAnalyses: [],
+        async commit() { return { processedCount: 1 }; },
+        async rollback() { throw new Error('must not roll back'); }
+      };
+    }
+  });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const preset = await fixture.service.savePreset({ projectId: 'project-a', configuration: makeRequest() });
+  const checkpoint = join(
+    fixture.projects.get('project-a'), 'cache', 'screenplay', '.提示词分支分类.checkpoint.json'
+  );
+  await writeFile(checkpoint, '{}', 'utf8');
+
+  assert.deepEqual(await fixture.service.tryReuseClassification({
+    projectId: 'project-a',
+    runId,
+    expectedPresetConfirmedAt: preset.confirmedAt,
+    runCreatedAt: '2026-08-04T01:03:00.000Z'
+  }), { reused: true, pendingCount: 0, processedCount: 1 });
+  assert.equal(captured.classificationScope.itemKeys[0], candidate.key);
+  assert.equal(captured.candidateSnapshotReference.runId, runId);
+});
+
 test('a first batch without classification cache skips the synchronous reuse probe', async (t) => {
   let sessions = 0;
   const fixture = await makeFixture({

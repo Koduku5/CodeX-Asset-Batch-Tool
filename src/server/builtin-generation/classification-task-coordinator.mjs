@@ -271,7 +271,8 @@ export function createClassificationTaskCoordinator({
       lease = await acquirePipelineTask({ projectId, action: 'classify-prompt-branches' });
       const reuse = () => builtinBatchService.tryReuseClassification({
         projectId,
-        signal: job.controller.signal
+        signal: job.controller.signal,
+        ...(job.runIdentity ?? {})
       });
       job.result = lease ? await runWithProjectExecutionContext(lease, reuse) : await reuse();
     } catch (error) {
@@ -309,7 +310,10 @@ export function createClassificationTaskCoordinator({
 
   const tryReuseClassification = async (projectId, {
     jobKey = null,
-    startIfMissing = true
+    startIfMissing = true,
+    runId = null,
+    expectedPresetConfirmedAt = null,
+    runCreatedAt = null
   } = {}) => {
     ensureAccepting();
     if (activeClassificationTask(projectId)) {
@@ -339,6 +343,9 @@ export function createClassificationTaskCoordinator({
     const controller = new AbortController();
     job = {
       jobKey,
+      runIdentity: runId === null && expectedPresetConfirmedAt === null && runCreatedAt === null
+        ? null
+        : { runId, expectedPresetConfirmedAt, runCreatedAt },
       controller,
       state: 'running',
       result: null,

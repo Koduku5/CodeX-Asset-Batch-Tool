@@ -1074,6 +1074,7 @@ export function createBuiltinBatchService({
     ),
     materializeProjectRuntime,
     createClassificationSession,
+    resolveClassificationScope: prepareClassificationScope,
     fail
   });
 

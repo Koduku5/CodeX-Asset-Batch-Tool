@@ -17,6 +17,7 @@ export function createClassificationCacheActions({
   resolveProjectRoot,
   materializeProjectRuntime,
   createClassificationSession = createPromptBranchClassificationSession,
+  resolveClassificationScope = null,
   fail
 }) {
   const resolveCheckpoint = async (projectId) => {
@@ -69,7 +70,32 @@ export function createClassificationCacheActions({
     return { invalidatedCount, enabledSheets: [...preset.enabledSheets] };
   });
 
-  const tryReuseClassification = ({ projectId, signal = null }) => withProjectWrite(projectId, async () => {
+  const tryReuseClassification = async ({
+    projectId,
+    signal = null,
+    runId = null,
+    expectedPresetConfirmedAt = null,
+    runCreatedAt = null
+  }) => {
+    const scopeIdentity = [runId, expectedPresetConfirmedAt, runCreatedAt];
+    const hasScopeIdentity = scopeIdentity.some((value) => value !== null);
+    if (hasScopeIdentity && (scopeIdentity.some((value) => value === null)
+      || typeof resolveClassificationScope !== 'function')) {
+      fail('CLASSIFICATION_SCOPE_REQUIRED', '复用提示词分支缓存必须绑定当前 run 的冻结候选范围', {
+        status: 409
+      });
+    }
+    // Resolve and freeze the scope before opening the cache transaction.  The
+    // scope builder may materialize a snapshot, while the subsequent commit
+    // remains serialized through the project write lock.
+    const frozenScope = hasScopeIdentity ? await resolveClassificationScope({
+      projectId,
+      runId,
+      expectedPresetConfirmedAt,
+      runCreatedAt,
+      signal
+    }) : null;
+    return withProjectWrite(projectId, async () => {
     const { projectRoot, checkpoint } = await resolveCheckpoint(projectId);
     try {
       await lstat(checkpoint);
@@ -80,7 +106,11 @@ export function createClassificationCacheActions({
     const materialized = await materializeProjectRuntime({ projectId, projectRoot });
     const session = await createClassificationSession(projectRoot, {
       softwareScriptsRoot: materialized?.scriptsRoot,
-      signal
+      signal,
+      ...(frozenScope ? {
+        classificationScope: frozenScope.classificationScope,
+        candidateSnapshotReference: frozenScope.candidateSnapshotReference
+      } : {})
     });
     const pendingCount = session.pendingPages.length + session.pendingReferenceAnalyses.length;
     if (pendingCount > 0) {
@@ -89,7 +119,8 @@ export function createClassificationCacheActions({
     }
     const committed = await session.commit();
     return { reused: true, pendingCount: 0, processedCount: committed.processedCount };
-  });
+    });
+  };
 
   return Object.freeze({
     invalidateClassificationCache,

@@ -271,7 +271,10 @@ export const createBuiltinGenerationReconciliationController = ({
       && due(run)) {
       const reused = await tryReuseClassification(projectId, {
         jobKey: run.runId,
-        startIfMissing: PREPARATION_REQUIRED_REASONS.has(handoff.reasonCode)
+        startIfMissing: PREPARATION_REQUIRED_REASONS.has(handoff.reasonCode),
+        runId: run.runId,
+        expectedPresetConfirmedAt: run.presetConfirmedAt,
+        runCreatedAt: run.createdAt
       });
       if (reused.pending) {
         await save({ phase: 'preparing', nextRetryAt: null, lastError: '' });
