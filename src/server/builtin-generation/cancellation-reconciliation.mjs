@@ -17,16 +17,12 @@ const controlFailureMessage = (error) => safeSupervisorMessage(
   '普通出图安全收尾未能取得旧 execution 的完整控制证明'
 );
 
-const runtimeAdmissionUnavailable = (error) => [
-  'CODEX_RUNTIME_ADMISSION_CLOSED',
-  'CODEX_APP_SERVER_UNAVAILABLE',
-  'IMAGEGEN_PRODUCTION_RUNTIME_UNAVAILABLE'
-].includes(String(error?.code ?? ''));
-
 // The filesystem handoff inspector proves this only after it has checked the
 // queue, progress, durable locks and late state snapshots. It is therefore
-// safe to close a historical cancellation when its coordinator is temporarily
-// unavailable, but only when no old execution or claim remains to control.
+// safe to close a historical cancellation when its coordinator reports any
+// error, but only when no old execution or claim remains to control. The
+// App Server error code describes its availability, not whether provider work
+// is still active; the handoff is the authority for that latter fact.
 // An unclaimed queue can still be blocked for stale preset/configuration
 // reasons; that is not provider work and must not make a user-owned project
 // undeletable after cancellation. A reported backend, on the other hand,
@@ -240,7 +236,7 @@ export async function reconcileBuiltinGenerationCancellation({
       await refreshHandoff();
       return publicStatus(projectId, run, handoff, preset);
     }
-    if (runtimeAdmissionUnavailable(error) && handoffProvesNoActiveExecution(handoff)) {
+    if (handoffProvesNoActiveExecution(handoff)) {
       const completed = await commitObservedRun(projectId, run, (current) => (
         updateBuiltinGenerationRun(current, {
           phase: 'cancelled',

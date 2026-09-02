@@ -868,13 +868,13 @@ test('production reconciliation releases an empty lost dispatch lease and reopen
   assert.equal(f.stats().recoveries, 0);
 });
 
-test('a historical cancellation completes when the handoff proves no claims and App Server admission is unavailable', async (t) => {
+test('a historical cancellation completes when the handoff proves no claims despite an unknown App Server admission error', async (t) => {
   const f = await fixture({
     productionCoordinatorEnabled: true,
     resolveGenerationControlHandler: async () => {
       throw Object.assign(
         new Error('Codex App Server 正在切换或尚未就绪，不能领取新的运行时操作'),
-        { code: 'CODEX_RUNTIME_ADMISSION_CLOSED' }
+        { code: 'CODEX_RUNTIME_SWITCH_PENDING' }
       );
     }
   });
