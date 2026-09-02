@@ -55,7 +55,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 1. 新建项目，或把 `.txt` / `.md` / `.docx` 剧本拖入监听页；拖入剧本会建立项目并保存原始剧本。
 2. 启动或继续任务后，监听页依次显示剧本切分、剧本分析累计、世界观总览、资产设定、Excel 制表和资产生成状态。继续任务由服务端从当前可信阶段规划剩余步骤；例如已经进入 Excel 阶段时只执行正式校验和制表，不会重新切分剧本或生成资产设定。
-3. “剧本切分”由确定性编译器建立 Episode/Scene/Block 与稳定证据编号，并在 Block 内无损编译 Clause/Event/Argument；“资产分析”以唯一的 Clause-Scoped Wire V3 让 Agent 并发判断开放语义，再由本地 Resolver 统一仲裁 Assertion，随后完成跨集实体、视觉形态、制作资格、组件级人工确认和正式累计发布。页面阶段及五类累计 JSON 不变，现有世界观、视觉规格、Excel、注册资产和出图队列继续直接消费。完整分工见 [剧本到正式累计资产](docs/SCREENPLAY-TO-CUMULATIVE-ASSETS.md)。
+3. “剧本切分”由确定性编译器建立 Episode/Scene/Block 与稳定证据编号，并在 Block 内无损编译 Clause/Event/Argument；“资产分析”以唯一的 Clause-Scoped Wire V3 让 Agent 并发判断开放语义，再由本地 Resolver 统一仲裁 Assertion，随后完成跨集实体、视觉形态、制作资格、组件级人工确认和正式累计发布。页面阶段及五类累计 JSON 不变，现有世界观、视觉规格、Excel、注册资产和出图队列继续直接消费。
 4. 每个项目拥有独立剧本、Cache、输出、队列和锁；切换当前项目或打开 Prompt Studio 不会停止后台任务，项目卡片会继续跟踪阶段切换和实际耗时。
 5. 打开“批量出图 / Prompt Studio”，选择制作风格、资产类别、出图限制、后端和各类别参考图。
 6. Prompt Studio 根据基础路由、参考图修饰器和 Agent 命中的条件分支生成最终 Prompt 与队列。
@@ -148,7 +148,6 @@ Prompt Studio 作为覆盖在监听窗口上的同窗口工作台。桌面壳会
 - 图库关闭且没有非终态返修批次时停止定时刷新；项目切换、打开图库、已知非终态批次或上次读取失败时仍按可见性策略刷新，避免空闲轮询，也不会漏掉恢复中的任务。
 - 用户在大图中显式“设为当前版本”后才更新图库逻辑 current。此操作不会替换 `输出/资产图/<类别>/<资产ID>_<名称>.png`，因此不改变既有 canonical 输出契约。
 
-数据位置、HTTP 契约和桌面 native 交接安全边界见 [`docs/GALLERY-REVISION.md`](docs/GALLERY-REVISION.md)。
 
 ## 3. 运行时架构
 
@@ -295,7 +294,6 @@ CodeX-Asset-Batch-Tool/
 │  └─ installer.iss
 ├─ tests/                       # Node、服务、UI 契约、桌面、安全、性能、打包测试
 ├─ tools/dev.mjs               # 4173 前端 + 4174 后端开发入口
-├─ docs/                        # 开发说明与不参与运行的参考文档
 ├─ package.json
 └─ vite.config.ts
 ```
@@ -484,7 +482,7 @@ npm run check:codex-runtime
 
 `npm run check` 不会执行 `npm run check:codex-runtime`，也不会调用真实 ImageGen 或 Infinite Canvas API；这些外部闭环需要在具备账号和网络的验收环境单独进行。它也只检查打包脚本语法和契约，不会自动生成发行目录或安装程序。
 
-真实闭环验收必须另外保留剧本来源指纹、正式工作簿、工作簿注册队列、任务 claim、worker receipt、实际提示词证据、图库回执和最终图片哈希。最近一次单资产盲测已串通“剧本 → 工作簿 → 正式队列 → 主图 → `character-turnaround` 三视图 → 返修 → 图库”，完整范围与未执行的全量生产部分见 [`docs/MODULARIZATION-AUDIT.md`](docs/MODULARIZATION-AUDIT.md)。
+真实闭环验收必须另外保留剧本来源指纹、正式工作簿、工作簿注册队列、任务 claim、worker receipt、实际提示词证据、图库回执和最终图片哈希。最近一次单资产盲测已串通“剧本 → 工作簿 → 正式队列 → 主图 → `character-turnaround` 三视图 → 返修 → 图库”。
 
 ### 7.3 构建发行目录
 
@@ -659,12 +657,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 - 发行安装包未商业签名，跨机器分发可能触发 SmartScreen。
 - `App.tsx` 只保留应用入口；工作台与 Prompt Studio 已按 feature 放在 `src/ui/features/`，现有布局和动效契约保持不变。
 
-补充文档：
+补充参考：
 
-- `docs/PROJECT-STRUCTURE.md`：目录所有权与新代码放置规则。
-- `docs/GALLERY-REVISION.md`：项目图库、版本语义、返修队列、HTTP 与 native 交接边界。
-- `docs/MODULARIZATION-AUDIT.md`：模块化完成标准、自动门禁和保留长模块说明。
-- `docs/DESKTOP-BRIDGE.md`：桌面令牌和 RPC 安全边界。
 - `desktop/README.md`：WPF/WebView2 生命周期与发布布局。
 - `skills/.agents/skills/*/references/`：对应 Skill 在运行期必须读取的补充协议。
-- `docs/reference/`：资产数据、提示词写法和 Infinite Canvas API 等开发参考，不参与运行。

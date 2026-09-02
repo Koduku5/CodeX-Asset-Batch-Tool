@@ -12,7 +12,6 @@ test('the product owns its engine, skills, UI, server and desktop boundaries', a
   for (const relativePath of [
     'engine/assets',
     'engine/scripts',
-    'docs/reference',
     'skills/registry.json',
     'skills/.agents/skills/ka-episode-asset-analysis/references',
     'skills/.agents/skills/ka-asset-visual-specs/references',

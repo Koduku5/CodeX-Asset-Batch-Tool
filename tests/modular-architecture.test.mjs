@@ -190,10 +190,7 @@ test('removed conversational agent surface remains absent from production code a
   const paths = [
     ...await sourceFiles('src'),
     'engine/scripts/lib/project_storage_layout.json',
-    'README.md',
-    'docs/DESKTOP-BRIDGE.md',
-    'docs/MODULARIZATION-AUDIT.md',
-    'docs/PROJECT-STRUCTURE.md'
+    'README.md'
   ];
   const forbidden = /agent-chat|agentChat|AgentChat|AGENT_CHAT|Agent 对话|Agent 操作建议/iu;
   const violations = [];
