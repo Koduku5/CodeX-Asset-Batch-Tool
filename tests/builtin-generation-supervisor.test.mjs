@@ -2980,6 +2980,52 @@ test('project deletion reconciles a requested cancellation before deciding it is
   assert.equal(settled.cancellation.state, 'completed');
 });
 
+test('project deletion completes a historical cancellation when no generation queue or claim remains', async (t) => {
+  const f = await fixture({
+    productionCoordinatorEnabled: true,
+    initialHandoff: handoff('blocked', 'QUEUE_NOT_BUILT', {
+      queueEstablished: false,
+      presetConfigured: false,
+      counts: counts({ total: 0, selected: 0, pending: 0 })
+    }),
+    resolveGenerationControlHandler: async () => {
+      throw Object.assign(
+        new Error('Codex App Server 正在切换或尚未就绪，不能领取新的运行时操作'),
+        { code: 'CODEX_RUNTIME_ADMISSION_CLOSED' }
+      );
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const started = await f.supervisor.start({
+    projectId: 'project-a', mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  const startedAt = '2026-08-20T08:00:00.000Z';
+  const deadlineAt = '2026-08-20T08:01:00.000Z';
+  await f.setPersistedRun({
+    desiredState: 'cancelled',
+    phase: 'cancelling',
+    cancellation: {
+      state: 'requested', startedAt, deadlineAt, completedAt: null,
+      active: 0, recovered: 0, retryQueued: 0, blocked: 0, message: 'cancelling'
+    },
+    sessionTermination: {
+      state: 'stop_requested',
+      executionId: `execution-${started.runId.slice('builtin-run-'.length)}`,
+      requestedAt: startedAt, deadlineAt, acknowledgedAt: null,
+      activeClaims: 0, message: 'stopping'
+    }
+  });
+
+  assert.equal(await f.supervisor.withProjectDeletionAdmission(
+    'project-a',
+    async () => 'deleted'
+  ), 'deleted');
+  const settled = await f.readPersistedRun();
+  assert.equal(settled.phase, 'cancelled');
+  assert.equal(settled.cancellation.state, 'completed');
+});
+
 test('unresolved quarantine blocks destructive operations until the terminal run is fully clear', async (t) => {
   const f = await fixture();
   t.after(() => rm(f.root, { recursive: true, force: true }));
