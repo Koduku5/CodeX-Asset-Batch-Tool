@@ -2277,7 +2277,14 @@ export const createImagegenProductionCoordinator = ({
     return result.released;
   };
 
-  const pollOnceInternal = async () => manager.withAccountScopedClientAdmission(
+  const pollOnceInternal = async () => {
+    // Desktop entry prewarming is deliberately best-effort so the window can
+    // open even while Codex is still coming up.  Do not let a missed or failed
+    // first prewarm strand a durable queue in "queue-ready" forever: a poll is
+    // itself a safe, idempotent opportunity to ensure the host session exists.
+    // Test and embedded managers that only implement admission remain valid.
+    if (typeof manager.start === 'function') await manager.start();
+    return manager.withAccountScopedClientAdmission(
     async (client, rawAccountContext) => {
       if (closed) return Object.freeze({ status: 'closed' });
       const accountContext = normalizeAccountContext(rawAccountContext);
@@ -2361,7 +2368,8 @@ export const createImagegenProductionCoordinator = ({
         runtimeGeneration: accountContext.runtimeGeneration
       });
     }
-  );
+    );
+  };
 
   const pollOnce = () => {
     if (closed) return Promise.resolve(Object.freeze({ status: 'closed' }));

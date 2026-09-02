@@ -135,9 +135,14 @@ test('restart rehydrates a persisted scheduler reservation into an exact recover
     rehydrateClaim: async () => claim
   };
   const workspace = await createWorkspace(root, []);
+  const managerEvents = [];
+  const manager = {
+    ...createManager(managerEvents),
+    start: async () => { managerEvents.push('manager/start'); }
+  };
   const coordinator = createImagegenProductionCoordinator({
     applicationStateRoot: root,
-    codexAppServerManager: createManager([]),
+    codexAppServerManager: manager,
     managedCodexWorkspace: workspace,
     managedCodexThreadStartCoordinator: {},
     lanePorts: [
@@ -170,6 +175,7 @@ test('restart rehydrates a persisted scheduler reservation into an exact recover
   });
   const result = await coordinator.pollOnce();
   assert.notEqual(result.status, 'blocked', JSON.stringify(result));
+  assert.equal(managerEvents[0], 'manager/start');
   const recovered = coordinator.listProjectClaims({ projectId: identity.projectId });
   assert.equal(recovered.length, 1);
   assert.equal(recovered[0].fence.claimId, identity.claimId);
