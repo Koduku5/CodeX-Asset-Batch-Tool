@@ -868,6 +868,39 @@ test('production reconciliation releases an empty lost dispatch lease and reopen
   assert.equal(f.stats().recoveries, 0);
 });
 
+test('a historical cancellation completes when the handoff proves no claims and App Server admission is unavailable', async (t) => {
+  const f = await fixture({
+    productionCoordinatorEnabled: true,
+    resolveGenerationControlHandler: async () => {
+      throw Object.assign(
+        new Error('Codex App Server 正在切换或尚未就绪，不能领取新的运行时操作'),
+        { code: 'CODEX_RUNTIME_ADMISSION_CLOSED' }
+      );
+    }
+  });
+  t.after(() => rm(f.root, { recursive: true, force: true }));
+
+  let status = await f.supervisor.start({
+    projectId: 'project-a',
+    mode: 'reuse-or-build',
+    expectedPresetConfirmedAt: f.preset.confirmedAt
+  });
+  assert.equal(status.phase, 'classifying');
+  f.tasks[0].status = 'succeeded';
+  f.setHandoff(handoff('ready', 'READY'));
+  status = await f.supervisor.getStatus({ projectId: 'project-a' });
+  assert.equal(status.phase, 'queue-ready');
+
+  status = await f.supervisor.cancel({ projectId: 'project-a' });
+  assert.equal(status.phase, 'cancelled');
+  const run = await f.readPersistedRun();
+  assert.equal(run.desiredState, 'cancelled');
+  assert.equal(run.cancellation.state, 'completed');
+  assert.equal(run.sessionTermination.activeClaims, 0);
+  assert.equal(run.lastError, '');
+  assert.equal(f.stats().cancels, 0);
+});
+
 test('production reconciliation uses the bound generation control port, never legacy mutations', async (t) => {
   const f = await fixture({ productionCoordinatorEnabled: true });
   t.after(() => rm(f.root, { recursive: true, force: true }));

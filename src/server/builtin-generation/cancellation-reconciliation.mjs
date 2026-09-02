@@ -17,6 +17,23 @@ const controlFailureMessage = (error) => safeSupervisorMessage(
   '普通出图安全收尾未能取得旧 execution 的完整控制证明'
 );
 
+const runtimeAdmissionUnavailable = (error) => [
+  'CODEX_RUNTIME_ADMISSION_CLOSED',
+  'CODEX_APP_SERVER_UNAVAILABLE',
+  'IMAGEGEN_PRODUCTION_RUNTIME_UNAVAILABLE'
+].includes(String(error?.code ?? ''));
+
+// The filesystem handoff inspector proves this only after it has checked the
+// queue, progress, durable locks and late state snapshots. It is therefore
+// safe to close a historical cancellation when its coordinator is temporarily
+// unavailable, but only when no old execution or claim remains to control.
+const handoffProvesNoActiveExecution = (handoff) => (
+  handoff?.status === 'ready'
+  && handoff?.reasonCode === 'READY'
+  && Number(handoff?.counts?.active ?? 0) === 0
+  && handoff?.activeBackend === null
+);
+
 export async function reconcileBuiltinGenerationCancellation({
   projectId,
   initialRun,
@@ -219,6 +236,31 @@ export async function reconcileBuiltinGenerationCancellation({
       run = await readRun(projectId);
       await refreshHandoff();
       return publicStatus(projectId, run, handoff, preset);
+    }
+    if (runtimeAdmissionUnavailable(error) && handoffProvesNoActiveExecution(handoff)) {
+      const completed = await commitObservedRun(projectId, run, (current) => (
+        updateBuiltinGenerationRun(current, {
+          phase: 'cancelled',
+          nextRetryAt: null,
+          lastError: '',
+          cancellation: {
+            ...current.cancellation,
+            state: 'completed',
+            completedAt: observedAt,
+            active: 0,
+            message: '已确认旧出图没有活动 claim 或执行租约；无需等待 App Server 即完成取消。'
+          },
+          sessionTermination: {
+            ...current.sessionTermination,
+            state: 'acknowledged',
+            acknowledgedAt: observedAt,
+            activeClaims: 0,
+            message: '已确认没有需要 App Server 接管的旧 execution。'
+          }
+        }, observedAt)
+      ));
+      if (!completed.committed) return reconcileLocked(projectId, completed.run);
+      return publicStatus(projectId, completed.run, handoff, preset);
     }
     const message = controlFailureMessage(error);
     const failed = await commitObservedRun(projectId, run, (current) => (
