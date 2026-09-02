@@ -138,7 +138,13 @@ test('restart rehydrates a persisted scheduler reservation into an exact recover
   const managerEvents = [];
   const manager = {
     ...createManager(managerEvents),
-    start: async () => { managerEvents.push('manager/start'); }
+    // A manager may already admit its retained App Server session while a
+    // background revalidation/start promise is still unresolved.  That
+    // background work must not pin this coordinator's single poll flight.
+    start: () => {
+      managerEvents.push('manager/start');
+      return new Promise(() => {});
+    }
   };
   const coordinator = createImagegenProductionCoordinator({
     applicationStateRoot: root,
@@ -173,7 +179,12 @@ test('restart rehydrates a persisted scheduler reservation into an exact recover
     setTimer: () => ({ unref() {} }),
     clearTimer: () => {}
   });
-  const result = await coordinator.pollOnce();
+  const timeout = Symbol('poll did not settle');
+  const result = await Promise.race([
+    coordinator.pollOnce(),
+    new Promise((resolve) => setTimeout(() => resolve(timeout), 100))
+  ]);
+  assert.notEqual(result, timeout, 'a pending manager start must not strand the poll flight');
   assert.notEqual(result.status, 'blocked', JSON.stringify(result));
   assert.equal(managerEvents[0], 'manager/start');
   const recovered = coordinator.listProjectClaims({ projectId: identity.projectId });

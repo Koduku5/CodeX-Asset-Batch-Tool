@@ -2279,11 +2279,22 @@ export const createImagegenProductionCoordinator = ({
 
   const pollOnceInternal = async () => {
     // Desktop entry prewarming is deliberately best-effort so the window can
-    // open even while Codex is still coming up.  Do not let a missed or failed
-    // first prewarm strand a durable queue in "queue-ready" forever: a poll is
-    // itself a safe, idempotent opportunity to ensure the host session exists.
-    // Test and embedded managers that only implement admission remain valid.
-    if (typeof manager.start === 'function') await manager.start();
+    // open even while Codex is still coming up. Request host startup on every
+    // poll, but never await a background start/revalidation here: this
+    // coordinator has one poll flight, so a hung startup promise would
+    // otherwise make every later timer tick reuse that same flight and strand
+    // a durable queue in "queue-ready" forever. Admission below remains the
+    // authoritative readiness gate and will fail fast until the session is
+    // actually ready; the next interval then retries safely.
+    if (typeof manager.start === 'function') {
+      try {
+        void Promise.resolve(manager.start()).catch((error) => {
+          lastWarning = safeError(error);
+        });
+      } catch (error) {
+        lastWarning = safeError(error);
+      }
+    }
     return manager.withAccountScopedClientAdmission(
     async (client, rawAccountContext) => {
       if (closed) return Object.freeze({ status: 'closed' });
