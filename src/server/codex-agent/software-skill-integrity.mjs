@@ -30,7 +30,7 @@ export const EPISODE_ASSET_REFERENCE_FILES = Object.freeze([
   'compiler-observation-contract.md',
   'observation-category-ontology.md',
   ...EPISODE_ASSET_PRODUCTION_REFERENCE_FILES,
-  'observation-mode.md'
+  'observation-mode.md', 'narrative-importance.md'
 ]);
 export const ASSET_VISUAL_SPEC_REFERENCE_FILES = Object.freeze([
   'characters.md', 'creatures.md', 'extras-npcs.md', 'scenes.md', 'props.md'

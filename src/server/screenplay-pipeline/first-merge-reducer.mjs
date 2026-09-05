@@ -4,6 +4,7 @@ import {
   jsonSha256
 } from './episode-candidate-schema.mjs';
 import { fail } from './contracts.mjs';
+import { canAssignCandidateCategory, compatibleActorSubjects } from './actor-classification.mjs';
 import {
   exactKeys,
   MERGE_REVIEW_REASONS,
@@ -31,9 +32,12 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
     candidateOrder.set(candidate.candidateId, index);
   }
   const consumed = new Set();
+  const modern = invocation.rules.version === 'screenplay-parallel-entity-visual-v2';
   const normalized = [];
   for (const operation of response.operations) {
-    if (!exactKeys(operation, OPERATION_KEYS)
+    if (!exactKeys(operation, [...OPERATION_KEYS, ...(modern ? [
+      'identityCandidateId', 'entityId', 'visualId', 'visualVersion', 'decision'
+    ] : [])])
       || operation.type !== 'group'
       || !EPISODE_CANDIDATE_CATEGORIES.includes(operation.category)
       || operation.inputFingerprint !== invocation.inputFingerprint
@@ -47,10 +51,15 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       fail('MERGE_OPERATIONS_INVALID', 'merge operation 结构或输入/规则指纹无效');
     }
     const local = new Set();
+    if (modern && (!candidateById.has(operation.identityCandidateId)
+      || !canAssignCandidateCategory(candidateById.get(operation.identityCandidateId), operation.category)
+      || !['reuse', 'new', 'pending'].includes(operation.decision)
+      || typeof operation.entityId !== 'string' || typeof operation.visualId !== 'string'
+      || !Number.isSafeInteger(operation.visualVersion))) fail('MERGE_OPERATIONS_INVALID', '实体与视觉归属无效');
     for (const candidateId of operation.candidateIds) {
       const candidate = candidateById.get(candidateId);
       if (!candidate) fail('MERGE_UNKNOWN_CANDIDATE_REFERENCE', 'merge operation 引用了未知候选');
-      if (candidate.category !== operation.category) {
+      if (candidate.category !== operation.category && !(modern && canAssignCandidateCategory(candidate, operation.category))) {
         fail('MERGE_CATEGORY_CROSSOVER', 'merge operation 不得跨候选类别');
       }
       if (local.has(candidateId) || consumed.has(candidateId)) {
@@ -61,9 +70,13 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
     }
     const reference = candidateById.get(operation.referenceCandidateId);
     if (!reference) fail('MERGE_UNKNOWN_CANDIDATE_REFERENCE', 'merge operation 引用了未知代表候选');
-    if (reference.category !== operation.category
+    if ((reference.category !== operation.category && !(modern && canAssignCandidateCategory(reference, operation.category)))
       || !local.has(operation.referenceCandidateId)) {
       fail('MERGE_CATEGORY_CROSSOVER', '代表候选必须已知、已消费且属于同一类别');
+    }
+    if (modern && !compatibleActorSubjects([candidateById.get(operation.identityCandidateId),
+      ...operation.candidateIds.map((id) => candidateById.get(id))])) {
+      fail('MERGE_CATEGORY_CROSSOVER', '群体与具体成员不能归并为同一实体');
     }
     normalized.push({
       type: 'group',
@@ -74,7 +87,11 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
         MERGE_REVIEW_REASONS.indexOf(left) - MERGE_REVIEW_REASONS.indexOf(right)
       )),
       inputFingerprint: operation.inputFingerprint,
-      rulesFingerprint: operation.rulesFingerprint
+      rulesFingerprint: operation.rulesFingerprint,
+      ...(modern ? { identity: {
+        identityCandidateId: operation.identityCandidateId, entityId: operation.entityId,
+        visualId: operation.visualId, visualVersion: operation.visualVersion, decision: operation.decision
+      } } : {})
     });
   }
   if (consumed.size !== candidateById.size) {
@@ -95,7 +112,8 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       category: operation.category,
       candidateIds: [...operation.candidateIds],
       referenceCandidateId: operation.referenceCandidateId,
-      reviewReasons: [...operation.reviewReasons]
+      reviewReasons: [...operation.reviewReasons],
+      ...(modern ? { identity: operation.identity } : {})
     });
   });
   return Object.freeze({

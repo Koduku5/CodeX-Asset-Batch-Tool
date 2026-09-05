@@ -95,6 +95,29 @@ def normalize_field(value: object) -> object:
         return [normalize_field(item) for item in value]
     return value
 
+def valid_importance(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != {
+        "version", "level", "status", "reason", "tags", "focus", "evidenceLocations",
+        "assessmentId", "source", "stale",
+    }:
+        return False
+    tags = {"关键转折", "高潮／结局", "伏笔／线索兑现", "身份／关系揭示", "情感关键点"}
+    return (
+        type(value["version"]) is int and value["version"] == 1
+        and value["level"] in (None, "core", "important", "general", "minor")
+        and value["status"] in ("unassessed", "assessed", "needs_review", "failed")
+        and value["source"] in ("model", "external") and type(value["stale"]) is bool
+        and (value["assessmentId"] is None or isinstance(value["assessmentId"], str) and bool(value["assessmentId"]))
+        and all(isinstance(value[key], str) and len(value[key]) <= 4000 for key in ("reason", "focus"))
+        and isinstance(value["tags"], list) and all(isinstance(tag, str) and tag in tags for tag in value["tags"])
+        and len(set(value["tags"])) == len(value["tags"])
+        and isinstance(value["evidenceLocations"], list)
+        and all(isinstance(location, str) and len(location) <= 500 for location in value["evidenceLocations"])
+        and (value["status"] != "assessed" or value["level"] is not None and bool(value["reason"].strip()))
+        and (value["status"] not in ("failed", "unassessed") or value["level"] is None)
+    )
+
+
 def complete_asset_record(
     record: object,
     category: str,
@@ -103,10 +126,12 @@ def complete_asset_record(
 ) -> bool:
     if not isinstance(record, dict):
         return False
+    if "importance" in record and not valid_importance(record["importance"]):
+        return False
     expected = set(REQUIRED_ASSET_FIELDS)
     if category in FACTION_CATEGORIES:
         expected.add("faction")
-    actual = set(record)
+    actual = set(record) - {"importance"}
     if actual not in (expected, expected | {"entityId"}):
         return False
     if "entityId" in record and not valid_entity_id(record.get("entityId")):
@@ -192,11 +217,14 @@ def validate_asset_structure(
         errors.append(f"{location}: 缺少完整记录字段 {', '.join(missing)}")
     allowed = set(REQUIRED_ASSET_FIELDS)
     allowed.add("entityId")
+    allowed.add("importance")
     if category in FACTION_CATEGORIES:
         allowed.add("faction")
     extra = sorted(set(record).difference(allowed))
     if extra:
         errors.append(f"{location}: 含未定义或已取消字段 {', '.join(extra)}")
+    if "importance" in record and not valid_importance(record["importance"]):
+        errors.append(f"{location}: importance 剧情重要性字段无效")
 
     if "entityId" in record and not valid_entity_id(record.get("entityId")):
         errors.append(f"{location}: entityId 必须是 ENTITY-000001 形式的正整数序号")

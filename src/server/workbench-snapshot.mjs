@@ -285,7 +285,10 @@ export function createWorkbenchSnapshotReader(root, {
     }
     const currentApprovedAssets = projectApprovedAssetIdentities(approvedRevision);
     const currentFormalPublished = currentPipelineReading
-      && isPublishedCurrentFormalAssets(formalAssets, currentApprovedAssets);
+      && isPublishedCurrentFormalAssets(
+        formalAssets,
+        currentApprovedAssets
+      );
     const visibleFormalAssets = currentPipelineReading && !currentFormalPublished
       ? null
       : formalAssets;
@@ -376,7 +379,7 @@ export function createWorkbenchSnapshotReader(root, {
       ? visibleFormalAssets.assets
       : null;
     const readingStatus = cleanText(reading?.status, 32) || (currentPipelineReading
-      ? currentApprovedAssets !== null && analyses.known && analyses.count >= episodeTotal
+      ? currentApprovedAssets !== null
         ? 'complete'
         : analyses.known && analyses.count > 0 ? 'in_progress' : ''
       : '');
@@ -390,8 +393,7 @@ export function createWorkbenchSnapshotReader(root, {
       reading, readingStatus, discovered, episodeTotal, analyses
     });
     if (currentPipelineReading) {
-      analysisComplete = currentApprovedAssets !== null
-        && analyses.known && analyses.count >= episodeTotal;
+      analysisComplete = currentApprovedAssets !== null;
       if (analysisComplete) {
         analysisStageProgress = { mode: 'determinate', done: episodeTotal, total: episodeTotal };
       }

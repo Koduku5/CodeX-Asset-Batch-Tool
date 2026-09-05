@@ -61,12 +61,12 @@ export const mergeAgentOutputSchema = ({ invocation, episodeCandidateResults }) 
             type: { type: 'string', const: 'group' },
             category: { type: 'string', enum: [...EPISODE_CANDIDATE_CATEGORIES] },
             candidateIds: {
-              type: 'array', minItems: 1, uniqueItems: true,
+              type: 'array', minItems: 1,
               items: candidateIdSchema
             },
             referenceCandidateId: candidateIdSchema,
             reviewReasons: {
-              type: 'array', uniqueItems: true,
+              type: 'array',
               items: { type: 'string', enum: [...MERGE_REVIEW_REASONS] }
             },
             inputFingerprint: { type: 'string', const: invocation.inputFingerprint },

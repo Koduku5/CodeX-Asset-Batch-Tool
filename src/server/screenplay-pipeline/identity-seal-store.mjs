@@ -21,17 +21,22 @@ import {
   SHA256_PATTERN,
   UUID_PATTERN
 } from './immutable-json-store-support.mjs';
+import {
+  createOccurrenceFactsDocument,
+  occurrenceFactsMatchSeal,
+  readOccurrenceFactsDocument
+} from './occurrence-facts-store.mjs';
 
 const REFERENCE_KEYS = ['sealHash', 'sealId'];
 const DRAFT_REFERENCE_KEYS = ['draftHash', 'revisionId'];
 const PARTITION_REFERENCE_KEYS = ['partitionHash', 'revisionId'];
 const ASSET_KEYS = [
-  'appearanceCount', 'appearanceSetting', 'assetId', 'assetName', 'candidateIds', 'category',
+  'appearanceCount', 'assetId', 'assetName', 'candidateIds', 'category', 'scriptSetting',
   'draftAssetId', 'sourceOrder'
 ];
 const REVISION_KEYS = [
-  'assets', 'kind', 'operationId', 'planHash', 'sealHash', 'sealId', 'sourceDraft',
-  'sourcePartition', 'version'
+  'assets', 'kind', 'occurrenceFacts', 'operationId', 'planHash', 'sealHash', 'sealId',
+  'sourceDraft', 'sourcePartition', 'version'
 ];
 const PRECOMMIT_KEYS = [
   'kind', 'operationId', 'phase', 'planHash', 'sourceDraft', 'sourcePartition', 'version'
@@ -45,7 +50,8 @@ const revisionPayload = (value) => ({
   planHash: value.planHash,
   sourceDraft: value.sourceDraft,
   sourcePartition: value.sourcePartition,
-  assets: value.assets
+  assets: value.assets,
+  occurrenceFacts: value.occurrenceFacts
 });
 
 const validateReference = (value) => {
@@ -56,15 +62,32 @@ const validateReference = (value) => {
   return structuredClone(value);
 };
 
+const occurrenceFactsAreValid = (value, assetIds) => {
+  if (!Array.isArray(value) || value.length > 10_000) return false;
+  const seen = new Set();
+  for (const fact of value) {
+    if (!exactKeys(fact, ['assetId', 'episodeIndex', 'sceneIndex', 'text'])
+      || !assetIds.has(fact.assetId)
+      || !Number.isSafeInteger(fact.episodeIndex) || fact.episodeIndex < 1
+      || !Number.isSafeInteger(fact.sceneIndex) || fact.sceneIndex < 1
+      || typeof fact.text !== 'string' || !fact.text.trim() || fact.text !== fact.text.trim()
+      || [...fact.text].length > 16_384) return false;
+    const key = `${fact.assetId}\0${fact.episodeIndex}\0${fact.sceneIndex}\0${fact.text}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+};
+
 const validateRevision = (value, expectedReference = null) => {
   if (!exactKeys(value, REVISION_KEYS)
-    || value.version !== 1 || value.kind !== 'screenplay-formal-identity-seal'
+    || value.version !== 2 || value.kind !== 'screenplay-formal-identity-seal'
     || !UUID_PATTERN.test(value.sealId ?? '') || !SHA256_PATTERN.test(value.sealHash ?? '')
     || typeof value.operationId !== 'string' || !value.operationId
     || !SHA256_PATTERN.test(value.planHash ?? '')
     || !exactKeys(value.sourceDraft, DRAFT_REFERENCE_KEYS)
     || !exactKeys(value.sourcePartition, PARTITION_REFERENCE_KEYS)
-    || !Array.isArray(value.assets)) {
+    || !Array.isArray(value.assets) || !Array.isArray(value.occurrenceFacts)) {
     fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 seal revision 信封无效');
   }
   const seenIds = new Set();
@@ -74,8 +97,8 @@ const validateRevision = (value, expectedReference = null) => {
     if (!exactKeys(asset, ASSET_KEYS)
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || typeof asset.assetName !== 'string' || !asset.assetName.trim()
-      || typeof asset.appearanceSetting !== 'string'
-      || !token || !new RegExp(`^${token}-[0-9]{3,}$`, 'u').test(asset.assetId ?? '')
+      || typeof asset.scriptSetting !== 'string'
+      || !token || !new RegExp(`^${token}-[0-9]{3,}-EP[1-9][0-9]*$`, 'u').test(asset.assetId ?? '')
       || seenIds.has(asset.assetId)
       || asset.sourceOrder !== offset + 1
       || !Number.isSafeInteger(asset.appearanceCount) || asset.appearanceCount < 1
@@ -89,6 +112,9 @@ const validateRevision = (value, expectedReference = null) => {
       }
       seenCandidates.add(candidateId);
     }
+  }
+  if (!occurrenceFactsAreValid(value.occurrenceFacts, seenIds)) {
+    fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 seal 出场事实无效');
   }
   if (value.sealHash !== jsonSha256(revisionPayload(value))) {
     fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 seal revision 摘要无效');
@@ -112,6 +138,7 @@ export class IdentitySealStore {
     this.cacheRoot = dirname(paths.formalAssets);
     this.revisionsRoot = paths.identitySealRevisions;
     this.currentPath = paths.identitySealCurrent;
+    this.occurrenceFactsPath = paths.occurrenceFacts;
     this.precommitPath = paths.identitySealPrecommit;
     this.lockPath = paths.identitySealLock;
     this.maybeFault = maybeFault;
@@ -149,7 +176,7 @@ export class IdentitySealStore {
     try {
       const value = await readBoundedJson(this.precommitPath);
       if (!exactKeys(value, PRECOMMIT_KEYS)
-        || value.version !== 1 || value.kind !== 'screenplay-formal-identity-seal'
+        || value.version !== 2 || value.kind !== 'screenplay-formal-identity-seal'
         || value.phase !== 'precommitted' || !SHA256_PATTERN.test(value.planHash ?? '')
         || !exactKeys(value.sourceDraft, DRAFT_REFERENCE_KEYS)
         || !exactKeys(value.sourcePartition, PARTITION_REFERENCE_KEYS)) {
@@ -176,6 +203,12 @@ export class IdentitySealStore {
     if (!sameJson(current, reference)) {
       fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 current 与 seal revision 不一致');
     }
+    const occurrenceFacts = await readOccurrenceFactsDocument(this.occurrenceFactsPath, {
+      optional: false
+    });
+    if (!occurrenceFactsMatchSeal(occurrenceFacts, revision)) {
+      fail('OCCURRENCE_FACTS_STATE_INVALID', '出场事实文件与正式身份封存不一致');
+    }
     return reference;
   }
 
@@ -184,6 +217,12 @@ export class IdentitySealStore {
     const current = await this.#readReference();
     if (current !== null && !sameJson(current, reference)) {
       fail('IDENTITY_SEAL_ALREADY_COMMITTED', '正式身份已经由其他 seal 提交');
+    }
+    const expectedOccurrenceFacts = createOccurrenceFactsDocument(revision);
+    const currentOccurrenceFacts = await readOccurrenceFactsDocument(this.occurrenceFactsPath);
+    if (currentOccurrenceFacts !== null
+      && !occurrenceFactsMatchSeal(currentOccurrenceFacts, revision)) {
+      fail('OCCURRENCE_FACTS_STATE_INVALID', '出场事实文件已绑定其他正式身份封存');
     }
     const operations = [];
     if (installRevision) {
@@ -200,6 +239,15 @@ export class IdentitySealStore {
         action: 'write-json',
         target: this.currentPath,
         value: reference,
+        expectedBeforeExists: false,
+        expectedBeforeSha256: null
+      });
+    }
+    if (currentOccurrenceFacts === null) {
+      operations.push({
+        action: 'write-json',
+        target: this.occurrenceFactsPath,
+        value: expectedOccurrenceFacts,
         expectedBeforeExists: false,
         expectedBeforeSha256: null
       });
@@ -241,7 +289,7 @@ export class IdentitySealStore {
           fail('IDENTITY_SEAL_ALREADY_COMMITTED', '正式身份已经封存，不能重复分配 ID');
         }
         await writeJsonFileAtomic(this.precommitPath, {
-          version: 1,
+          version: 2,
           kind: 'screenplay-formal-identity-seal',
           phase: 'precommitted',
           operationId: request.operationId,
@@ -252,16 +300,25 @@ export class IdentitySealStore {
         await syncDirectoryBestEffort(dirname(this.precommitPath));
         await this.maybeFault('after_seal_precommit');
       }
-      const assets = request.allocateAssets();
+      if (typeof request.allocatePublication !== 'function') {
+        fail('IDENTITY_SEAL_INPUT_INVALID', '正式身份封存必须同时分配资产与出场事实');
+      }
+      const publication = request.allocatePublication();
+      if (publication === null || typeof publication !== 'object' || Array.isArray(publication)
+        || !exactKeys(publication, ['assets', 'occurrenceFacts'])
+        || !Array.isArray(publication.assets) || !Array.isArray(publication.occurrenceFacts)) {
+        fail('IDENTITY_SEAL_INPUT_INVALID', '正式身份封存分配结果必须包含资产与出场事实');
+      }
       const payload = {
-        version: 1,
+        version: 2,
         kind: 'screenplay-formal-identity-seal',
         sealId: randomUUID(),
         operationId: request.operationId,
         planHash: request.planHash,
         sourceDraft: request.sourceDraft,
         sourcePartition: request.sourcePartition,
-        assets
+        assets: publication.assets,
+        occurrenceFacts: publication.occurrenceFacts
       };
       const revision = { ...payload, sealHash: jsonSha256(payload) };
       validateRevision(revision);

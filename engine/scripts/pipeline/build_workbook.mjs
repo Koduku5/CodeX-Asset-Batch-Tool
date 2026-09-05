@@ -3,6 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { loadArtifactTool } from "../lib/load_artifact_tool.mjs";
+import { IMPORTANCE_HEADERS, importanceWorkbookCells } from '../lib/asset-importance.mjs';
 import { createWorkbookValidation } from "../lib/workbook/validation.mjs";
 import {
   createWorkbookScopeReceipt,
@@ -253,6 +254,13 @@ try {
     },
   ];
 
+  for (const spec of specs.filter((item) => item.sheetName !== '剧本解析')) {
+    const originalRow = spec.toRow;
+    const widthOffset = spec.headers.length;
+    spec.headers.push(...IMPORTANCE_HEADERS);
+    spec.columnWidths.splice(widthOffset, 0, 14, 20, 54, 42, 32);
+    spec.toRow = (item) => [...originalRow(item), ...importanceWorkbookCells(item.importance)];
+  }
   await assertSafeOutputPath(skillRoot, outputPath);
   const existingOutputSnapshot = await readStableFileSnapshot(outputPath);
   const preservedWorkflowBySheet = new Map();
@@ -340,7 +348,13 @@ try {
     const templateHeaders = (sheet.getRange(headerRange).values?.[0] ?? []).map((value) =>
       String(value ?? "").trim(),
     );
-    if (JSON.stringify(templateHeaders) !== JSON.stringify(outputHeaders)) {
+    // The bundled template supplies the existing production/workflow layout;
+    // narrative columns are added to the generated workbook below.
+    const baseHeaders = outputHeaders.filter((header) => !IMPORTANCE_HEADERS.includes(header));
+    const compactTemplateHeaders = [...templateHeaders];
+    while (compactTemplateHeaders.at(-1) === '') compactTemplateHeaders.pop();
+    if (JSON.stringify(templateHeaders) !== JSON.stringify(outputHeaders)
+      && JSON.stringify(compactTemplateHeaders) !== JSON.stringify(baseHeaders)) {
       throw new Error(
         `模板 Sheet ${spec.sheetName} 表头不匹配：应为 ${outputHeaders.join("｜")}`,
       );

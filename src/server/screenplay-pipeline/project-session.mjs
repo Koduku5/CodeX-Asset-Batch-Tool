@@ -1,4 +1,5 @@
 import { lstat, readFile } from 'node:fs/promises';
+import { freezeSeriesRun } from './series-run.mjs';
 import { join } from 'node:path';
 
 import { fail } from './contracts.mjs';
@@ -65,12 +66,27 @@ export const createScreenplayProjectSession = ({
   workspace,
   clock,
   extractDocxText,
-  partitionMaybeFault
+  partitionMaybeFault,
+  mergeProtocolVersion = 2
 }) => {
+  const projectPreparationTails = new Map();
+  const serializeProjectPreparation = (projectId, operation) => {
+    const previous = projectPreparationTails.get(projectId) ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(operation);
+    const tail = current.then(() => undefined, () => undefined);
+    projectPreparationTails.set(projectId, tail);
+    tail.then(() => {
+      if (projectPreparationTails.get(projectId) === tail) {
+        projectPreparationTails.delete(projectId);
+      }
+    });
+    return current;
+  };
+
   const withFrozenProjectSource = (
     projectId,
     operation = ({ status }) => status
-  ) => workspace.startScreenplayRun(projectId, async (project) => {
+  ) => serializeProjectPreparation(projectId, () => workspace.startScreenplayRun(projectId, async (project) => {
     const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
     const sources = [];
     for (const manifestEntry of persisted.document.sourceManifest) {
@@ -119,7 +135,8 @@ export const createScreenplayProjectSession = ({
       status = await writeScreenplayPipelineState(project.projectRoot, document);
     }
     await materializeEpisodeJsonDocuments({ projectRoot: project.projectRoot, document });
-    const mergeBlocks = await ensureMergeBlocks(project.projectRoot, document);
+    const mergeBlocks = await ensureMergeBlocks(project.projectRoot, document, { protocolVersion: mergeProtocolVersion });
+    if (mergeBlocks[0]?.protocolVersion === 2) await freezeSeriesRun(workspace, project, document.sourceFingerprint);
     const run = await ensureScreenplayRun(project.projectRoot, document, mergeBlocks);
     return {
       project,
@@ -130,7 +147,7 @@ export const createScreenplayProjectSession = ({
         mergeBlocks: mergeBlocks.map((block) => mergeBlockStatus(block))
       })
     };
-  }).then(operation);
+  })).then(operation);
 
   const prepareCapacityWaitAuthorization = (projectId) => withFrozenProjectSource(
     projectId,

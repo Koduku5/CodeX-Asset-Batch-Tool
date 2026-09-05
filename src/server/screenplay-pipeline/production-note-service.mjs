@@ -102,7 +102,7 @@ export const generateProductionNoteForAsset = async ({
     assetId: asset.assetId,
     category: asset.category,
     assetName: asset.assetName,
-    appearanceSetting: asset.appearanceSetting,
+    scriptSetting: asset.scriptSetting,
     genre: genre.trim(),
     content: content.replace(/\r\n?/gu, '\n').trim()
   });

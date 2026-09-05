@@ -86,7 +86,7 @@ class V4IntegrationGuardTest(unittest.TestCase):
             )
             store.connection.execute(
                 "INSERT INTO pair_scores VALUES (?, ?, ?, ?, ?, ?)",
-                ["A", "B", "local-rules-v3", 1.0, 1.0, "AUTO_SAME"],
+                ["A", "B", "local-rules-v4", 1.0, 1.0, "AUTO_SAME"],
             )
             component = {
                 "componentId": "RC-SOLVER",

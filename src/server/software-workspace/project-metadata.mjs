@@ -6,6 +6,7 @@ import { SOFTWARE_WORKSPACE_SCHEMA_VERSION, fail, validateDisplayName } from './
 import { assertPathInside, assertPlainExistingEntry, assertSafeTargetChain } from './path-safety.mjs';
 import { projectEnvelopePaths } from './project-envelope.mjs';
 import { renameWithRetry } from './rename-retry.mjs';
+import { normalizeSeriesSettings } from '../series-assets.mjs';
 
 export const readProjectMetadata = async (projectRoot, expectedProjectId, maximumDisplayNameLength) => {
   const { metadataPath } = projectEnvelopePaths(projectRoot);
@@ -33,7 +34,8 @@ export const readProjectMetadata = async (projectRoot, expectedProjectId, maximu
       schemaVersion: SOFTWARE_WORKSPACE_SCHEMA_VERSION,
       projectId: expectedProjectId,
       displayName,
-      createdAt: value.createdAt
+      createdAt: value.createdAt,
+      seriesAssets: normalizeSeriesSettings(value.seriesAssets)
     },
     document: value
   };

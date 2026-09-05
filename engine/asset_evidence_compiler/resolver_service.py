@@ -39,10 +39,10 @@ from .project_pipeline import (
 PROTOCOL_VERSION = "asset-resolver-v2"
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
-_STAGES = {"observation", "exclusion", "identity", "visual", "production"}
+_STAGES = {"observation", "exclusion", "identity", "visual", "narrative", "narrative_context", "production"}
 _OPS = {
     "prepare", "status", "list", "inputs", "input", "commit", "barrier",
-    "advance", "materialize", "publish", "cancel", "shutdown",
+    "advance", "materialize", "publish", "cancel", "shutdown", "retry-narrative", "narrative-results",
 }
 _REQUEST_KEYS = {
     "protocolVersion", "requestId", "op", "stage", "itemId",
@@ -112,6 +112,10 @@ def execute_command(
         return prepare_project(project_root, skills_root=skills_root)
     if op == "status":
         return engine_status(project_root, **common)
+    if op == "retry-narrative":
+        return _pipeline.retry_narrative(project_root, **common)
+    if op == "narrative-results":
+        return _pipeline.narrative_results(project_root, **common)
     if op == "list":
         if stage is None:
             raise ValueError("list requires stage")

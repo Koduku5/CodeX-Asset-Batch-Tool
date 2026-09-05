@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { narrativeEventOutputSchema } from './narrative-assessment.mjs';
 
 export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
   'characters', 'extras', 'scenes', 'props', 'creatures'
@@ -7,7 +8,7 @@ export const EPISODE_CANDIDATE_CATEGORY_TOKENS = Object.freeze({
   characters: 'CHAR', extras: 'CROWD', scenes: 'SCENE', props: 'PROP', creatures: 'CREATURE'
 });
 
-const evidenceSchema = Object.freeze({
+const occurrenceFactSchema = Object.freeze({
   type: 'object',
   additionalProperties: false,
   properties: {
@@ -39,24 +40,59 @@ const episodeCandidateOutputSchemaForVersion = ({
         additionalProperties: false,
         properties: {
           proposedName: { type: 'string', minLength: 1, maxLength: 200, pattern: '\\S' },
-          appearanceSetting: { type: 'string', maxLength: 4000 },
-          evidence: {
+          scriptSetting: { type: 'string', maxLength: 4000 },
+          occurrenceFacts: {
             type: 'array',
             minItems: 1,
             maxItems: 1000,
-            items: evidenceSchema
+            items: occurrenceFactSchema
           }
         },
-        required: ['proposedName', 'appearanceSetting', 'evidence']
+        required: ['proposedName', 'scriptSetting', 'occurrenceFacts']
       }
     }
   },
   required: ['episodeIndex', 'category', 'sourceFingerprint', 'candidates']
 });
 
-export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFingerprint }) => (
-  episodeCandidateOutputSchemaForVersion({ episodeIndex, category, sourceFingerprint, version: 3 })
-);
+export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFingerprint, version = 5 }) => {
+  const schema = episodeCandidateOutputSchemaForVersion({ episodeIndex, category, sourceFingerprint, version });
+  if (version === 4) return schema;
+  const visual = structuredClone(schema.properties.candidates.items);
+  visual.properties.evidence = visual.properties.occurrenceFacts;
+  delete visual.properties.occurrenceFacts;
+  visual.required = ['proposedName', 'scriptSetting', 'evidence'];
+  const evidence = { type: 'array', minItems: 1, maxItems: 100, items: occurrenceFactSchema };
+  schema.properties.entities = {
+    type: 'array', maxItems: 1000,
+    items: {
+      type: 'object', additionalProperties: false,
+      required: ['name', 'aliases', 'evidence', 'visualForms'],
+      properties: {
+        name: { type: 'string', minLength: 1, maxLength: 200 },
+        aliases: { type: 'array', maxItems: 100, items: {
+          type: 'object', additionalProperties: false, required: ['name', 'evidence'],
+          properties: { name: { type: 'string', minLength: 1, maxLength: 200 }, evidence }
+        } },
+        evidence,
+        visualForms: { type: 'array', minItems: 1, maxItems: 100, items: visual }
+      }
+    }
+  };
+  delete schema.properties.candidates;
+  schema.required = ['episodeIndex', 'category', 'sourceFingerprint', 'entities'];
+  if (version >= 6) {
+    schema.properties.narrativeEvents = { type: 'array', maxItems: 1000, items: narrativeEventOutputSchema };
+    schema.required.push('narrativeEvents');
+  }
+  if (version >= 7 && category === 'extras') {
+    schema.properties.entities.items.properties.subjectKind = {
+      type: 'string', enum: ['individual', 'group', 'unknown']
+    };
+    schema.properties.entities.items.required.push('subjectKind');
+  }
+  return schema;
+};
 
 export const jsonSha256 = (value) => createHash('sha256')
   .update(JSON.stringify(value), 'utf8')

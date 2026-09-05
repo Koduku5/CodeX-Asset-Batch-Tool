@@ -126,6 +126,7 @@ const createFixture = async (context, {
     }
   });
   const supervisor = createScreenplayPipelineSupervisor({
+    mergeProtocolVersion: 1, // These fixtures exercise persisted six-episode plans.
     workspace,
     clock: () => new Date('2026-08-30T01:02:03.000Z'),
     ...(extractDocxText ? { extractDocxText } : {}),
@@ -424,6 +425,49 @@ test('episode ticket limits default to three and persist the inclusive 1..12 pro
   await assert.rejects(fixture.supervisor.configureEpisodeTickets({
     projectId: projects[0][0], limit: 13, operationId: 'configure-thirteen'
   }), { code: 'INVALID_EPISODE_TICKET_LIMIT' });
+});
+
+test('concurrent production-note admissions serialize project-source preparation without dropping assets', async (context) => {
+  const fixture = await createFixture(context);
+  const created = await fixture.supervisor.createProject({
+    displayName: '制作说明并发入场',
+    screenplay: { filename: 'one-episode.txt', buffer: Buffer.from(screenplayEpisodes(1)) }
+  });
+  await fixture.supervisor.start({ projectId: created.projectId });
+
+  const originalStartScreenplayRun = fixture.workspace.startScreenplayRun.bind(fixture.workspace);
+  let releaseFirstPreparation;
+  let reportFirstPreparation;
+  const firstPreparationRelease = new Promise((resolve) => { releaseFirstPreparation = resolve; });
+  const firstPreparationEntered = new Promise((resolve) => { reportFirstPreparation = resolve; });
+  let preparationCalls = 0;
+  fixture.workspace.startScreenplayRun = (projectId, operation) => {
+    preparationCalls += 1;
+    if (preparationCalls !== 1) return originalStartScreenplayRun(projectId, operation);
+    return originalStartScreenplayRun(projectId, async (project) => {
+      reportFirstPreparation();
+      await firstPreparationRelease;
+      return operation(project);
+    });
+  };
+
+  const runNote = (assetId) => fixture.supervisor.runAdmittedWork({
+    projectId: created.projectId,
+    kind: 'production_note',
+    key: assetId,
+    operationId: `production-note-${assetId}`
+  }, async () => assetId);
+  const first = runNote('CHAR-001');
+  await firstPreparationEntered;
+  const second = runNote('CHAR-002');
+  const third = runNote('CHAR-003');
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseFirstPreparation();
+
+  assert.deepEqual(await Promise.all([first, second, third]), [
+    'CHAR-001', 'CHAR-002', 'CHAR-003'
+  ]);
+  assert.equal(preparationCalls, 3);
 });
 
 test('global scheduler prunes cancelled projects, skips paused projects, and still runs eligible work', async (context) => {
@@ -1581,8 +1625,8 @@ test('successor merges extend a persisted identity through the full predecessor 
           && [1, 7, 13].includes(invocation.episodeIndex)
           ? [{
               proposedName: '林舟',
-              appearanceSetting: '工作服',
-              evidence: [evidenceFor(invocation.episodeIndex)]
+              scriptSetting: '工作服',
+              occurrenceFacts: [evidenceFor(invocation.episodeIndex)]
             }]
           : []
       },
@@ -1836,8 +1880,8 @@ test('first merge invocation binds successful receipts and confirmed failed memb
         candidates: invocation.episodeIndex === 1 && invocation.category === 'characters'
           ? [{
               proposedName: '角色1',
-              appearanceSetting: '第一集造型',
-              evidence: [{
+              scriptSetting: '',
+              occurrenceFacts: [{
                 sceneIndex: 1,
                 text: candidateText
               }]
@@ -1911,7 +1955,6 @@ test('first merge invocation binds successful receipts and confirmed failed memb
   });
   assert.deepEqual(invocations[0].outputSchema.properties.operations.items.properties.reviewReasons, {
     type: 'array',
-    uniqueItems: true,
     items: {
       type: 'string',
       enum: ['identity', 'visual_form', 'category', 'name', 'production_qualification']
@@ -1931,12 +1974,12 @@ test('first merge invocation binds successful receipts and confirmed failed memb
     candidateId: candidate.candidateId,
     category: candidate.category,
     proposedName: candidate.proposedName,
-    appearanceSetting: candidate.appearanceSetting
+    scriptSetting: candidate.scriptSetting
     })), [{
     candidateId: 'CAND-EP0001-CHAR-0001',
     category: 'characters',
     proposedName: '角色1',
-    appearanceSetting: '第一集造型'
+    scriptSetting: ''
   }]);
   assert.match(invocations[0].candidateReceiptHashes[0].receiptHash, /^[a-f0-9]{64}$/u);
   assert.match(invocations[0].inputFingerprint, /^[a-f0-9]{64}$/u);
@@ -1980,8 +2023,8 @@ test('merge rereads the editable prompt for every retry without persisting promp
         sourceFingerprint: invocation.sourceFingerprint,
         candidates: invocation.category === 'characters' ? [{
           proposedName: '角色1',
-          appearanceSetting: '',
-          evidence: [{
+          scriptSetting: '',
+          occurrenceFacts: [{
             sceneIndex: 1,
             text: candidateText
           }]
@@ -2067,9 +2110,9 @@ const createReadyMergeFixture = async (context, responseForInvocation, options =
         category: invocation.category,
         sourceFingerprint: invocation.sourceFingerprint,
         candidates: invocation.category === 'characters'
-          ? [{ proposedName: '林舟', appearanceSetting: '工作服', evidence: [evidenceFor('林舟')] }]
+          ? [{ proposedName: '林舟', scriptSetting: '', occurrenceFacts: [evidenceFor('林舟')] }]
           : invocation.category === 'props'
-            ? [{ proposedName: '铜钥匙', appearanceSetting: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
+            ? [{ proposedName: '铜钥匙', scriptSetting: '铜钥匙', occurrenceFacts: [evidenceFor('铜钥匙')] }]
             : []
       },
       toolCalls: []
@@ -2373,8 +2416,8 @@ test('a successor no-op checkpoint binds its fixed failed member and predecessor
         candidates: invocation.episodeIndex === 1 && invocation.category === 'characters'
           ? [{
               proposedName: '角色1',
-              appearanceSetting: '第一集造型',
-              evidence: [{
+              scriptSetting: '',
+              occurrenceFacts: [{
                 sceneIndex: 1,
                 text: candidateText
               }]
@@ -2855,13 +2898,13 @@ test('one frozen episode persists five category checkpoints and canonical appear
   const secondSceneStartByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('第2场')));
   const outputs = {
     characters: [
-      { proposedName: '林舟', appearanceSetting: '黑色风衣造型', evidence: [secondLin] },
-      { proposedName: '林舟', appearanceSetting: '黑色风衣造型', evidence: [firstLin, firstLin] }
+      { proposedName: '林舟', scriptSetting: '黑色风衣', occurrenceFacts: [secondLin] },
+      { proposedName: '林舟', scriptSetting: '黑色风衣', occurrenceFacts: [firstLin, firstLin] }
     ],
     extras: [],
-    scenes: [{ proposedName: '雾港仓库', appearanceSetting: '仓库空间', evidence: [warehouse] }],
-    props: [{ proposedName: '守卫长枪', appearanceSetting: '制式长枪', evidence: [rifle] }],
-    creatures: [{ proposedName: '灰鲸', appearanceSetting: '雾中形态', evidence: [whale] }]
+    scenes: [{ proposedName: '雾港仓库', scriptSetting: '仓库', occurrenceFacts: [warehouse] }],
+    props: [{ proposedName: '守卫长枪', scriptSetting: '长枪', occurrenceFacts: [rifle] }],
+    creatures: [{ proposedName: '灰鲸', scriptSetting: '灰鲸从雾中浮出', occurrenceFacts: [whale] }]
   };
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => {
@@ -2874,7 +2917,7 @@ test('one frozen episode persists five category checkpoints and canonical appear
           sourceFingerprint: invocation.sourceFingerprint,
           candidates: outputs[invocation.category].map((candidate) => ({
             ...candidate,
-            evidence: candidate.evidence.map((span) => ({
+            occurrenceFacts: candidate.occurrenceFacts.map((span) => ({
               sceneIndex: sceneFor(span),
               text: span.text
             }))
@@ -2908,7 +2951,7 @@ test('one frozen episode persists five category checkpoints and canonical appear
       && typeof prompt === 'string' && prompt.endsWith('test prompt\n')
       && /^[a-f0-9]{64}$/u.test(inputFingerprint)), true);
   assert.deepEqual(
-    Object.keys(invocations[0].outputSchema.properties.candidates.items.properties.evidence.items.properties).sort(),
+    Object.keys(invocations[0].outputSchema.properties.candidates.items.properties.occurrenceFacts.items.properties).sort(),
     ['sceneIndex', 'text']
   );
   assert.deepEqual(extracted.checkpoints.map(({ category, status: checkpointStatus }) => ({
@@ -2922,7 +2965,7 @@ test('one frozen episode persists five category checkpoints and canonical appear
   ]);
   const character = extracted.candidates.find(({ category }) => category === 'characters');
   assert.equal(character.candidateId, 'CAND-EP0001-CHAR-0001');
-  assert.deepEqual(character.evidence.map(({ text }) => text), [
+  assert.deepEqual(character.occurrenceFacts.map(({ text }) => text), [
     '林舟穿黑色风衣', '林舟仍穿黑色风衣'
   ]);
   assert.deepEqual(extracted.candidates.map(({ category }) => category), [
@@ -3461,8 +3504,8 @@ test('structure semantic and proven timeout failures explicitly retry on new thr
       if (attempt === 1 && invocation.category === 'scenes') {
         output.candidates = [{
           proposedName: '越界场景',
-          appearanceSetting: '不可信形态',
-          evidence: [{ sceneIndex: 1, text: '第一' }]
+          scriptSetting: '不可信形态',
+          occurrenceFacts: [{ sceneIndex: 1, text: '第一' }]
         }];
       }
       return { ...identity, output, toolCalls: [] };
@@ -3831,8 +3874,8 @@ test('public status rejects persisted candidates that no longer bind to the froz
         sourceFingerprint,
         candidates: category === 'props' ? [{
           proposedName: '门铃',
-          appearanceSetting: '黄铜门铃',
-          evidence: [{
+          scriptSetting: '门铃',
+          occurrenceFacts: [{
             sceneIndex: 1,
             text: '门铃'
           }]
@@ -3857,7 +3900,7 @@ test('public status rejects persisted candidates that no longer bind to the froz
   const original = JSON.parse(await readFile(target, 'utf8'));
 
   const forgedEvidence = structuredClone(original);
-  forgedEvidence.candidates[0].evidence[0].text = '伪造';
+  forgedEvidence.candidates[0].occurrenceFacts[0].text = '伪造';
   await writeFile(target, `${JSON.stringify(forgedEvidence)}\n`, 'utf8');
   await assert.rejects(
     fixture.supervisor.getStatus({ projectId: created.projectId }),
@@ -3887,8 +3930,8 @@ test('strict Agent and evidence failures exhaust without forging a category chec
   const screenplay = '第一集 起点\n第1场 客厅\n门铃响起。';
   const validCandidate = {
     proposedName: '门铃',
-    appearanceSetting: '黄铜门铃',
-    evidence: [{
+    scriptSetting: '门铃',
+    occurrenceFacts: [{
       sceneIndex: 1,
       text: '门铃'
     }]
@@ -3922,11 +3965,11 @@ test('strict Agent and evidence failures exhaust without forging a category chec
         episodeIndex, category, sourceFingerprint,
         candidates: [{
           ...validCandidate,
-          evidence: [{ ...validCandidate.evidence[0], text: '伪造文本' }]
+          occurrenceFacts: [{ ...validCandidate.occurrenceFacts[0], text: '伪造文本' }]
         }]
       },
       toolCalls: []
-    }), 'EPISODE_CANDIDATE_EVIDENCE_INVALID'],
+    }), 'EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID'],
     ['boundary failure', () => { throw new Error('app server unavailable'); },
       'EPISODE_CATEGORY_EXTRACTION_FAILED']
   ];

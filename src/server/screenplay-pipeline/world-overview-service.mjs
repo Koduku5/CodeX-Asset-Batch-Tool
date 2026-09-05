@@ -188,7 +188,8 @@ export const generateWorldOverview = async ({
     approvedAssetQueue: Object.freeze({
       reference: Object.freeze({ sealId: seal.sealId, sealHash: seal.sealHash }),
       sourceRevision: structuredClone(seal.sourceDraft),
-      assets: structuredClone(seal.assets)
+      assets: structuredClone(seal.assets),
+      occurrenceFacts: structuredClone(seal.occurrenceFacts)
     }),
     normalizedScreenplay: document.normalizedText
   });

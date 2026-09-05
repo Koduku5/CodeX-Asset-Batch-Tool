@@ -58,7 +58,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("project_root")
     parser.add_argument("command", choices=(
         "prepare", "status", "list", "inputs", "input", "commit", "barrier",
-        "advance", "materialize", "publish", "serve",
+        "advance", "materialize", "publish", "serve", "retry-narrative", "narrative-results",
     ))
     parser.add_argument("stage", nargs="?")
     parser.add_argument("item_id", nargs="?")

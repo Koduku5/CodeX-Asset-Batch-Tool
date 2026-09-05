@@ -107,6 +107,7 @@
     "imageGenerationStarted": ["出图", "已开始.json"],
     "externalAssetRegistration": ["出图", "配置", "外部资产注册.json"],
     "formalAssets": ["正式资产.json"],
+    "occurrenceFacts": ["出场事实.json"],
     "formalAssetsOperations": [".runtime", "formal-assets-operations"],
     "directoryRedraw": ["出图", "批量重绘"],
     "builtinGeneration": ["出图", "内置出图"],

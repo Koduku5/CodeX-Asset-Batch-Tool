@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from .project_compiler import ProjectCompilation
 from .review_partition_projection import apply_identity_partition
 from .store import EvidenceStore
+from .narrative_importance import importance_for_form, publication_catalog
 
 
 CATEGORY_FILES = {
@@ -50,6 +51,7 @@ class FormalPublicationBundle:
     aliases: dict[str, Any]
     asset_id_history: dict[str, Any]
     pending_records: list[dict[str, Any]]
+    narrative_catalog: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +285,7 @@ def _assign_public_ids(
                 "scriptSetting": row["scriptSetting"],
                 "inferenceBasis": None,
                 "aliases": row["aliases"],
+                **({"importance": row["importance"]} if row.get("importance") else {}),
                 **({"faction": "未明确｜未明确"} if category in FACTION_CATEGORIES else {}),
                 "firstRequiredEpisode": episode,
                 "firstRequiredOrder": per_episode_order[episode],
@@ -683,6 +686,10 @@ def build_formal_publication(
         store, all_rows, cases, decisions,
         entity_run_id=entity_run_id, form_run_id=form_run_id,
     )
+    for row in all_rows:
+        importance = importance_for_form(store, production_run_id.removesuffix(":production"), row["formId"])
+        if importance:
+            row["importance"] = importance
     unresolved_cases = [
         case for case in cases
         if decisions.get(str(case.get("reviewCaseId") or "")) in {None, "defer"}
@@ -776,6 +783,7 @@ def build_formal_publication(
         aliases=aliases,
         asset_id_history=history,
         pending_records=_pending_records(unresolved_cases, block_episodes, affected_rows),
+        narrative_catalog=publication_catalog(store, production_run_id.removesuffix(":production"), by_internal_asset, compilation.document.source_sha256),
     )
 
 
@@ -819,6 +827,8 @@ def write_formal_publication(
     _atomic_write_json(paths.aliases, bundle.aliases)
     _atomic_write_json(paths.asset_id_history, bundle.asset_id_history)
     _atomic_write_json(paths.pending_records, bundle.pending_records)
+    if bundle.narrative_catalog:
+        _atomic_write_json(paths.root / "narrative" / "current.json", bundle.narrative_catalog)
     return paths
 
 

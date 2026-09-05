@@ -687,6 +687,43 @@ test('screenplay imports are serialized with other mutations of the same project
   assert.equal(await lstat(join(project.screenplayRoot, 'second.txt')).catch(() => null), null);
 });
 
+test('runtime materialization waits for an active project mutation instead of failing recovery', async (t) => {
+  const fixture = await createFixture(t);
+  const project = await fixture.workspace.createProject('运行时恢复并发测试');
+  let markMutationStarted;
+  const mutationStarted = new Promise((resolve) => { markMutationStarted = resolve; });
+  let releaseMutation;
+  const mutationReleased = new Promise((resolve) => { releaseMutation = resolve; });
+  const activeMutation = fixture.workspace.startScreenplayRun(project.projectId, async () => {
+    markMutationStarted();
+    await mutationReleased;
+  });
+  await mutationStarted;
+
+  let materializationSettled = false;
+  const materialization = fixture.workspace.materializeProjectRuntime(project.projectId).then(
+    (value) => {
+      materializationSettled = true;
+      return { value, error: null };
+    },
+    (error) => {
+      materializationSettled = true;
+      return { value: null, error };
+    }
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  try {
+    assert.equal(materializationSettled, false);
+  } finally {
+    releaseMutation();
+  }
+  await activeMutation;
+  const result = await materialization;
+  assert.equal(result.error, null);
+  assert.equal(result.value.projectId, project.projectId);
+});
+
 test('screenplay overwrite restores the original file when installing the replacement fails', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'prompt-studio-screenplay-rollback-'));
   t.after(async () => rm(root, { recursive: true, force: true }));

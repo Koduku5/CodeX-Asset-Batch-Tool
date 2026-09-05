@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { validateImportance } from './asset-importance.mjs';
 
-export const CURRENT_FORMAL_ASSETS_VERSION = 1;
+export const CURRENT_FORMAL_ASSETS_VERSION = 2;
 export const CURRENT_FORMAL_ASSETS_KIND = 'formal-assets-current';
 export const CURRENT_FORMAL_ASSET_CATEGORIES = Object.freeze([
   'characters', 'creatures', 'extras', 'scenes', 'props'
@@ -11,11 +12,11 @@ export const CURRENT_FORMAL_ASSET_CATEGORIES = Object.freeze([
 const MAX_FORMAL_ASSETS_BYTES = 128 * 1024 * 1024;
 const MAX_FORMAL_ASSETS = 50_000;
 const MAX_ASSET_NAME_LENGTH = 200;
-const MAX_APPEARANCE_SETTING_LENGTH = 64 * 1024;
+const MAX_SCRIPT_SETTING_LENGTH = 64 * 1024;
 const MAX_PRODUCTION_NOTES_LENGTH = 1024 * 1024;
 const DOCUMENT_KEYS = ['assets', 'kind', 'version'];
 const BASE_ASSET_KEYS = [
-  'appearanceCount', 'appearanceSetting', 'assetId', 'assetName', 'category', 'sourceOrder'
+  'appearanceCount', 'assetId', 'assetName', 'category', 'scriptSetting', 'sourceOrder'
 ];
 const NOTED_ASSET_KEYS = [...BASE_ASSET_KEYS, 'productionNotes'];
 const CATEGORY_TO_SHEET = Object.freeze({
@@ -49,14 +50,16 @@ const serializedSha256 = (value) => createHash('sha256').update(value).digest('h
 
 const normalizeAsset = (asset, index) => {
   const hasNotes = isObject(asset) && Object.hasOwn(asset, 'productionNotes');
-  if (!exactKeys(asset, hasNotes ? NOTED_ASSET_KEYS : BASE_ASSET_KEYS)) {
+  const hasImportance = isObject(asset) && Object.hasOwn(asset, 'importance');
+  if (!exactKeys(asset, [...(hasNotes ? NOTED_ASSET_KEYS : BASE_ASSET_KEYS), ...(hasImportance ? ['importance'] : [])])) {
     fail(`正式资产第 ${index + 1} 项字段不符合当前合同`);
   }
   const category = cleanText(asset.category);
+  if (hasImportance) validateImportance(asset.importance);
   const assetId = cleanText(asset.assetId);
   const assetName = cleanText(asset.assetName);
-  const appearanceSetting = typeof asset.appearanceSetting === 'string'
-    ? asset.appearanceSetting.normalize('NFC').trim()
+  const scriptSetting = typeof asset.scriptSetting === 'string'
+    ? asset.scriptSetting.normalize('NFC').trim()
     : null;
   const productionNotes = hasNotes ? cleanText(asset.productionNotes) : null;
   if (!CURRENT_FORMAL_ASSET_CATEGORIES.includes(category)) {
@@ -68,8 +71,8 @@ const normalizeAsset = (asset, index) => {
   if (!assetName || assetName.length > MAX_ASSET_NAME_LENGTH) {
     fail(`正式资产第 ${index + 1} 项 assetName 无效`);
   }
-  if (appearanceSetting === null || appearanceSetting.length > MAX_APPEARANCE_SETTING_LENGTH) {
-    fail(`正式资产第 ${index + 1} 项 appearanceSetting 无效`);
+  if (scriptSetting === null || scriptSetting.length > MAX_SCRIPT_SETTING_LENGTH) {
+    fail(`正式资产第 ${index + 1} 项 scriptSetting 无效`);
   }
   if (asset.appearanceCount !== null
     && (!Number.isSafeInteger(asset.appearanceCount) || asset.appearanceCount < 1)) {
@@ -85,9 +88,10 @@ const normalizeAsset = (asset, index) => {
     assetId,
     category,
     assetName,
-    appearanceSetting,
+    scriptSetting,
     appearanceCount: asset.appearanceCount,
     sourceOrder: asset.sourceOrder,
+    ...(hasImportance ? { importance: structuredClone(asset.importance) } : {}),
     ...(hasNotes ? { productionNotes } : {})
   });
 };
@@ -129,10 +133,11 @@ export const formalAssetsDocumentBySheet = (document) => {
     bySheet.get(CATEGORY_TO_SHEET[asset.category]).push(Object.freeze({
       assetId: asset.assetId,
       assetName: asset.assetName,
-      appearanceSetting: asset.appearanceSetting,
+      scriptSetting: asset.scriptSetting,
       appearanceCount: asset.appearanceCount,
       sourceOrder: asset.sourceOrder,
       rowNumber: asset.sourceOrder + 1,
+      ...(asset.importance ? { importance: structuredClone(asset.importance) } : {}),
       ...(Object.hasOwn(asset, 'productionNotes')
         ? { productionNotes: asset.productionNotes }
         : {})
@@ -153,12 +158,13 @@ export const normalizeExternalRegistrationToFormalAssets = (registration) => {
       assetId: record.assetId,
       category,
       assetName: record.assetName,
-      appearanceSetting: cleanText(record.scriptSetting),
+      scriptSetting: cleanText(record.scriptSetting),
       appearanceCount: Number.isSafeInteger(record.appearanceCount) && record.appearanceCount > 0
         ? record.appearanceCount
         : null,
       sourceOrder: ++sourceOrder,
-      productionNotes: record.productionNotes
+      productionNotes: record.productionNotes,
+      ...(record.importance ? { importance: validateImportance(record.importance) } : {})
     }));
   });
   if (Number.isInteger(registration.assetCount) && registration.assetCount !== assets.length) {

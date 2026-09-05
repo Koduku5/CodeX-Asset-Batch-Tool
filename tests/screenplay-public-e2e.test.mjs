@@ -120,8 +120,8 @@ test('public screenplay route completes the real short-script seam at Excel and 
       await invocation.recordAttemptIdentity(identity);
       const candidates = invocation.category === 'characters' ? [{
         proposedName: '林默',
-        appearanceSetting: '黑发青年，深色风衣',
-        evidence: [byteSpanFor(invocation.episode, '林默')]
+        scriptSetting: '',
+        occurrenceFacts: [byteSpanFor(invocation.episode, '林默')]
       }] : [];
       return {
         ...identity,
@@ -129,23 +129,28 @@ test('public screenplay route completes the real short-script seam at Excel and 
           episodeIndex: invocation.episodeIndex,
           category: invocation.category,
           sourceFingerprint: invocation.sourceFingerprint,
-          candidates
+          narrativeEvents: [],
+          entities: candidates.map((candidate) => ({ name: candidate.proposedName, aliases: [],
+            evidence: candidate.occurrenceFacts, visualForms: [{ proposedName: candidate.proposedName,
+              scriptSetting: candidate.scriptSetting, evidence: candidate.occurrenceFacts }] }))
         },
         toolCalls: []
       };
     }),
     runMergeTurn: (invocation, control) => withTrackedTurn('merge', invocation, async (identity) => {
       await control.recordInvocationIdentity(identity);
-      const candidates = invocation.episodeCandidateResults.flatMap((result) => result.candidates);
+      const candidates = invocation.candidates;
       return {
         operations: candidates.length === 0 ? [] : [{
           type: 'group',
           category: 'characters',
           candidateIds: candidates.map(({ candidateId }) => candidateId),
           referenceCandidateId: candidates[0].candidateId,
+          identityCandidateId: candidates[0].candidateId,
+          entityId: '', visualId: '', visualVersion: 0, decision: 'new',
           reviewReasons: [],
           inputFingerprint: invocation.inputFingerprint,
-          rulesFingerprint: invocation.rules.fingerprint
+          rulesFingerprint: invocation.rulesFingerprint
         }]
       };
     }),

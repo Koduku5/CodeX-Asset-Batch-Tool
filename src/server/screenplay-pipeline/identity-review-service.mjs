@@ -1,10 +1,15 @@
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
+import { validAssetIdentity } from './asset-identity-contract.mjs';
+import { canAssignCandidateCategory, compatibleActorSubjects } from './actor-classification.mjs';
 import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORIES,
-  EPISODE_CANDIDATE_CATEGORY_TOKENS,
   jsonSha256
 } from './episode-candidate-schema.mjs';
+import {
+  allocateFormalAssetPublication,
+  occurrenceFactsForCandidates
+} from './asset-seal-projection.mjs';
 import { readMergeAttemptStates } from './merge-block-attempt-state.mjs';
 import { readMergeBlocks } from './first-merge-block-state.mjs';
 import { MergePartitionStore } from './first-merge-partition-store.mjs';
@@ -32,10 +37,16 @@ const validatedPartitionInputs = (partition, candidateResults) => {
     }
     for (const candidateId of group.candidateIds) {
       const candidate = candidateById.get(candidateId);
-      if (!candidate || candidate.category !== group.category || assigned.has(candidateId)) {
+      if (!candidate || !(group.identity ? canAssignCandidateCategory(candidate, group.category)
+        : candidate.category === group.category) || assigned.has(candidateId)) {
         fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核来源候选与最终 partition 归属不一致');
       }
       assigned.add(candidateId);
+    }
+    if (group.identity && (!canAssignCandidateCategory(candidateById.get(group.identity.identityCandidateId), group.category)
+      || !compatibleActorSubjects([candidateById.get(group.identity.identityCandidateId),
+        ...group.candidateIds.map((id) => candidateById.get(id))]))) {
+      fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核来源实体与类别不兼容');
     }
   }
   if (assigned.size !== candidates.length) {
@@ -44,9 +55,9 @@ const validatedPartitionInputs = (partition, candidateResults) => {
   return { candidates, candidateById, candidateIds: assigned };
 };
 
-const combinedAppearance = (candidates) => [...new Set(candidates
-  .map(({ appearanceSetting }) => (
-    typeof appearanceSetting === 'string' ? appearanceSetting.normalize('NFC').trim() : ''
+const combinedScriptSetting = (candidates) => [...new Set(candidates
+  .map(({ scriptSetting }) => (
+    typeof scriptSetting === 'string' ? scriptSetting.normalize('NFC').trim() : ''
   ))
   .filter(Boolean))]
   .join('\n\n');
@@ -57,7 +68,8 @@ const initialAssets = (partition, candidateById) => partition.groups.map((group)
     draftAssetId: `draft-${group.groupId}`,
     category: group.category,
     assetName: candidateById.get(group.referenceCandidateId).proposedName,
-    appearanceSetting: combinedAppearance(candidates),
+    scriptSetting: combinedScriptSetting(candidates),
+    ...(group.identity ? { identity: structuredClone(group.identity) } : {}),
     candidateIds: [...group.candidateIds]
   };
 });
@@ -66,12 +78,12 @@ const unresolvedCases = (partition, candidateById) => {
   return partition.groups.map((group) => {
     const candidates = group.candidateIds.map((candidateId) => candidateById.get(candidateId));
     const conflictTypes = [...(Array.isArray(group.reviewReasons) ? group.reviewReasons : [])];
-    if (new Set(candidates.map(({ proposedName }) => proposedName)).size > 1
+    if (!group.identity && new Set(candidates.map(({ proposedName }) => proposedName)).size > 1
       && !conflictTypes.includes('name')) conflictTypes.push('name');
     const detailedAppearances = new Set(
-      candidates.map(({ appearanceSetting }) => appearanceSetting).filter(Boolean)
+      candidates.map(({ scriptSetting }) => scriptSetting).filter(Boolean)
     );
-    if (detailedAppearances.size > 1) {
+    if (!group.identity && detailedAppearances.size > 1) {
       if (!conflictTypes.includes('visual_form')) conflictTypes.push('visual_form');
     }
     return {
@@ -88,6 +100,12 @@ const unresolvedCases = (partition, candidateById) => {
 
 const conflictId = (caseId, conflictType) => `${caseId}::${conflictType}`;
 
+const pendingBindings = (revision, partition, candidateById) => partition.groups.some((group) => group.identity)
+  ? revision.assets.filter((asset) => !asset.identity || asset.identity.decision === 'pending').map((asset) => ({
+      caseId: `binding-${asset.draftAssetId}`, category: asset.category, candidateIds: asset.candidateIds,
+      conflictTypes: ['identity', 'visual_form'], candidates: asset.candidateIds.map((id) => candidateById.get(id))
+    })) : [];
+
 const publicReview = (revision, partition, candidateById) => Object.freeze({
   sourceRevision: Object.freeze(sourceReference(partition)),
   draft: Object.freeze({
@@ -97,12 +115,12 @@ const publicReview = (revision, partition, candidateById) => Object.freeze({
     deletedCandidateIds: [...revision.deletedCandidateIds],
     resolvedConflictIds: [...revision.resolvedConflictIds]
   }),
-  unresolvedCases: Object.freeze(unresolvedCases(partition, candidateById).flatMap((reviewCase) => {
+  unresolvedCases: Object.freeze([...pendingBindings(revision, partition, candidateById), ...unresolvedCases(partition, candidateById).flatMap((reviewCase) => {
     const conflictTypes = reviewCase.conflictTypes.filter((conflictType) => (
       !revision.resolvedConflictIds.includes(conflictId(reviewCase.caseId, conflictType))
     ));
     return conflictTypes.length === 0 ? [] : [{ ...reviewCase, conflictTypes }];
-  }))
+  })])
 });
 
 const loadReviewAuthority = async ({ projectRoot, document, maybeFault }) => {
@@ -153,7 +171,18 @@ const applyCommand = (revision, command, operationId, candidateById) => {
   const deletedCandidateIds = [...revision.deletedCandidateIds];
   let touchedCandidateIds;
   let resolvedConflictTypes;
-  if (exactKeys(command, ['assetName', 'draftAssetId', 'type']) && command.type === 'rename') {
+  if (exactKeys(command, ['draftAssetId', 'identity', 'type']) && command.type === 'set_identity') {
+    const asset = requireAsset(assets, command.draftAssetId);
+    if (!validAssetIdentity(command.identity)
+      || !canAssignCandidateCategory(candidateById.get(command.identity.identityCandidateId), asset.category)
+      || !compatibleActorSubjects([candidateById.get(command.identity.identityCandidateId),
+        ...asset.candidateIds.map((id) => candidateById.get(id))])) {
+      fail('IDENTITY_REVIEW_COMMAND_INVALID', '实体或视觉归属无效');
+    }
+    asset.identity = structuredClone(command.identity);
+    touchedCandidateIds = [...asset.candidateIds];
+    resolvedConflictTypes = command.identity.decision === 'pending' ? [] : ['identity', 'visual_form'];
+  } else if (exactKeys(command, ['assetName', 'draftAssetId', 'type']) && command.type === 'rename') {
     const asset = requireAsset(assets, command.draftAssetId);
     if (typeof command.assetName !== 'string' || !command.assetName.trim()) {
       fail('IDENTITY_REVIEW_COMMAND_INVALID', '视觉资产名称不能为空');
@@ -190,7 +219,7 @@ const applyCommand = (revision, command, operationId, candidateById) => {
       draftAssetId: selected[0].draftAssetId,
       category: selected[0].category,
       assetName: command.assetName.trim(),
-      appearanceSetting: combinedAppearance(
+      scriptSetting: combinedScriptSetting(
         touchedCandidateIds.map((candidateId) => candidateById.get(candidateId))
       ),
       candidateIds: selected.flatMap(({ candidateIds }) => candidateIds)
@@ -215,7 +244,7 @@ const applyCommand = (revision, command, operationId, candidateById) => {
         draftAssetId: generatedDraftAssetId(operationId, offset, asset.candidateIds),
         category: asset.category,
         assetName: asset.assetName.trim(),
-        appearanceSetting: combinedAppearance(
+        scriptSetting: combinedScriptSetting(
           asset.candidateIds.map((candidateId) => candidateById.get(candidateId))
         ),
         candidateIds: [...asset.candidateIds]
@@ -349,22 +378,11 @@ export const undoIdentityReview = async ({
   });
 };
 
-const allocateFormalAssetIds = (plan) => {
-  const nextByCategory = new Map(EPISODE_CANDIDATE_CATEGORIES.map((category) => [category, 1]));
-  return plan.map((asset) => {
-    const ordinal = nextByCategory.get(asset.category);
-    nextByCategory.set(asset.category, ordinal + 1);
-    return {
-      ...asset,
-      assetId: `${EPISODE_CANDIDATE_CATEGORY_TOKENS[asset.category]}-${String(ordinal).padStart(3, '0')}`
-    };
-  });
-};
-
 const publicApprovedAssetQueue = (revision) => Object.freeze({
   reference: Object.freeze({ sealId: revision.sealId, sealHash: revision.sealHash }),
   sourceRevision: structuredClone(revision.sourceDraft),
-  assets: structuredClone(revision.assets)
+  assets: structuredClone(revision.assets),
+  occurrenceFacts: structuredClone(revision.occurrenceFacts)
 });
 
 const sealIdentityReviewUnderOwner = async ({
@@ -407,20 +425,25 @@ const sealIdentityReviewUnderOwner = async ({
       !source.resolvedConflictIds.includes(conflictId(reviewCase.caseId, conflictType))
     )).map((conflictType) => ({ caseId: reviewCase.caseId, conflictType }))
   ));
-  if (remainingCases.length > 0) {
+  if (remainingCases.length > 0 || pendingBindings(source, authority.partition, authority.candidateById).length > 0) {
     fail('IDENTITY_REVIEW_UNRESOLVED', '仍有未解决的身份、视觉形态、制作资格、类别或名称冲突');
   }
-  const plan = source.assets.map((asset, offset) => ({
-    draftAssetId: asset.draftAssetId,
-    category: asset.category,
-    assetName: asset.assetName,
-    candidateIds: [...asset.candidateIds],
-    appearanceSetting: asset.appearanceSetting,
-    appearanceCount: new Set(asset.candidateIds.map((candidateId) => (
-      authority.candidateById.get(candidateId)?.episodeIndex
-    ))).size,
-    sourceOrder: offset + 1
-  }));
+  const plan = source.assets.map((asset, offset) => {
+    const candidates = asset.candidateIds.map((candidateId) => authority.candidateById.get(candidateId));
+    const episodeIndexes = candidates.map(({ episodeIndex }) => episodeIndex);
+    const firstEpisodeIndex = Math.min(...episodeIndexes);
+    return {
+      draftAssetId: asset.draftAssetId,
+      category: asset.category,
+      assetName: asset.assetName,
+      candidateIds: [...asset.candidateIds],
+      scriptSetting: asset.scriptSetting,
+      appearanceCount: new Set(episodeIndexes).size,
+      occurrenceFacts: occurrenceFactsForCandidates(candidates),
+      firstEpisodeIndex,
+      sourceOrder: offset + 1
+    };
+  });
   if (plan.some(({ appearanceCount, candidateIds }) => appearanceCount < 1 || candidateIds.length < 1)) {
     fail('IDENTITY_REVIEW_SOURCE_INVALID', '封存后的每个视觉资产必须关联至少一个已验证来源候选');
   }
@@ -434,7 +457,7 @@ const sealIdentityReviewUnderOwner = async ({
     sourcePartition: sourceReference(authority.partition),
     operationId,
     planHash,
-    allocateAssets: () => allocateFormalAssetIds(plan)
+    allocatePublication: () => allocateFormalAssetPublication(plan)
   });
   return publicApprovedAssetQueue(revision);
 };

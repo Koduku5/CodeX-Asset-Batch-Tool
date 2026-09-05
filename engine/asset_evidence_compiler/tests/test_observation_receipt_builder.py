@@ -24,7 +24,7 @@ class ObservationReceiptBuilderTest(unittest.TestCase):
         }
         wire = {
             "v": 3,
-            "k": "observation_delta_v3",
+            "k": "observation_delta_v3", "n": [],
             "p": "EP003-P001",
             "h": [],
             "y": [],

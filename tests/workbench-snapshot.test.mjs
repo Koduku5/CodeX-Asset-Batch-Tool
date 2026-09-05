@@ -257,11 +257,11 @@ async function populateRecords(root) {
     writeJson(root, 'cache/累计记录/场景记录.json', [{ id: 'scene-1' }]),
     writeJson(root, 'cache/累计记录/道具记录.json', [{ id: 'prop-1' }]),
     writeJson(root, 'cache/正式资产.json', createCurrentFormalAssetsDocument([
-      { assetId: 'CHAR-001', category: 'characters', assetName: '角色一', appearanceSetting: '', appearanceCount: 1, sourceOrder: 1 },
-      { assetId: 'CREATURE-001', category: 'creatures', assetName: '生物一', appearanceSetting: '', appearanceCount: 1, sourceOrder: 2 },
-      { assetId: 'CREATURE-002', category: 'creatures', assetName: '生物二', appearanceSetting: '', appearanceCount: 1, sourceOrder: 3 },
-      { assetId: 'SCENE-001', category: 'scenes', assetName: '场景一', appearanceSetting: '', appearanceCount: 1, sourceOrder: 4 },
-      { assetId: 'PROP-001', category: 'props', assetName: '道具一', appearanceSetting: '', appearanceCount: 1, sourceOrder: 5 }
+      { assetId: 'CHAR-001', category: 'characters', assetName: '角色一', scriptSetting: '', appearanceCount: 1, sourceOrder: 1 },
+      { assetId: 'CREATURE-001', category: 'creatures', assetName: '生物一', scriptSetting: '', appearanceCount: 1, sourceOrder: 2 },
+      { assetId: 'CREATURE-002', category: 'creatures', assetName: '生物二', scriptSetting: '', appearanceCount: 1, sourceOrder: 3 },
+      { assetId: 'SCENE-001', category: 'scenes', assetName: '场景一', scriptSetting: '', appearanceCount: 1, sourceOrder: 4 },
+      { assetId: 'PROP-001', category: 'props', assetName: '道具一', scriptSetting: '', appearanceCount: 1, sourceOrder: 5 }
     ])),
     writeJson(root, 'cache/累计记录/世界观记录.json', { records: [{ id: 'world-1' }] }),
     writeJson(root, 'cache/待确认记录.json', [{ id: 'pending-1' }]),
@@ -301,10 +301,10 @@ const workbookReceipt = (workbookSha256, scope = null) => createWorkbookScopeRec
 const sealApprovedAssets = async (root, assets = [{
   draftAssetId: 'draft-1',
   candidateIds: ['candidate-1'],
-  assetId: 'CHAR-001',
+  assetId: 'CHAR-001-EP1',
   category: 'characters',
   assetName: '林默',
-  appearanceSetting: '',
+  scriptSetting: '',
   appearanceCount: 1,
   sourceOrder: 1
 }]) => {
@@ -320,7 +320,7 @@ const sealApprovedAssets = async (root, assets = [{
     },
     operationId: 'snapshot-approved-assets',
     planHash: 'c'.repeat(64),
-    allocateAssets: () => assets
+    allocatePublication: () => ({ assets, occurrenceFacts: [] })
   });
 };
 
@@ -486,8 +486,8 @@ test('external v5 queue projects registered asset counts and the configured gene
   await mkdirs(root);
   const confirmedAt = '2026-08-12T00:01:00.000Z';
   await writeJson(root, 'cache/正式资产.json', createCurrentFormalAssetsDocument([
-    { assetId: 'CHAR-001-EP1', category: 'characters', assetName: '角色', appearanceSetting: '', appearanceCount: null, sourceOrder: 1, productionNotes: '角色制作说明' },
-    { assetId: 'SCENE-001-EP1', category: 'scenes', assetName: '场景', appearanceSetting: '', appearanceCount: null, sourceOrder: 2, productionNotes: '场景制作说明' }
+    { assetId: 'CHAR-001-EP1', category: 'characters', assetName: '角色', scriptSetting: '', appearanceCount: null, sourceOrder: 1, productionNotes: '角色制作说明' },
+    { assetId: 'SCENE-001-EP1', category: 'scenes', assetName: '场景', scriptSetting: '', appearanceCount: null, sourceOrder: 2, productionNotes: '场景制作说明' }
   ]));
   await writeJson(root, 'cache/出图队列.json', {
     version: 5,
@@ -1217,7 +1217,6 @@ test('current screenplay-pipeline files drive the original six workbench stage c
   const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, 'cache', 'screenplay', '元数据'), { recursive: true });
   await mkdir(path.join(root, 'cache', 'screenplay', '单集原文'), { recursive: true });
-  await mkdir(path.join(root, 'cache', 'screenplay', '单集正式结果'), { recursive: true });
   await mkdir(path.join(root, 'cache', 'screenplay', '世界观'), { recursive: true });
   await mkdir(path.join(root, 'cache', 'screenplay', '交付'), { recursive: true });
   await mkdir(path.join(root, '输出'), { recursive: true });
@@ -1230,11 +1229,10 @@ test('current screenplay-pipeline files drive the original six workbench stage c
       `cache/screenplay/单集原文/第${String(episodeIndex).padStart(4, '0')}集.json`,
       createEpisodeJsonDocument(reading, reading.episodes[episodeIndex - 1])
     );
-    await writeJson(root, `cache/screenplay/单集正式结果/episode-${episodeIndex}.json`, { episodeIndex });
   }
   await sealApprovedAssets(root);
   await writeJson(root, 'cache/screenplay/正式资产.json', createCurrentFormalAssetsDocument([{
-    assetId: 'CHAR-001', category: 'characters', assetName: '林默', appearanceSetting: '',
+    assetId: 'CHAR-001-EP1', category: 'characters', assetName: '林默', scriptSetting: '',
     appearanceCount: 1, sourceOrder: 1, productionNotes: '保持银灰色常服'
   }]));
   await writeJson(root, 'cache/screenplay/世界观/总览.json', { genre: '都市', content: '完整世界观' });
@@ -1315,7 +1313,7 @@ test('internal screenplay authority ignores external workbook residue until prod
     assetCount: 724
   });
   await writeJson(root, 'cache/screenplay/正式资产.json', createCurrentFormalAssetsDocument([{
-    assetId: 'CHAR-001', category: 'characters', assetName: '错误外部资产', appearanceSetting: '',
+    assetId: 'CHAR-001', category: 'characters', assetName: '错误外部资产', scriptSetting: '',
     appearanceCount: 1, sourceOrder: 1, productionNotes: '不属于内部剧本流程'
   }]));
   const staleWorkbook = Buffer.from('stale external workbook');

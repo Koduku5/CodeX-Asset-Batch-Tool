@@ -461,6 +461,31 @@ export async function runAssetExtractionAction({
     await barrier('visual');
     await serializeMutation(() => callEngine('materialize', 'visual'));
 
+    for (const stage of ['narrative', 'narrative_context']) {
+      emitProgress(stage === 'narrative' ? '正在按实体分页评估剧情重要性' : '正在补读重要性上下文');
+      await serializeMutation(() => callEngine('advance', stage));
+      const inputs = await callEngine('inputs', stage);
+      for (const item of inputs.items) {
+        if (item.status !== 'PENDING') continue;
+        try {
+          if (item.inputOversized) throw new Error('重要性材料超过输入上限，未截断原文');
+          await runPendingItems(stage, { ...inputs, items: [item] }, '剧情重要性');
+        } catch (error) {
+          if (signal?.aborted || error?.outcomeUnknown) throw error;
+          // Failure is a durable unknown assessment, never a fabricated general rating.
+          if (!item.fallbackReceipt) throw error;
+          const receipt = structuredClone(item.fallbackReceipt);
+          receipt.assessments.forEach((assessment) => { assessment.reason = String(error.message).slice(0, 2000); });
+          await serializeMutation(() => callEngine('commit', stage, item.itemId, {
+            inputSha256: item.inputSha256, receipt,
+          }));
+          emitProgress(`剧情重要性 ${item.itemId} 未完成，已保留失败状态`);
+        }
+      }
+      await barrier(stage);
+    }
+    await serializeMutation(() => callEngine('materialize', 'narrative'));
+
     emitProgress('正在本地执行制作资格与五路互斥路由');
     await serializeMutation(() => callEngine('advance', 'production'));
     await barrier('production');

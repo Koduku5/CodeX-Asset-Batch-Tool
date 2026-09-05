@@ -171,7 +171,7 @@ class IdentityShardAggregationTest(unittest.TestCase):
                 store.connection.executemany(
                     "INSERT INTO pair_scores VALUES (?, ?, ?, ?, ?, ?)",
                     [
-                        [left_id, right_id, "local-rules-v3", weight, weight, "AMBIGUOUS"]
+                        [left_id, right_id, "local-rules-v4", weight, weight, "AMBIGUOUS"]
                         for (left_id, right_id), weight in pair_weights.items()
                     ],
                 )

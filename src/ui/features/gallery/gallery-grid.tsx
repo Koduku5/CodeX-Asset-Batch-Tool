@@ -11,6 +11,7 @@ import {
 import type { GalleryAsset, GalleryVersion } from "@/features/gallery/gallery-types"
 import { currentVersionOf } from "@/features/gallery/gallery-types"
 import { cn } from "@/lib/utils"
+import { AssetImportanceBadge } from "@/features/workbench/asset-importance-panel"
 
 const THUMBNAIL_HEIGHT_REM = 10
 
@@ -144,6 +145,7 @@ function GalleryCard({
         />
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-xs font-semibold" title={asset.assetName}>{asset.assetName}</h3>
+          <AssetImportanceBadge assetId={asset.assetId} />
           <p className="truncate font-mono text-[9px] text-muted-foreground" title={asset.assetId}>{asset.assetId}</p>
         </div>
         <button type="button" className="grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive" onClick={onDelete} aria-label={`删除 ${asset.assetName} 的全部图库图片`} title="删除该资产全部图片">

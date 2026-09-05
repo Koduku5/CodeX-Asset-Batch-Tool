@@ -1,0 +1,76 @@
+import { createHash } from 'node:crypto';
+import { fail } from './contracts.mjs';
+
+export const locateKeyEvidence = ({ quote, episode, document }) => {
+  const scene = episode.scenes.find((item) => item.sceneIndex === quote.sceneIndex);
+  if (!scene || typeof quote.text !== 'string' || !quote.text.trim()) {
+    fail('EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID', '关键证据必须包含场次和原文摘录');
+  }
+  const text = Buffer.from(document.normalizedText, 'utf8')
+    .subarray(scene.sourceSpan.startByte, scene.sourceSpan.endByte).toString('utf8');
+  const position = text.indexOf(quote.text);
+  if (position < 0 || text.indexOf(quote.text, position + 1) !== -1) {
+    fail('EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID', '关键证据找不到或定位不唯一，请扩展摘录上下文');
+  }
+  const startByte = scene.sourceSpan.startByte + Buffer.byteLength(text.slice(0, position));
+  return {
+    sceneIndex: scene.sceneIndex,
+    sourceSpan: { startByte, endByte: startByte + Buffer.byteLength(quote.text) },
+    text: quote.text
+  };
+};
+
+// Transport deduplication only. Candidate identities and every distinct source remain intact.
+export const packCandidateEvidence = (candidates) => {
+  const texts = {};
+  const evidence = {};
+  const intern = (text) => {
+    const id = createHash('sha256').update(text).digest('hex');
+    texts[id] = text;
+    return id;
+  };
+  const quoteRef = (candidate, fact) => {
+    const record = {
+      sourceFingerprint: candidate.sourceFingerprint,
+      episodeIndex: candidate.episodeIndex,
+      sceneIndex: fact.sceneIndex,
+      sourceSpan: fact.sourceSpan,
+      textId: intern(fact.text)
+    };
+    const id = createHash('sha256').update(JSON.stringify(record)).digest('hex');
+    evidence[id] = record;
+    return id;
+  };
+  const records = candidates.map((candidate) => ({
+    candidateId: candidate.candidateId,
+    category: candidate.category,
+    episodeIndex: candidate.episodeIndex,
+    entity: candidate.entity ? {
+      localId: candidate.entity.localId,
+      name: candidate.entity.name,
+      ...(candidate.entity.subjectKind ? { subjectKind: candidate.entity.subjectKind } : {}),
+      aliases: candidate.entity.aliases.map((alias) => ({
+        name: alias.name,
+        evidenceIds: alias.evidence.map((fact) => quoteRef(candidate, fact))
+      })),
+      evidenceIds: candidate.entity.evidence.map((fact) => quoteRef(candidate, fact))
+    } : { localId: candidate.candidateId, name: candidate.proposedName, aliases: [], evidenceIds: [] },
+    proposedName: candidate.proposedName,
+    settingTextId: intern(candidate.scriptSetting),
+    evidenceIds: candidate.occurrenceFacts.map((fact) => quoteRef(candidate, fact))
+  }));
+  return { candidates: records, texts, evidence };
+};
+
+export const readEvidenceContext = ({ document, episodeIndex, sceneIndex }) => {
+  const episode = document.episodes.find((item) => item.episodeIndex === episodeIndex);
+  const scene = episode?.scenes.find((item) => item.sceneIndex === sceneIndex);
+  if (!scene) fail('EVIDENCE_SOURCE_INVALID', '证据出处不存在');
+  return {
+    sourceFingerprint: document.sourceFingerprint, episodeIndex, sceneIndex,
+    sourceSpan: scene.sourceSpan,
+    text: Buffer.from(document.normalizedText).subarray(
+      scene.sourceSpan.startByte, scene.sourceSpan.endByte
+    ).toString('utf8')
+  };
+};

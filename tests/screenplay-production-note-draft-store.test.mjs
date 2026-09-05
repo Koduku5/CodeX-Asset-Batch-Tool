@@ -10,14 +10,14 @@ const assets = [{
   assetId: 'CHAR-001',
   category: 'characters',
   assetName: '林默',
-  appearanceSetting: '',
+  scriptSetting: '',
   appearanceCount: 1,
   sourceOrder: 1
 }, {
   assetId: 'PROP-001',
   category: 'props',
   assetName: '铜钥匙',
-  appearanceSetting: '旧铜制钥匙',
+  scriptSetting: '旧铜制钥匙',
   appearanceCount: 1,
   sourceOrder: 2
 }];

@@ -23,7 +23,7 @@ const internalAssets = () => [
     assetId: 'CHAR-001',
     category: 'characters',
     assetName: '林舟',
-    appearanceSetting: '',
+    scriptSetting: '',
     appearanceCount: 2,
     sourceOrder: 1
   },
@@ -31,20 +31,20 @@ const internalAssets = () => [
     assetId: 'PROP-001',
     category: 'props',
     assetName: '铜钥匙',
-    appearanceSetting: '旧铜钥匙，齿纹清楚。',
+    scriptSetting: '旧铜钥匙，齿纹清楚。',
     appearanceCount: 1,
     sourceOrder: 2
   }
 ];
 
-test('current formal asset contract is one exact envelope with six fields plus optional notes', () => {
+test('current formal asset contract contains only production-facing asset rows', () => {
   const document = createCurrentFormalAssetsDocument([
     ...internalAssets(),
     {
       assetId: 'CHR-001-S07',
       category: 'characters',
       assetName: '袁基（常服）',
-      appearanceSetting: '',
+      scriptSetting: '',
       appearanceCount: null,
       sourceOrder: 3,
       productionNotes: '黑色常服，衣料克制。'
@@ -59,6 +59,10 @@ test('current formal asset contract is one exact envelope with six fields plus o
   );
   assert.throws(
     () => validateCurrentFormalAssetsDocument({ ...document, publicationId: 'forbidden' }),
+    /正式资产/u
+  );
+  assert.throws(
+    () => validateCurrentFormalAssetsDocument({ ...document, occurrenceFacts: [] }),
     /正式资产/u
   );
   assert.throws(
@@ -95,12 +99,12 @@ test('external registration normalizes once into the same current formal asset f
   assert.deepEqual(document.assets, [
     {
       assetId: 'CHR-001-S07', category: 'characters', assetName: '袁基（常服）',
-      appearanceSetting: '汉末士族常服。', appearanceCount: null, sourceOrder: 1,
+      scriptSetting: '汉末士族常服。', appearanceCount: null, sourceOrder: 1,
       productionNotes: '玄色常服。'
     },
     {
       assetId: 'PRP-001-S07', category: 'props', assetName: '玉玺',
-      appearanceSetting: '', appearanceCount: 3, sourceOrder: 2,
+      scriptSetting: '', appearanceCount: 3, sourceOrder: 2,
       productionNotes: '白玉方玺。'
     }
   ]);

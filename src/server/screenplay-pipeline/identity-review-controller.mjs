@@ -1,4 +1,5 @@
 import { fail } from './contracts.mjs';
+import { readSeriesChoices, validateSeriesIdentity } from './series-run.mjs';
 import { readMergeBlocks } from './first-merge-block-state.mjs';
 import {
   applyIdentityReviewCommand,
@@ -16,7 +17,11 @@ export const createScreenplayIdentityReviewController = ({
   withFrozenProjectSource,
   trackAdmittedWork,
   reviewMaybeFault,
-  sealMaybeFault
+  sealMaybeFault,
+  afterSeal = async () => {},
+  beforeSeal = async () => {},
+  withSeal = (_project, operation) => operation(),
+  refreshSeries = async () => {}
 }) => {
   const runReviewMutation = async ({ projectId, operationId = null }, operation) => {
     if (typeof operation !== 'function') throw new TypeError('review operation must be a function');
@@ -38,7 +43,10 @@ export const createScreenplayIdentityReviewController = ({
             document,
             blocks,
             admission,
-            () => operation({ project, document })
+            async () => {
+              const result = await operation({ project, document });
+              return result?.draft ? { ...result, seriesChoices: await readSeriesChoices(project) } : result;
+            }
           )
         );
       }
@@ -55,16 +63,21 @@ export const createScreenplayIdentityReviewController = ({
 
   const applyReviewCommand = async ({
     projectId, sourceRevision, operationId, command
-  } = {}) => runReviewMutation({ projectId, operationId }, ({ project, document }) => (
-    applyIdentityReviewCommand({
+  } = {}) => runReviewMutation({ projectId, operationId }, async ({ project, document }) => {
+    if (command?.type === 'refresh_series' && Object.keys(command).length === 1) {
+      await refreshSeries(project);
+      return startIdentityReview({ projectRoot: project.projectRoot, document });
+    }
+    if (command?.type === 'set_identity') await validateSeriesIdentity(project, command.identity);
+    return applyIdentityReviewCommand({
       projectRoot: project.projectRoot,
       document,
       sourceRevision,
       operationId,
       command,
       maybeFault: reviewMaybeFault ?? undefined
-    })
-  ));
+    });
+  });
 
   const undoReview = async ({
     projectId, sourceRevision, operationId
@@ -85,16 +98,19 @@ export const createScreenplayIdentityReviewController = ({
       fail('IDENTITY_SEAL_ID_AUTHORITY_VIOLATION', '正式 ID 只能由宿主在 seal commit 边界分配');
     }
     const { projectId, sourceRevision, operationId } = request;
-    return runReviewMutation({ projectId, operationId }, ({ project, document }) => (
-      sealIdentityReview({
+    return runReviewMutation({ projectId, operationId }, async ({ project, document }) => withSeal(project, async () => {
+      await beforeSeal(project, sourceRevision);
+      const result = await sealIdentityReview({
         projectRoot: project.projectRoot,
         document,
         sourceRevision,
         operationId,
         reviewMaybeFault: reviewMaybeFault ?? undefined,
         sealMaybeFault: sealMaybeFault ?? undefined
-      })
-    ));
+      });
+      await afterSeal({ project, document });
+      return result;
+    }));
   };
 
   return Object.freeze({ startReview, applyReviewCommand, undoReview, sealReview });

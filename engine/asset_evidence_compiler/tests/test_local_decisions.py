@@ -21,6 +21,17 @@ from engine.asset_evidence_compiler.visual_form_validation import validate_visua
 
 
 class LocalDecisionTest(unittest.TestCase):
+    def test_extra_alias_can_reach_identity_resolution_but_same_job_is_not_hard_merged(self):
+        from engine.asset_evidence_compiler.contracts import LocalSubjectRecord, PairTerminalState
+        from engine.asset_evidence_compiler.pairwise import build_pair_feature, score_local_pair
+
+        guard = LocalSubjectRecord("early", "P1", 1, "S1", "actor", "守卫", source_category="extra")
+        chen = LocalSubjectRecord("late", "P5", 5, "S5", "actor", "陈七",
+                                  aliases=("守卫",), source_category="character")
+        another = LocalSubjectRecord("another", "P6", 6, "S6", "actor", "守卫", source_category="extra")
+        self.assertEqual(score_local_pair(build_pair_feature(guard, chen), guard, chen)[2], PairTerminalState.AMBIGUOUS)
+        self.assertEqual(score_local_pair(build_pair_feature(guard, another), guard, another)[2], PairTerminalState.AMBIGUOUS)
+
     def test_exclusion_audit_promotes_visible_action_but_not_dialogue_name(self) -> None:
         batch = {
             "schemaVersion": 1,
@@ -524,7 +535,7 @@ class LocalDecisionTest(unittest.TestCase):
                 ).fetchall()
             }
             self.assertEqual(states[("S1", "S2")], "AUTO_SAME")
-            self.assertEqual(states[("S3", "S4")], "AUTO_SAME")
+            self.assertEqual(states[("S3", "S4")], "AMBIGUOUS", "同岗位不能证明同一个人或同一群体")
             store.close()
 
 

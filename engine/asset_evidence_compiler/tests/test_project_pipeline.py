@@ -146,7 +146,7 @@ class ProjectPipelineTest(unittest.TestCase):
             )
             wire = {
                 "v": 3,
-                "k": "observation_delta_v3",
+                "k": "observation_delta_v3", "n": [],
                 "p": observation["itemId"],
                 "h": [{
                     "k": shen_yan["key"],
@@ -289,7 +289,7 @@ class ProjectPipelineTest(unittest.TestCase):
             )
             wire = {
                 "v": 3,
-                "k": "observation_delta_v3",
+                "k": "observation_delta_v3", "n": [],
                 "p": observation["itemId"],
                 "h": [{
                     "k": shen_yan["key"], "a": [], "i": [],
@@ -367,7 +367,7 @@ class ProjectPipelineTest(unittest.TestCase):
             )
             wire = {
                 "v": 3,
-                "k": "observation_delta_v3",
+                "k": "observation_delta_v3", "n": [],
                 "p": observation["itemId"],
                 "h": [{
                     "k": shen_yan["key"], "a": [], "i": [],
@@ -691,7 +691,10 @@ class ProjectPipelineTest(unittest.TestCase):
                 if row["name"] == "沈砚"
             )
             wire = {
-                "v": 3, "k": "observation_delta_v3", "p": observation["itemId"],
+                "v": 3, "k": "observation_delta_v3", "n": [{
+                    "summary": "沈砚出现在门口", "participants": [{"subject": shen_yan["key"], "role": "在场"}],
+                    "evidence": [{"block": action_ordinal, "text": packet["block_metadata"][action_ordinal - 1]["source_text"]}],
+                }], "p": observation["itemId"],
                 "h": [{
                     "k": shen_yan["key"], "a": [], "i": [],
                     "m": [action_ordinal],
@@ -742,6 +745,15 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertTrue(materialize_stage(project, "identity")["resumed"])
             self.assertEqual(advance_stage(project, "visual")["items"], [])
             materialize_stage(project, "visual")
+            advance_stage(project, "narrative")
+            for item in read_stage_inputs(project, "narrative")["items"]:
+                payload = self._stage_business_payload(project, "narrative", item["itemId"])
+                receipt = {"assessments": [{"formId": form["formId"], "level": "general", "status": "assessed",
+                    "reason": "当前原文仅交代沈砚在门口。", "tags": [], "focus": "", "evidenceIds": form["evidenceIds"]}
+                    for form in payload["forms"]], "links": [], "requestedSceneIds": []}
+                commit_stage_item(project, "narrative", item["itemId"], {"inputSha256": item["inputSha256"], "receipt": receipt})
+            advance_stage(project, "narrative_context")
+            materialize_stage(project, "narrative")
             production = advance_stage(project, "production")["items"]
             self.assertEqual(len(production), 1)
             self.assertEqual(production[0]["status"], "AUTO")
@@ -804,6 +816,9 @@ class ProjectPipelineTest(unittest.TestCase):
             self.assertEqual(published_projection["phase"], "published")
             self.assertEqual(published_projection["byType"], published["assets"])
             self.assertTrue((formal_root / "累计记录" / "角色记录.json").is_file())
+            narrative_catalog = json.loads((formal_root / "narrative" / "current.json").read_text(encoding="utf-8"))
+            self.assertEqual(next(iter(narrative_catalog["assets"].values()))["importance"]["level"], "general")
+            self.assertTrue(narrative_catalog["events"])
             self.assertTrue((formal_root / "单集正式结果" / "第001集.json").is_file())
             self.assertFalse((project / "cache" / "asset-engine" / "published").exists())
             progress = json.loads(

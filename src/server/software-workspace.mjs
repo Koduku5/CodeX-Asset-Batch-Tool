@@ -66,6 +66,10 @@ import {
   replaceDirectory
 } from './software-workspace/runtime-materialization.mjs';
 import { renameWithRetry } from './software-workspace/rename-retry.mjs';
+import { normalizeSeriesSettings, SeriesAssetLibrary } from './series-assets.mjs';
+import { readScreenplayPipelineState } from './screenplay-pipeline/state-store.mjs';
+import { readMergeBlocks } from './screenplay-pipeline/first-merge-block-state.mjs';
+import { readScreenplayRun } from './screenplay-pipeline/run-control.mjs';
 
 export {
   MAX_SCREENPLAY_BYTES,
@@ -81,6 +85,7 @@ export {
 export class SoftwareWorkspace {
   #initializePromise = null;
   #projectMutations = new Set();
+  #projectMutationCompletions = new Map();
   #projectDeletion;
   #screenplayImports = new Set();
 
@@ -219,15 +224,29 @@ export class SoftwareWorkspace {
     return { canonicalProjectsRoot, canonicalProjectRoot };
   }
 
-  async #withProjectMutation(projectId, operation) {
-    if (this.#projectMutations.has(projectId)) {
-      fail('PROJECT_MUTATION_BUSY', `项目 ${projectId} 正在执行其他项目操作`);
+  async #withProjectMutation(projectId, operation, { waitForActive = false } = {}) {
+    while (this.#projectMutations.has(projectId)) {
+      if (!waitForActive) {
+        fail('PROJECT_MUTATION_BUSY', `项目 ${projectId} 正在执行其他项目操作`);
+      }
+      const completion = this.#projectMutationCompletions.get(projectId);
+      if (!completion) {
+        fail('PROJECT_MUTATION_BUSY', `项目 ${projectId} 的活动操作缺少完成信号`);
+      }
+      await completion;
     }
+    let markCompleted;
+    const completion = new Promise((resolve) => { markCompleted = resolve; });
     this.#projectMutations.add(projectId);
+    this.#projectMutationCompletions.set(projectId, completion);
     try {
       return await operation();
     } finally {
       this.#projectMutations.delete(projectId);
+      if (this.#projectMutationCompletions.get(projectId) === completion) {
+        this.#projectMutationCompletions.delete(projectId);
+      }
+      markCompleted();
     }
   }
 
@@ -331,6 +350,28 @@ export class SoftwareWorkspace {
     });
   }
 
+  async configureSeriesAssets(projectId, settings) {
+    const seriesAssets = normalizeSeriesSettings(settings);
+    return this.#withProjectMutation(projectId, async () => {
+      const project = await this.getProject(projectId);
+      const screenplayState = await readScreenplayPipelineState(project.projectRoot, projectId).catch((error) => {
+        if (error.code === 'SCREENPLAY_NOT_PREPARED') return null;
+        throw error;
+      });
+      if (screenplayState?.document?.phase === 'frozen') {
+        const blocks = await readMergeBlocks(project.projectRoot, screenplayState.document);
+        if (blocks) {
+          const run = await readScreenplayRun(project.projectRoot, screenplayState.document, blocks);
+          if (run && !['completed', 'cancelled'].includes(run.lifecycle)) fail('PROJECT_TASK_BUSY', '当前剧本任务尚未结束，不能改变已冻结的跨季设置');
+        }
+      }
+      if (seriesAssets.enabled) await new SeriesAssetLibrary(this.workspaceRoot).read(seriesAssets.seriesId);
+      const current = await readProjectMetadata(project.projectRoot, projectId, this.maxDisplayNameLength);
+      await writeProjectMetadataAtomically(this.softwareRoot, project.projectRoot, { ...current.document, seriesAssets });
+      return { ...project, seriesAssets };
+    });
+  }
+
   async deleteProject(projectId) {
     validateProjectId(projectId);
     return this.#withProjectMutation(projectId, async () => {
@@ -351,7 +392,7 @@ export class SoftwareWorkspace {
       await this.initialize();
       const project = await this.getProject(projectId);
       return materializeProjectRuntime(this, project);
-    });
+    }, { waitForActive: true });
   }
 
   async importScreenplay(projectId, { filename, buffer, stream, overwrite = false } = {}) {

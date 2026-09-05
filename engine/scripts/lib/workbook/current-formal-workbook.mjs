@@ -17,6 +17,7 @@ import {
   releasePipelineLock
 } from '../pipeline_runtime.mjs';
 import { currentScreenplayStoragePaths } from '../project-storage-layout.mjs';
+import { IMPORTANCE_HEADERS, importanceWorkbookCells } from '../asset-importance.mjs';
 import {
   commitPreparedWorkbookDelivery,
   prepareWorkbookDelivery,
@@ -28,30 +29,17 @@ import {
 } from './scope-receipt.mjs';
 
 const SHEET_SPECS = Object.freeze([
-  Object.freeze({
-    sheetName: '角色', tableName: 'CharacterAssets',
-    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '状态', '最终确认', '返修意见'])
-  }),
-  Object.freeze({
-    sheetName: '生物', tableName: 'CreatureAssets',
-    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '状态', '最终确认', '返修意见'])
-  }),
-  Object.freeze({
-    sheetName: '群演', tableName: 'ExtraAssets',
-    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '审核', '返修建议'])
-  }),
-  Object.freeze({
-    sheetName: '场景', tableName: 'SceneAssets',
-    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '审核', '最终确认', '返修建议'])
-  }),
-  Object.freeze({
-    sheetName: '道具', tableName: 'PropAssets',
-    workflowHeaders: Object.freeze(['自动化', '负责人', '精修', '状态', '最终确认', '返修建议'])
-  })
+  Object.freeze({ sheetName: '角色', tableName: 'CharacterAssets' }),
+  Object.freeze({ sheetName: '生物', tableName: 'CreatureAssets' }),
+  Object.freeze({ sheetName: '群演', tableName: 'ExtraAssets' }),
+  Object.freeze({ sheetName: '场景', tableName: 'SceneAssets' }),
+  Object.freeze({ sheetName: '道具', tableName: 'PropAssets' })
 ]);
-const DELIVERY_SHEET_NAMES = Object.freeze(['剧本解析', ...SHEET_SPECS.map(({ sheetName }) => sheetName)]);
-const CORE_HEADERS = Object.freeze(['资产ID', '资产名称', '制作说明', '外观设定', '出场次数']);
-const CORE_COLUMN_WIDTHS = Object.freeze([18, 24, 54, 48, 12]);
+const DELIVERY_SHEET_NAMES = Object.freeze([
+  '剧本解析', ...SHEET_SPECS.map(({ sheetName }) => sheetName)
+]);
+const CORE_HEADERS = Object.freeze(['资产ID', '资产名称', '制作说明', '剧本设定', ...IMPORTANCE_HEADERS]);
+const CORE_COLUMN_WIDTHS = Object.freeze([20, 24, 54, 64, 14, 20, 54, 42, 32]);
 const MAX_WORLD_OVERVIEW_BYTES = 5 * 1024 * 1024;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 
@@ -110,51 +98,50 @@ const assertReadyFormalAssets = (document) => {
   }
 };
 
-const outputHeadersFor = (spec) => [...CORE_HEADERS, ...spec.workflowHeaders];
+const outputHeadersFor = () => [...CORE_HEADERS];
 const assetRow = (asset) => [
   asset.assetId,
   asset.assetName,
   asset.productionNotes,
-  cleanText(asset.appearanceSetting) || '无详细设定',
-  asset.appearanceCount
+  cleanText(asset.scriptSetting) || '无明确设定',
+  ...importanceWorkbookCells(asset.importance)
 ];
 
-const readPreservedWorkflow = async ({ FileBlob, SpreadsheetFile, workbookPath, specs }) => {
+const validateExistingWorkbook = async ({ FileBlob, SpreadsheetFile, workbookPath, specs }) => {
   const workbook = await SpreadsheetFile.importXlsx(await FileBlob.load(workbookPath));
   const actualSheetNames = workbook.worksheets.items.map(({ name }) => name);
   if (JSON.stringify(actualSheetNames) !== JSON.stringify(DELIVERY_SHEET_NAMES)) {
     throw new Error(`现有最终 Excel 的 Sheet 结构异常，应依次为：${DELIVERY_SHEET_NAMES.join('、')}`);
   }
-  const preserved = new Map();
+  const analysisHeaders = (workbook.worksheets.getItem('剧本解析').getUsedRange(true)?.values?.[0] ?? [])
+    .map((value) => cleanText(String(value ?? '')));
+  if (JSON.stringify(analysisHeaders) !== JSON.stringify(['解析项', '内容'])) {
+    throw new Error('现有最终 Excel 的 剧本解析 表头异常，已停止覆盖以保护人工数据');
+  }
   for (const spec of specs) {
     const headers = outputHeadersFor(spec);
     const rows = workbook.worksheets.getItem(spec.sheetName).getUsedRange(true)?.values ?? [];
-    const actualHeaders = (rows[0] ?? []).slice(0, headers.length).map((value) => cleanText(String(value ?? '')));
+    const actualHeaders = (rows[0] ?? []).map((value) => cleanText(String(value ?? '')));
     if (JSON.stringify(actualHeaders) !== JSON.stringify(headers)) {
       throw new Error(`现有最终 Excel 的 ${spec.sheetName} 表头异常，已停止覆盖以保护人工数据`);
     }
-    if (rows.some((row) => (row ?? []).slice(headers.length).some(cellHasValue))) {
-      throw new Error(`现有最终 Excel 的 ${spec.sheetName} 含固定表头之外的人工列，已停止覆盖`);
+    const expectedColumnCount = actualHeaders.length;
+    const seenAssetIds = new Set();
+    if (rows.some((row) => (row ?? []).slice(expectedColumnCount).some(cellHasValue))) {
+      throw new Error(`现有最终 Excel 的 ${spec.sheetName} 含已知表头之外的人工列，已停止覆盖`);
     }
-    const byAssetId = new Map();
     for (let rowIndex = 1; rowIndex < rows.length; rowIndex += 1) {
       const row = rows[rowIndex] ?? [];
       const assetId = cleanText(row[0]);
       const hasContent = row.some(cellHasValue);
       if (!hasContent) continue;
       if (!assetId) throw new Error(`现有最终 Excel ${spec.sheetName}!A${rowIndex + 1} 缺少资产ID`);
-      if (byAssetId.has(assetId)) throw new Error(`现有最终 Excel ${spec.sheetName} 存在重复资产ID：${assetId}`);
-      byAssetId.set(assetId, Array.from(
-        { length: spec.workflowHeaders.length },
-        (_, index) => assertExcelCellValue(
-          row[CORE_HEADERS.length + index] ?? null,
-          `${spec.sheetName}!${columnName(CORE_HEADERS.length + index)}${rowIndex + 1}`
-        )
-      ));
+      if (seenAssetIds.has(assetId)) {
+        throw new Error(`现有最终 Excel ${spec.sheetName} 存在重复资产ID：${assetId}`);
+      }
+      seenAssetIds.add(assetId);
     }
-    preserved.set(spec.sheetName, byAssetId);
   }
-  return preserved;
 };
 
 const formatSheet = ({ sheet, headers, rows, tableName, columnWidths }) => {
@@ -199,7 +186,7 @@ const formatSheet = ({ sheet, headers, rows, tableName, columnWidths }) => {
   table.showFilterButton = true;
 };
 
-const createWorkbook = async ({ document, world, preserved }) => {
+const createWorkbook = async ({ document, world }) => {
   const { Workbook, SpreadsheetFile } = await loadArtifactTool();
   const workbook = Workbook.create();
   const analysis = workbook.worksheets.add('剧本解析');
@@ -217,22 +204,18 @@ const createWorkbook = async ({ document, world, preserved }) => {
   const bySheet = formalAssetsDocumentBySheet(document);
   for (const spec of SHEET_SPECS) {
     const headers = outputHeadersFor(spec);
-    const existingById = preserved.get(spec.sheetName) ?? new Map();
-    const rows = bySheet.get(spec.sheetName).map((asset, rowIndex) => [
-      ...assetRow(asset),
-      ...(existingById.get(asset.assetId)
-        ?? Array.from({ length: spec.workflowHeaders.length }, () => null))
-    ].map((value, columnIndex) => assertExcelCellValue(
+    const rows = bySheet.get(spec.sheetName).map((asset, rowIndex) => assetRow(asset)
+      .map((value, columnIndex) => assertExcelCellValue(
       value,
       `${spec.sheetName}!${columnName(columnIndex)}${rowIndex + 2}`
-    )));
+      )));
     const sheet = workbook.worksheets.add(spec.sheetName);
     formatSheet({
       sheet,
       headers,
       rows,
       tableName: spec.tableName,
-      columnWidths: [...CORE_COLUMN_WIDTHS, ...spec.workflowHeaders.map(() => 16)]
+      columnWidths: CORE_COLUMN_WIDTHS
     });
   }
   return Object.freeze({ workbook, SpreadsheetFile });
@@ -361,9 +344,9 @@ export const buildCurrentFormalWorkbook = async ({
     }
     assertReadyFormalAssets(formal.document);
     const artifactTool = await loadArtifactTool();
-    const preserved = existingWorkbookSnapshot.exists
-      ? await readPreservedWorkflow({ ...artifactTool, workbookPath, specs: SHEET_SPECS })
-      : new Map();
+    if (existingWorkbookSnapshot.exists) {
+      await validateExistingWorkbook({ ...artifactTool, workbookPath, specs: SHEET_SPECS });
+    }
     if (existingWorkbookSnapshot.exists) {
       const afterRead = await readStableFileSnapshot(workbookPath);
       if (!snapshotsMatch(existingWorkbookSnapshot, afterRead)) {
@@ -371,7 +354,7 @@ export const buildCurrentFormalWorkbook = async ({
       }
     }
     const { workbook, SpreadsheetFile } = await createWorkbook({
-      document: formal.document, world, preserved
+      document: formal.document, world
     });
     await fs.mkdir(outputRoot, { recursive: true });
     await assertSafeOutputPath(root, outputRoot, { targetMayBeMissing: false });

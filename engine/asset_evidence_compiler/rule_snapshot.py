@@ -10,6 +10,7 @@ _EPISODE_REFERENCES = (
     "compiler-observation-contract.md",
     "observation-category-ontology.md",
     "observation-mode.md",
+    "narrative-importance.md",
 )
 
 

@@ -442,6 +442,10 @@ def stage_input_descriptors(
                 "outputSchema": item["payload"]["outputSchema"],
                 "sdkOutputSchema": item["payload"]["sdkOutputSchema"],
             })
+            if item["payload"]["stage"] in ("narrative", "narrative_context"):
+                from .narrative_importance import failed_receipt, MAX_INPUT_BYTES
+                descriptor["fallbackReceipt"] = failed_receipt(item["payload"]["businessPayload"], "重要性评估失败，可重试")
+                descriptor["inputOversized"] = len(item["payload"]["prompt"].encode("utf-8")) > MAX_INPUT_BYTES
         descriptors.append(descriptor)
     if paths is None or run_id is None or stage is None:
         return descriptors

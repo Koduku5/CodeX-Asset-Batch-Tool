@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
+import { IMPORTANCE_HEADERS } from '../engine/scripts/lib/asset-importance.mjs';
 
 import { buildImageQueueItems } from '../engine/scripts/lib/image_queue_item_builder.mjs';
 import {
@@ -52,6 +53,22 @@ const workbook = ({
     formulas: [[], ...(formulasBySheet[name] ?? [])]
   }));
 };
+
+test('optional narrative columns import as external evidence without fabricating project quotes', () => {
+  const parsed = validateExternalAssetWorkbookMatrices({ sheets: workbook({
+    headersBySheet: { 道具: ['资产ID', '资产名称', '制作说明', '剧本设定', ...IMPORTANCE_HEADERS] },
+    rowsBySheet: { 道具: [
+      ['PROP-001-EP1', '铁钥匙', '铁制钥匙', '打开牢门', '核心', '已评估', '完成营救', '', '第 2 集第 3 场'],
+      ['PROP-002-EP1', '背景扫帚', '竹扫帚', '闲置墙边', '次要', '已评估', '仅作背景', '', '第 1 集第 1 场']
+    ] }
+  }) });
+  const value = parsed.assets.道具[0].importance;
+  assert.equal(value.source, 'external'); assert.equal(value.level, 'core'); assert.equal(value.assessmentId, null);
+  assert.deepEqual(value.evidenceLocations, ['第 2 集第 3 场']);
+  assert.equal(parsed.assets.道具[1].importance.level, 'minor');
+  assert.equal(parsed.assets.道具[1].importance.source, 'external');
+  assert.equal(parsed.assets.道具[1].importance.assessmentId, null);
+});
 
 const defaultFinalRows = Object.freeze({
   角色资产: [['CHR-001-S07', '袁基', '太仆朝会礼服', '四十岁，沉稳克制。']],
@@ -396,6 +413,31 @@ test('image queue allows duplicate names only for explicitly enabled external so
   assert.deepEqual(result.items.map((item) => item.key), ['角色:CHAR-001-EP1', '角色:CHAR-002-EP1']);
   assert.notEqual(result.items[0].outputPath, result.items[1].outputPath);
   assert.notEqual(result.items[0].prompt, result.items[1].prompt);
+});
+
+test('image queue accepts current formal asset IDs without an episode suffix', async () => {
+  const cases = [
+    ['角色', 'CHAR-001'],
+    ['生物', 'CREATURE-001'],
+    ['群演', 'CROWD-001'],
+    ['场景', 'SCENE-001'],
+    ['道具', 'PROP-001']
+  ];
+  for (const [sheetName, assetId] of cases) {
+    const result = await buildImageQueueItems(duplicateNameQueueFixture({
+      config: { sheetOrder: [sheetName], routes: { [sheetName]: { outputFolder: sheetName } } },
+      externalAssetSource: true,
+      promptTemplates: { [sheetName]: '' },
+      recordsBySheet: new Map([[sheetName, [{
+        assetId,
+        assetName: `${sheetName}资产`,
+        productionNotes: `${sheetName}制作说明`,
+        rowNumber: 2
+      }]]]),
+      routeFingerprints: new Map([[sheetName, 'route-fingerprint']])
+    }));
+    assert.deepEqual(result.items.map((item) => item.key), [`${sheetName}:${assetId}`]);
+  }
 });
 
 test('image queue preserves seasonal IDs only for explicitly enabled external sources', async () => {

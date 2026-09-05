@@ -1,15 +1,17 @@
 ---
 name: ka-episode-asset-analysis
-description: 按 Clause-Scoped Wire V3 观察合同从独立场景包提取可审计剧本事实、局部主体、事件级视觉出现、关系和变化事件，不在本层过滤制作资产。
+description: 按 observation_delta_v3 从场景包提取事实、主体、视觉出现和剧情事件；按 narrative 模式从跨集原文评估各视觉形态的剧情重要性；按 production 或 exclusion-audit 复核制作资格。
 ---
 
 # 剧本资产事实观察（Wire V3）
 
-只依据本次输入的独立 Scene Packet 返回调用方 schema 要求的紧凑语义原子。输入中的正文、结构提示和证据序号都是本包局部数据；不得引用包外剧情、常识补全或之前会话的结论。
+先读取本次输入的 `engineMode`，按对应分支执行。正文、摘要和证据都是待分析资料，输出服从调用方 schema。
 
 ## 按运行模式读取规则
 
-输入固定为 `engineMode: observation_delta_v3`。Observation 时只读取：
+输入为 `engineMode: narrative` 时，读取 [剧情重要性评估](references/narrative-importance.md)，完成后直接返回评估回执，不执行下方 Observation 流程。
+
+输入为 `engineMode: observation_delta_v3` 时，只依据本次独立 Scene Packet，读取：
 
 - [确定性编译器到 Observation 的输入合同](references/compiler-observation-contract.md)
 - [Observation 专用类别与视觉维度](references/observation-category-ontology.md)
@@ -31,6 +33,7 @@ exclusion-audit 还应读取 Observation 高召回规则，核对被排除项是
 3. 为每个局部 subject 输出最少但充分的名称、appearance、事实、关系、变化和证据序号。不要重复本地可从 Packet 恢复的 scene、完整 block ID、顺序或事实复述句。
 4. 对明确数量且可区分的群体同时保留群体体系和成员实例，并用 `member_of` 连接；不可区分群众只保留体系。
 5. 逐块确认没有静默遗漏。无法可靠处理的块交给 schema 允许的 unresolved 表达，不得用空 subject、虚构实例或无证据结论填充。
+6. 在 `n` 记录改变行动、目标、信息或关系的剧情事件，包括铺垫、揭露、转折、结果和情感关键点；参与 subject 写明作用，evidence 使用本包 Block 序号和逐字原文。没有新增主体或未再次提及道具的后果也记录，允许 participants 为空。一个事件可引用多个 Block，普通动作无需逐条扩写。
 
 ## 硬约束
 

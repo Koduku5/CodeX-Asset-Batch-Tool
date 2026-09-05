@@ -157,12 +157,13 @@ const inMemoryProductionNoteDraftStore = ({ onClearSettled = null } = {}) => {
 test('delivery durably arms an identityless production-note dispatch before invoking the SDK', async () => {
   const asset = {
     assetId: 'CHAR-001', category: 'characters', assetName: '林默',
-    appearanceSetting: '', appearanceCount: 1, sourceOrder: 1
+    scriptSetting: '', appearanceCount: 1, sourceOrder: 1
   };
   const approved = {
     sealId: '00000000-0000-4000-8000-000000000030',
     sealHash: '2'.repeat(64),
-    assets: [asset]
+    assets: [asset],
+    occurrenceFacts: []
   };
   const draftStore = inMemoryProductionNoteDraftStore();
   let markerAtDispatch = null;
@@ -230,7 +231,7 @@ test('production notes never retry an exact turn whose terminal outcome is unkno
     loadFormalAsset: async () => ({
       asset: {
         assetId: 'CHAR-001', category: 'characters', assetName: '林默',
-        appearanceSetting: '', appearanceCount: 1, sourceOrder: 1
+        scriptSetting: '', appearanceCount: 1, sourceOrder: 1
       }
     }),
     addProductionNotes: async () => { writes += 1; },
@@ -247,12 +248,13 @@ test('production notes never retry an exact turn whose terminal outcome is unkno
 test('a completed production-note turn with invalid output is settled before a new turn', async () => {
   const asset = {
     assetId: 'CHAR-001', category: 'characters', assetName: '林默',
-    appearanceSetting: '', appearanceCount: 1, sourceOrder: 1
+    scriptSetting: '', appearanceCount: 1, sourceOrder: 1
   };
   const approved = {
     sealId: '00000000-0000-4000-8000-000000000034',
     sealHash: '6'.repeat(64),
-    assets: [asset]
+    assets: [asset],
+    occurrenceFacts: []
   };
   const settledDispatches = [];
   const draftStore = inMemoryProductionNoteDraftStore({
@@ -274,7 +276,12 @@ test('a completed production-note turn with invalid output is settled before a n
     readCurrentFormalAssets: async () => structuredClone(formal),
     createProductionNoteDraftStore: () => draftStore,
     writeCurrentFormalAssets: async (_projectRoot, input) => {
-      formal = { document: { assets: structuredClone(input.assets) }, sha256: 'f'.repeat(64) };
+      formal = {
+        document: {
+          assets: structuredClone(input.assets)
+        },
+        sha256: 'f'.repeat(64)
+      };
       return structuredClone(formal);
     },
     readPrompt: async () => '提示',
@@ -320,12 +327,13 @@ test('a completed production-note turn with invalid output is settled before a n
 test('delivery persists an unknown exact production-note turn and only retries after failed-terminal reconciliation', async () => {
   const asset = {
     assetId: 'CHAR-001', category: 'characters', assetName: '林默',
-    appearanceSetting: '', appearanceCount: 1, sourceOrder: 1
+    scriptSetting: '', appearanceCount: 1, sourceOrder: 1
   };
   const approved = {
     sealId: '00000000-0000-4000-8000-000000000031',
     sealHash: '3'.repeat(64),
-    assets: [asset]
+    assets: [asset],
+    occurrenceFacts: []
   };
   const draftStore = inMemoryProductionNoteDraftStore();
   let formal = null;
@@ -347,7 +355,12 @@ test('delivery persists an unknown exact production-note turn and only retries a
     readCurrentFormalAssets: async () => structuredClone(formal),
     createProductionNoteDraftStore: () => draftStore,
     writeCurrentFormalAssets: async (_projectRoot, input) => {
-      formal = { document: { assets: structuredClone(input.assets) }, sha256: 'f'.repeat(64) };
+      formal = {
+        document: {
+          assets: structuredClone(input.assets)
+        },
+        sha256: 'f'.repeat(64)
+      };
       return structuredClone(formal);
     },
     readPrompt: async () => '提示',
@@ -412,12 +425,13 @@ test('delivery persists an unknown exact production-note turn and only retries a
 test('delivery persists an identityless unknown dispatch and never guesses a retry', async () => {
   const asset = {
     assetId: 'CHAR-001', category: 'characters', assetName: '林默',
-    appearanceSetting: '', appearanceCount: 1, sourceOrder: 1
+    scriptSetting: '', appearanceCount: 1, sourceOrder: 1
   };
   const approved = {
     sealId: '00000000-0000-4000-8000-000000000032',
     sealHash: '4'.repeat(64),
-    assets: [asset]
+    assets: [asset],
+    occurrenceFacts: []
   };
   const draftStore = inMemoryProductionNoteDraftStore();
   let turnCalls = 0;
@@ -474,8 +488,8 @@ test('delivery keeps production notes and Excel as two explicit independent stag
   let formal = null;
   let formalRevision = 0;
   const assets = [
-    { assetId: 'CHAR-001', category: 'characters', assetName: '林默', appearanceSetting: '', appearanceCount: 2, sourceOrder: 1 },
-    { assetId: 'PROP-001', category: 'props', assetName: '钥匙', appearanceSetting: '铜制', appearanceCount: 1, sourceOrder: 2 }
+    { assetId: 'CHAR-001', category: 'characters', assetName: '林默', scriptSetting: '', appearanceCount: 2, sourceOrder: 1 },
+    { assetId: 'PROP-001', category: 'props', assetName: '钥匙', scriptSetting: '铜制', appearanceCount: 1, sourceOrder: 2 }
   ];
   const draftStore = inMemoryProductionNoteDraftStore();
   const service = createScreenplayPipelineDeliveryService({
@@ -485,7 +499,7 @@ test('delivery keeps production notes and Excel as two explicit independent stag
       async getProject(projectId) { return { projectId, projectRoot: process.cwd() }; }
     },
     readApprovedAssetQueue: async () => ({
-      sealId: 'seal-1', sealHash: 'a'.repeat(64), assets
+      sealId: 'seal-1', sealHash: 'a'.repeat(64), assets, occurrenceFacts: []
     }),
     readWorldOverview: async () => ({
       sourceSeal: { sealId: 'seal-1', sealHash: 'a'.repeat(64) },
@@ -561,8 +575,9 @@ test('production-note and Excel stage commands stay independent', async () => {
     sealHash: 'a'.repeat(64),
     assets: [{
       assetId: 'CHAR-001', category: 'characters', assetName: '林默',
-      appearanceSetting: '', appearanceCount: 1, sourceOrder: 1
-    }]
+      scriptSetting: '', appearanceCount: 1, sourceOrder: 1
+    }],
+    occurrenceFacts: []
   };
   let formal = null;
   const draftStore = inMemoryProductionNoteDraftStore();
@@ -584,7 +599,10 @@ test('production-note and Excel stage commands stay independent', async () => {
     createProductionNoteDraftStore: () => draftStore,
     writeCurrentFormalAssets: async (_projectRoot, input) => {
       events.push(['publish-formal']);
-      formal = { document: { assets: input.assets }, sha256: 'b'.repeat(64) };
+      formal = {
+        document: { assets: input.assets },
+        sha256: 'b'.repeat(64)
+      };
       return formal;
     },
     generateProductionNoteForAsset: async (input) => {
@@ -703,6 +721,68 @@ test('Excel replay finalizes a durably published completion without rebuilding o
   assert.equal(reconciliations, 1);
   assert.equal(admitted, 0);
   assert.equal(builds, 0);
+});
+
+test('Excel admission that loses a race to completed delivery replays the committed workbook', async () => {
+  const completion = {
+    assetCount: 2,
+    formalAssetsSha256: 'a'.repeat(64),
+    worldOverviewSha256: 'b'.repeat(64),
+    workbookSha256: 'c'.repeat(64)
+  };
+  let run = { lifecycle: 'running', completion: null };
+  let admissions = 0;
+  let reconciliations = 0;
+  const service = createScreenplayPipelineDeliveryService({
+    supervisor: {
+      async generateWorldOverview() { return { genre: '悬疑', content: '现代都市。' }; },
+      async getStatus() { return { run: structuredClone(run) }; },
+      async reconcileExcelCompletion() {
+        return { outcome: 'none', run: structuredClone(run) };
+      },
+      async reconcileExcelRepair() {
+        return { outcome: 'none', run: structuredClone(run) };
+      },
+      async repairExcelCompletion() {
+        throw new Error('valid committed workbook must not be repaired');
+      },
+      async runAdmittedWork() {
+        admissions += 1;
+        run = { lifecycle: 'completed', completion: structuredClone(completion) };
+        throw Object.assign(new Error('最终 Excel 已交付，禁止接收新工作'), {
+          code: 'SCREENPLAY_RUN_COMPLETED'
+        });
+      }
+    },
+    workspace: {
+      sharedAssetsRoot: process.cwd(),
+      async getProject(projectId) { return { projectId, projectRoot: process.cwd() }; }
+    },
+    readCurrentFormalAssets: async () => ({ document: { assets: [] }, sha256: 'a'.repeat(64) }),
+    withdrawIncompleteCurrentFormalAssets: async () => null,
+    writeCurrentFormalAssets: async () => null,
+    generateProductionNoteForAsset: async () => null,
+    createProductionNoteDraftStore: () => inMemoryProductionNoteDraftStore(),
+    runProductionNoteTurn: async () => ({ output: { productionNotes: '说明' }, toolCalls: [] }),
+    reconcileCurrentFormalWorkbookCompletion: async () => {
+      reconciliations += 1;
+      return 'committed';
+    },
+    buildCurrentFormalWorkbook: async () => {
+      throw new Error('valid committed workbook must not be rebuilt');
+    }
+  });
+
+  const result = await service.generateExcel({ projectId: 'project-a', operationId: 'excel-race' });
+
+  assert.deepEqual(result, {
+    completed: true,
+    projectId: 'project-a',
+    assetCount: completion.assetCount,
+    workbookSha256: completion.workbookSha256
+  });
+  assert.equal(admissions, 1);
+  assert.equal(reconciliations, 1);
 });
 
 test('a completed run persists a repaired workbook proof so the next call does not rebuild', async () => {
@@ -907,13 +987,14 @@ test('plain workbook contract failures become stable screenplay errors', async (
 
 test('production notes persist each completed asset and resume without redoing it after failure', async () => {
   const assets = [
-    { assetId: 'CHAR-001', category: 'characters', assetName: '林默', appearanceSetting: '', appearanceCount: 2, sourceOrder: 1 },
-    { assetId: 'PROP-001', category: 'props', assetName: '钥匙', appearanceSetting: '铜制', appearanceCount: 1, sourceOrder: 2 }
+    { assetId: 'CHAR-001', category: 'characters', assetName: '林默', scriptSetting: '', appearanceCount: 2, sourceOrder: 1 },
+    { assetId: 'PROP-001', category: 'props', assetName: '钥匙', scriptSetting: '铜制', appearanceCount: 1, sourceOrder: 2 }
   ];
   const approved = {
     sealId: '00000000-0000-4000-8000-000000000001',
     sealHash: 'a'.repeat(64),
-    assets
+    assets,
+    occurrenceFacts: []
   };
   let formal = null;
   let revision = 0;
@@ -938,7 +1019,9 @@ test('production notes persist each completed asset and resume without redoing i
       assert.equal(input.expectedSha256, formal?.sha256 ?? null);
       revision += 1;
       formal = {
-        document: { assets: structuredClone(input.assets) },
+        document: {
+          assets: structuredClone(input.assets)
+        },
         sha256: String(revision).padStart(64, '0')
       };
       return structuredClone(formal);
@@ -999,8 +1082,9 @@ test('one-click delivery runs world, production notes, and Excel in order after 
     sealHash: 'a'.repeat(64),
     assets: [{
       assetId: 'CHAR-001', category: 'characters', assetName: '林默',
-      appearanceSetting: '', appearanceCount: 1, sourceOrder: 1
-    }]
+      scriptSetting: '', appearanceCount: 1, sourceOrder: 1
+    }],
+    occurrenceFacts: []
   };
   let formal = null;
   let world = null;
@@ -1028,7 +1112,12 @@ test('one-click delivery runs world, production notes, and Excel in order after 
     readCurrentFormalAssets: async () => structuredClone(formal),
     createProductionNoteDraftStore: () => draftStore,
     writeCurrentFormalAssets: async (_projectRoot, input) => {
-      formal = { document: { assets: structuredClone(input.assets) }, sha256: 'b'.repeat(64) };
+      formal = {
+        document: {
+          assets: structuredClone(input.assets)
+        },
+        sha256: 'b'.repeat(64)
+      };
       return structuredClone(formal);
     },
     readPrompt: async () => '提示',
@@ -1064,6 +1153,89 @@ test('one-click delivery runs world, production notes, and Excel in order after 
   assert.equal(formal.document.assets[0].productionNotes, 'CHAR-001 制作说明');
 });
 
+test('one-click delivery replay after final Excel returns the committed delivery without new work', async () => {
+  const sourceFingerprint = 'f'.repeat(64);
+  const approved = {
+    sealId: '00000000-0000-4000-8000-000000000041',
+    sealHash: 'a'.repeat(64),
+    assets: [{
+      assetId: 'CHAR-001', category: 'characters', assetName: '林默',
+      scriptSetting: '', appearanceCount: 1, sourceOrder: 1
+    }],
+    occurrenceFacts: []
+  };
+  const formal = {
+    document: {
+      assets: approved.assets.map((asset) => ({ ...asset, productionNotes: '已提交制作说明' }))
+    },
+    sha256: 'b'.repeat(64)
+  };
+  const completion = {
+    assetCount: 1,
+    formalAssetsSha256: formal.sha256,
+    worldOverviewSha256: 'c'.repeat(64),
+    workbookSha256: 'd'.repeat(64)
+  };
+  const run = { lifecycle: 'completed', sourceFingerprint, completion };
+  let admissions = 0;
+  const service = createScreenplayPipelineDeliveryService({
+    supervisor: {
+      async generateWorldOverview() { throw new Error('committed world must be reused'); },
+      async getStatus() { return { run: structuredClone(run) }; },
+      async reconcileExcelCompletion() {
+        throw new Error('completed delivery must not reopen an Excel completion intent');
+      },
+      async reconcileExcelRepair() {
+        return { outcome: 'none', run: structuredClone(run) };
+      },
+      async repairExcelCompletion() {
+        throw new Error('valid committed workbook must not be repaired');
+      },
+      async runAdmittedWork() {
+        admissions += 1;
+        throw Object.assign(new Error('最终 Excel 已交付，禁止接收新工作'), {
+          code: 'SCREENPLAY_RUN_COMPLETED'
+        });
+      }
+    },
+    workspace: {
+      sharedAssetsRoot: process.cwd(),
+      async getProject(projectId) { return { projectId, projectRoot: process.cwd() }; }
+    },
+    readApprovedAssetQueue: async () => structuredClone(approved),
+    readWorldOverview: async () => ({
+      sourceFingerprint,
+      sourceSeal: { sealId: approved.sealId, sealHash: approved.sealHash },
+      genre: '悬疑',
+      content: '现代都市。'
+    }),
+    readCurrentFormalAssets: async () => structuredClone(formal),
+    createProductionNoteDraftStore: () => inMemoryProductionNoteDraftStore(),
+    writeCurrentFormalAssets: async () => {
+      throw new Error('committed formal assets must not be rewritten');
+    },
+    runProductionNoteTurn: async () => {
+      throw new Error('committed production notes must not create a turn');
+    },
+    reconcileCurrentFormalWorkbookCompletion: async (_input) => 'committed',
+    buildCurrentFormalWorkbook: async () => {
+      throw new Error('valid committed workbook must not be rebuilt');
+    }
+  });
+
+  const result = await service.finish({ projectId: 'project-a', operationId: 'finish-replay' });
+
+  assert.equal(result.completed, true);
+  assert.equal(result.productionNotes.assetCount, 1);
+  assert.deepEqual(result.excel, {
+    completed: true,
+    projectId: 'project-a',
+    assetCount: 1,
+    workbookSha256: completion.workbookSha256
+  });
+  assert.equal(admissions, 0);
+});
+
 test('one-click delivery reuses the world committed by its independently executed stage', async () => {
   const sourceFingerprint = 'f'.repeat(64);
   const approved = {
@@ -1071,8 +1243,9 @@ test('one-click delivery reuses the world committed by its independently execute
     sealHash: 'a'.repeat(64),
     assets: [{
       assetId: 'CHAR-001', category: 'characters', assetName: '林默',
-      appearanceSetting: '', appearanceCount: 1, sourceOrder: 1
-    }]
+      scriptSetting: '', appearanceCount: 1, sourceOrder: 1
+    }],
+    occurrenceFacts: []
   };
   const world = {
     sourceFingerprint,
@@ -1133,7 +1306,8 @@ test('one-click delivery never reuses a conflicting or tampered committed world'
   const approved = {
     sealId: '00000000-0000-4000-8000-000000000001',
     sealHash: 'a'.repeat(64),
-    assets: []
+    assets: [],
+    occurrenceFacts: []
   };
   let worldAgentCalls = 0;
   const supervisor = admissionSupervisor({

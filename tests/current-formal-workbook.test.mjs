@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
+import { IMPORTANCE_HEADERS, emptyImportance } from '../engine/scripts/lib/asset-importance.mjs';
 import {
   buildCurrentFormalWorkbook,
   reconcileCurrentFormalWorkbookCompletion
@@ -23,7 +24,10 @@ const makeProject = async (context, assets) => {
   const cacheRoot = path.join(projectRoot, 'cache', 'screenplay');
   await mkdir(path.join(cacheRoot, '世界观'), { recursive: true });
   await Promise.all([
-    writeJson(path.join(cacheRoot, '正式资产.json'), createCurrentFormalAssetsDocument(assets)),
+    writeJson(
+      path.join(cacheRoot, '正式资产.json'),
+      createCurrentFormalAssetsDocument(assets)
+    ),
     writeJson(path.join(cacheRoot, '世界观', '总览.json'), {
       genre: '末日求生奇幻',
       content: '白天相对安全，黑夜由怪物支配。'
@@ -32,16 +36,31 @@ const makeProject = async (context, assets) => {
   return projectRoot;
 };
 
-test('final workbook reads only current formal JSON and exposes the five delivery fields', async (context) => {
+test('Excel appends narrative information without changing the four production columns', async (context) => {
+  const root = await makeProject(context, [{ assetId: 'PROP-001-EP1', category: 'props', assetName: '铁钥匙',
+    scriptSetting: '铁钥匙打开门锁。', appearanceCount: 1, sourceOrder: 1, productionNotes: '铁制钥匙。',
+    importance: { ...emptyImportance(), status: 'assessed', level: 'core', reason: '打开牢门完成营救。', evidenceLocations: ['第 2 集第 3 场'] } },
+    { assetId: 'PROP-002-EP1', category: 'props', assetName: '背景扫帚', scriptSetting: '墙边闲置扫帚。',
+      appearanceCount: 3, sourceOrder: 2, productionNotes: '竹扫帚。',
+      importance: { ...emptyImportance(), status: 'assessed', level: 'minor', reason: '仅作背景陈设。' } }]);
+  const first = await buildCurrentFormalWorkbook({ projectRoot: root });
+  const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
+  const book = await SpreadsheetFile.importXlsx(await FileBlob.load(first.workbookPath));
+  assert.deepEqual(book.worksheets.getItem('道具').getRange('E1:I3').values, [IMPORTANCE_HEADERS,
+    ['核心', '已评估', '打开牢门完成营救。', null, '第 2 集第 3 场'],
+    ['次要', '已评估', '仅作背景陈设。', null, null]]);
+});
+
+test('final workbook keeps verbatim script settings in four-column asset sheets without occurrence facts', async (context) => {
   const projectRoot = await makeProject(context, [
     {
-      assetId: 'CHAR-001', category: 'characters', assetName: '陆沉',
-      appearanceSetting: '', appearanceCount: 3, sourceOrder: 1,
+      assetId: 'CHAR-001-EP1', category: 'characters', assetName: '陆沉',
+      scriptSetting: '', appearanceCount: 3, sourceOrder: 1,
       productionNotes: '黑色短发，穿深灰分层保暖服。'
     },
     {
-      assetId: 'SCENE-001', category: 'scenes', assetName: '女仆咖啡厅',
-      appearanceSetting: '粉红色木屋，门口悬挂霓虹灯牌。', appearanceCount: 3, sourceOrder: 2,
+      assetId: 'SCENE-001-EP1', category: 'scenes', assetName: '女仆咖啡厅',
+      scriptSetting: '粉红色木屋，门口悬挂霓虹灯牌。', appearanceCount: 3, sourceOrder: 2,
       productionNotes: '冻土荒原中的粉红色木屋式女仆咖啡厅。'
     }
   ]);
@@ -57,19 +76,20 @@ test('final workbook reads only current formal JSON and exposes the five deliver
     ['剧本解析', '角色', '生物', '群演', '场景', '道具']
   );
   assert.deepEqual(
-    workbook.worksheets.getItem('角色').getRange('A1:K2').values,
+    workbook.worksheets.getItem('角色').getRange('A1:D2').values,
     [
-      ['资产ID', '资产名称', '制作说明', '外观设定', '出场次数', '自动化', '负责人', '精修', '状态', '最终确认', '返修意见'],
-      ['CHAR-001', '陆沉', '黑色短发，穿深灰分层保暖服。', '无详细设定', 3, null, null, null, null, null, null]
+      ['资产ID', '资产名称', '制作说明', '剧本设定'],
+      ['CHAR-001-EP1', '陆沉', '黑色短发，穿深灰分层保暖服。', '无明确设定']
     ]
   );
   assert.deepEqual(
-    workbook.worksheets.getItem('场景').getRange('A1:K2').values,
+    workbook.worksheets.getItem('场景').getRange('A1:D2').values,
     [
-      ['资产ID', '资产名称', '制作说明', '外观设定', '出场次数', '自动化', '负责人', '精修', '审核', '最终确认', '返修建议'],
-      ['SCENE-001', '女仆咖啡厅', '冻土荒原中的粉红色木屋式女仆咖啡厅。', '粉红色木屋，门口悬挂霓虹灯牌。', 3, null, null, null, null, null, null]
+      ['资产ID', '资产名称', '制作说明', '剧本设定'],
+      ['SCENE-001-EP1', '女仆咖啡厅', '冻土荒原中的粉红色木屋式女仆咖啡厅。', '粉红色木屋，门口悬挂霓虹灯牌。']
     ]
   );
+  assert.equal(workbook.worksheets.items.some(({ name }) => name === '出场事实'), false);
   assert.deepEqual(
     workbook.worksheets.getItem('剧本解析').getRange('A1:B3').values,
     [['解析项', '内容'], ['题材', '末日求生奇幻'], ['世界观总览', '白天相对安全，黑夜由怪物支配。']]
@@ -85,7 +105,7 @@ test('final workbook reads only current formal JSON and exposes the five deliver
 test('final workbook refuses incomplete production notes without creating an output', async (context) => {
   const projectRoot = await makeProject(context, [{
     assetId: 'PROP-001', category: 'props', assetName: '铸铁手斧',
-    appearanceSetting: '深灰金属斧头。', appearanceCount: 1, sourceOrder: 1
+    scriptSetting: '深灰金属斧头。', appearanceCount: 1, sourceOrder: 1
   }]);
   const workbookPath = path.join(projectRoot, '输出', '剧本资产制表.xlsx');
 
@@ -96,17 +116,14 @@ test('final workbook refuses incomplete production notes without creating an out
   await assert.rejects(access(workbookPath), { code: 'ENOENT' });
 });
 
-test('rebuilding final workbook preserves workflow cells by asset ID and backs up the old file', async (context) => {
+test('rebuilding final workbook keeps the four-column contract and backs up the old file', async (context) => {
   const projectRoot = await makeProject(context, [{
     assetId: 'CHAR-001', category: 'characters', assetName: '陆沉',
-    appearanceSetting: '', appearanceCount: 3, sourceOrder: 1,
+    scriptSetting: '', appearanceCount: 3, sourceOrder: 1,
     productionNotes: '黑色短发，穿深灰分层保暖服。'
   }]);
   const first = await buildCurrentFormalWorkbook({ projectRoot });
   const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
-  const edited = await SpreadsheetFile.importXlsx(await FileBlob.load(first.workbookPath));
-  edited.worksheets.getItem('角色').getRange('G2').values = [['美术甲']];
-  await writeFile(first.workbookPath, (await SpreadsheetFile.exportXlsx(edited)).data);
 
   const rebuilt = await buildCurrentFormalWorkbook({
     projectRoot,
@@ -121,13 +138,15 @@ test('rebuilding final workbook preserves workflow cells by asset ID and backs u
   assert.ok(rebuilt.backupPath);
   await access(rebuilt.backupPath);
   const delivered = await SpreadsheetFile.importXlsx(await FileBlob.load(rebuilt.workbookPath));
-  assert.equal(delivered.worksheets.getItem('角色').getRange('G2').values[0][0], '美术甲');
+  assert.deepEqual(delivered.worksheets.getItem('角色').getRange('A1:D1').values[0], [
+    '资产ID', '资产名称', '制作说明', '剧本设定'
+  ]);
 });
 
 test('completed-run workbook repair refuses changed formal sources', async (context) => {
   const original = [{
     assetId: 'CHAR-001', category: 'characters', assetName: '陆沉',
-    appearanceSetting: '', appearanceCount: 3, sourceOrder: 1,
+    scriptSetting: '', appearanceCount: 3, sourceOrder: 1,
     productionNotes: '黑色短发，穿深灰分层保暖服。'
   }];
   const projectRoot = await makeProject(context, original);
@@ -151,7 +170,7 @@ test('completed-run workbook repair refuses changed formal sources', async (cont
 test('final workbook exposes durable committed evidence after its commit response is lost', async (context) => {
   const projectRoot = await makeProject(context, [{
     assetId: 'CHAR-001', category: 'characters', assetName: '陆沉',
-    appearanceSetting: '', appearanceCount: 3, sourceOrder: 1,
+    scriptSetting: '', appearanceCount: 3, sourceOrder: 1,
     productionNotes: '黑色短发，穿深灰分层保暖服。'
   }]);
   let expectedCompletion = null;

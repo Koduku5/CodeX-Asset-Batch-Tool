@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from engine.asset_evidence_compiler.scoring import LOCAL_PAIR_MODEL_VERSION
 from pathlib import Path
 
 from engine.asset_evidence_compiler.exclusion_audit import (
@@ -315,7 +316,7 @@ class PostResolutionPipelineTest(unittest.TestCase):
             )
             self.assertEqual(
                 store.connection.execute(
-                    "SELECT count(*) FROM pair_scores WHERE model_version = 'local-rules-v3'"
+                    "SELECT count(*) FROM pair_scores WHERE model_version = ?", [LOCAL_PAIR_MODEL_VERSION]
                 ).fetchone()[0],
                 3,
             )

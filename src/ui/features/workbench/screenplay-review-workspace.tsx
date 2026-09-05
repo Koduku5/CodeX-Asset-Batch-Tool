@@ -1,4 +1,5 @@
 import * as React from "react"
+import { AssetIdentityEditor } from "./asset-identity-editor"
 import { Check, ChevronDown, Merge, RotateCcw, Scissors, Trash2, LoaderCircle } from "lucide-react"
 
 import { Badge } from "@/components/ui/badge"
@@ -23,6 +24,8 @@ function ReviewAssetCard({
   selected,
   onSelectedChange,
   onCommand,
+  assets,
+  seriesChoices,
 }: {
   asset: JsonRecord
   candidates: JsonRecord[]
@@ -31,6 +34,8 @@ function ReviewAssetCard({
   selected: boolean
   onSelectedChange: (selected: boolean) => void
   onCommand: (command: ReviewCommand) => Promise<void>
+  assets: JsonRecord[]
+  seriesChoices: JsonRecord | null
 }) {
   const draftAssetId = String(asset.draftAssetId)
   const currentName = String(asset.assetName ?? "")
@@ -94,7 +99,7 @@ function ReviewAssetCard({
           <details className="group rounded-lg bg-muted/35 px-3 py-2 text-xs">
             <summary className="flex cursor-pointer list-none items-center gap-1 font-medium text-foreground">
               <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
-              查看跨集来源与外观设定
+              查看跨集来源、剧本设定与关键证据
             </summary>
             <div className="mt-2 space-y-2 text-muted-foreground">
               {candidates.map((candidate) => (
@@ -102,15 +107,17 @@ function ReviewAssetCard({
                   <p className="font-medium text-foreground">
                     第 {String(candidate.episodeIndex ?? "—")} 集 · {String(candidate.proposedName ?? "未命名")}
                   </p>
-                  <p className="mt-1 whitespace-pre-wrap">{String(candidate.appearanceSetting || "无详细设定")}</p>
+                  <p className="mt-1 whitespace-pre-wrap">{String(candidate.scriptSetting || "无明确设定")}</p>
                   <p className="mt-1 line-clamp-3">
-                    {records(candidate.evidence).map((evidence) => String(evidence.text ?? "")).filter(Boolean).join("；")}
+                    {records(candidate.occurrenceFacts).map((fact) => String(fact.text ?? "")).filter(Boolean).join("；")}
                   </p>
                 </div>
               ))}
             </div>
           </details>
 
+          {(asset.identity || assets.some((item) => item.identity)) && <AssetIdentityEditor
+            asset={asset} assets={assets} seriesChoices={seriesChoices} disabled={disabled} onCommand={onCommand} />}
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
@@ -169,7 +176,11 @@ export function ScreenplayReviewWorkspace({ controller }: {
           <h3 className="text-base font-semibold">人工审核归并结果</h3>
           <p className="mt-1 text-xs text-muted-foreground">确认、改名、改类别、合并、拆分或删除；处理完后确认审核结果，再按卡片依次执行世界观、制作说明和 Excel。</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void undo()} disabled={reviewBusy || !record(record(review.draft)?.parentReference)}><RotateCcw />撤销上一步</Button>
+        <div className="flex flex-wrap gap-2">
+          {review.seriesChoices && <Button variant="outline" size="sm" disabled={reviewBusy || reviewApproved}
+            onClick={() => void submitReviewCommand({ type: "refresh_series" })}>刷新历史资产</Button>}
+          <Button variant="outline" size="sm" onClick={() => void undo()} disabled={reviewBusy || !record(record(review.draft)?.parentReference)}><RotateCcw />撤销上一步</Button>
+        </div>
       </div>
 
       <div className="screenplay-review-merge flex flex-wrap items-end gap-2">
@@ -209,6 +220,8 @@ export function ScreenplayReviewWorkspace({ controller }: {
             <ReviewAssetCard
               key={id}
               asset={asset}
+              assets={records(record(review.draft)?.assets)}
+              seriesChoices={record(review.seriesChoices)}
               candidates={candidates}
               conflicts={conflicts}
               disabled={reviewBusy || deliveryBusy}

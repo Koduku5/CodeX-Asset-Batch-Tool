@@ -1,6 +1,7 @@
 import Ajv2020 from 'ajv/dist/2020.js';
 
 import { fail } from './contracts.mjs';
+import { locateKeyEvidence } from './key-evidence.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
   episodeCandidateContext,
@@ -13,69 +14,114 @@ const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const sourceSlice = (text, startByte, endByte) => new TextDecoder('utf-8', { fatal: true })
   .decode(Buffer.from(text, 'utf8').subarray(startByte, endByte));
 
-const canonicalEvidence = (evidence, episode, normalizedText) => {
-  const scene = episode.scenes.find(({ sceneIndex }) => sceneIndex === evidence.sceneIndex);
+const canonicalOccurrenceFact = (fact, episode, normalizedText) => {
+  const scene = episode.scenes.find(({ sceneIndex }) => sceneIndex === fact.sceneIndex);
   if (!scene) {
-    fail('EPISODE_CANDIDATE_EVIDENCE_INVALID', '候选证据越出所选剧集场景范围');
+    fail('EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID', '出场事实越出所选剧集场景范围');
   }
   let sceneText;
   try {
     sceneText = sourceSlice(normalizedText, scene.sourceSpan.startByte, scene.sourceSpan.endByte);
   } catch (error) {
-    fail('EPISODE_CANDIDATE_EVIDENCE_INVALID', '候选证据所在场景无法读取', error);
+    fail('EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID', '出场事实所在场景无法读取', error);
   }
-  const characterOffset = sceneText.indexOf(evidence.text);
+  const characterOffset = sceneText.indexOf(fact.text);
   if (characterOffset < 0) {
-    fail('EPISODE_CANDIDATE_EVIDENCE_INVALID', '候选证据文本与冻结场景原文不一致');
+    fail('EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID', '出场事实文本与冻结场景原文不一致');
   }
   const startByte = scene.sourceSpan.startByte
     + Buffer.byteLength(sceneText.slice(0, characterOffset), 'utf8');
-  const endByte = startByte + Buffer.byteLength(evidence.text, 'utf8');
+  const endByte = startByte + Buffer.byteLength(fact.text, 'utf8');
   return Object.freeze({
     sceneIndex: scene.sceneIndex,
     sourceSpan: Object.freeze({ startByte, endByte }),
-    text: evidence.text
+    text: fact.text
   });
 };
 
-const canonicalCandidates = ({ output, category, episode, document }) => {
+export const canonicalCandidates = ({ output, category, episode, document }) => {
   const grouped = new Map();
-  for (const candidate of output.candidates) {
+  const rawCandidates = output.entities ? output.entities.flatMap((entity, index) => {
+    const locate = (quote) => locateKeyEvidence({ quote, episode, document });
+    const identity = {
+      localId: `ENTITY-EP${episode.episodeIndex}-${category}-${index + 1}`,
+      name: entity.name.trim(),
+      ...(entity.subjectKind ? { subjectKind: entity.subjectKind } : {}),
+      aliases: entity.aliases.map((alias) => ({ name: alias.name.trim(), evidence: alias.evidence.map(locate) })),
+      evidence: entity.evidence.map(locate)
+    };
+    return entity.visualForms.map((visual) => ({
+      ...visual, entity: identity, occurrenceFacts: visual.evidence
+    }));
+  }) : output.candidates;
+  const episodeText = episodeCandidateContext({
+    episode,
+    normalizedText: document.normalizedText
+  }).text;
+  for (const [index, candidate] of rawCandidates.entries()) {
     const proposedName = candidate.proposedName.trim();
-    const appearanceSetting = candidate.appearanceSetting.trim();
-    const key = `${proposedName}\0${appearanceSetting}`;
-    const group = grouped.get(key) ?? { proposedName, appearanceSetting, evidence: new Map() };
-    for (const rawEvidence of candidate.evidence) {
-      const evidence = canonicalEvidence(rawEvidence, episode, document.normalizedText);
-      group.evidence.set(
-        `${evidence.sceneIndex}:${evidence.sourceSpan.startByte}:${evidence.sourceSpan.endByte}`,
-        evidence
+    const scriptSetting = candidate.scriptSetting.trim();
+    const settingPassages = scriptSetting.split(/\r?\n/gu).map((value) => value.trim()).filter(Boolean);
+    if (settingPassages.some((passage) => !episodeText.includes(passage))) {
+      fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID', '剧本设定必须逐字来自所选剧集原文');
+    }
+    const key = output.entities ? index : `${proposedName}\0${scriptSetting}`;
+    const group = grouped.get(key) ?? { proposedName, scriptSetting, entity: candidate.entity, occurrenceFacts: new Map() };
+    for (const rawFact of candidate.occurrenceFacts) {
+      const fact = output.entities ? locateKeyEvidence({ quote: rawFact, episode, document })
+        : canonicalOccurrenceFact(rawFact, episode, document.normalizedText);
+      group.occurrenceFacts.set(
+        `${fact.sceneIndex}:${fact.sourceSpan.startByte}:${fact.sourceSpan.endByte}`,
+        fact
       );
     }
     grouped.set(key, group);
   }
   const ordered = [...grouped.values()].map((candidate) => ({
     ...candidate,
-    evidence: [...candidate.evidence.values()].sort((left, right) => (
+    occurrenceFacts: [...candidate.occurrenceFacts.values()].sort((left, right) => (
       left.sourceSpan.startByte - right.sourceSpan.startByte
       || left.sourceSpan.endByte - right.sourceSpan.endByte
       || left.sceneIndex - right.sceneIndex
     ))
   })).sort((left, right) => (
-    left.evidence[0].sourceSpan.startByte - right.evidence[0].sourceSpan.startByte
+    left.occurrenceFacts[0].sourceSpan.startByte - right.occurrenceFacts[0].sourceSpan.startByte
     || compareText(left.proposedName, right.proposedName)
-    || compareText(left.appearanceSetting, right.appearanceSetting)
+    || compareText(left.scriptSetting, right.scriptSetting)
   ));
   return ordered.map((candidate, offset) => Object.freeze({
     candidateId: `CAND-EP${String(episode.episodeIndex).padStart(4, '0')}-${EPISODE_CANDIDATE_CATEGORY_TOKENS[category]}-${String(offset + 1).padStart(4, '0')}`,
     episodeIndex: episode.episodeIndex,
     category,
+    ...(candidate.entity ? { entity: candidate.entity } : {}),
     proposedName: candidate.proposedName,
-    appearanceSetting: candidate.appearanceSetting,
+    scriptSetting: candidate.scriptSetting,
     sourceFingerprint: document.sourceFingerprint,
     sourceOrder: offset + 1,
-    evidence: candidate.evidence
+    occurrenceFacts: candidate.occurrenceFacts
   }));
+};
+
+export const canonicalNarrativeEvents = ({ output, category, episode, document }) => {
+  const seen = new Set();
+  return output.narrativeEvents.map((event, index) => {
+    if (!event.summary.trim() || event.participants.some((participant) => (
+      !participant.role.trim() || participant.entityIndex > output.entities.length
+    ))) fail('NARRATIVE_EVENT_INVALID', '剧情事件描述或参与主体无效');
+    const fingerprint = jsonSha256(event);
+    if (seen.has(fingerprint)) fail('NARRATIVE_EVENT_INVALID', '剧情事件重复');
+    seen.add(fingerprint);
+    return {
+      eventId: `NARRATIVE-EP${episode.episodeIndex}-${category}-${index + 1}`,
+      summary: event.summary.trim(), episodeIndex: episode.episodeIndex,
+      sourceFingerprint: document.sourceFingerprint,
+      participants: event.participants.map((participant) => ({
+        localId: `ENTITY-EP${episode.episodeIndex}-${category}-${participant.entityIndex}`,
+        role: participant.role.trim()
+      })),
+      evidence: event.evidence.map((quote) => locateKeyEvidence({ quote, episode, document }))
+    };
+  });
 };
 
 const attemptIdentity = (value, category) => {
@@ -89,12 +135,13 @@ const attemptIdentity = (value, category) => {
 
 export const runEpisodeCategoryTurn = async ({
   runCategoryTurn, operationId, document, episode, category, attempt,
-  recordAttemptIdentity
+  recordAttemptIdentity, schemaVersion = 5
 }) => {
   const outputSchema = episodeCandidateOutputSchema({
     episodeIndex: episode.episodeIndex,
     category,
-    sourceFingerprint: document.sourceFingerprint
+    sourceFingerprint: document.sourceFingerprint,
+    version: schemaVersion
   });
   const schemaId = outputSchema.$id;
   const schemaSha256 = jsonSha256(outputSchema);
@@ -143,7 +190,8 @@ export const runEpisodeCategoryTurn = async ({
       fail('EPISODE_CATEGORY_IDENTITY_CONFLICT',
         `单集 ${category} failure 不属于已持久化 exact thread/turn`);
     }
-    const failure = new Error(`单集 ${category} 候选提取失败`, { cause: error });
+    const detail = typeof error?.message === 'string' ? error.message.trim().slice(0, 2000) : '';
+    const failure = new Error(`单集 ${category} 候选提取失败${detail ? `：${detail}` : ''}`, { cause: error });
     failure.code = error?.code ?? 'EPISODE_CATEGORY_EXTRACTION_FAILED';
     failure.failureKind = error?.outcomeUnknown === true
       ? 'outcome_unknown'
@@ -163,6 +211,7 @@ export const runEpisodeCategoryTurn = async ({
       `单集 ${category} response 不属于已持久化 exact thread/turn`);
   }
   let candidates;
+  let narrativeEvents;
   try {
     if (!response || typeof response !== 'object' || Array.isArray(response)
       || !Object.hasOwn(response, 'output') || !Array.isArray(response.toolCalls)) {
@@ -177,8 +226,14 @@ export const runEpisodeCategoryTurn = async ({
       fail('EPISODE_AGENT_OUTPUT_INVALID', `单集 ${category} Agent 输出不符合严格 schema`);
     }
     candidates = canonicalCandidates({ output: response.output, category, episode, document });
+    if (schemaVersion >= 6) {
+      narrativeEvents = canonicalNarrativeEvents({ output: response.output, category, episode, document });
+    }
   } catch (error) {
-    error.failureKind = error.code === 'EPISODE_CANDIDATE_EVIDENCE_INVALID'
+    error.failureKind = [
+      'EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID',
+      'EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID'
+    ].includes(error.code)
       ? 'semantic'
       : 'structure';
     Object.assign(error, identity);
@@ -194,7 +249,8 @@ export const runEpisodeCategoryTurn = async ({
       candidateCount: candidates.length,
       schemaId,
       schemaSha256,
-      inputFingerprint
+      inputFingerprint,
+      ...(narrativeEvents ? { narrativeEvents } : {})
     }),
     candidates
   });

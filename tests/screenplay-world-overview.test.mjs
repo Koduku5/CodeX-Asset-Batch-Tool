@@ -19,7 +19,7 @@ import {
 const SCREENPLAY = [
   '第一集 完整世界',
   '第1场 钟楼',
-  '林舟在雨夜登上钟楼。',
+  '林舟穿着深色外套，在雨夜登上钟楼。',
   '第二集 回声',
   '第2场 地下城',
   '地下城只在午夜回应钟声。'
@@ -190,7 +190,6 @@ test('world analysis semantics live in the editable asset instead of business Ja
 
 test('world overview stays behind the formal identity seal and binds the complete screenplay once', async (context) => {
   const evidenceText = '林舟';
-  const evidenceStart = Buffer.byteLength(SCREENPLAY.slice(0, SCREENPLAY.indexOf(evidenceText)));
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => {
       const threadId = `${invocation.category}-thread-${invocation.attempt}`;
@@ -206,11 +205,9 @@ test('world overview stays behind the formal identity seal and binds the complet
           candidates: invocation.episodeIndex === 1 && invocation.category === 'characters'
             ? [{
                 proposedName: '林舟',
-                appearanceSetting: '雨夜登钟楼时的深色外套',
-                evidence: [{
+                scriptSetting: '深色外套',
+                occurrenceFacts: [{
                   sceneIndex: 1,
-                  startByte: evidenceStart,
-                  endByte: evidenceStart + Buffer.byteLength(evidenceText),
                   text: evidenceText
                 }]
               }]
@@ -248,13 +245,13 @@ test('world overview stays behind the formal identity seal and binds the complet
     assetId: asset.assetId,
     assetName: asset.assetName,
     category: asset.category,
-    appearanceSetting: asset.appearanceSetting,
+    scriptSetting: asset.scriptSetting,
     candidateIds: asset.candidateIds
   })), [{
-    assetId: 'CHAR-001',
+    assetId: 'CHAR-001-EP1',
     assetName: '林舟',
     category: 'characters',
-    appearanceSetting: '雨夜登钟楼时的深色外套',
+    scriptSetting: '深色外套',
     candidateIds: ['CAND-EP0001-CHAR-0001']
   }]);
   const result = await fixture.supervisor.generateWorldOverview({

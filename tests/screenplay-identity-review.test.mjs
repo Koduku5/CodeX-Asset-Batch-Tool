@@ -30,6 +30,7 @@ const createFixture = async (context, {
     softwareRoot,
     workspace,
     supervisor: createScreenplayPipelineSupervisor({
+      mergeProtocolVersion: 1, // Keep legacy review/transaction recovery coverage.
       workspace,
       ...(runCategoryTurn ? { runCategoryTurn } : {}),
       ...(runMergeTurn ? { runMergeTurn } : {}),
@@ -82,11 +83,11 @@ const createCommittedReviewFixture = async (context, {
   const screenplay = [
     '第一集 审核案件',
     '第1场 工作间',
+    `林舟身穿灰色工作服，林川身穿${secondCharacterAppearance}，桌上放着旧铜钥匙。`,
     '林舟与林川拿起铜钥匙。'
   ].join('\n');
   const evidenceFor = (text) => {
-    const startByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf(text)));
-    return { sceneIndex: 1, startByte, endByte: startByte + Buffer.byteLength(text), text };
+    return { sceneIndex: 1, text };
   };
   const categoryTurn = async (invocation) => {
     const threadId = `${invocation.category}-thread-${invocation.attempt}`;
@@ -94,11 +95,11 @@ const createCommittedReviewFixture = async (context, {
     await invocation.recordAttemptIdentity({ threadId, turnId });
     const candidates = invocation.category === 'characters'
       ? [
-          { proposedName: '林舟', appearanceSetting: '灰色工作服', evidence: [evidenceFor('林舟')] },
-          { proposedName: secondCharacterName, appearanceSetting: secondCharacterAppearance, evidence: [evidenceFor('林川')] }
+          { proposedName: '林舟', scriptSetting: '灰色工作服', occurrenceFacts: [evidenceFor('林舟')] },
+          { proposedName: secondCharacterName, scriptSetting: secondCharacterAppearance, occurrenceFacts: [evidenceFor('林川')] }
         ]
       : invocation.category === 'props'
-        ? [{ proposedName: propName, appearanceSetting: '旧铜钥匙', evidence: [evidenceFor('铜钥匙')] }]
+        ? [{ proposedName: propName, scriptSetting: '旧铜钥匙', occurrenceFacts: [evidenceFor('铜钥匙')] }]
         : [];
     return {
       threadId,
@@ -142,19 +143,19 @@ const createCommittedReviewFixture = async (context, {
 
 const createAppearanceReviewFixture = async (context, {
   reviewMaybeFault, sealMaybeFault
-} = {}) => {
+  } = {}) => {
   const screenplay = [
     '第一集 多次出现',
     '第1场 工作间',
+    '林舟与林川身穿工作服，桌上放着旧铜钥匙。',
     '林舟与林川拿起铜钥匙。',
     '第二集 再次出现',
     '第2场 门厅',
-    '林舟再次出现。'
+    '林舟仍穿工作服，再次出现。'
   ].join('\n');
   const evidenceFor = (text, from = 0) => {
-    const characterOffset = screenplay.indexOf(text, from);
-    const startByte = Buffer.byteLength(screenplay.slice(0, characterOffset));
-    return { startByte, endByte: startByte + Buffer.byteLength(text), text };
+    assert.notEqual(screenplay.indexOf(text, from), -1);
+    return { text };
   };
   const categoryTurn = async (invocation) => {
     const threadId = `${invocation.category}-thread-${invocation.attempt}`;
@@ -163,20 +164,23 @@ const createAppearanceReviewFixture = async (context, {
     let candidates = [];
     if (invocation.category === 'characters' && invocation.episodeIndex === 1) {
       candidates = [
-        { proposedName: '林舟', appearanceSetting: '工作服', evidence: [{ sceneIndex: 1, ...evidenceFor('林舟') }] },
-        { proposedName: '林川', appearanceSetting: '工作服', evidence: [{ sceneIndex: 1, ...evidenceFor('林川') }] }
+        { proposedName: '林舟', scriptSetting: '工作服', occurrenceFacts: [{ sceneIndex: 1, ...evidenceFor('林舟') }] },
+        { proposedName: '林川', scriptSetting: '工作服', occurrenceFacts: [{ sceneIndex: 1, ...evidenceFor('林川') }] }
       ];
     } else if (invocation.category === 'characters' && invocation.episodeIndex === 2) {
       candidates = [{
         proposedName: '林舟',
-        appearanceSetting: '工作服',
-        evidence: [{ sceneIndex: 2, ...evidenceFor('林舟', screenplay.indexOf('第二集')) }]
+        scriptSetting: '工作服',
+        occurrenceFacts: [{
+          sceneIndex: 2,
+          ...evidenceFor('林舟', screenplay.indexOf('第二集'))
+        }]
       }];
     } else if (invocation.category === 'props' && invocation.episodeIndex === 1) {
       candidates = [{
         proposedName: '铜钥匙',
-        appearanceSetting: '旧铜钥匙',
-        evidence: [{ sceneIndex: 1, ...evidenceFor('铜钥匙') }]
+        scriptSetting: '旧铜钥匙',
+        occurrenceFacts: [{ sceneIndex: 1, ...evidenceFor('铜钥匙') }]
       }];
     }
     return {
@@ -300,9 +304,9 @@ test('review persists a draft and only exposes conflicts the host has not proved
     candidateIds: ['CAND-EP0001-CHAR-0001', 'CAND-EP0001-CHAR-0002'],
     conflictTypes: ['name']
   }]);
-  assert.deepEqual(review.unresolvedCases[0].candidates.map((candidate) => candidate.evidence), [
-    [{ sceneIndex: 1, sourceSpan: review.unresolvedCases[0].candidates[0].evidence[0].sourceSpan, text: '林舟' }],
-    [{ sceneIndex: 1, sourceSpan: review.unresolvedCases[0].candidates[1].evidence[0].sourceSpan, text: '林川' }]
+  assert.deepEqual(review.unresolvedCases[0].candidates.map((candidate) => candidate.occurrenceFacts), [
+    [{ sceneIndex: 1, sourceSpan: review.unresolvedCases[0].candidates[0].occurrenceFacts[0].sourceSpan, text: '林舟' }],
+    [{ sceneIndex: 1, sourceSpan: review.unresolvedCases[0].candidates[1].occurrenceFacts[0].sourceSpan, text: '林川' }]
   ]);
 });
 
@@ -343,7 +347,7 @@ test('confirming one visual asset preserves every distinct non-empty appearance 
   const character = review.draft.assets.find(({ category }) => category === 'characters');
 
   assert.deepEqual(characterCase.conflictTypes, ['visual_form']);
-  assert.equal(character.appearanceSetting, '灰色工作服\n\n蓝色风衣');
+  assert.equal(character.scriptSetting, '灰色工作服\n\n蓝色风衣');
 
   review = await fixture.supervisor.applyReviewCommand({
     projectId: fixture.projectId,
@@ -358,7 +362,7 @@ test('confirming one visual asset preserves every distinct non-empty appearance 
   });
 
   assert.equal(
-    sealed.assets.find(({ category }) => category === 'characters').appearanceSetting,
+    sealed.assets.find(({ category }) => category === 'characters').scriptSetting,
     '灰色工作服\n\n蓝色风衣'
   );
 });
@@ -478,7 +482,7 @@ test('review commands are idempotent by operation and reject stale or conflictin
   }), { code: 'IDENTITY_REVIEW_STALE_REVISION' });
 });
 
-test('review commands preserve evidence and reject sourceless or cross-source results while allowing namesakes', async (context) => {
+test('review commands preserve occurrence facts and reject sourceless or cross-source results while allowing namesakes', async (context) => {
   const fixture = await createCommittedReviewFixture(context);
   let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
   const character = review.draft.assets.find(({ category }) => category === 'characters');
@@ -486,9 +490,9 @@ test('review commands preserve evidence and reject sourceless or cross-source re
   await assert.rejects(fixture.supervisor.applyReviewCommand({
     projectId: fixture.projectId,
     sourceRevision: review.draft.reference,
-    operationId: 'review-evidence-edit-rejected',
+    operationId: 'review-occurrence-edit-rejected',
     command: {
-      type: 'rename', draftAssetId: character.draftAssetId, assetName: '林舟', evidence: []
+      type: 'rename', draftAssetId: character.draftAssetId, assetName: '林舟', occurrenceFacts: []
     }
   }), { code: 'IDENTITY_REVIEW_COMMAND_INVALID' });
   await assert.rejects(fixture.supervisor.applyReviewCommand({
@@ -532,7 +536,9 @@ test('review commands preserve evidence and reject sourceless or cross-source re
     command: { type: 'rename', draftAssetId: prop.draftAssetId, assetName: character.assetName }
   });
   assert.equal(review.draft.assets.filter(({ assetName }) => assetName === character.assetName).length, 2);
-  assert.deepEqual(review.unresolvedCases[0].candidates.map(({ evidence }) => evidence[0].text), ['林舟', '林川']);
+  assert.deepEqual(review.unresolvedCases[0].candidates.map(({ occurrenceFacts }) => (
+    occurrenceFacts[0].text
+  )), ['林舟', '林川']);
 });
 
 test('independent review services competing on one source revision produce one owner', async (context) => {
@@ -652,14 +658,28 @@ test('seal allocates project-local IDs, permits namesakes, and de-duplicates app
     operationId: 'seal-host-ids'
   });
 
-  assert.deepEqual(sealed.assets.map(({ assetId, assetName, appearanceSetting }) => ({
-    assetId, assetName, appearanceSetting
+  assert.deepEqual(sealed.assets.map(({ assetId, assetName, scriptSetting }) => ({
+    assetId, assetName, scriptSetting
   })), [
-    { assetId: 'CHAR-001', assetName: '林舟', appearanceSetting: '工作服' },
-    { assetId: 'CHAR-002', assetName: '林舟', appearanceSetting: '旧铜钥匙' }
+    { assetId: 'CHAR-001-EP1', assetName: '林舟', scriptSetting: '工作服' },
+    { assetId: 'CHAR-002-EP1', assetName: '林舟', scriptSetting: '旧铜钥匙' }
   ]);
-  assert.equal(sealed.assets.find(({ draftAssetId }) => draftAssetId === character.draftAssetId).appearanceCount, 2);
-  assert.equal(sealed.assets.find(({ draftAssetId }) => draftAssetId === prop.draftAssetId).appearanceCount, 1);
+  const sealedCharacter = sealed.assets.find(({ draftAssetId }) => draftAssetId === character.draftAssetId);
+  const sealedProp = sealed.assets.find(({ draftAssetId }) => draftAssetId === prop.draftAssetId);
+  assert.equal(sealedCharacter.appearanceCount, 2);
+  assert.deepEqual(sealed.occurrenceFacts.filter(({ assetId }) => (
+    assetId === sealedCharacter.assetId
+  )), [
+    { assetId: 'CHAR-001-EP1', episodeIndex: 1, sceneIndex: 1, text: '林舟' },
+    { assetId: 'CHAR-001-EP1', episodeIndex: 1, sceneIndex: 1, text: '林川' },
+    { assetId: 'CHAR-001-EP1', episodeIndex: 2, sceneIndex: 2, text: '林舟' }
+  ]);
+  assert.equal(sealedProp.appearanceCount, 1);
+  assert.deepEqual(sealed.occurrenceFacts.filter(({ assetId }) => (
+    assetId === sealedProp.assetId
+  )), [
+    { assetId: 'CHAR-002-EP1', episodeIndex: 1, sceneIndex: 1, text: '铜钥匙' }
+  ]);
   const project = await fixture.workspace.getProject(fixture.projectId);
   const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
   await assert.rejects(access(storage.formalAssets), { code: 'ENOENT' });

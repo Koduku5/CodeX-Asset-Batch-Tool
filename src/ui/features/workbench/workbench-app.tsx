@@ -15,6 +15,7 @@ import { useWorkbenchStageCardActions } from "@/features/workbench/use-workbench
 import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-stage-timings"
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
 import { WorkbenchAssetDashboard } from "@/features/workbench/workbench-asset-dashboard"
+import { AssetImportanceProvider, AssetImportanceLauncher } from "@/features/workbench/asset-importance-panel"
 import { WorkbenchCommandInspector } from "@/features/workbench/workbench-command-inspector"
 import { WorkbenchCommandSidebar } from "@/features/workbench/workbench-command-sidebar"
 import { WorkbenchDestinationSurfaces } from "@/features/workbench/workbench-destination-surfaces"
@@ -254,6 +255,7 @@ export default function App() {
   )
 
   return (
+    <AssetImportanceProvider projectId={activeProjectId} busy={projectBusy}>
     <WorkbenchMotion reduced={reducedMotion}>
       <div className="command-root">
         {quickImports.inputElements}
@@ -300,6 +302,7 @@ export default function App() {
                 headless
               />
 
+              <AssetImportanceLauncher />
               <WorkbenchAssetDashboard
                 assetCompletion={assetCompletion.value}
                 assetStatus={assetCompletionStatus}
@@ -489,5 +492,6 @@ export default function App() {
         <WorkbenchToast toast={toast} close={() => setToast(null)} />
       </div>
     </WorkbenchMotion>
+    </AssetImportanceProvider>
   )
 }

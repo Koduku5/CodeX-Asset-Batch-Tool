@@ -83,6 +83,7 @@ from .production_decision import (
     validate_production_receipt,
 )
 from .production_materialization import materialize_production_assets
+from . import narrative_importance as narrative
 from .project_compiler import ProjectCompilation, compile_project
 from .pipeline_stage_support import (
     downstream_artifacts as _downstream_artifacts,
@@ -173,6 +174,7 @@ def _run_identity(compilation: ProjectCompilation, rules: list[dict[str, Any]]) 
         "clauseEvidenceVersion": CLAUSE_EVIDENCE_VERSION,
         "semanticSchemaVersion": SEMANTIC_SCHEMA_VERSION,
         "semanticResolverVersion": SEMANTIC_RESOLVER_VERSION,
+        "narrativeRuleVersion": narrative.RULE_VERSION,
     }
     digest = _sha256(basis)
     episodes = []
@@ -892,6 +894,7 @@ def commit_stage_item(
         report: object
         receipt_recorded = False
         if stage == "observation":
+            narrative.initialize(store)
             semantic = business.get("_semanticEvidence")
             if not isinstance(semantic, dict):
                 raise ValueError("Observation item is missing compiled semantics")
@@ -945,6 +948,7 @@ def commit_stage_item(
                     input_sha256=item["inputSha256"], receipt=receipt,
                     timing=envelope.get("timing"), commit_seq=ingestion.commit_seq,
                 )
+                narrative.ingest_events(store, receipt, business, expanded, compilation.document.source_sha256)
                 store.connection.execute("COMMIT")
                 receipt_recorded = True
             except Exception:
@@ -989,6 +993,11 @@ def commit_stage_item(
         elif stage == "visual":
             try:
                 report = asdict(validate_visual_form_receipt(receipt, business))
+            except ValueError as error:
+                lifecycle.reject(semantic_violation(error))
+        elif stage in ("narrative", "narrative_context"):
+            try:
+                report = narrative.validate_receipt(receipt, business)
             except ValueError as error:
                 lifecycle.reject(semantic_violation(error))
         elif stage == "production":
@@ -1154,6 +1163,8 @@ def advance_stage(
             "identity": "identity-prepared",
             "visual": "visual-prepared",
             "production": "production-prepared",
+            "narrative": "narrative-prepared",
+            "narrative_context": "narrative-context-prepared",
         }.get(stage)
         existing_items = _stage_items(store, run_id, stage)
         if existing_items or (prepared_key and _has_checkpoint(store, run_id, prepared_key)):
@@ -1208,6 +1219,15 @@ def advance_stage(
             ]
             descriptors = _prepare_stage_items(store, run_id, stage, rows)
             _checkpoint(store, run_id, "visual-prepared", asdict(report))
+        elif stage == "narrative":
+            if not _has_checkpoint(store, run_id, "visual-materialized"):
+                raise ValueError("Visual forms have not been materialized")
+            descriptors = narrative.prepare_items(store, run_id, f"{run_id}:{ENTITY_RUN_SUFFIX}", f"{run_id}:{FORM_RUN_SUFFIX}")
+            _checkpoint(store, run_id, "narrative-prepared", {"items": len(descriptors)})
+        elif stage == "narrative_context":
+            _assert_stage_complete(store, run_id, "narrative")
+            descriptors = narrative.prepare_context_items(store, run_id)
+            _checkpoint(store, run_id, "narrative-context-prepared", {"items": len(descriptors)})
         elif stage == "production":
             if not _has_checkpoint(store, run_id, "visual-materialized"):
                 raise ValueError("Visual forms have not been materialized")
@@ -1256,12 +1276,14 @@ def materialize_stage(
             "identity": "identity-materialized",
             "visual": "visual-materialized",
             "production": "production-materialized",
+            "narrative": "narrative-materialized",
         }.get(stage)
         if checkpoint is None:
             raise ValueError(f"Unsupported materialization stage: {stage}")
         prior = _checkpoint_payload(store, run_id, checkpoint)
-        if isinstance(prior, dict):
-            _write_candidate_asset_counts(project_root, run, store, stage)
+        if isinstance(prior, dict) and stage != "narrative":
+            if stage != "narrative":
+                _write_candidate_asset_counts(project_root, run, store, stage)
             return {
                 "ok": True, "runId": run_id, "stage": stage,
                 "resumed": True, **prior,
@@ -1295,6 +1317,9 @@ def materialize_stage(
                 run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
             )
             result = {"report": asdict(report), "formCount": len(forms)}
+        elif stage == "narrative":
+            _assert_stage_complete(store, run_id, "narrative_context")
+            result = narrative.materialize(store, run_id)
         elif stage == "production":
             batches = {
                 str(item["payload"]["businessPayload"]["batchId"]):
@@ -1314,11 +1339,47 @@ def materialize_stage(
             )
             result = {"report": asdict(report), "assetCount": len(assets)}
         _checkpoint(store, run_id, checkpoint, result)
-        _write_candidate_asset_counts(project_root, run, store, stage)
+        if stage != "narrative":
+            _write_candidate_asset_counts(project_root, run, store, stage)
         return {
             "ok": True, "runId": run_id, "stage": stage,
             "resumed": False, **result,
         }
+    finally:
+        store.close()
+
+
+def retry_narrative(project_root, *, skills_root=None, current_opener=None):
+    _, _, run, _, store = _acquire_current(project_root, skills_root=skills_root, current_opener=current_opener)
+    try:
+        narrative.prepare_retry_items(store, run["runId"])
+        return {"ok": True, "runId": run["runId"], "sourceFingerprint": run["sourceSha256"]}
+    finally:
+        store.close()
+
+
+def narrative_results(project_root, *, skills_root=None, current_opener=None):
+    project, compilation, run, paths, store = _acquire_current(project_root, skills_root=skills_root, current_opener=current_opener)
+    try:
+        run_id = run["runId"]
+        _assert_stage_complete(store, run_id, "narrative_context")
+        narrative.materialize(store, run_id)
+        output = formal_output_paths(project)
+        catalog = _safe_json_file(output.root / "narrative" / "current.json")
+        if not catalog or catalog.get("engineRunId") != run_id or catalog.get("sourceFingerprint") != run["sourceSha256"]:
+            raise ValueError("Narrative retry is not bound to the currently published engine run")
+        for asset in catalog["assets"].values():
+            importance = narrative.importance_for_form(store, run_id, asset["formId"])
+            if importance:
+                asset["importance"] = importance
+                raw = store.connection.execute("SELECT payload FROM narrative_assessments WHERE run_id=? AND form_id=?", [run_id, asset["formId"]]).fetchone()[0]
+                asset["evidenceIds"] = json.loads(raw)["evidenceIds"] if isinstance(raw, str) else raw["evidenceIds"]
+        catalog["inputHash"] = _sha256(catalog["assets"])
+        values = [json.loads(row[0]) if isinstance(row[0], str) else row[0] for row in store.connection.execute(
+            "SELECT payload FROM narrative_assessments WHERE run_id=?", [run_id]).fetchall()]
+        catalog["failures"] = [{"message": value["reason"]} for value in values if value["status"] == "failed"]
+        catalog["links"] = [link for value in values for link in value["links"]]
+        return {"ok": True, "catalog": catalog}
     finally:
         store.close()
 
@@ -1557,7 +1618,7 @@ def engine_status(
     )
     try:
         stages = {}
-        for stage in ("observation", "exclusion", "identity", "visual", "production"):
+        for stage in ("observation", "exclusion", "identity", "visual", "narrative", "narrative_context", "production"):
             rows = store.connection.execute(
                 "SELECT status, count(*) FROM stage_items WHERE run_id = ? AND stage = ? "
                 "GROUP BY status", [run["runId"], stage]

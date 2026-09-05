@@ -10,7 +10,7 @@ export const createScreenplayExcelDelivery = ({
   readCurrentFormalAssets,
   normalizeWorkbookFailure,
   validateStageInput
-}) => async ({ projectId, operationId } = {}) => {
+}) => async function generateExcel({ projectId, operationId } = {}) {
   validateStageInput({ projectId, operationId });
   const existingStatus = await supervisor.getStatus({ projectId });
   if (existingStatus.run?.lifecycle === 'completed') {
@@ -132,52 +132,59 @@ export const createScreenplayExcelDelivery = ({
       workbookSha256: recovered.run.completion.workbookSha256
     });
   }
-  return supervisor.runAdmittedWork({
-    projectId, kind: 'excel', key: 'excel', operationId
-  }, async ({ authorizeNewWork, authorizeCompletion, complete }) => {
-    await authorizeNewWork();
-    const project = await workspace.getProject(projectId);
-    const formal = await readCurrentFormalAssets(project.projectRoot);
-    if (formal === null) {
-      throw new ScreenplayPipelineError(
-        'CURRENT_FORMAL_ASSETS_REQUIRED', '当前正式资产尚未生成，不能生成 Excel'
-      );
-    }
-    let committedCompletion = null;
-    let workbook;
-    try {
-      workbook = await buildCurrentFormalWorkbook({
-        projectRoot: project.projectRoot,
-        authorizeCompletion,
-        commit: async (commitOperation, completion) => {
-          await complete({
-            operationId: `${operationId}:complete`,
-            completion,
-            commitOperation
-          });
-          committedCompletion = structuredClone(completion);
-        }
+  try {
+    return await supervisor.runAdmittedWork({
+      projectId, kind: 'excel', key: 'excel', operationId
+    }, async ({ authorizeNewWork, authorizeCompletion, complete }) => {
+      await authorizeNewWork();
+      const project = await workspace.getProject(projectId);
+      const formal = await readCurrentFormalAssets(project.projectRoot);
+      if (formal === null) {
+        throw new ScreenplayPipelineError(
+          'CURRENT_FORMAL_ASSETS_REQUIRED', '当前正式资产尚未生成，不能生成 Excel'
+        );
+      }
+      let committedCompletion = null;
+      let workbook;
+      try {
+        workbook = await buildCurrentFormalWorkbook({
+          projectRoot: project.projectRoot,
+          authorizeCompletion,
+          commit: async (commitOperation, completion) => {
+            await complete({
+              operationId: `${operationId}:complete`,
+              completion,
+              commitOperation
+            });
+            committedCompletion = structuredClone(completion);
+          }
+        });
+      } catch (error) {
+        throw normalizeWorkbookFailure(error, 'SCREENPLAY_EXCEL_BUILD_FAILED', '最终 Excel 生成失败');
+      }
+      const completion = Object.freeze({
+        assetCount: workbook.assetCount,
+        formalAssetsSha256: workbook.formalAssetsSha256,
+        worldOverviewSha256: workbook.worldOverviewSha256,
+        workbookSha256: workbook.workbookSha256
       });
-    } catch (error) {
-      throw normalizeWorkbookFailure(error, 'SCREENPLAY_EXCEL_BUILD_FAILED', '最终 Excel 生成失败');
-    }
-    const completion = Object.freeze({
-      assetCount: workbook.assetCount,
-      formalAssetsSha256: workbook.formalAssetsSha256,
-      worldOverviewSha256: workbook.worldOverviewSha256,
-      workbookSha256: workbook.workbookSha256
+      if (!isDeepStrictEqual(committedCompletion, completion)) {
+        throw new ScreenplayPipelineError(
+          'SCREENPLAY_EXCEL_COMPLETION_CONTRACT_INVALID',
+          'Excel 构建器未在同一完成临界区提交交付凭证'
+        );
+      }
+      return Object.freeze({
+        completed: true,
+        projectId,
+        assetCount: workbook.assetCount,
+        workbookSha256: workbook.workbookSha256 ?? null
+      });
     });
-    if (!isDeepStrictEqual(committedCompletion, completion)) {
-      throw new ScreenplayPipelineError(
-        'SCREENPLAY_EXCEL_COMPLETION_CONTRACT_INVALID',
-        'Excel 构建器未在同一完成临界区提交交付凭证'
-      );
-    }
-    return Object.freeze({
-      completed: true,
-      projectId,
-      assetCount: workbook.assetCount,
-      workbookSha256: workbook.workbookSha256 ?? null
-    });
-  });
+  } catch (error) {
+    if (error?.code !== 'SCREENPLAY_RUN_COMPLETED') throw error;
+    const completedStatus = await supervisor.getStatus({ projectId });
+    if (completedStatus.run?.lifecycle !== 'completed') throw error;
+    return generateExcel({ projectId, operationId });
+  }
 };

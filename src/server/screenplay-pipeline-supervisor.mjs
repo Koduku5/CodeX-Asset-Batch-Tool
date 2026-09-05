@@ -1,8 +1,14 @@
+import { ACTOR_CANDIDATE_PROMPT } from './screenplay-pipeline/actor-classification.mjs';
 import {
   projectIdFromDisplayName,
   sanitizeScreenplayFilename
 } from './software-workspace/contracts.mjs';
 import { fail } from './screenplay-pipeline/contracts.mjs';
+import { retryAssetImportance } from './asset-importance-service.mjs';
+import { retryEngineImportance } from './engine-importance-retry.mjs';
+import { readNarrativeCatalog } from './screenplay-pipeline/narrative-project.mjs';
+import { join } from 'node:path';
+import { executeParallelMerge, publishSeriesSeal, preflightSeriesSeal, refreshSeriesReviewSnapshot, withSeriesSeal } from './screenplay-pipeline/series-run.mjs';
 import { readScreenplayAgentPrompt } from './screenplay-pipeline/agent-prompt-resource.mjs';
 import { extractScreenplayDocxText } from './screenplay-pipeline/docx-text-extractor.mjs';
 import { episodeOperationIdIsValid } from './screenplay-pipeline/episode-extraction-contracts.mjs';
@@ -77,6 +83,7 @@ const activeAdmittedWorkFor = (workspace) => {
 
 export const createScreenplayPipelineSupervisor = ({
   workspace,
+  mergeProtocolVersion = 2,
   clock = () => new Date(),
   extractDocxText = extractScreenplayDocxText,
   runEpisodeSession = null,
@@ -115,7 +122,11 @@ export const createScreenplayPipelineSupervisor = ({
     prompt: await readScreenplayAgentPrompt({
       sharedAssetsRoot: workspace.sharedAssetsRoot,
       ...resource
-    })
+    }) + (resource.task === 'candidate' && invocation.outputSchema?.properties?.narrativeEvents
+      ? '\n同时返回 narrativeEvents：记录改变行动、目标、信息或关系的剧情事件，包括铺垫、揭露、转折、结果和情感关键点。summary 简述事件，participants 的 entityIndex 引用本次 entities 的 1-based 位置并说明作用，evidence 逐字引用原文并标 sceneIndex。没有新增资产的后果事件仍记录，participants 可以为空。保留有明确剧情作用的普通对象供剧情重要性评估。每条事件必须有准确原文；事件依据不限于外观信息。' : '')
+      + (resource.task === 'candidate' && invocation.outputSchema?.properties?.entities
+        && ['characters', 'extras'].includes(invocation.category)
+        ? `\n${ACTOR_CANDIDATE_PROMPT}` : '')
   });
   const promptedCategoryTurn = runCategoryTurn === null ? null : async (invocation) => (
     runCategoryTurn(await withAgentPrompt(invocation, {
@@ -134,9 +145,13 @@ export const createScreenplayPipelineSupervisor = ({
       )
     }))
   );
-  const promptedMergeTurn = runMergeTurn === null ? null : async (invocation, control) => (
-    runMergeTurn(await withAgentPrompt(invocation, { task: 'merge' }), control)
-  );
+  const promptedMergeTurn = runMergeTurn === null ? null : async (invocation, control) => {
+    if (invocation.rules.version === 'screenplay-parallel-entity-visual-v2') {
+      return executeParallelMerge({ workspace, project: await workspace.getProject(control.projectId),
+        invocation: await withAgentPrompt(invocation, { task: 'entity_visual_merge' }), control, runTurn: runMergeTurn });
+    }
+    return runMergeTurn(await withAgentPrompt(invocation, { task: 'merge' }), control);
+  };
   const readWorldPrompt = () => readScreenplayAgentPrompt({
     sharedAssetsRoot: workspace.sharedAssetsRoot,
     task: 'world'
@@ -164,6 +179,7 @@ export const createScreenplayPipelineSupervisor = ({
     readPublicStatus
   } = createScreenplayProjectSession({
     workspace,
+    mergeProtocolVersion,
     clock,
     extractDocxText,
     partitionMaybeFault
@@ -198,7 +214,11 @@ export const createScreenplayPipelineSupervisor = ({
     withFrozenProjectSource,
     trackAdmittedWork,
     reviewMaybeFault,
-    sealMaybeFault
+    sealMaybeFault,
+    beforeSeal: (project, sourceRevision) => preflightSeriesSeal(workspace, project, sourceRevision),
+    withSeal: (project, operation) => withSeriesSeal(workspace, project, operation),
+    refreshSeries: (project) => refreshSeriesReviewSnapshot(workspace, project),
+    afterSeal: ({ project, document }) => publishSeriesSeal({ workspace, project, document })
   });
   const coordinateProjectDeletion = createScreenplayProjectDeletionCoordinator({
     workspace,
@@ -209,6 +229,22 @@ export const createScreenplayPipelineSupervisor = ({
     interruptProjectTurns
   });
   return Object.freeze({
+    async retryImportance({ projectId, operationId }) {
+      if (typeof operationId !== 'string' || !operationId) throw new TypeError('operationId is required');
+      const project = await workspace.getProject(projectId);
+      if ((await readNarrativeCatalog(project.projectRoot))?.engineRunId) {
+        return trackAdmittedWork(projectId, workspace.startScreenplayRun(projectId, () => retryEngineImportance({
+          project, softwareScriptsRoot: join(workspace.engineRoot, 'scripts'),
+          runTurn: (input) => runMergeTurn(input, { projectId, operationId })
+        })));
+      }
+      return admittedStageController.runAdmittedWork({ projectId, operationId, kind: 'importance', key: 'narrative-retry' },
+        async (controls) => retryAssetImportance({ project: await workspace.getProject(projectId), document: controls.document,
+          runTurn: (input) => runMergeTurn(input, { projectId, operationId,
+            assertCanStart: controls.authorizeNewWork, recordInvocationIdentity: controls.recordInvocationIdentity }),
+          assertActive: controls.authorizeCompletion, commit: controls.commit
+        }));
+    },
     async createProject({ displayName, screenplay, screenplays } = {}) {
       const projectId = projectIdFromDisplayName(displayName);
       if (screenplay !== undefined && screenplays !== undefined) {

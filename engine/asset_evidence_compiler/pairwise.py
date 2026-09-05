@@ -17,7 +17,7 @@ from .normalization import normalize_set, normalize_surface
 
 PAIR_MODEL_INPUT_VERSION = "aec-pair-v1"
 TYPED_PAIR_SCHEMA_VERSION = "aec-typed-pair-v4"
-LOCAL_PAIR_RULE_VERSION = "local-rules-v3"
+LOCAL_PAIR_RULE_VERSION = "local-rules-v4"
 _DESCRIPTIVE_ACTOR_RE = re.compile(
     r"(?:的人|身影|来客|陌生人|蒙面人|黑衣人)$"
 )
@@ -252,7 +252,7 @@ def score_local_pair(
     *,
     normalized_subjects: Mapping[str, NormalizedPairSubject] | None = None,
 ) -> tuple[float, float, PairTerminalState]:
-    """Apply the unchanged local-rules-v3 terminal decision once."""
+    """Classify local identity evidence without treating an extra's role as a name."""
 
     if normalized_subjects is None:
         left_normalized = normalize_pair_subject(left)
@@ -315,7 +315,8 @@ def score_local_pair(
             PairTerminalState.AMBIGUOUS,
         )
     if feature.exact_surface:
-        if feature.domain == "actor" and left_surface in _GENERIC_ACTOR_SURFACES:
+        if feature.domain == "actor" and (left_surface in _GENERIC_ACTOR_SURFACES
+                or left.source_category == "extra" or right.source_category == "extra"):
             return 0.5, 0.0, PairTerminalState.AMBIGUOUS
         if feature.domain == "actor":
             # A stable, non-generic character name remains a reliable unique

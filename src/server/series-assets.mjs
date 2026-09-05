@@ -1,0 +1,235 @@
+import { randomUUID, createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { mkdir, readFile, readdir, lstat, open } from 'node:fs/promises';
+import { join } from 'node:path';
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+import { withMergePartitionPublication } from './screenplay-pipeline/merge-lock-execution.mjs';
+import { assertSafeTargetChain } from './software-workspace/path-safety.mjs';
+import { jsonSha256 } from './screenplay-pipeline/episode-candidate-schema.mjs';
+import { fail } from './screenplay-pipeline/contracts.mjs';
+import { publishJsonExclusive } from '../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
+import { validatePngBytes } from '../../engine/scripts/lib/pipeline-runtime/image-validation.mjs';
+
+const ID = /^series-[a-f0-9-]{36}$/u;
+const publicationScope = new AsyncLocalStorage();
+
+// Re-entrance is scoped to this async operation, never to the process or library instance.
+export const withSeriesPublication = async (workspaceRoot, seriesId, operation) => {
+  const path = await new SeriesAssetLibrary(workspaceRoot).path(seriesId);
+  const lockPath = join(path, 'publication.lock');
+  const held = publicationScope.getStore();
+  if (held?.has(lockPath)) return operation();
+  return withMergePartitionPublication(lockPath, () => publicationScope.run(
+    new Set([...(held ?? []), lockPath]), operation
+  ));
+};
+
+export const assertSeriesSnapshotCompatible = (current, snapshot, assets) => {
+  const confirmed = assets.filter((asset) => asset.decision !== 'pending');
+  const affected = new Set(confirmed.flatMap((asset) => asset.entityId ? [asset.entityId] : []));
+  const shape = (data, id) => ({ entity: data.entities.find((item) => item.entityId === id),
+    visuals: data.visuals.filter((item) => item.entityId === id).map(({ images, ...visual }) => visual) });
+  const changed = [...affected].filter((id) => jsonSha256(shape(current, id)) !== jsonSha256(shape(snapshot, id)));
+  const names = new Set(confirmed.filter((asset) => !asset.entityId).flatMap((asset) => [asset.entityName,
+    ...(asset.aliases ?? []).map((alias) => alias.name)]).filter(Boolean).map((name) => name.normalize('NFKC').trim()));
+  if (current.revision !== snapshot.revision && current.entities.some((entity) =>
+    !snapshot.entities.some((old) => old.entityId === entity.entityId)
+    && [entity.name, ...entity.aliases.map((alias) => alias.name)].some((name) => names.has(name.normalize('NFKC').trim())))) {
+    fail('SERIES_RECHECK_REQUIRED', '系列库已新增对象，请重新核对本季拟新增项');
+  }
+  if (changed.length) fail('SERIES_RECHECK_REQUIRED', `以下实体已更新，需要重新核对：${changed.join('、')}`);
+};
+export const normalizeSeriesSettings = (input = { enabled: false }) => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || typeof input.enabled !== 'boolean'
+    || Object.keys(input).some((key) => !['enabled', 'seriesId', 'seasonNumber'].includes(key))) {
+    fail('SERIES_SETTINGS_INVALID', '跨季设置无效');
+  }
+  if (!input.enabled) return { enabled: false, seriesId: null, seasonNumber: null };
+  if (!ID.test(input.seriesId ?? '') || !Number.isSafeInteger(input.seasonNumber)
+    || input.seasonNumber < 1 || input.seasonNumber > 10000) {
+    fail('SERIES_SETTINGS_INVALID', '请选择系列并填写有效季编号');
+  }
+  return { enabled: true, seriesId: input.seriesId, seasonNumber: input.seasonNumber };
+};
+
+export class SeriesAssetLibrary {
+  constructor(workspaceRoot) { this.workspaceRoot = workspaceRoot; this.root = join(workspaceRoot, 'series-assets'); }
+  async path(seriesId) {
+    if (!ID.test(seriesId ?? '')) fail('SERIES_ID_INVALID', '系列编号无效');
+    const path = join(this.root, seriesId);
+    await assertSafeTargetChain(this.workspaceRoot, path, '系列资产库');
+    return path;
+  }
+  async list() {
+    await assertSafeTargetChain(this.workspaceRoot, this.root, '系列资产库');
+    let entries;
+    try { entries = await readdir(this.root); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    return Promise.all(entries.filter((id) => ID.test(id)).map(async (id) => {
+      const data = await this.read(id);
+      return { seriesId: data.seriesId, name: data.name, revision: data.revision };
+    }));
+  }
+  async create(name) {
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 200) fail('SERIES_NAME_INVALID', '系列名称无效');
+    const seriesId = `series-${randomUUID()}`;
+    const path = await this.path(seriesId);
+    await mkdir(path, { recursive: true });
+    await assertSafeTargetChain(this.workspaceRoot, path, '系列资产库');
+    const data = { version: 1, seriesId, name: name.trim(), revision: 0, entities: [], visuals: [], seasons: [], evidence: {} };
+    await writeJsonFileAtomic(join(path, 'library.json'), data);
+    return data;
+  }
+  async read(seriesId) {
+    const path = join(await this.path(seriesId), 'library.json');
+    await assertSafeTargetChain(this.workspaceRoot, path, '系列资产库');
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size > 64 * 1024 * 1024) fail('SERIES_STATE_INVALID', '系列库不是有界普通文件');
+    const data = JSON.parse(await readFile(path, 'utf8'));
+    if (data.version !== 1 || data.seriesId !== seriesId || !Number.isSafeInteger(data.revision)
+      || !Array.isArray(data.entities) || !Array.isArray(data.visuals) || !Array.isArray(data.seasons)
+      || !data.evidence || typeof data.evidence !== 'object') fail('SERIES_STATE_INVALID', '系列库结构无效');
+    return data;
+  }
+  async snapshot(settings) {
+    const normalized = normalizeSeriesSettings(settings);
+    // OFF is an I/O boundary, not merely a filter on results.
+    return normalized.enabled ? this.read(normalized.seriesId) : null;
+  }
+  async archiveSource(seriesId, document) {
+    if (!/^[a-f0-9]{64}$/u.test(document?.sourceFingerprint ?? '')) fail('SERIES_SOURCE_INVALID', '原文版本无效');
+    const root = join(await this.path(seriesId), 'sources');
+    await assertSafeTargetChain(this.workspaceRoot, root, '系列原文归档');
+    await mkdir(root, { recursive: true });
+    const path = join(root, `${document.sourceFingerprint}.json`);
+    const value = { sourceFingerprint: document.sourceFingerprint, normalizedText: document.normalizedText,
+      episodes: document.episodes, textHash: jsonSha256(document.normalizedText) };
+    try { await publishJsonExclusive(path, value); } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const previous = await this.readSource(seriesId, document.sourceFingerprint);
+      if (jsonSha256(previous) !== jsonSha256(value)) fail('SERIES_SOURCE_CONFLICT', '同一原文版本内容发生冲突');
+    }
+  }
+  async readSource(seriesId, fingerprint) {
+    if (!/^[a-f0-9]{64}$/u.test(fingerprint ?? '')) fail('SERIES_SOURCE_INVALID', '原文版本无效');
+    const path = join(await this.path(seriesId), 'sources', `${fingerprint}.json`);
+    await assertSafeTargetChain(this.workspaceRoot, path, '系列原文归档');
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) fail('SERIES_SOURCE_INVALID', '原文归档无效');
+    const value = JSON.parse(await readFile(path, 'utf8'));
+    if (value.sourceFingerprint !== fingerprint || value.textHash !== jsonSha256(value.normalizedText)) fail('SERIES_SOURCE_INVALID', '原文归档校验失败');
+    return value;
+  }
+  async addImage({ seriesId, visualId, visualVersion, bytes, styleId, projectId, sealId, assetId }) {
+    if (!Buffer.isBuffer(bytes) || bytes.length < 8 || bytes.length > 32 * 1024 * 1024
+      || !validatePngBytes(bytes)
+      || !['anime', 'cg', 'live-action'].includes(styleId)) fail('SERIES_IMAGE_INVALID', '只允许有效风格下的有界 PNG 图片');
+    const path = await this.path(seriesId);
+    return withSeriesPublication(this.workspaceRoot, seriesId, async () => {
+      const data = await this.read(seriesId);
+      const visual = data.visuals.find((item) => item.visualId === visualId && item.version === visualVersion);
+      const usage = data.seasons.find((season) => season.projectId === projectId && season.sealId === sealId)?.assets
+        .find((item) => item.assetId === assetId && item.visualId === visualId && item.visualVersion === visualVersion);
+      if (!visual || !usage) fail('SERIES_IMAGE_INVALID', '图片必须属于本季已确认的视觉引用');
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      const imageId = `image-${sha256}`;
+      const directory = join(path, 'images');
+      await assertSafeTargetChain(this.workspaceRoot, directory, '系列图片');
+      await mkdir(directory, { recursive: true });
+      const target = join(directory, `${sha256}.png`);
+      await assertSafeTargetChain(this.workspaceRoot, target, '系列图片');
+      let handle;
+      try {
+        handle = await open(target, 'wx', 0o600); await handle.writeFile(bytes); await handle.sync();
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        if (createHash('sha256').update(await readFile(target)).digest('hex') !== sha256) fail('SERIES_IMAGE_INVALID', '历史图片内容校验失败');
+      } finally { await handle?.close(); }
+      if (!visual.images.some((image) => image.imageId === imageId && image.styleId === styleId)) {
+        visual.images.push({ imageId, styleId, sha256 });
+      }
+      // Pin only this season's art reference. Older seasons keep their previous image.
+      usage.images ??= {};
+      usage.images[styleId] = imageId;
+      data.revision++;
+      await writeJsonFileAtomic(join(path, 'library.json'), data);
+      return { imageId, styleId, sha256 };
+    });
+  }
+  async readImage(seriesId, imageId) {
+    if (!/^image-[a-f0-9]{64}$/u.test(imageId ?? '')) fail('SERIES_IMAGE_INVALID', '图片编号无效');
+    const data = await this.read(seriesId);
+    const entry = data.visuals.flatMap((visual) => visual.images).find((image) => image.imageId === imageId);
+    if (!entry) fail('SERIES_IMAGE_INVALID', '该图片不属于系列库');
+    const path = join(await this.path(seriesId), 'images', `${entry.sha256}.png`);
+    await assertSafeTargetChain(this.workspaceRoot, path, '系列图片');
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size > 32 * 1024 * 1024) fail('SERIES_IMAGE_INVALID', '系列图片文件无效');
+    const bytes = await readFile(path);
+    if (createHash('sha256').update(bytes).digest('hex') !== entry.sha256 || !validatePngBytes(bytes)) fail('SERIES_IMAGE_INVALID', '系列图片校验失败');
+    return bytes;
+  }
+  async pinImage({ seriesId, projectId, sealId, assetId, imageId, styleId }) {
+    return withSeriesPublication(this.workspaceRoot, seriesId, async () => {
+      const data = await this.read(seriesId);
+      const usage = data.seasons.find((season) => season.projectId === projectId && season.sealId === sealId)
+        ?.assets.find((asset) => asset.assetId === assetId);
+      const visual = data.visuals.find((item) => item.visualId === usage?.visualId && item.version === usage?.visualVersion);
+      if (!visual?.images.some((image) => image.imageId === imageId && image.styleId === styleId)) fail('SERIES_IMAGE_INVALID', '图片不属于本季引用的视觉及风格');
+      await this.readImage(seriesId, imageId);
+      usage.images ??= {};
+      usage.images[styleId] = imageId;
+      data.revision++;
+      await writeJsonFileAtomic(join(await this.path(seriesId), 'library.json'), data);
+      return usage;
+    });
+  }
+  async publish({ settings, snapshot, projectId, sealId, assets, evidence = {} }) {
+    settings = normalizeSeriesSettings(settings);
+    if (!settings.enabled) return null;
+    if (!snapshot || snapshot.seriesId !== settings.seriesId) fail('SERIES_SNAPSHOT_INVALID', '缺少本次运行的系列库快照');
+    const path = await this.path(settings.seriesId);
+    return withSeriesPublication(this.workspaceRoot, settings.seriesId, async () => {
+      const current = await this.read(settings.seriesId);
+      const previous = current.seasons.find((season) => season.projectId === projectId && season.sealId === sealId);
+      if (previous) return previous;
+      assertSeriesSnapshotCompatible(current, snapshot, assets);
+      const entityIds = new Map();
+      const usage = [];
+      for (const asset of assets) {
+        if (asset.decision === 'pending') continue;
+        let entityId = asset.entityId || entityIds.get(asset.entityKey);
+        if (!entityId) {
+          entityId = `entity-${randomUUID()}`;
+          current.entities.push({ entityId, category: asset.category, name: asset.entityName, aliases: asset.aliases ?? [] });
+          entityIds.set(asset.entityKey, entityId);
+        }
+        const entity = current.entities.find((item) => item.entityId === entityId);
+        if (!entity || entity.category !== asset.category) fail('SERIES_ENTITY_INVALID', '系列实体归属无效');
+        for (const alias of asset.aliases ?? []) {
+          if (!entity.aliases.some((previous) => jsonSha256(previous) === jsonSha256(alias))) entity.aliases.push(alias);
+        }
+        let visual;
+        if (asset.decision === 'reuse') {
+          visual = current.visuals.find((item) => item.visualId === asset.visualId && item.version === asset.visualVersion);
+          if (!visual || visual.entityId !== entityId) fail('SERIES_VISUAL_INVALID', '复用视觉不属于该实体或版本不存在');
+        } else if (asset.decision === 'new') {
+          visual = { visualId: `visual-${randomUUID()}`, entityId, version: 1,
+            name: asset.assetName, scriptSetting: asset.scriptSetting, evidenceIds: asset.evidenceIds ?? [], images: [] };
+          current.visuals.push(visual);
+        } else fail('SERIES_DECISION_INVALID', '系列归属尚未确认');
+        usage.push({ assetId: asset.assetId, entityId, visualId: visual.visualId, visualVersion: visual.version,
+          images: asset.images ?? {} });
+      }
+      for (const [key, value] of Object.entries(evidence)) {
+        if (current.evidence[key] && jsonSha256(current.evidence[key]) !== jsonSha256(value)) fail('SERIES_EVIDENCE_CONFLICT', '证据编号冲突');
+        current.evidence[key] = value;
+      }
+      const season = { projectId, seasonNumber: settings.seasonNumber, sealId, assets: usage };
+      current.seasons.push(season);
+      current.revision += 1;
+      await writeJsonFileAtomic(join(path, 'library.json'), current);
+      return season;
+    });
+  }
+}

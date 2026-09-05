@@ -43,7 +43,9 @@ def build_observation_delta_v3_prompt(
 - `s` 只追加 scoped correction：`g` 是 seed/new subject 或 event modality 使用 null；`e` 是 Event 序号；`p` 是 presence/delivery/modality；`a` 是 support/refute。不要在 `s` 重复与 `p` 相同的 direct/clear_media 判断。
 - Delivery 与人物是否出镜相互独立；OS、电话、广播不能单独推出人物可见或不可见。同一 Block 有声画混合时，分别对主体所在 Event 判断。
 - `cand_` 只是候选 span，不是 subject key；只有确认是未被 seed 覆盖的开放式视觉主体时才创建 `new_`。
+- character/extra 是本场初步分类，不推测后续剧情。单独行动或被明确区分的无名个体也保留独立 Subject、身份指称和事件证据，不能只压成群体记录；群体与具体成员分开，成员身份不能当作整个群体的别名。后文揭露、假扮、否定等身份证据必须保留，供跨集归并后确定最终类别。
 - 所有 Block 必须处理或列入 `u`；不得用虚构主体闭合 coverage。稳定别名、视觉 cue、事实和关系仍必须有原文证据。
+- `n` 是剧情事件数组：summary 简述改变行动、目标、信息或关系的事件；participants 使用 seed/new subject 并说明 role；evidence 的 block 是本包 Block 序号，text 逐字引用原文。保留铺垫、揭露、后果与情感关键点；没有新增资产的事件仍记录，participants 可以为空。普通对象有剧情作用时保留为主体，制作资格在归并后判断。
 
 输入：
 {json.dumps(envelope, ensure_ascii=False, separators=(',', ':'))}

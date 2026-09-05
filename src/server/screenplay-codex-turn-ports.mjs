@@ -21,6 +21,33 @@ const invalidOutputSchema = (message) => {
   return error;
 };
 
+const turnFailureDetails = (failure) => {
+  const message = typeof failure?.message === 'string' ? failure.message : '';
+  let nested = null;
+  let status = null;
+  if (message.length <= 64 * 1024 && message.trimStart().startsWith('{')) {
+    try {
+      const envelope = JSON.parse(message);
+      if (envelope?.error && typeof envelope.error === 'object'
+        && !Array.isArray(envelope.error)) {
+        nested = envelope.error;
+        status = envelope.status;
+      }
+    } catch {
+      // Some SDK failures are ordinary text; retain the original message below.
+    }
+  }
+  return {
+    code: typeof failure?.code === 'string' && failure.code
+      ? failure.code
+      : (typeof nested?.code === 'string' && nested.code ? nested.code : null),
+    message: typeof nested?.message === 'string' && nested.message
+      ? nested.message
+      : (message || 'Codex turn 执行失败'),
+    status
+  };
+};
+
 const assertStrictOutputSchema = (schema) => {
   const visit = (node, path) => {
     if (node === null || typeof node !== 'object' || Array.isArray(node)) {
@@ -31,6 +58,9 @@ const assertStrictOutputSchema = (schema) => {
     }
     if (Object.hasOwn(node, 'enum') && typeof node.type !== 'string') {
       throw invalidOutputSchema(`${path} 使用 enum 时必须显式声明 type`);
+    }
+    if (Object.hasOwn(node, 'uniqueItems')) {
+      throw invalidOutputSchema(`${path}.uniqueItems 不受 Codex Structured Outputs 支持`);
     }
     if (Object.hasOwn(node, 'properties')) {
       if (node.type !== 'object' || node.properties === null
@@ -419,10 +449,10 @@ export const createScreenplayCodexTurnPorts = ({
           toolCalls.push(toolCallFrom(event.item));
         } else if (event?.type === 'turn.failed') {
           activeTurn.terminal = true;
-          const error = new Error(event.error?.message || 'Codex turn 执行失败');
-          if (typeof event.error?.code === 'string' && event.error.code) {
-            error.code = event.error.code;
-          }
+          const failure = turnFailureDetails(event.error);
+          const error = new Error(failure.message);
+          if (failure.code !== null) error.code = failure.code;
+          if (Number.isInteger(failure.status)) error.status = failure.status;
           error.outcomeUnknown = false;
           if (threadId) Object.assign(error, { threadId, turnId });
           throw error;
@@ -498,6 +528,7 @@ export const createScreenplayCodexTurnPorts = ({
   const runCategoryTurn = (invocation) => runAgentLimited(() => runCategoryChildTurn(invocation));
 
   const runMergeTurn = (invocation, control = {}) => runAgentLimited(async () => {
+    await control.assertCanStart?.();
     const { prompt, outputSchema, ...taskData } = invocation;
     const result = await runStructuredTurn({
       prompt,

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { attachNarrativeImportance } from './screenplay-pipeline/narrative-project.mjs';
 
 import {
   buildCurrentFormalWorkbook as buildWorkbookDefault,
@@ -117,6 +118,29 @@ export const createScreenplayPipelineDeliveryService = ({
     );
   };
 
+  const readPublishedProductionNotes = async (projectId) => {
+    const project = await workspace.getProject(projectId);
+    const approved = await readApproved(project.projectRoot);
+    const approvedAssets = projectApprovedAssetIdentities(approved);
+    const formal = await readCurrentFormalAssets(project.projectRoot);
+    if (formal === null) return null;
+    const formalIdentities = formal.document.assets.map(({
+      productionNotes: _productionNotes, importance: _importance, ...asset
+    }) => asset);
+    if (!isDeepStrictEqual(formalIdentities, approvedAssets)) {
+      throw new ScreenplayPipelineError(
+        'FORMAL_ASSETS_CURRENT_MISMATCH', '当前正式资产不属于本次审核通过队列'
+      );
+    }
+    if (!isPublishedCurrentFormalAssets(formal.document, approvedAssets)) return null;
+    return Object.freeze({
+      completed: true,
+      projectId,
+      assetCount: formal.document.assets.length,
+      formalAssetsSha256: formal.sha256
+    });
+  };
+
   const productionNoteOutcomeUnknown = (uncertainDispatch, cause = null) => {
     const error = new ScreenplayPipelineError(
       'PRODUCTION_NOTE_INVOCATION_OUTCOME_UNKNOWN',
@@ -199,7 +223,7 @@ export const createScreenplayPipelineDeliveryService = ({
     const approvedAssets = projectApprovedAssetIdentities(approved);
     let formal = await readCurrentFormalAssets(project.projectRoot);
     const formalIdentities = formal?.document?.assets?.map(({
-      productionNotes: _productionNotes, ...asset
+      productionNotes: _productionNotes, importance: _importance, ...asset
     }) => asset) ?? null;
     if (formal !== null && !isDeepStrictEqual(formalIdentities, approvedAssets)) {
       throw new ScreenplayPipelineError(
@@ -438,7 +462,8 @@ export const createScreenplayPipelineDeliveryService = ({
       draft = await draftStore.readCurrent();
       const publishableAssets = assetsWithDraftNotes(draft);
       if (draft === null || !isPublishedCurrentFormalAssets(
-        { assets: publishableAssets }, approvedAssets
+        { assets: publishableAssets },
+        approvedAssets
       )) {
         throw new ScreenplayPipelineError(
           'PRODUCTION_NOTES_INCOMPLETE', '制作说明尚未全部写入当前正式资产'
@@ -446,7 +471,9 @@ export const createScreenplayPipelineDeliveryService = ({
       }
       const currentBeforePublish = await readCurrentFormalAssets(project.projectRoot);
       if (currentBeforePublish !== null) {
-        if (!isPublishedCurrentFormalAssets(currentBeforePublish.document, approvedAssets)) {
+        if (!isPublishedCurrentFormalAssets(
+          currentBeforePublish.document, approvedAssets
+        )) {
           throw new ScreenplayPipelineError(
             'FORMAL_ASSETS_CURRENT_MISMATCH', '当前正式资产在制作说明发布前发生变化'
           );
@@ -456,7 +483,8 @@ export const createScreenplayPipelineDeliveryService = ({
       return writeCurrentFormalAssets(project.projectRoot, {
         expectedSha256: null,
         operationId: `${operationId}:publish-formal`,
-        assets: publishableAssets
+        assets: await attachNarrativeImportance(project.projectRoot, publishableAssets,
+          approved.assets)
       });
     });
     return Object.freeze({
@@ -469,19 +497,31 @@ export const createScreenplayPipelineDeliveryService = ({
 
   const generateProductionNotes = async ({ projectId, operationId } = {}) => {
     validateStageInput({ projectId, operationId });
-    return supervisor.runAdmittedWork({
-      projectId, kind: 'production_notes_stage', key: 'production-notes', operationId
-    }, async ({ authorizeNewWork, authorizeCompletion, commit }) => {
-      const project = await workspace.getProject(projectId);
-      const [approved, world] = await Promise.all([
-        readApproved(project.projectRoot),
-        readWorld(project.projectRoot)
-      ]);
-      return produceCurrentFormalAssets({
-        project, projectId, operationId, approved, world,
-        authorizeNewWork, authorizeCompletion, commit
+    const existingStatus = await supervisor.getStatus({ projectId });
+    if (existingStatus.run?.lifecycle === 'completed') {
+      const published = await readPublishedProductionNotes(projectId);
+      if (published !== null) return published;
+    }
+    try {
+      return await supervisor.runAdmittedWork({
+        projectId, kind: 'production_notes_stage', key: 'production-notes', operationId
+      }, async ({ authorizeNewWork, authorizeCompletion, commit }) => {
+        const project = await workspace.getProject(projectId);
+        const [approved, world] = await Promise.all([
+          readApproved(project.projectRoot),
+          readWorld(project.projectRoot)
+        ]);
+        return produceCurrentFormalAssets({
+          project, projectId, operationId, approved, world,
+          authorizeNewWork, authorizeCompletion, commit
+        });
       });
-    });
+    } catch (error) {
+      if (error?.code !== 'SCREENPLAY_RUN_COMPLETED') throw error;
+      const completed = await readPublishedProductionNotes(projectId);
+      if (completed !== null) return completed;
+      throw error;
+    }
   };
 
   const generateExcel = createScreenplayExcelDelivery({

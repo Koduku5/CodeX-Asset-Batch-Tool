@@ -6,6 +6,7 @@ import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runti
 import { syncDirectoryBestEffort } from '../../../engine/scripts/lib/pipeline-runtime/runtime-core.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
+import { validAssetIdentity } from './asset-identity-contract.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORIES,
   jsonSha256
@@ -23,7 +24,7 @@ import {
 const REFERENCE_KEYS = ['draftHash', 'revisionId'];
 const SOURCE_KEYS = ['partitionHash', 'revisionId'];
 const ASSET_KEYS = [
-  'appearanceSetting', 'assetName', 'candidateIds', 'category', 'draftAssetId'
+  'assetName', 'candidateIds', 'category', 'draftAssetId', 'scriptSetting'
 ];
 const REVISION_KEYS = [
   'assets', 'deletedCandidateIds', 'draftHash', 'kind', 'operationHash', 'operationId',
@@ -66,11 +67,12 @@ const validateAssets = (assets, deletedCandidateIds) => {
   const owned = new Set();
   const draftIds = new Set();
   for (const asset of assets) {
-    if (!exactKeys(asset, ASSET_KEYS)
+    if (!exactKeys(asset, [...ASSET_KEYS, ...(asset.identity ? ['identity'] : [])])
+      || (asset.identity && !validAssetIdentity(asset.identity))
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || draftIds.has(asset.draftAssetId)
       || typeof asset.assetName !== 'string' || !asset.assetName.trim()
-      || typeof asset.appearanceSetting !== 'string'
+      || typeof asset.scriptSetting !== 'string'
       || !EPISODE_CANDIDATE_CATEGORIES.includes(asset.category)
       || !Array.isArray(asset.candidateIds) || asset.candidateIds.length === 0) {
       fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft 视觉资产字段无效');

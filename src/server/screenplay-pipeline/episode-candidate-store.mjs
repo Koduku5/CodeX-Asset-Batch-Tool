@@ -28,7 +28,7 @@ const validSpan = (value) => exactKeys(value, ['endByte', 'startByte'])
 const sourceSlice = (text, span) => new TextDecoder('utf-8', { fatal: true })
   .decode(Buffer.from(text, 'utf8').subarray(span.startByte, span.endByte));
 
-const evidenceMatchesDocument = (value, episode, normalizedText) => {
+const occurrenceFactMatchesDocument = (value, episode, normalizedText) => {
   if (!exactKeys(value, ['sceneIndex', 'sourceSpan', 'text'])
     || !Number.isSafeInteger(value.sceneIndex) || value.sceneIndex < 1
     || !validSpan(value.sourceSpan) || typeof value.text !== 'string' || !value.text) return false;
@@ -45,8 +45,8 @@ const evidenceMatchesDocument = (value, episode, normalizedText) => {
 
 const validCandidate = (value, result, document, episode, expectedSourceOrder) => {
   if (!exactKeys(value, [
-    'appearanceSetting', 'candidateId', 'category', 'episodeIndex', 'evidence', 'proposedName',
-    'sourceFingerprint', 'sourceOrder'
+    'candidateId', 'category', 'episodeIndex', 'occurrenceFacts', 'proposedName', 'scriptSetting',
+    'sourceFingerprint', 'sourceOrder', ...(value?.entity ? ['entity'] : [])
   ])
     || value.episodeIndex !== result.episodeIndex
     || !EPISODE_CANDIDATE_CATEGORIES.includes(value.category)
@@ -55,19 +55,32 @@ const validCandidate = (value, result, document, episode, expectedSourceOrder) =
     || value.candidateId !== `CAND-EP${String(result.episodeIndex).padStart(4, '0')}-${EPISODE_CANDIDATE_CATEGORY_TOKENS[value.category]}-${String(expectedSourceOrder).padStart(4, '0')}`
     || typeof value.proposedName !== 'string' || value.proposedName !== value.proposedName.trim()
     || !value.proposedName
-    || typeof value.appearanceSetting !== 'string'
-    || value.appearanceSetting !== value.appearanceSetting.trim()
-    || [...value.appearanceSetting].length > 4000
-    || !Array.isArray(value.evidence) || value.evidence.length === 0
-    || !value.evidence.every((evidence) => evidenceMatchesDocument(
-      evidence, episode, document.normalizedText
+    || typeof value.scriptSetting !== 'string'
+    || value.scriptSetting !== value.scriptSetting.trim()
+    || [...value.scriptSetting].length > 4000
+    || !Array.isArray(value.occurrenceFacts) || value.occurrenceFacts.length === 0
+    || !value.occurrenceFacts.every((fact) => occurrenceFactMatchesDocument(
+      fact, episode, document.normalizedText
     ))) return false;
-  const evidenceKeys = value.evidence.map((evidence) => (
-    `${String(evidence.sourceSpan.startByte).padStart(12, '0')}:`
-    + `${String(evidence.sourceSpan.endByte).padStart(12, '0')}:`
-    + `${String(evidence.sceneIndex).padStart(12, '0')}`
+  if (value.entity && (!exactKeys(value.entity, ['localId', 'name', 'aliases', 'evidence',
+    ...(Object.hasOwn(value.entity, 'subjectKind') ? ['subjectKind'] : [])])
+    || (Object.hasOwn(value.entity, 'subjectKind') && (value.category !== 'extras'
+      || !['individual', 'group', 'unknown'].includes(value.entity.subjectKind)))
+    || !new RegExp(`^ENTITY-EP${episode.episodeIndex}-${value.category}-[1-9][0-9]*$`, 'u').test(value.entity.localId)
+    || typeof value.entity.name !== 'string' || !value.entity.name.trim()
+    || !Array.isArray(value.entity.evidence) || value.entity.evidence.length === 0
+    || !value.entity.evidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText))
+    || !Array.isArray(value.entity.aliases) || !value.entity.aliases.every((alias) => (
+      exactKeys(alias, ['name', 'evidence']) && typeof alias.name === 'string' && alias.name.trim()
+      && Array.isArray(alias.evidence) && alias.evidence.length > 0
+      && alias.evidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText))
+    )))) return false;
+  const factKeys = value.occurrenceFacts.map((fact) => (
+    `${String(fact.sourceSpan.startByte).padStart(12, '0')}:`
+    + `${String(fact.sourceSpan.endByte).padStart(12, '0')}:`
+    + `${String(fact.sceneIndex).padStart(12, '0')}`
   ));
-  return evidenceKeys.every((key, offset) => offset === 0 || key > evidenceKeys[offset - 1]);
+  return factKeys.every((key, offset) => offset === 0 || key > factKeys[offset - 1]);
 };
 
 const validCheckpoint = (value, result, document, episode, category, candidateCount) => {
@@ -76,16 +89,27 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     category,
     sourceFingerprint: document.sourceFingerprint
   };
-  const outputSchema = episodeCandidateOutputSchema(schemaArguments);
+  const outputSchema = episodeCandidateOutputSchema({ ...schemaArguments,
+    version: value?.schemaId?.endsWith('/v4') ? 4 : value?.schemaId?.endsWith('/v7') ? 7 : value?.schemaId?.endsWith('/v6') ? 6 : 5 });
   return exactKeys(value, [
     'candidateCount', 'category', 'inputFingerprint', 'operationId', 'schemaId', 'schemaSha256',
-    'sourceFingerprint', 'status'
+    'sourceFingerprint', 'status', ...(value?.narrativeEvents ? ['narrativeEvents'] : [])
   ])
     && value.category === category
     && value.status === 'succeeded'
     && value.operationId === result.operationId
     && value.sourceFingerprint === document.sourceFingerprint
     && value.candidateCount === candidateCount
+    && (!(value.schemaId?.endsWith('/v7') && category === 'extras')
+      || result.candidates.filter((candidate) => candidate.category === 'extras')
+        .every((candidate) => ['individual', 'group', 'unknown'].includes(candidate.entity?.subjectKind)))
+    && (!value.narrativeEvents || (Array.isArray(value.narrativeEvents)
+      && value.narrativeEvents.every((event) => event.sourceFingerprint === document.sourceFingerprint
+        && event.episodeIndex === episode.episodeIndex && typeof event.summary === 'string' && event.summary.trim()
+        && Array.isArray(event.participants) && event.participants.every((participant) =>
+          new RegExp(`^ENTITY-EP${episode.episodeIndex}-${category}-[1-9][0-9]*$`, 'u').test(participant.localId))
+        && Array.isArray(event.evidence) && event.evidence.length > 0
+        && event.evidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText)))))
     && value.schemaId === outputSchema.$id
     && value.schemaSha256 === jsonSha256(outputSchema)
     && value.inputFingerprint === episodeCandidateInputFingerprint({
@@ -107,10 +131,8 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
     || value.episodeIndex !== expectedEpisodeIndex
     || !episodeOperationIdIsValid(value.operationId)
     || value.sourceFingerprint !== document.sourceFingerprint
-    || !isDeepStrictEqual(
-      value.episode,
-      episodeCandidateContext({ episode, normalizedText: document.normalizedText })
-    )
+    || !isDeepStrictEqual(value.episode, Object.hasOwn(value.episode ?? {}, 'text')
+      ? episodeCandidateContext({ episode, normalizedText: document.normalizedText }) : episode)
     || !Array.isArray(value.checkpoints)
     || value.checkpoints.length !== EPISODE_CANDIDATE_CATEGORIES.length
     || !Array.isArray(value.candidates)) {
@@ -148,7 +170,7 @@ export const episodeCandidateCategoryIsValid = ({
   const episode = document?.episodes?.find((item) => item.episodeIndex === episodeIndex);
   if (!episode || !EPISODE_CANDIDATE_CATEGORIES.includes(category)
     || !Array.isArray(candidates)) return false;
-  const result = { episodeIndex, operationId };
+  const result = { episodeIndex, operationId, candidates };
   for (let offset = 0; offset < candidates.length; offset += 1) {
     if (candidates[offset]?.category !== category
       || !validCandidate(candidates[offset], result, document, episode, offset + 1)) return false;

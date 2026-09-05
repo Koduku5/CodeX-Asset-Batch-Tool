@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 
 import { loadArtifactTool } from '../load_artifact_tool.mjs';
 import { cleanText, isObject, matchesAssetId } from '../pipeline_runtime.mjs';
+import { emptyImportance, IMPORTANCE_HEADERS, IMPORTANCE_LABELS, validateImportance } from '../asset-importance.mjs';
 
 export const EXTERNAL_ASSET_SHEET_ORDER = Object.freeze([
   '角色', '生物', '群演', '场景', '道具'
@@ -172,6 +173,22 @@ const optionalHeaderColumn = ({ header, headerName, sheetName, errors }) => {
   return indexes[0] ?? null;
 };
 
+const importedImportance = ({ columns, row, formulaRow, sheetName, rowNumber, errors }) => {
+  const values = columns.map((columnIndex, index) => optionalTextAtColumn({
+    columnIndex, headerName: IMPORTANCE_HEADERS[index], row, formulaRow, sheetName, rowNumber, errors
+  }));
+  if (!values.some(Boolean)) return null;
+  const level = Object.entries(IMPORTANCE_LABELS).find(([, label]) => label === values[0])?.[0] ?? null;
+  if (values[0] && !level) errors.push(error(sheetName, rowNumber, '剧情重要性', '必须是核心、重要、一般或次要'));
+  const status = values[1]?.startsWith('待复核') ? 'needs_review'
+    : level ? 'assessed' : values[1]?.startsWith('评估失败') ? 'failed' : 'unassessed';
+  const importance = { ...emptyImportance(), source: 'external', level, status,
+    reason: values[2] || (level ? '外部表提供的等级，尚未核验本项目原文。' : ''),
+    focus: values[3] || '', evidenceLocations: values[4] ? values[4].split(/\r?\n/u) : [] };
+  try { validateImportance(importance); } catch (cause) { errors.push(error(sheetName, rowNumber, '剧情重要性', cause.message)); }
+  return importance;
+};
+
 const optionalTextAtColumn = ({ columnIndex, headerName, row, formulaRow, sheetName, rowNumber, errors }) => {
   if (columnIndex === null) return null;
   const value = cellText({
@@ -283,6 +300,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
         sheetName: rawSheet.name,
         errors
       });
+      const importanceColumns = IMPORTANCE_HEADERS.map((headerName) => optionalHeaderColumn({ header, headerName, sheetName: rawSheet.name, errors }));
       const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
       const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
       for (let rowIndex = header.rowIndex + 1; rowIndex < rows.length; rowIndex += 1) {
@@ -321,6 +339,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
           rowNumber,
           errors
         });
+        const importance = importedImportance({ columns: importanceColumns, row, formulaRow, sheetName: rawSheet.name, rowNumber, errors });
         if (!assetId) errors.push(error(rawSheet.name, rowNumber, definition.assetIdHeader, '不能为空'));
         definition.assetNameHeaders.forEach((headerName, index) => {
           if (!assetNameParts[index]) errors.push(error(rawSheet.name, rowNumber, headerName, '不能为空'));
@@ -352,6 +371,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
             productionNotes,
             ...(scriptSetting === null ? {} : { scriptSetting }),
             ...(appearanceCount === null ? {} : { appearanceCount }),
+            ...(importance ? { importance } : {}),
             rowNumber
           }));
           assetCount += 1;
@@ -369,6 +389,9 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
       const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
       const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
       const headers = Array.isArray(rows[0]) ? rows[0] : [];
+      const importanceColumns = IMPORTANCE_HEADERS.map((headerName) => optionalHeaderColumn({
+        header: { normalized: headers.map(normalizedText), rowIndex: 0 }, headerName, sheetName: rawSheet.name, errors
+      }));
       const scriptSettingColumn = optionalHeaderColumn({
         header: { normalized: headers.map(normalizedText), rowIndex: 0 },
         headerName: '剧本设定',
@@ -384,6 +407,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
         const assetId = cellText({ value: row[0], formula: formulaRow[0], sheetName: rawSheet.name, rowNumber, field: '资产ID', errors });
         const assetName = cellText({ value: row[1], formula: formulaRow[1], sheetName: rawSheet.name, rowNumber, field: '资产名称', errors });
         const productionNotes = cellText({ value: row[2], formula: formulaRow[2], sheetName: rawSheet.name, rowNumber, field: '制作说明', errors });
+        const importance = importedImportance({ columns: importanceColumns, row, formulaRow, sheetName: rawSheet.name, rowNumber, errors });
         const scriptSetting = optionalTextAtColumn({
           columnIndex: scriptSettingColumn,
           row,
@@ -414,6 +438,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
             assetName,
             productionNotes,
             ...(scriptSetting === null ? {} : { scriptSetting }),
+            ...(importance ? { importance } : {}),
             rowNumber
           }));
           assetCount += 1;
@@ -488,7 +513,7 @@ export const validateExternalAssetRegistration = (value, { sheetOrder = EXTERNAL
     if (!Array.isArray(records)) return false;
     for (const record of records) {
       const requiredKeys = ['assetId', 'assetName', 'productionNotes', 'rowNumber'];
-      const allowedKeys = new Set([...requiredKeys, 'appearanceCount', 'scriptSetting']);
+      const allowedKeys = new Set([...requiredKeys, 'appearanceCount', 'scriptSetting', 'importance']);
       const keys = isObject(record) ? Object.keys(record) : [];
       if (!isObject(record)
         || requiredKeys.some((key) => !Object.hasOwn(record, key))
@@ -504,6 +529,10 @@ export const validateExternalAssetRegistration = (value, { sheetOrder = EXTERNAL
         || !Number.isInteger(record.rowNumber) || record.rowNumber < 2
         || ids.has(record.assetId)
       ) return false;
+      if (Object.hasOwn(record, 'importance')) {
+        try { validateImportance(record.importance); } catch { return false; }
+        if (record.importance.source !== 'external' || record.importance.assessmentId !== null) return false;
+      }
       ids.add(record.assetId);
       count += 1;
     }

@@ -6,7 +6,7 @@ export const projectApprovedAssetIdentities = (approvedRevision) => (
         assetId: asset.assetId,
         category: asset.category,
         assetName: asset.assetName,
-        appearanceSetting: asset.appearanceSetting,
+        scriptSetting: asset.scriptSetting,
         appearanceCount: asset.appearanceCount,
         sourceOrder: asset.sourceOrder
       }))
@@ -15,7 +15,7 @@ export const projectApprovedAssetIdentities = (approvedRevision) => (
 
 export const isPublishedCurrentFormalAssets = (document, approvedAssets) => {
   if (!Array.isArray(document?.assets) || !Array.isArray(approvedAssets)) return false;
-  const identities = document.assets.map(({ productionNotes: _productionNotes, ...asset }) => asset);
+  const identities = document.assets.map(({ productionNotes: _productionNotes, importance: _importance, ...asset }) => asset);
   return isDeepStrictEqual(identities, approvedAssets)
     && document.assets.every((asset) => (
       typeof asset.productionNotes === 'string' && asset.productionNotes.trim()

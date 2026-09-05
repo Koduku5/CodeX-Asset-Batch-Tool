@@ -32,7 +32,7 @@ from engine.asset_evidence_compiler.short_drama_grammar import compile_action_li
 def _empty_wire(packet_id: str) -> dict:
     return {
         "v": 3,
-        "k": "observation_delta_v3",
+        "k": "observation_delta_v3", "n": [],
         "p": packet_id,
         "h": [],
         "y": [],

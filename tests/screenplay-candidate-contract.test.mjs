@@ -55,13 +55,14 @@ const createFixture = async (context, runCategoryTurn) => {
     root,
     workspace,
     supervisor: createScreenplayPipelineSupervisor({
+      mergeProtocolVersion: 1, // Frozen v4 candidate compatibility.
       workspace,
       runCategoryTurn: controlledTurn
     })
   };
 };
 
-const evidenceFor = (invocation, text) => {
+const occurrenceFactFor = (invocation, text) => {
   const relativeCharacter = invocation.episode.text.indexOf(text);
   assert.notEqual(relativeCharacter, -1);
   return {
@@ -70,7 +71,7 @@ const evidenceFor = (invocation, text) => {
   };
 };
 
-test('episode candidate keeps locatable appearances while allowing an empty appearance setting', async (context) => {
+test('episode candidate keeps locatable occurrence facts while allowing an empty script setting', async (context) => {
   const episodeInputs = [];
   const fixture = await createFixture(context, async (invocation) => {
     episodeInputs.push(structuredClone(invocation.episode));
@@ -81,15 +82,15 @@ test('episode candidate keeps locatable appearances while allowing an empty appe
         sourceFingerprint: invocation.sourceFingerprint,
         candidates: invocation.category === 'characters' ? [{
           proposedName: '林默',
-          appearanceSetting: '',
-          evidence: [evidenceFor(invocation, '林默推门走进客厅。')]
+          scriptSetting: '',
+          occurrenceFacts: [occurrenceFactFor(invocation, '林默推门走进客厅。')]
         }] : []
       },
       toolCalls: []
     };
   });
   const created = await fixture.supervisor.createProject({
-    displayName: '候选外观设定合同',
+    displayName: '候选剧本设定合同',
     screenplay: {
       filename: 'episode.txt',
       buffer: Buffer.from('第一集 初见\n第1场 客厅\n林默推门走进客厅。')
@@ -116,19 +117,19 @@ test('episode candidate keeps locatable appearances while allowing an empty appe
     episodeIndex: 1,
     category: 'characters',
     proposedName: '林默',
-    appearanceSetting: '',
+    scriptSetting: '',
     sourceFingerprint: result.sourceFingerprint,
     sourceOrder: 1,
-    evidence: [{
+    occurrenceFacts: [{
       sceneIndex: 1,
-      sourceSpan: result.candidates[0].evidence[0].sourceSpan,
+      sourceSpan: result.candidates[0].occurrenceFacts[0].sourceSpan,
       text: '林默推门走进客厅。'
     }]
   });
   assert.equal(Object.hasOwn(result.candidates[0], 'visualForm'), false);
 });
 
-test('episode candidate derives canonical UTF-8 evidence spans from an exact scene quote', async (context) => {
+test('episode candidate derives canonical UTF-8 occurrence-fact spans from an exact scene quote', async (context) => {
   const fixture = await createFixture(context, async (invocation) => ({
     output: {
       episodeIndex: invocation.episodeIndex,
@@ -136,8 +137,8 @@ test('episode candidate derives canonical UTF-8 evidence spans from an exact sce
       sourceFingerprint: invocation.sourceFingerprint,
       candidates: invocation.category === 'characters' ? [{
         proposedName: '林默',
-        appearanceSetting: '',
-        evidence: [{
+        scriptSetting: '',
+        occurrenceFacts: [{
           sceneIndex: invocation.episode.scenes[0].sceneIndex,
           text: '林默推门走进客厅。'
         }]
@@ -160,7 +161,7 @@ test('episode candidate derives canonical UTF-8 evidence spans from an exact sce
     operationId: 'derive-evidence-span'
   });
 
-  assert.deepEqual(result.candidates[0].evidence[0], {
+  assert.deepEqual(result.candidates[0].occurrenceFacts[0], {
     sceneIndex: 1,
     sourceSpan: {
       startByte: Buffer.byteLength('第一集 初见\n第1场 客厅\n'),
@@ -170,8 +171,8 @@ test('episode candidate derives canonical UTF-8 evidence spans from an exact sce
   });
 });
 
-test('appearance setting length uses the JSON Schema Unicode code-point definition', async (context) => {
-  const appearanceSetting = '🧥'.repeat(3000);
+test('script setting length uses the JSON Schema Unicode code-point definition', async (context) => {
+  const scriptSetting = '🧥'.repeat(3000);
   const fixture = await createFixture(context, async (invocation) => ({
     output: {
       episodeIndex: invocation.episodeIndex,
@@ -179,17 +180,17 @@ test('appearance setting length uses the JSON Schema Unicode code-point definiti
       sourceFingerprint: invocation.sourceFingerprint,
       candidates: invocation.category === 'characters' ? [{
         proposedName: '林默',
-        appearanceSetting,
-        evidence: [evidenceFor(invocation, '林默推门走进客厅。')]
+        scriptSetting,
+        occurrenceFacts: [occurrenceFactFor(invocation, '林默推门走进客厅。')]
       }] : []
     },
     toolCalls: []
   }));
   const created = await fixture.supervisor.createProject({
-    displayName: '候选外观 Unicode 长度',
+    displayName: '候选剧本设定 Unicode 长度',
     screenplay: {
       filename: 'episode.txt',
-      buffer: Buffer.from('第一集 初见\n第1场 客厅\n林默推门走进客厅。')
+      buffer: Buffer.from(`第一集 初见\n第1场 客厅\n${scriptSetting}\n林默推门走进客厅。`)
     }
   });
   await fixture.supervisor.start({ projectId: created.projectId });
@@ -200,7 +201,7 @@ test('appearance setting length uses the JSON Schema Unicode code-point definiti
     operationId: 'extract-unicode-appearance'
   });
 
-  assert.equal([...result.candidates[0].appearanceSetting].length, 3000);
+  assert.equal([...result.candidates[0].scriptSetting].length, 3000);
 });
 
 test('every category attempt rereads the editable prompt without persisting a prompt version', async (context) => {

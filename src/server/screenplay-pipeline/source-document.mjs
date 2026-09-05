@@ -15,6 +15,12 @@ const EPISODE_HEADING = new RegExp(
   `^${MARKDOWN_HEADING}第\\s*${LABEL_NUMBER}\\s*集${LABEL_SUFFIX}`,
   'u'
 );
+const EPISODE_END = new RegExp(
+  `^${MARKDOWN_HEADING}第\\s*${LABEL_NUMBER}\\s*集\\s*[（(]?\\s*(?:完|结束|终)\\s*[）)]?\\s*[。.!！]?$`,
+  'u'
+);
+const SCENE_CARD_NUMBER = new RegExp(`^${MARKDOWN_HEADING}${LABEL_NUMBER}\\s*[：:]$`, 'u');
+const SCENE_CARD_HEADING = new RegExp(`^${MARKDOWN_HEADING}场景\\s*[：:]\\s*\\S.*$`, 'u');
 const SCENE_HEADING = new RegExp(
   `^${MARKDOWN_HEADING}(?:(?:第\\s*${LABEL_NUMBER}\\s*场|场景\\s*${LABEL_NUMBER})${LABEL_SUFFIX}|${LABEL_NUMBER}\\s*[-－]\\s*${LABEL_NUMBER}(?:$|[ \\t]+.*))`,
   'u'
@@ -59,15 +65,39 @@ const normalizedLines = (text) => {
   return lines;
 };
 
+const sceneHeadings = (lines, sourceBytes) => {
+  const headings = [];
+  let previous = null;
+  for (const line of lines) {
+    if (!line.text) continue;
+    if (SCENE_CARD_HEADING.test(line.text)) {
+      // A separate scene number belongs to the following card, including any
+      // blank lines. Slice the original text so labels and UTF-8 spans agree.
+      const startByte = previous && SCENE_CARD_NUMBER.test(previous.text)
+        ? previous.startByte : line.startByte;
+      headings.push({
+        ...line,
+        startByte,
+        text: sourceBytes.subarray(startByte, line.endByte).toString('utf8').trim()
+      });
+    } else if (SCENE_HEADING.test(line.text)) {
+      headings.push(line);
+    }
+    previous = line;
+  }
+  return headings;
+};
+
 const parseEpisodes = (normalizedText) => {
-  const byteLength = Buffer.byteLength(normalizedText, 'utf8');
+  const sourceBytes = Buffer.from(normalizedText, 'utf8');
+  const byteLength = sourceBytes.byteLength;
   const lines = normalizedLines(normalizedText);
-  const episodeHeadings = lines.filter((line) => EPISODE_HEADING.test(line.text));
+  const episodeHeadings = lines.filter((line) => EPISODE_HEADING.test(line.text) && !EPISODE_END.test(line.text));
   return episodeHeadings.map((heading, episodeOffset) => {
     const endByte = episodeHeadings[episodeOffset + 1]?.startByte ?? byteLength;
-    const scenes = lines
-      .filter((line) => line.startByte >= heading.startByte && line.startByte < endByte)
-      .filter((line) => SCENE_HEADING.test(line.text));
+    const scenes = sceneHeadings(lines.filter(
+      (line) => line.startByte >= heading.startByte && line.startByte < endByte
+    ), sourceBytes);
     return Object.freeze({
       episodeIndex: episodeOffset + 1,
       originalLabel: heading.text,

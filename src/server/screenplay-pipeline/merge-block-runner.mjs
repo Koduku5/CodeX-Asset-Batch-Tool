@@ -298,6 +298,7 @@ export const createMergeBlockRunner = ({
               attempt: execution.attempt,
               projectId,
               recordInvocationIdentity,
+              assertCanStart: () => authorizeNewWork(async () => {}),
               threadMode: execution.attempt === 1 ? 'initial' : 'new_thread'
             }));
             assertAgentMergeInvocationIntact(

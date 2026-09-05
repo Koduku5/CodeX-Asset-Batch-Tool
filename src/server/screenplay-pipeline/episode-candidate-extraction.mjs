@@ -8,6 +8,7 @@ import {
   writeEpisodeCandidateResult
 } from './episode-candidate-store.mjs';
 import { runEpisodeCategoryTurn } from './episode-category-turn.mjs';
+import { readFirstMergeBlock } from './first-merge-block-state.mjs';
 import {
   createEpisodeExtractionState,
   readEpisodeExtractionState,
@@ -37,6 +38,7 @@ export const extractEpisodeCandidates = async ({
     fail('SCREENPLAY_SOURCE_NOT_FROZEN', '开始单集候选提取前必须冻结剧本来源');
   }
   const episode = document.episodes.find((item) => item.episodeIndex === episodeIndex);
+  const schemaVersion = (await readFirstMergeBlock(projectRoot, document))?.protocolVersion === 1 ? 4 : 7;
   if (!episode) fail('EPISODE_NOT_FOUND', '内部 episodeIndex 不存在于规范化剧本');
   let state = await readEpisodeExtractionState(projectRoot, episodeIndex, document);
   if (state && state.operationId !== operationId) {
@@ -105,6 +107,7 @@ export const extractEpisodeCandidates = async ({
         episodeIndex,
         category,
         attempt: uncertain.attempt,
+        schemaVersion,
         threadId: uncertain.threadId,
         turnId: uncertain.turnId,
         sourceFingerprint: document.sourceFingerprint
@@ -134,6 +137,7 @@ export const extractEpisodeCandidates = async ({
     let result;
     try {
       result = await runEpisodeCategoryTurn({
+        schemaVersion,
         runCategoryTurn: async (invocation) => {
           await invocation.recordAttemptIdentity({
             threadId: uncertain.threadId,
@@ -229,6 +233,7 @@ export const extractEpisodeCandidates = async ({
       });
       try {
         const result = await runEpisodeCategoryTurn({
+          schemaVersion,
           runCategoryTurn: activeRunCategoryTurn,
           operationId,
           document,
@@ -349,7 +354,7 @@ export const extractEpisodeCandidates = async ({
     operationId,
     episodeIndex,
     sourceFingerprint: document.sourceFingerprint,
-    episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
+    episode: schemaVersion >= 5 ? structuredClone(episode) : episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
     checkpoints: categoryResults.map(({ checkpoint }) => checkpoint),
     candidates: categoryResults.flatMap(({ candidates }) => candidates)
   }), document));

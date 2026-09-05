@@ -10,24 +10,25 @@ import { generateProductionNoteForAsset, projectProductionNoteWorkUnits }
   from '../src/server/screenplay-pipeline/production-note-service.mjs';
 
 const formalDocument = () => ({
-  version: 1,
+  version: 2,
   kind: 'formal-assets-current',
   assets: [{
     assetId: 'CHAR-001',
     category: 'characters',
     assetName: '林舟',
-    appearanceSetting: '',
+    scriptSetting: '',
     appearanceCount: 2,
     sourceOrder: 1
   }, {
     assetId: 'PROP-001',
     category: 'props',
     assetName: '铜钥匙',
-    appearanceSetting: '旧铜材质，齿口有磨损。',
+    scriptSetting: '旧铜材质，齿口有磨损。',
     appearanceCount: 1,
     sourceOrder: 2,
     productionNotes: '已完成的道具说明。'
-  }]
+  }],
+  occurrenceFacts: []
 });
 
 test('one production-note turn receives only the allowed asset and world fields', async () => {
@@ -62,12 +63,12 @@ test('one production-note turn receives only the allowed asset and world fields'
     assetId: 'CHAR-001',
     category: 'characters',
     assetName: '林舟',
-    appearanceSetting: '',
+    scriptSetting: '',
     genre: '悬疑',
     content: '临海城市被冷雨与旧工业建筑塑造。'
   });
   assert.deepEqual(Object.keys(invocations[0].invocation.input), [
-    'assetId', 'category', 'assetName', 'appearanceSetting', 'genre', 'content'
+    'assetId', 'category', 'assetName', 'scriptSetting', 'genre', 'content'
   ]);
   assert.equal(invocations[0].invocation.prompt, 'user editable production prompt\n');
   assert.deepEqual(invocations[0].control, { attempt: 1, threadMode: 'initial' });

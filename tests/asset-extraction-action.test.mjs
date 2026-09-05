@@ -42,6 +42,33 @@ const receiptFailure = (item, {
   return error;
 };
 
+test('narrative call failure persists an unknown grade and still reaches normal production publication', async () => {
+  const item = { ...descriptor('NARRATIVE-one', 'narrative'), fallbackReceipt: {
+    assessments: [{ formId: 'FORM-1', status: 'failed', level: null, reason: '', tags: [], focus: '', evidenceIds: [] }],
+    links: [], requestedSceneIds: [],
+  } };
+  let saved; let published = false;
+  const result = await runAssetExtractionAction({
+    projectRoot: 'C:/project', softwareSkills: { skillsRoot: 'C:/skills', episodeAssetSkillPath: 'C:/skills/episode/SKILL.md', episodeAssetReferencePaths: [] },
+    concurrency: 1, codex: {}, signal: null, resetIdleTimer() {}, emitProgress() {}, verifySkills: async () => {},
+    runThread: async () => { throw new Error('model connection failed'); },
+    runAssetEngine: async ({ command, stage, payload }) => {
+      if (command === 'inputs' || command === 'advance') return { ok: true, stage, items: stage === 'narrative' ? [item] : [] };
+      if (command === 'commit') { saved = payload.receipt; return { ok: true }; }
+      if (command === 'publish') {
+        published = true;
+        return { ok: true, runId: 'run', episodes: 1, assets: { characters: 0, creatures: 0, extras: 0, scenes: 0, props: 1 }, pending: 0 };
+      }
+      return { ok: true, stage };
+    },
+  });
+  assert.equal(result.completed, true);
+  assert.equal(published, true);
+  assert.equal(saved.assessments[0].status, 'failed');
+  assert.equal(saved.assessments[0].level, null);
+  assert.match(saved.assessments[0].reason, /model connection failed/);
+});
+
 test('new extraction action runs all stages and serializes local commits', async () => {
   const observation = [descriptor('EP001-P001'), descriptor('EP002-P001')];
   const production = [descriptor('PRODUCTION-001', 'production')];
@@ -51,7 +78,7 @@ test('new extraction action runs all stages and serializes local commits', async
   let activeCommits = 0;
   let maximumActiveCommits = 0;
   const referencesByPrompt = [];
-  const listByStage = { observation, exclusion: [], identity: [], visual: [], production };
+  const listByStage = { observation, exclusion: [], identity: [], visual: [], narrative: [], narrative_context: [], production };
   const runAssetEngine = async ({
     command, stage, itemId, payload, skillsRoot, assetEngineVersion
   }) => {
@@ -128,7 +155,7 @@ test('new extraction action runs all stages and serializes local commits', async
   assert.equal(result.completed, true);
   assert.equal(result.processedCount, 2);
   assert.equal(maximumActiveCommits, 1);
-  assert.deepEqual(materialized, ['identity', 'visual', 'production']);
+  assert.deepEqual(materialized, ['identity', 'visual', 'narrative', 'production']);
   assert.deepEqual(committed.map(({ stage, itemId }) => `${stage}:${itemId}`).sort(), [
     'observation:EP001-P001',
     'observation:EP002-P001'
@@ -659,6 +686,8 @@ test('v4-shadow action sends a shadow publish payload, records Wire V3, and shut
     'barrier:exclusion',
     'barrier:identity',
     'barrier:visual',
+    'barrier:narrative',
+    'barrier:narrative_context',
     'barrier:production'
   ]);
   assert.equal(calls.at(-1), 'shutdown:');

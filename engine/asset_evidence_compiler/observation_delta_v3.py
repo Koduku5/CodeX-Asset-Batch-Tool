@@ -12,6 +12,7 @@ from .observation_receipt_builder import (
     observation_delta_v3_base_schema,
 )
 from .observation_input import build_deterministic_ledger
+from .narrative_importance import observation_schema
 from .semantic_resolver import (
     build_semantic_assertions,
     filter_resolved_appearances,
@@ -72,6 +73,8 @@ def observation_delta_v3_schema(
         ]
     }
     nullable_subject_ref = {"anyOf": [{"type": "null"}, *subject_ref["anyOf"]]}
+    schema["properties"]["n"] = observation_schema(len(packet.get("block_metadata", [])), subject_ref)
+    schema["required"].append("n")
 
     common = {
         "type": "object",
