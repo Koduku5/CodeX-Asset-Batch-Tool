@@ -368,7 +368,15 @@ export const assertSafeOutputPath = async (rootPath, targetPath, options = {}) =
     if (isTarget && !stat.isFile() && !stat.isDirectory()) {
       throw new Error(`输出目标不是普通文件或文件夹：${current}`);
     }
-    const realCurrent = await fs.realpath(current);
+    let realCurrent;
+    try {
+      realCurrent = await fs.realpath(current);
+    } catch (error) {
+      // Transient paths (such as queue locks) may be released after lstat.
+      // Apply the same missing-path policy at both filesystem observations.
+      if (error?.code === "ENOENT" && (targetMayBeMissing || !isTarget)) continue;
+      throw error;
+    }
     if (!isPathWithinOrSame(normalizePathCase(realCurrent), normalizePathCase(realRoot))) {
       throw new Error(`输出路径解析后越出指定根目录：${current}`);
     }
