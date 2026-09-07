@@ -78,7 +78,7 @@ export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets,
     finally { if (version === requestVersion.current) { inFlight.current = false; setSubmitting(false) } }
   }
   return <aside aria-label="图库衍生生成抽屉" aria-hidden={!open} inert={!open}
-    className={cn("absolute inset-y-0 right-0 z-30 grid w-[min(92vw,28rem)] grid-rows-[auto_minmax(0,1fr)_auto] border-l bg-background shadow-2xl transition-transform duration-200 motion-reduce:transition-none", open ? "translate-x-0" : "pointer-events-none translate-x-full")}>
+    className={cn("absolute inset-y-0 right-0 z-30 grid w-[min(92vw,28rem)] grid-rows-[auto_minmax(0,1fr)_auto] border-l bg-background text-foreground shadow-2xl transition-transform duration-200 motion-reduce:transition-none", open ? "translate-x-0" : "pointer-events-none translate-x-full")}>
     <header className="flex items-start justify-between gap-3 border-b px-5 py-4">
       <div><h2 className="font-semibold">衍生生成</h2><p className="mt-1 text-xs text-muted-foreground">从选定图片制作一份独立产物，保留各自的当前图与返修历史。</p></div>
       <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)} aria-label="收起衍生生成抽屉"><PanelRightClose /></Button>

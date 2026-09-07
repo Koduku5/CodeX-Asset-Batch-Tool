@@ -60,6 +60,14 @@ for (const projectKind of ["ordinary", "series", "external"]) for (const formal 
     await f.gallery.setCurrent({ projectId: 'p', imageId: repairC.imageIds[0], operationId: '0'.repeat(32) });
     await f.gallery.deleteImages({ projectId: 'p', imageId: f.imageId, scope: 'asset' });
     assert.equal((await f.gallery.getStyle({ projectId: 'p', galleryStyleId: styleB.galleryStyleId })).currentImageId, b2.imageIds[0]);
+    const fromHistory = await derive(b.imageIds[0], '战损礼服', '1');
+    await complete(f, fromHistory);
+    const historicalTask = (await readImageRevisionQueue(f.root)).items.find((item) => item.imageId === fromHistory.imageIds[0]);
+    assert.equal(historicalTask.sourceReference.imageId, b.imageIds[0]);
+    assert.equal(historicalTask.sourceReference.sha256, hash(png));
+    assert.equal((await f.gallery.getStyle({ projectId: 'p', galleryStyleId: styleC.galleryStyleId })).currentImageId, repairC.imageIds[0]);
+    await f.gallery.deleteImages({ projectId: 'p', imageId: b.imageIds[0], scope: 'asset' });
+    assert.equal((await f.gallery.getStyle({ projectId: 'p', galleryStyleId: styleC.galleryStyleId })).currentImageId, repairC.imageIds[0]);
     await f.unchanged();
     assert.deepEqual(await derive(f.imageId, '礼服', 'a'), b, 'durable replay needs neither source nor current formal contents');
   });

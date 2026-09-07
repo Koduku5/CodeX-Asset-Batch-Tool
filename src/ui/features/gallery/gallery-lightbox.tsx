@@ -229,7 +229,7 @@ export function GalleryLightbox({
   }, [activeGroup, versionIndex])
 
   React.useEffect(() => {
-    if (!open || (activeGroup?.versions.length ?? 0) < 2) return
+    if (!open || referenceImageId || (activeGroup?.versions.length ?? 0) < 2) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
       if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select")) return
@@ -238,7 +238,7 @@ export function GalleryLightbox({
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [activeGroup?.versions.length, moveVersion, open])
+  }, [activeGroup?.versions.length, moveVersion, open, referenceImageId])
 
   if (!asset) return null
   if (!primaryGroup || !selectedVersion || !activeGroup) {
@@ -292,11 +292,11 @@ export function GalleryLightbox({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (next) return
+        if (next || referenceImageId) return
         setView("group")
       }}
     >
-      <DialogContent className="grid h-[min(96dvh,64rem)] max-w-[min(98vw,96rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
+      <DialogContent onEscapeKeyDown={(event) => { if (referenceImageId) { event.preventDefault(); setReferenceImageId(null) } }} className="grid h-[min(96dvh,64rem)] max-w-[min(98vw,96rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
         <DialogHeader className="border-b px-5 py-4 sm:px-6">
           <div className="flex flex-wrap items-center gap-2">
             {groups.length > 0 && (
@@ -305,7 +305,7 @@ export function GalleryLightbox({
               </Button>
             )}
             <DialogTitle>{asset.assetName}</DialogTitle>
-            <Badge variant="outline" className="font-mono">{asset.assetId}</Badge>
+            <Badge variant="outline" className="font-mono">{asset.assetId.startsWith("style-") ? "自由造型" : asset.assetId}</Badge>
             <VersionBadge version={selectedVersion} />
             {hasIntegrityFailure && <Badge variant="destructive">{GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]}</Badge>}
             {hasLineageFailure && <Badge variant="warning">{GALLERY_LINEAGE_LABELS[selectedVersion.lineageStatus]}</Badge>}
