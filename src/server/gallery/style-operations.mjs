@@ -1,0 +1,77 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { readSafeJson, readVerifiedPng } from './path-safety.mjs';
+import { writeJsonAtomic } from './persistence.mjs';
+import { assertStyleId, normalizeStyle } from './style-contracts.mjs';
+import { fail } from './errors.mjs';
+import { adaptLegacyStyles, styleDto } from './style-read-adapter.mjs';
+
+const catalogPath = (root) => join(root, '.ka/state/gallery/styles.json');
+const readCatalog = async (root) => {
+  const value = await readSafeJson(root, catalogPath(root), { optional: true });
+  if (value === null) return [];
+  if (value.version !== 1 || !Array.isArray(value.styles)) {
+    fail('GALLERY_STYLE_STATE_INVALID', '图库造型目录无效', { status: 409 });
+  }
+  const styles = value.styles.map(normalizeStyle);
+  if (new Set(styles.map((style) => style.galleryStyleId)).size !== styles.length) {
+    fail('GALLERY_STYLE_STATE_INVALID', '图库造型身份重复', { status: 409 });
+  }
+  return styles;
+};
+export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootIdentityUnchanged, clock }) => {
+  const save = (context, styles) => writeJsonAtomic(context.projectRoot, catalogPath(context.projectRoot), {
+    version: 1, styles
+  }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
+  const read = async (context) => {
+    const stored = await readCatalog(context.projectRoot);
+    const adapted = adaptLegacyStyles(context, stored);
+    if (adapted.styles.length !== stored.length) await save(context, adapted.styles);
+    return adapted;
+  };
+  const listStyles = async ({ projectId } = {}) => withReconciledIndex(projectId, async (context) => {
+    const { styles, receiptsByKey } = await read(context);
+    return { version: 1, projectId: context.id,
+      styles: styles.map((style) => styleDto(style, context, receiptsByKey)) };
+  });
+  const getStyle = async ({ projectId, galleryStyleId } = {}) => {
+    assertStyleId(galleryStyleId);
+    const result = await listStyles({ projectId });
+    const style = result.styles.find((item) => item.galleryStyleId === galleryStyleId);
+    if (!style) fail('GALLERY_STYLE_NOT_FOUND', '图库造型不存在', { status: 404 });
+    return style;
+  };
+  const registerStyle = async ({ projectId, style } = {}) => withReconciledIndex(projectId, async (context) => {
+    const { styles, receiptsByKey } = await read(context);
+    if (style?.legacyAssetKey !== undefined) {
+      fail('INVALID_GALLERY_STYLE', '旧图库身份只能通过集中读取适配登记', { status: 422 });
+    }
+    const galleryStyleId = style?.galleryStyleId ?? `style-${randomUUID().replaceAll('-', '')}`;
+    const existing = styles.find((item) => item.galleryStyleId === galleryStyleId);
+    const normalized = normalizeStyle({
+      ...style, galleryStyleId,
+      description: style?.description ?? '',
+      creationSource: { projectId: context.id, seasonNumber: null, galleryStyleId, ...style?.creationSource },
+      firstFormalBinding: style?.firstFormalBinding ?? null,
+      createdAt: existing?.createdAt ?? clock().toISOString()
+    });
+    if (existing && !isDeepStrictEqual(existing, normalized)) {
+      fail('GALLERY_STYLE_CONFLICT', '图库造型身份已登记其他内容', { status: 409 });
+    }
+    if (!existing && normalized.sourceReference) {
+      const reference = normalized.sourceReference;
+      const source = styles.find((item) => item.galleryStyleId === reference.galleryStyleId);
+      const receipt = (receiptsByKey.get(source?.legacyAssetKey) ?? [])
+        .find((item) => item.imageId === reference.imageId);
+      if (reference.projectId !== context.id || !receipt || receipt.source.sha256 !== reference.sha256
+        || !['root', 'ok'].includes(receipt.lineageStatus)) {
+        fail('GALLERY_STYLE_REFERENCE_MISMATCH', '造型参考快照与来源图库图片不一致', { status: 409 });
+      }
+      await readVerifiedPng(context.projectRoot, receipt.blobPath, { expected: receipt.source });
+    }
+    if (!existing) await save(context, [...styles, normalized]);
+    return styleDto(normalized, context, receiptsByKey);
+  });
+  return { listStyles, getStyle, registerStyle };
+};

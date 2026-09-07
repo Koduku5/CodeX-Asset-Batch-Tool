@@ -101,17 +101,23 @@ for (const mode of ['image_edit', 'prompt_redraw']) for (const legacy of [false,
         const source = await gallery.getRevisionSource({ projectId: 'p', imageId: item.imageId });
         assert.equal(source.assetId, externalAssetId);
         assert.equal(source.effectiveAssetId, assetId);
+        const styles = (await gallery.listStyles({ projectId: 'p' })).styles;
+        const family = styles.find((style) => style.images.some((image) => image.imageId === parent.imageId));
+        assert.ok(family.images.some((image) => image.imageId === item.imageId));
+        assert.equal(family.firstFormalBinding, null);
+        assert.equal(family.images.find((image) => image.imageId === item.imageId).parentImageId, parent.imageId);
+        return family.galleryStyleId;
       };
-      await assertChild(legacy ? externalAssetId : 'CHAR-001-EP1');
+      const galleryStyleId = await assertChild(legacy ? externalAssetId : 'CHAR-001-EP1');
       await gallery.bindExternalAsset({ projectId: 'p', externalAssetId, target: target('CHAR-002-EP1') });
-      await assertChild('CHAR-002-EP1');
+      assert.equal(await assertChild('CHAR-002-EP1'), galleryStyleId);
       await gallery.unbindExternalAsset({ projectId: 'p', externalAssetId });
       gallery = createGalleryService(options);
-      await assertChild(externalAssetId);
+      assert.equal(await assertChild(externalAssetId), galleryStyleId);
       await gallery.setCurrent({ projectId: 'p', imageId: item.imageId, operationId: randomUUID().replaceAll('-', '') });
       const deleted = await gallery.deleteImages({ projectId: 'p', imageId: item.imageId, scope: 'branch' });
       await gallery.restoreTrash({ projectId: 'p', deletionId: deleted.deletionId });
-      await assertChild(externalAssetId);
+      assert.equal(await assertChild(externalAssetId), galleryStyleId);
       assert.deepEqual(await readFile(receiptPath), immutable);
     } finally {
       await rm(root, { recursive: true, force: true });

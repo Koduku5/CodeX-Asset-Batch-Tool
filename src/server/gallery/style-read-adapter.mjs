@@ -1,0 +1,75 @@
+import { createHash } from 'node:crypto';
+import { normalizeStyle } from './style-contracts.mjs';
+
+// Storage identity precedes reversible external binding. Alias maps connect old
+// and new formal IDs, while immutable receipts retain the original ID verbatim.
+const legacyKey = (receipt, aliases) => {
+  const type = receipt.storageAssetType ?? receipt.assetType;
+  const id = receipt.storageAssetId ?? receipt.assetId;
+  const original = Object.entries(aliases.assets).find(([, target]) => target === id)?.[0] ?? id;
+  return `${type}:${original}`;
+};
+
+export const adaptLegacyStyles = (context, stored) => {
+  const styles = [...stored];
+  const receiptsByKey = new Map();
+  for (const receipt of context.index.receipts) {
+    const key = legacyKey(receipt, context.lifecycle.assetAliases);
+    const versions = receiptsByKey.get(key) ?? [];
+    versions.push(receipt);
+    receiptsByKey.set(key, versions);
+  }
+  for (const [key, versions] of receiptsByKey) {
+    if (styles.some((style) => style.legacyAssetKey === key)) continue;
+    const first = [...versions].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
+      || a.imageId.localeCompare(b.imageId))[0];
+    const galleryStyleId = `style-${createHash('sha256').update(JSON.stringify([context.id, key])).digest('hex').slice(0, 32)}`;
+    const assetType = first.storageAssetType ?? first.assetType;
+    styles.push(normalizeStyle({
+      galleryStyleId,
+      // An unresolved legacy family is not evidence that two named people are
+      // one entity. Later identity review can supply the confirmed entity ID.
+      entityId: `legacy-${galleryStyleId}`,
+      name: first.storageAssetName ?? first.assetName,
+      description: '', assetType,
+      creationSource: { projectId: context.id, seasonNumber: null, galleryStyleId },
+      // Reversible external bindings do not prove a first formal publication.
+      firstFormalBinding: assetType === 'external' ? null : {
+        projectId: context.id, seasonNumber: null, assetType,
+        assetId: key.slice(key.indexOf(':') + 1)
+      },
+      createdAt: first.createdAt, legacyAssetKey: key
+    }));
+  }
+  return { styles, receiptsByKey };
+};
+
+export const styleDto = (style, context, receiptsByKey) => {
+  const { legacyAssetKey: key, ...publicStyle } = style;
+  const receipts = receiptsByKey.get(key) ?? [];
+  const first = receipts[0];
+  const currentFormalBinding = first && first.assetType !== 'external' ? {
+    assetId: first.assetId, assetType: first.assetType
+  } : null;
+  return {
+    ...publicStyle,
+    currentFormalBinding,
+    currentImageId: receipts.find((receipt) => receipt.outputPurpose === 'primary'
+      && context.index.currentByAsset[receipt.assetKey] === receipt.imageId)?.imageId ?? null,
+    images: receipts.map((receipt) => ({
+      imageId: receipt.imageId,
+      galleryStyleId: style.galleryStyleId,
+      groupId: receipt.groupId,
+      outputPurpose: receipt.outputPurpose,
+      // Legacy turnaround roots retain their primary-image parent; turnaround
+      // repairs retain their turnaround parent. This is not a cross-style link.
+      relationshipVersion: 1,
+      parentImageId: receipt.parentImageId,
+      sourceReference: null,
+      derivation: receipt.derivation,
+      lineageStatus: receipt.lineageStatus,
+      integrityStatus: receipt.integrityStatus,
+      isCurrent: context.index.currentByGroup[receipt.groupId] === receipt.imageId
+    }))
+  };
+};

@@ -39,6 +39,7 @@ import { completeLifecycleRecovery } from './gallery/lifecycle-recovery.mjs';
 import { applyRestorePublicationState } from './gallery/lifecycle-restore-state.mjs';
 import { makeGallerySerializer } from './gallery/serialization.mjs';
 import { createGalleryMutationSerializer } from './gallery/mutation-serialization.mjs';
+import { createGalleryStyleOperations } from './gallery/style-operations.mjs';
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
   GALLERY_TYPES,
@@ -478,6 +479,7 @@ export function createGalleryService({
     });
   return Object.freeze({
     ...galleryReads,
+    ...createGalleryStyleOperations({ withReconciledIndex, assertRootIdentityUnchanged, clock }),
     setCurrent,
     registerReceipt,
     importExternalImage,
