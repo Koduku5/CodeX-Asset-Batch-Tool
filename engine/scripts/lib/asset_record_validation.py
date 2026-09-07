@@ -17,7 +17,7 @@ ASSET_ID_PREFIXES = {
     "scenes": "SCENE",
     "props": "PROP",
 }
-ASSET_ID_RE = re.compile(r"^(CHAR|CREATURE|CROWD|SCENE|PROP)-(\d{3,})-EP([1-9]\d*)$")
+ASSET_ID_RE = re.compile(r"^(CHAR|CREATURE|CROWD|SCENE|PROP)-(\d{3,})-EP([1-9]\d*)(-S(?:0[1-9]|[1-9]\d+))?$")
 ENTITY_ID_RE = re.compile(r"^ENTITY-(\d{6,})$")
 FACTION_CATEGORIES = {"characters", "creatures", "extras"}
 SUBJECT_CATEGORIES = {"characters", "creatures", "extras"}
@@ -253,7 +253,7 @@ def validate_asset_structure(
         asset_sequence = int(match.group(2))
         if asset_sequence < 1:
             errors.append(f"{location} / {name}: assetId 顺序号必须大于 0")
-        if type(first_episode) is int and int(match.group(3)) != first_episode:
+        if not match.group(4) and type(first_episode) is int and int(match.group(3)) != first_episode:
             errors.append(
                 f"{location} / {name}: assetId 的 EP 必须等于 firstRequiredEpisode"
             )

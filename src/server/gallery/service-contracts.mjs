@@ -91,7 +91,7 @@ export const sourceCoverageKey = (receipt) => [
 ].join('\0');
 
 export const generationCoverage = (receipts) => new Set([...receipts.values()]
-  .filter((receipt) => ['builtin', 'api'].includes(receipt.backend)
+  .filter((receipt) => (['builtin', 'api'].includes(receipt.backend) || receipt.originKind === 'cross_season')
     && receipt.parentImageId === null
     && receipt.imageId !== makeImportedImageId({
       assetKey: receipt.assetKey,

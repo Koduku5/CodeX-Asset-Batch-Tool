@@ -14,42 +14,17 @@ import {
   parseCodexAppServerV0150ImageGenerationItemNotification,
   parseCodexAppServerV0150RawImageGenerationCompletedNotification
 } from './codex-app-server/image-generation-evidence.mjs';
+import {
+  imagegenFallbackReadDelay,
+  isTransientImagegenThreadReadError,
+  readImagegenThreadBeforeDeadline,
+  recoverImagegenEvidenceFromThreadRead
+} from './imagegen-app-server-thread-read-recovery.mjs';
+import {
+  imagegenNotificationTurnIdentity,
+  isImagegenRelatedNotification
+} from './imagegen-app-server-notification-routing.mjs';
 import { performance } from 'node:perf_hooks';
-
-const TRANSIENT_THREAD_READ_CODES = new Set([
-  'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_NOT_TERMINAL',
-  'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_INCOMPLETE'
-]);
-
-const notificationTurnIdentity = (notification) => {
-  const params = notification.params;
-  const topLevel = typeof params.turnId === 'string' ? params.turnId : null;
-  const embedded = isRecord(params.turn) && typeof params.turn.id === 'string'
-    ? params.turn.id
-    : null;
-  if (topLevel !== null && embedded !== null && topLevel !== embedded) {
-    throw new ImagegenAppServerAttemptError(
-      'CODEX_IMAGEGEN_EVIDENCE_IDENTITY_CONFLICT',
-      'notification top-level turnId conflicts with embedded turn.id'
-    );
-  }
-  return topLevel ?? embedded;
-};
-
-const isImageRelatedNotification = (notification, itemId) => {
-  if (!isRecord(notification) || !isRecord(notification.params)) return true;
-  const method = typeof notification.method === 'string' ? notification.method : '';
-  const item = isRecord(notification.params.item) ? notification.params.item : null;
-  const type = typeof item?.type === 'string' ? item.type : '';
-  const candidateItemId = typeof item?.id === 'string' ? item.id : null;
-  const routedItemId = typeof notification.params.itemId === 'string'
-    ? notification.params.itemId
-    : candidateItemId;
-  return /image[_-]?generation/iu.test(method)
-    || type === 'imageGeneration'
-    || type === 'image_generation_call'
-    || (itemId !== null && routedItemId === itemId);
-};
 
 export const createImagegenNotificationObserver = ({
   client,
@@ -66,7 +41,9 @@ export const createImagegenNotificationObserver = ({
   let expectedThreadId = null;
   let expectedTurnId = null;
   let expectedItemId = null;
+  let turnBoundAtMs = null;
   let accumulator = null;
+  let startedEvidence = null;
   let completedEvidence = null;
   let bufferedRawNotification = null;
   let unsubscribe = null;
@@ -79,6 +56,7 @@ export const createImagegenNotificationObserver = ({
   let fallbackAttempts = 0;
   let fallbackDeadlineAt = null;
   let fallbackReadInFlight = false;
+  let terminalHintObserved = false;
   const buffered = [];
   let resolveOutcome;
   const outcomePromise = new Promise((resolve) => { resolveOutcome = resolve; });
@@ -125,7 +103,7 @@ export const createImagegenNotificationObserver = ({
         { details: { expectedThreadId, observedThreadId: params.threadId } }
       );
     }
-    const observedTurnId = notificationTurnIdentity(notification);
+    const observedTurnId = imagegenNotificationTurnIdentity(notification);
     if (observedTurnId !== null && expectedTurnId !== null
       && requiredId(observedTurnId, 'notification.turnId') !== expectedTurnId) {
       throw new ImagegenAppServerAttemptError(
@@ -136,9 +114,8 @@ export const createImagegenNotificationObserver = ({
     }
   };
 
-  const finishEvidence = async () => {
+  const finishCollectedEvidence = async (evidence) => {
     if (terminal) return;
-    const evidence = accumulator.build();
     if (evidence.snapshots === null) {
       throw new ImagegenAppServerAttemptError(
         'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_MISSING',
@@ -165,9 +142,7 @@ export const createImagegenNotificationObserver = ({
     resolveOutcome(Object.freeze({ ok: true, evidence, receipt }));
   };
 
-  const transientThreadRead = (error) => TRANSIENT_THREAD_READ_CODES.has(error?.code)
-    || (error?.code === 'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_AMBIGUOUS'
-      && error?.details?.candidateCount === 0);
+  const finishEvidence = async () => finishCollectedEvidence(accumulator.build());
 
   const fallbackDeadlineError = (cause = undefined) => new ImagegenAppServerAttemptError(
     'CODEX_IMAGEGEN_EVIDENCE_TERMINAL_SNAPSHOT_MISSING',
@@ -175,59 +150,90 @@ export const createImagegenNotificationObserver = ({
     { cause, details: { fallbackAttempts, fallbackReadDeadlineMs } }
   );
 
-  const readThreadBeforeDeadline = async () => {
-    const remainingMs = fallbackDeadlineAt - performance.now();
-    if (remainingMs <= 0) throw fallbackDeadlineError();
-    let deadlineTimer;
-    try {
-      return await Promise.race([
-        Promise.resolve().then(() => client.readThread(
-          expectedThreadId,
-          { includeTurns: true }
-        )),
-        new Promise((_, reject) => {
-          deadlineTimer = setTimeout(
-            () => reject(fallbackDeadlineError()),
-            remainingMs
-          );
-          deadlineTimer.unref?.();
-        })
-      ]);
-    } finally {
-      clearTimeout(deadlineTimer);
-    }
+  const beginTerminalRecovery = () => {
+    if (terminalHintObserved) return;
+    terminalHintObserved = true;
+    fallbackAttempts = 0;
+    fallbackDeadlineAt = performance.now() + fallbackReadDeadlineMs;
+    clearFallbackTimer();
   };
 
   const scheduleFallbackRead = () => {
-    if (terminal || completedEvidence === null || fallbackTimer !== null
+    if (terminal || !bound || fallbackTimer !== null
       || fallbackReadInFlight) return;
-    if (fallbackDeadlineAt === null) {
-      fallbackDeadlineAt = performance.now() + fallbackReadDeadlineMs;
-    }
-    const remainingMs = Math.max(0, fallbackDeadlineAt - performance.now());
+    const remainingMs = fallbackDeadlineAt === null ? Infinity
+      : Math.max(0, fallbackDeadlineAt - performance.now());
     fallbackTimer = setTimeout(() => {
       fallbackTimer = null;
       if (terminal) return;
+      fallbackDeadlineAt ??= performance.now() + fallbackReadDeadlineMs;
       fallbackAttempts += 1;
       fallbackReadInFlight = true;
-      void readThreadBeforeDeadline().then((response) => {
+      void readImagegenThreadBeforeDeadline({
+        client,
+        threadId: expectedThreadId,
+        remainingMs: fallbackDeadlineAt - performance.now(),
+        createDeadlineError: fallbackDeadlineError
+      }).then((response) => {
         eventTail = eventTail.then(async () => {
           fallbackReadInFlight = false;
           if (terminal) return;
           try {
+            if (completedEvidence === null) {
+              // A dropped item/completed notification must not strand a
+              // successfully completed managed turn. Rebuild the same formal
+              // lifecycle from the exact terminal thread/read snapshot, using
+              // the observed item/started identity and chronology anchor.
+              const recoveryStartedAtMs = startedEvidence?.startedAtMs ?? turnBoundAtMs;
+              const recoveredEvidence = recoverImagegenEvidenceFromThreadRead({
+                threadId: expectedThreadId,
+                turnId: expectedTurnId,
+                itemId: expectedItemId,
+                threadReadResponse: response,
+                startedAtMs: recoveryStartedAtMs,
+                rawCompletedNotification: bufferedRawNotification,
+                protocolToken
+              });
+              if (expectedItemId === null) {
+                expectedItemId = recoveredEvidence.itemId;
+                await receiptStore.bindImageStarted({
+                  identity: claimIdentity,
+                  threadId: expectedThreadId,
+                  turnId: expectedTurnId,
+                  itemId: expectedItemId
+                });
+                await onImageStarted(freezeDeep({
+                  claimIdentity: frozenClone(claimIdentity, 'claimIdentity'),
+                  threadId: expectedThreadId,
+                  turnId: expectedTurnId,
+                  itemId: expectedItemId
+                }));
+              }
+              await finishCollectedEvidence(recoveredEvidence);
+              return;
+            }
             crossCheckCodexAppServerV0150ImageGenerationSnapshots({
               completedEvidence,
               threadReadResponse: response,
               protocolToken
             });
           } catch (error) {
-            if (fallbackAttempts < fallbackReadMaxAttempts
-              && performance.now() < fallbackDeadlineAt
-              && (transientThreadRead(error) || error?.method === 'thread/read')) {
+            if (!terminalHintObserved
+              && error?.code === 'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_NOT_TERMINAL') {
+              // An exact, validated running turn is healthy. Only lost reads
+              // or terminal evidence recovery consume the bounded budget.
+              fallbackAttempts = 0;
+              fallbackDeadlineAt = null;
               scheduleFallbackRead();
               return;
             }
-            if (transientThreadRead(error) || error?.method === 'thread/read') {
+            if (fallbackAttempts < fallbackReadMaxAttempts
+              && performance.now() < fallbackDeadlineAt
+              && (isTransientImagegenThreadReadError(error) || error?.method === 'thread/read')) {
+              scheduleFallbackRead();
+              return;
+            }
+            if (isTransientImagegenThreadReadError(error) || error?.method === 'thread/read') {
               throw fallbackDeadlineError(error);
             }
             throw error;
@@ -244,17 +250,21 @@ export const createImagegenNotificationObserver = ({
           }
           if (fallbackAttempts < fallbackReadMaxAttempts
             && performance.now() < fallbackDeadlineAt
-            && (transientThreadRead(error) || error?.method === 'thread/read')) {
+            && (isTransientImagegenThreadReadError(error) || error?.method === 'thread/read')) {
             scheduleFallbackRead();
             return;
           }
-          if (transientThreadRead(error) || error?.method === 'thread/read') {
+          if (isTransientImagegenThreadReadError(error) || error?.method === 'thread/read') {
             throw fallbackDeadlineError(error);
           }
           throw error;
         }).catch(poison);
       });
-    }, Math.min(fallbackReadIntervalMs, remainingMs));
+    }, imagegenFallbackReadDelay({
+      hasCompletionNotification: completedEvidence !== null,
+      intervalMs: fallbackReadIntervalMs,
+      remainingMs
+    }));
   };
 
   const bindFirstImageItem = async (parsed, notification) => {
@@ -280,10 +290,12 @@ export const createImagegenNotificationObserver = ({
       itemId: expectedItemId
     }));
     accumulator.addItemNotification(notification);
+    startedEvidence = parsed;
     if (bufferedRawNotification !== null) {
       accumulator.addRawCompletedNotification(bufferedRawNotification);
-      bufferedRawNotification = null;
+      // Retain the supplement for terminal snapshot recovery if completion is lost.
     }
+    scheduleFallbackRead();
   };
 
   const handleNotification = async (notification) => {
@@ -331,11 +343,13 @@ export const createImagegenNotificationObserver = ({
         accumulator.addItemNotification(notification);
         return;
       }
+      beginTerminalRecovery();
       if (accumulator === null) {
-        throw new ImagegenAppServerAttemptError(
-          'CODEX_IMAGEGEN_EVIDENCE_LIFECYCLE_INCOMPLETE',
-          'item/completed arrived without the unique preceding ImageGen item/started'
-        );
+        // Completion notifications are an optional fast path. Without the
+        // matching start notification, accept nothing from this payload and
+        // require the exact terminal thread/read authority instead.
+        scheduleFallbackRead();
+        return;
       }
       accumulator.addItemNotification(notification);
       completedEvidence = parsed;
@@ -362,6 +376,7 @@ export const createImagegenNotificationObserver = ({
       }
       if (accumulator !== null) {
         accumulator.addRawCompletedNotification(notification);
+        bufferedRawNotification = notification;
         return;
       }
       if (bufferedRawNotification !== null) {
@@ -380,11 +395,19 @@ export const createImagegenNotificationObserver = ({
     }
 
     if (method === 'turn/completed') {
-      if (accumulator === null || completedEvidence === null) {
-        throw new ImagegenAppServerAttemptError(
-          'CODEX_IMAGEGEN_EVIDENCE_LIFECYCLE_INCOMPLETE',
-          'turn/completed cannot replace formal item/started plus item/completed evidence'
-        );
+      beginTerminalRecovery();
+      if (accumulator === null) {
+        // A turn notification without the item lifecycle is only a wake-up
+        // hint. The durable thread/read snapshot must prove the exact image.
+        scheduleFallbackRead();
+        return;
+      }
+      if (completedEvidence === null) {
+        // The exact item/started identity is already persisted. A full
+        // thread/read snapshot is the recovery authority when the formal
+        // completion notification was lost.
+        scheduleFallbackRead();
+        return;
       }
       try {
         crossCheckCodexAppServerV0150ImageGenerationSnapshots({
@@ -408,7 +431,7 @@ export const createImagegenNotificationObserver = ({
       return;
     }
 
-    if (isImageRelatedNotification(notification, expectedItemId)) {
+    if (isImagegenRelatedNotification(notification, expectedItemId)) {
       throw new ImagegenAppServerAttemptError(
         'CODEX_IMAGEGEN_EVIDENCE_SCHEMA_DRIFT',
         'managed ImageGen turn received an unaudited image-related notification',
@@ -491,6 +514,7 @@ export const createImagegenNotificationObserver = ({
       );
     }
     expectedTurnId = requiredId(turnId, 'turnId');
+    turnBoundAtMs = Date.now();
     bound = true;
     for (const notification of buffered.splice(0)) {
       if (terminal) break;
@@ -498,6 +522,7 @@ export const createImagegenNotificationObserver = ({
     }
     await eventTail;
     if (failure !== null) throw failure;
+    scheduleFallbackRead();
   };
 
   const waitForOutcome = async ({ signal = null } = {}) => {

@@ -34,7 +34,7 @@ const isExplicitLegacyAliasFor = (alias, receipt) => (
   && storedLegacyAliasKey(alias) === formalLegacyAliasKey(receipt)
 );
 
-const isFormalPrimaryGeneration = (receipt) => receipt.originKind === 'generation'
+const isFormalPrimaryGeneration = (receipt) => ['generation', 'cross_season'].includes(receipt.originKind)
   && receipt.parentImageId === null
   && (receipt.outputPurpose ?? 'primary') === 'primary';
 

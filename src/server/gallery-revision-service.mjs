@@ -302,11 +302,13 @@ export function createGalleryRevisionService({
     ))) {
       fail('INVALID_REVISION_REFERENCES', '历史源图只能用于 SDK 分析，不能作为 Prompt 重绘的补充参考图');
     }
+    // Bindings are reversible; children retain the external family's identity.
+    // Permanent season aliases still use the effective formal identity.
     const requests = sources.map((source) => ({
-      assetKey: source.assetKey,
-      assetId: source.assetId,
-      assetName: source.assetName,
-      assetType: source.assetType,
+      assetKey: source.binding ? source.assetKey : source.effectiveAssetKey ?? source.assetKey,
+      assetId: source.binding ? source.assetId : source.effectiveAssetId ?? source.assetId,
+      assetName: source.binding ? source.assetName : source.effectiveAssetName ?? source.assetName,
+      assetType: source.binding ? source.assetType : source.effectiveAssetType ?? source.assetType,
       parentImageId: source.imageId,
       sourcePath: source.sourcePath,
       sourceSha256: source.sha256,

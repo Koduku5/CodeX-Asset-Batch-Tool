@@ -14,6 +14,8 @@ import type { FileSelectionRequest, Notify, ProjectFileSelectionRequest } from "
 export function WorkbenchDestinationSurfaces({
   activeProjectId,
   activeProjectName,
+  seriesEnabled = false,
+  projectBusy = false,
   destination,
   drawerMounted,
   drawerOpen,
@@ -34,6 +36,8 @@ export function WorkbenchDestinationSurfaces({
 }: {
   activeProjectId: string | null
   activeProjectName: string | null
+  seriesEnabled?: boolean
+  projectBusy?: boolean
   destination: WorkbenchDestination
   drawerMounted: boolean
   drawerOpen: boolean
@@ -57,6 +61,8 @@ export function WorkbenchDestinationSurfaces({
       adapter={galleryAdapter}
       projectId={activeProjectId}
       projectName={activeProjectName}
+      seriesEnabled={seriesEnabled}
+      projectBusy={projectBusy}
       notify={notify}
       open={galleryOpen}
       onOpenChange={(open) => {

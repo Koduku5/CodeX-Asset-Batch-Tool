@@ -70,14 +70,18 @@ export class SeriesAssetLibrary {
       return { seriesId: data.seriesId, name: data.name, revision: data.revision };
     }));
   }
-  async create(name) {
+  async create(name, requestedId = null) {
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 200) fail('SERIES_NAME_INVALID', '系列名称无效');
-    const seriesId = `series-${randomUUID()}`;
+    const seriesId = requestedId ?? `series-${randomUUID()}`;
     const path = await this.path(seriesId);
     await mkdir(path, { recursive: true });
     await assertSafeTargetChain(this.workspaceRoot, path, '系列资产库');
     const data = { version: 1, seriesId, name: name.trim(), revision: 0, entities: [], visuals: [], seasons: [], evidence: {} };
-    await writeJsonFileAtomic(join(path, 'library.json'), data);
+    try { await publishJsonExclusive(join(path, 'library.json'), data); }
+    catch (error) {
+      if (error.code !== 'EEXIST' || !requestedId) throw error;
+      return this.read(seriesId);
+    }
     return data;
   }
   async read(seriesId) {

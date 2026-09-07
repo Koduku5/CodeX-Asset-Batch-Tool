@@ -15,7 +15,8 @@ export const createProjectDirectory = async (workspace, {
   projectId,
   projectRoot,
   projectIds,
-  screenplay = null
+  screenplay = null,
+  seriesAssets = undefined
 }) => {
   if (screenplay && (
     screenplay.document?.projectId !== projectId
@@ -44,7 +45,8 @@ export const createProjectDirectory = async (workspace, {
     schemaVersion: SOFTWARE_WORKSPACE_SCHEMA_VERSION,
     projectId,
     displayName: normalizedName,
-    createdAt
+    createdAt,
+    ...(seriesAssets ? { seriesAssets } : {})
   };
   try {
     await mkdir(stagingRoot, { recursive: false });

@@ -204,15 +204,18 @@ export const submittedPromptFromExecInput = (input) => {
 const MAX_STRUCTURED_PNG_BYTES = 64 * 1024 * 1024;
 const PNG_DATA_URL_PREFIX = "data:image/png;base64,";
 
-const structuredPngSha256 = (imageUrl) => {
-  if (typeof imageUrl !== "string" || !imageUrl.startsWith(PNG_DATA_URL_PREFIX)) return null;
-  const encoded = imageUrl.slice(PNG_DATA_URL_PREFIX.length);
+export const encodedPngSha256 = (encoded) => {
   if (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded)) return null;
   const estimatedBytes = Math.floor((encoded.length * 3) / 4);
   if (estimatedBytes <= 0 || estimatedBytes > MAX_STRUCTURED_PNG_BYTES) return null;
   const bytes = Buffer.from(encoded, "base64");
   if (bytes.length <= 0 || bytes.length > MAX_STRUCTURED_PNG_BYTES) return null;
   return crypto.createHash("sha256").update(bytes).digest("hex");
+};
+
+const structuredPngSha256 = (imageUrl) => {
+  if (typeof imageUrl !== "string" || !imageUrl.startsWith(PNG_DATA_URL_PREFIX)) return null;
+  return encodedPngSha256(imageUrl.slice(PNG_DATA_URL_PREFIX.length));
 };
 
 export const outputReferencesSavedPath = (output, savedPath, expectedSha256 = null) => {

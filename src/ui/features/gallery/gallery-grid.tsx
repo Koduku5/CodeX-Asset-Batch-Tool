@@ -8,7 +8,8 @@ import {
   GALLERY_INTEGRITY_LABELS,
   GALLERY_LINEAGE_LABELS,
 } from "@/features/gallery/gallery-constants"
-import type { GalleryAsset, GalleryVersion } from "@/features/gallery/gallery-types"
+import type { GalleryAsset, GalleryMissingAsset, GalleryVersion } from "@/features/gallery/gallery-types"
+import { GalleryMissingImage } from "@/features/gallery/gallery-missing-image"
 import { currentVersionOf } from "@/features/gallery/gallery-types"
 import { cn } from "@/lib/utils"
 import { AssetImportanceBadge } from "@/features/workbench/asset-importance-panel"
@@ -35,8 +36,8 @@ function GalleryImagePreview({
     <span className="relative block min-w-0 overflow-hidden bg-muted">
       {!loaded && !failed && <Skeleton className="absolute inset-0 rounded-none" />}
       {failed ? (
-        <span className="absolute inset-0 grid place-items-center text-xs text-muted-foreground">
-          <ImageOff className="size-5" />
+        <span className="absolute inset-0">
+          <GalleryMissingImage source="local" />
         </span>
       ) : (
         <img
@@ -83,10 +84,13 @@ function GalleryCard({
       ? GALLERY_LINEAGE_LABELS[primary.lineageStatus]
       : null
 
+  const missingImage = asset.series?.missingImage
+    ?? (primary.integrityStatus !== "available" ? "local" : null)
+
   return (
     <article
       className={cn(
-        "relative min-w-0 shrink-0 overflow-hidden rounded-lg border bg-card shadow-sm transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:shadow-panel",
+        "relative min-w-0 shrink-0 overflow-hidden rounded-lg border bg-card text-card-foreground shadow-sm transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:shadow-panel",
         checked && "border-primary/65 ring-2 ring-primary/15",
       )}
       style={{
@@ -107,12 +111,16 @@ function GalleryCard({
             ? `${primaryAspectRatio}fr ${turnaroundAspectRatio}fr`
             : "1fr" }}
         >
-          <GalleryImagePreview
-            key={primary.imageId}
-            assetName={asset.assetName}
-            imageUrl={imageUrl(primary.imageId)}
-            version={primary}
-          />
+          {missingImage ? (
+            <GalleryMissingImage source={missingImage} />
+          ) : (
+            <GalleryImagePreview
+              key={primary.imageId}
+              assetName={asset.assetName}
+              imageUrl={imageUrl(primary.imageId)}
+              version={primary}
+            />
+          )}
           {turnaround && (
             <GalleryImagePreview
               key={turnaround.imageId}
@@ -127,6 +135,11 @@ function GalleryCard({
         </span>
       </button>
 
+      {asset.series && <p className="border-t bg-muted px-2 py-1 text-xs" role="status">
+        {({ needs_revision: "换装返修 · 临时主图", revising: "换装返修中", awaiting_adoption: "换装完成 · 待采用",
+          reused: "已复用", waiting_source: "等待前季主图", final: "已定稿", revision_failed: "造型返修失败" } as Record<string, string>)[asset.series.status] ?? "待出图"}
+        {asset.series.sourceUpdated && " · 来源主图已更新"}
+      </p>}
       <div className="flex h-9 min-w-0 items-center gap-2 border-t px-2">
         <Checkbox
           checked={checked}
@@ -164,6 +177,7 @@ function GalleryCard({
 
 export function GalleryGrid({
   assets,
+  missingAssets = [],
   imageUrl,
   selectedImageIds,
   onOpen,
@@ -171,6 +185,7 @@ export function GalleryGrid({
   onDeleteAsset,
 }: {
   assets: readonly GalleryAsset[]
+  missingAssets?: readonly GalleryMissingAsset[]
   compact?: boolean
   imageUrl: (imageId: string) => string
   selectedImageIds: ReadonlySet<string>
@@ -180,6 +195,7 @@ export function GalleryGrid({
 }) {
   return (
     <div className="flex flex-wrap items-start gap-2.5" aria-label="项目资产图库">
+      {missingAssets.map((asset) => <GalleryMissingCard key={asset.assetId} asset={asset} />)}
       {assets.map((asset) => (
         <GalleryCard
           key={asset.assetId}
@@ -197,11 +213,21 @@ export function GalleryGrid({
   )
 }
 
+function GalleryMissingCard({ asset }: { asset: GalleryMissingAsset }) {
+  return <article className="w-30 max-w-full shrink-0 overflow-hidden rounded-lg border bg-card text-card-foreground">
+    <GalleryMissingImage source={asset.missingImage} />
+    <div className="min-h-9 px-2 py-1">
+      <h3 className="truncate text-xs font-semibold" title={asset.assetName}>{asset.assetName}</h3>
+      <p className="truncate font-mono text-[9px] text-muted-foreground" title={asset.assetId}>{asset.assetId}</p>
+    </div>
+  </article>
+}
+
 export function GalleryGridSkeleton() {
   return (
     <div className="flex flex-wrap items-start gap-2.5" aria-label="图库加载中">
       {[0, 1, 2, 3, 4, 5, 6, 7].map((index) => (
-        <div key={index} className="w-28 shrink-0 overflow-hidden rounded-lg border bg-card">
+        <div key={index} className="w-28 shrink-0 overflow-hidden rounded-lg border bg-card text-card-foreground">
           <Skeleton className="h-40 w-full rounded-none" />
           <div className="flex h-9 items-center gap-2 border-t px-2">
             <Skeleton className="size-4" />

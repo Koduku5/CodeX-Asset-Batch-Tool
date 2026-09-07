@@ -52,6 +52,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const [renameProjectOpen, setRenameProjectOpen] = React.useState(false)
   const [renameProjectName, setRenameProjectName] = React.useState("")
   const [deleteProjectOpen, setDeleteProjectOpen] = React.useState(false)
+  const [deletionProject, setDeletionProject] = React.useState<ProjectCard | null>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const projectButtonRefs = React.useRef(new Map<string, HTMLButtonElement>())
   const projectsRef = React.useRef<ProjectCard[]>([])
@@ -104,17 +105,19 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     const selectionBlock = projectSelectionBlock(targetProject)
     if (selectionBlock) {
       notify(selectionBlock.message, "warning")
-      return
+      return false
     }
-    if (projectId === activeProjectIdRef.current && !selectionCoordinator.current?.isRunning()) return
+    if (projectId === activeProjectIdRef.current && !selectionCoordinator.current?.isRunning()) return true
     const intent = ++selectionIntent.current
+    let committedProjectId: string | null = projectId
     setSnapshotRequestStale(true)
     if (desktopHost) {
       const result = await selectionCoordinator.current!.request(projectId)
-      if (intent !== selectionIntent.current) return
+      if (intent !== selectionIntent.current) return false
       setSelectionRevision(result.selectionRevision)
       if (result.error) notify(safeMessage(result.error, "切换项目失败"), "error")
-      if (!result.changed) return
+      if (!result.changed) return result.projectId === projectId && !result.error
+      committedProjectId = result.projectId
       setActiveProjectId(result.projectId)
     } else {
       activeProjectIdRef.current = projectId
@@ -123,6 +126,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     }
     setSnapshot(null)
     setSnapshotProjectId(null)
+    return committedProjectId === projectId
   }, [desktopHost, notify])
 
   const readProjectSelectionIntent = React.useCallback(() => selectionIntent.current, [])
@@ -153,6 +157,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
       await refreshProjects()
       await selectProject(created.projectId)
       notify(`项目“${created.displayName}”已创建`)
+      return created.projectId as string
     } catch (error) {
       notify(safeMessage(error, "新建项目失败"), "error")
     } finally {
@@ -178,9 +183,9 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   }, [activeProject, notify, renameProjectName, setBusyAction])
 
   const deleteCurrentProject = React.useCallback(async ({ onDeleted }: DeleteProjectOptions) => {
-    if (!activeProject) return
-    const projectId = activeProject.projectId
-    const projectName = activeProject.displayName
+    if (!deletionProject) return
+    const projectId = deletionProject.projectId
+    const projectName = deletionProject.displayName
     setBusyAction("delete-project")
     try {
       await controlAdapter.deleteProject({ projectId })
@@ -203,7 +208,12 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     } finally {
       setBusyAction(null)
     }
-  }, [activeProject, freshnessStore, notify, projects, refreshProjects, setBusyAction])
+  }, [deletionProject, freshnessStore, notify, projects, refreshProjects, setBusyAction])
+
+  const changeDeleteProjectOpen = React.useCallback((open: boolean) => {
+    if (open) setDeletionProject(projectsRef.current.find((project) => project.projectId === activeProjectIdRef.current) ?? null)
+    setDeleteProjectOpen(open)
+  }, [])
 
   const createProjectFromScreenplay = React.useCallback(async (file: File) => {
     setBusyAction("import-screenplay")
@@ -215,6 +225,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
       await refreshProjects()
       await selectProject(created.projectId)
       notify(`剧本已导入，项目“${created.displayName}”已创建`)
+      return created.projectId as string
     } catch (error) {
       notify(safeMessage(error, "导入剧本并新建项目失败"), "error")
     } finally {
@@ -332,6 +343,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     createProjectFromScreenplay,
     deleteCurrentProject,
     deleteProjectOpen,
+    deletionProject,
     desktopHost,
     fileInputRef,
     focusProjectFromKey,
@@ -349,7 +361,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     renameProjectName,
     renameProjectOpen,
     selectProject,
-    setDeleteProjectOpen,
+    setDeleteProjectOpen: changeDeleteProjectOpen,
     setNewProjectName,
     setNewProjectOpen,
     setRenameProjectName,

@@ -55,6 +55,7 @@ export function createBuiltinGenerationSupervisor({
   recoveryPort = null,
   resolveGenerationControl = null,
   projectIntegrityGate = null,
+  prepareGeneration = async () => {},
   quarantineActionResolver = createUnavailableQuarantineActionResolver(),
   taskRunner,
   acquirePipelineTask,
@@ -271,13 +272,18 @@ export function createBuiltinGenerationSupervisor({
 
   const start = async ({ projectId, mode, expectedPresetConfirmedAt }) => {
     const requestObservedAt = now().toISOString();
-    const result = await withProjectSerial(projectId, async () => {
     if (!['reuse-or-build', 'reclassify-selected'].includes(mode)) {
       fail('INVALID_RUN_MODE', '内置出图任务模式无效', { status: 400 });
     }
     if (!isTime(expectedPresetConfirmedAt)) {
       fail('INVALID_PRESET_REVISION', '批次配置确认时间无效', { status: 400 });
     }
+    // An active run already passed preparation. A rebuild first registers safe drain;
+    // it must not try to acquire an idle lease while the old generation still owns it.
+    // Preparation creates gallery batches, whose admission also uses withProjectSerial.
+    const observedRun = await readRun(projectId);
+    if (!observedRun || TERMINAL_PHASES.has(observedRun.phase)) await prepareGeneration(projectId);
+    const result = await withProjectSerial(projectId, async () => {
     if (projectIntegrityGate !== null
       && await projectIntegrityGate.readProjectGate({ projectId })) {
       fail('PROJECT_INTEGRITY_BLOCKED', '项目正式状态冲突尚未解决，禁止开始或重建批次');

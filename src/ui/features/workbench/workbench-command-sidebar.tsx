@@ -1,393 +1,204 @@
 import * as React from "react"
-import {
-  ArrowRight,
-  CircleDot,
-  Cloud,
-  CloudUpload,
-  FileOutput,
-  FolderKanban,
-  FolderOpen,
-  Images,
-  Pencil,
-  Plus,
-  Trash2,
-  Waves,
-  WandSparkles,
-} from "lucide-react"
+import { CircleDot, FolderKanban, Layers, Pencil, Plus, Trash2, ChevronRight, FolderOpen, FileOutput, Cloud, CloudUpload } from "lucide-react"
 import * as m from "motion/react-m"
-
-import { AnimatedActionButton } from "@/components/ui/animated-action-button"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Button } from "@/components/ui/button"
 import { preloadPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-loader"
-import type { WorkbenchDestination } from "@/features/workbench/workbench-command-center-types"
-import { projectSelectionBlock } from "@/features/workbench/project-selection-coordinator.mjs"
-import type { ProjectCard } from "@/features/workbench/workbench-types"
+import type { WorkbenchDestination } from "./workbench-command-center-types"
+import { projectSelectionBlock } from "./project-selection-coordinator.mjs"
+import type { ProjectCard } from "./workbench-types"
+import { seasonLabel, seasonProjectBusy, type MultiSeasonNavigation } from "./multi-season-types"
 import { cn } from "@/lib/utils"
+import { AnimatedActionButton } from '@/components/ui/animated-action-button'
+import { SidebarProjectAction } from './sidebar-project-action'
 
-const DESTINATIONS: readonly {
-  id: WorkbenchDestination
-  label: string
-  icon: typeof Waves
-}[] = [
-  { id: "monitor", label: "监听", icon: Waves },
-  { id: "prompt", label: "Prompt Studio", icon: WandSparkles },
-  { id: "gallery", label: "图库", icon: Images },
-  { id: "trash", label: "回收站", icon: Trash2 },
+const DESTINATIONS: { id: WorkbenchDestination; label: string }[] = [
+  { id: "monitor", label: "监听" }, { id: "prompt", label: "Prompt Studio" },
+  { id: "gallery", label: "图库" }, { id: "trash", label: "回收站" },
 ]
-
-const SIDEBAR_SECTION_TRANSITION = {
-  duration: 0.3,
-  ease: [0.22, 1, 0.36, 1] as const,
-}
-
-function SidebarAction({
-  children,
-  disabled,
-  icon: Icon,
-  onClick,
-}: {
-  children: React.ReactNode
-  disabled?: boolean
-  icon: typeof Pencil
-  onClick: () => void
-}) {
-  const [isHovered, setIsHovered] = React.useState(false)
-  const active = isHovered && !disabled
-
-  return (
-    <m.button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      onFocus={() => setIsHovered(true)}
-      onBlur={() => setIsHovered(false)}
-      whileHover={disabled ? undefined : { scale: 1.02 }}
-      whileTap={{ scale: 0.96 }}
-      className="command-sidebar-action"
-    >
-      <span className="relative grid size-4 shrink-0 place-items-center">
-        <m.span
-          animate={{ rotate: active ? 45 : 0 }}
-          transition={{ type: "spring", stiffness: 400, damping: 25 }}
-        >
-          <Icon className="size-4" />
-        </m.span>
-      </span>
-      <span className="relative h-[18px] min-w-0 overflow-hidden">
-        <m.span animate={{ y: active ? -18 : 0 }} transition={{ type: "spring", stiffness: 400, damping: 25 }} className="flex flex-col">
-          <span className="block h-[18px] truncate leading-[18px]">{children}</span>
-          <span className="block h-[18px] truncate leading-[18px]" aria-hidden="true">{children}</span>
-        </m.span>
-      </span>
-    </m.button>
-  )
-}
+const transition = { duration: .3, ease: [.22, 1, .36, 1] as const }
 
 export function WorkbenchCommandSidebar({
-  activeProjectId,
-  deleteDisabled,
-  destination,
-  destinationButtonRefs,
-  fileInputRef,
-  focusProjectFromKey,
-  onCreate,
-  onDelete,
-  onDestination,
-  onImportScreenplay,
-  onOpenOutputDirectory,
-  onOpenProjectDirectory,
-  onRename,
-  projectButtonRefs,
-  projects,
-  projectsLoading,
-  renameDisabled,
-  selectProject,
+  activeProjectId, deleteDisabled, deleteLabel, destination, destinationButtonRefs, fileInputRef,
+  onCreate, onDelete, onImportScreenplay, onDirectory, onRename, projects, projectsLoading,
+  renameDisabled, navigate, multi,
 }: {
-  activeProjectId: string | null
-  deleteDisabled: boolean
+  activeProjectId: string | null; deleteDisabled: boolean; deleteLabel: string
   destination: WorkbenchDestination
   destinationButtonRefs: React.RefObject<Map<WorkbenchDestination, HTMLButtonElement>>
   fileInputRef: React.RefObject<HTMLInputElement | null>
-  focusProjectFromKey: (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => void
-  onCreate: () => void
-  onDelete: () => void
-  onDestination: (destination: WorkbenchDestination) => void
+  onCreate: () => void; onDelete: () => void; onRename: () => void
   onImportScreenplay: (file: File) => void
-  onOpenOutputDirectory: () => void
-  onOpenProjectDirectory: () => void
-  onRename: () => void
-  projectButtonRefs: React.RefObject<Map<string, HTMLButtonElement>>
-  projects: ProjectCard[]
-  projectsLoading: boolean
-  renameDisabled: boolean
-  selectProject: (projectId: string) => void
+  onDirectory: (projectId: string, kind: "project" | "output") => void
+  projects: ProjectCard[]; projectsLoading: boolean; renameDisabled: boolean
+  navigate: (projectId: string, destination?: WorkbenchDestination) => void
+  multi: MultiSeasonNavigation
 }) {
   const [expanded, setExpanded] = React.useState(true)
-  const [expandedProjectId, setExpandedProjectId] = React.useState<string | null>(activeProjectId)
+  const [openNodes, setOpenNodes] = React.useState<Set<string>>(() => new Set(activeProjectId ? [activeProjectId] : []))
   const manualLayout = React.useRef(false)
-
-  React.useEffect(() => {
-    if (expanded && activeProjectId) setExpandedProjectId(activeProjectId)
-  }, [activeProjectId, expanded])
-
-  React.useEffect(() => {
-    if (!expanded) setExpandedProjectId(null)
-  }, [expanded])
-
+  const treeRef = React.useRef<HTMLElement | null>(null)
+  const scrollToSelection = React.useRef<string | null>(null)
   React.useEffect(() => {
     const compact = window.matchMedia("(max-width: 1050px)")
-    const apply = () => {
-      if (!manualLayout.current) setExpanded(!compact.matches)
-    }
+    const apply = () => { if (!manualLayout.current) setExpanded(!compact.matches) }
     apply()
-    const onChange = () => {
-      manualLayout.current = false
-      apply()
-    }
-    compact.addEventListener("change", onChange)
-    return () => compact.removeEventListener("change", onChange)
+    const change = () => { manualLayout.current = false; apply() }
+    compact.addEventListener("change", change)
+    return () => compact.removeEventListener("change", change)
   }, [])
-
-  return (
-    <m.aside
-      className="command-sidebar"
-      aria-label="项目空间"
-      data-expanded={expanded}
-      initial={false}
-      animate={{
-        width: expanded ? 240 : 64,
-        paddingLeft: expanded ? 14 : 10,
-        paddingRight: expanded ? 14 : 10,
-      }}
-      transition={SIDEBAR_SECTION_TRANSITION}
-    >
-      <div className="command-sidebar-header">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <m.button
-              type="button"
-              whileHover={{ scale: 0.96 }}
-              whileTap={{ scale: 0.9 }}
-              onClick={() => {
-                manualLayout.current = true
-                setExpanded((value) => !value)
-              }}
-              aria-label={expanded ? "收起项目栏" : "展开项目栏"}
-              aria-expanded={expanded}
-              className="command-logo"
-            >
-              <CircleDot className="size-5" />
-            </m.button>
-          </TooltipTrigger>
-          {!expanded && <TooltipContent side="right">展开项目栏</TooltipContent>}
-        </Tooltip>
-        <m.div
-          aria-hidden={!expanded}
-          initial={false}
-          animate={{ opacity: expanded ? 1 : 0, x: expanded ? 0 : -8 }}
-          transition={SIDEBAR_SECTION_TRANSITION}
-          className="command-sidebar-brand min-w-0 overflow-hidden whitespace-nowrap"
-        >
-          <p className="command-kicker">Asset production</p>
-          <h1 className="truncate text-base font-semibold">KA Batch</h1>
-        </m.div>
-      </div>
-
-      <m.div
-        aria-hidden={!expanded}
-        inert={!expanded}
-        initial={false}
-        animate={{
-          height: expanded ? "auto" : 0,
-          marginBottom: expanded ? 10 : 0,
-          opacity: expanded ? 1 : 0,
+  const activeSeriesId = multi.groups.find((group) => group.seasons.some((season) => season.projectId === activeProjectId))?.seriesId
+  React.useEffect(() => {
+    scrollToSelection.current = multi.selectedGroupId ?? activeProjectId
+    setOpenNodes((current) => new Set([...current, ...[activeProjectId, activeSeriesId, multi.selectedGroupId].filter((id): id is string => Boolean(id))]))
+  }, [activeProjectId, activeSeriesId, multi.selectedGroupId])
+  React.useEffect(() => {
+    const target = [...treeRef.current?.querySelectorAll<HTMLElement>('[data-node]') ?? []]
+      .find((node) => node.dataset.node === scrollToSelection.current)
+    if (target) { target.scrollIntoView({ block: 'nearest' }); scrollToSelection.current = null }
+  }, [openNodes, expanded])
+  const toggle = (id: string) => setOpenNodes((current) => {
+    const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next
+  })
+  const openNode = (id: string) => setOpenNodes((current) => new Set([...current, id]))
+  const keys = (event: React.KeyboardEvent<HTMLElement>) => {
+    const target = event.target as HTMLElement
+    if (target.getAttribute("role") !== "treeitem") return
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+    const index = items.indexOf(target)
+    const next = event.key === "ArrowDown" ? items[index + 1] : event.key === "ArrowUp" ? items[index - 1]
+      : event.key === "Home" ? items[0] : event.key === "End" ? items.at(-1) : null
+    if (next) { event.preventDefault(); next.focus() }
+    const node = target.dataset.node
+    if (event.key === "ArrowRight" && node) {
+      event.preventDefault()
+      if (!openNodes.has(node)) openNode(node); else items[index + 1]?.focus()
+    }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault()
+      if (node && openNodes.has(node)) toggle(node)
+      else items.find((item) => item.dataset.node === target.dataset.parent)?.focus()
+    }
+  }
+  const destinations = (projectId: string, label: string, level: number) => (
+    <div className="season-destinations" role="group" aria-label={label + "工作区与文件夹"}>
+      {DESTINATIONS.map((item) => <button key={item.id} type="button" role="treeitem" aria-level={level}
+        data-parent={projectId} aria-selected={!multi.selectedGroupId && activeProjectId === projectId && destination === item.id}
+        aria-current={!multi.selectedGroupId && activeProjectId === projectId && destination === item.id ? "page" : undefined}
+        ref={(node) => {
+          if (activeProjectId !== projectId) return
+          if (node) destinationButtonRefs.current.set(item.id, node)
+          else destinationButtonRefs.current.delete(item.id)
         }}
-        transition={SIDEBAR_SECTION_TRANSITION}
-        className="command-sidebar-expanded-controls overflow-hidden"
-      >
-        <p className="command-kicker whitespace-nowrap px-1 pt-1">项目</p>
-        <div className="command-project-actions">
-          <SidebarAction icon={ArrowRight} onClick={onRename} disabled={renameDisabled}>重命名当前项目</SidebarAction>
-          <AnimatedActionButton
-            icon={Cloud}
-            hoverIcon={CloudUpload}
-            hoverIconClassName="!text-blue-400"
-            label="新建空白项目"
-            onClick={onCreate}
-            className="command-sidebar-action"
-          />
-          <AnimatedActionButton
-            destructive
-            interaction="shake"
-            icon={Trash2}
-            label="删除当前项目"
-            onClick={onDelete}
-            disabled={deleteDisabled}
-            className="command-sidebar-action is-destructive"
-          />
-        </div>
-      </m.div>
-      <nav className="command-project-list" role="listbox" aria-label="项目列表">
-        {projectsLoading && !projects.length && Array.from({ length: 3 }).map((_, index) => <div key={index} className="h-11 animate-pulse-soft rounded-xl bg-muted" />)}
-        {projects.map((project, index) => {
-          const selected = project.projectId === activeProjectId
-          const selectionBlock = projectSelectionBlock(project)
-          const selectionBlocked = selectionBlock !== null
-          const projectOpen = selected && expandedProjectId === project.projectId
-          const menuOpen = expanded && projectOpen
-          return (
-            <div key={project.projectId} className="command-project-item" data-menu={menuOpen ? "open" : "closed"}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    ref={(node) => {
-                      if (node) projectButtonRefs.current.set(project.projectId, node)
-                      else projectButtonRefs.current.delete(project.projectId)
-                    }}
-                    type="button"
-                    role="option"
-                    aria-label={!expanded
-                      ? selectionBlocked
-                        ? `${project.displayName}，${selectionBlock.label}`
-                        : project.displayName
-                      : undefined}
-                    aria-disabled={selectionBlocked || undefined}
-                    aria-selected={selected}
-                    aria-expanded={menuOpen}
-                    onKeyDown={(event) => focusProjectFromKey(event, index)}
-                    onClick={(event) => {
-                      if (selectionBlocked) return
-                      if (!expanded) {
-                        if (event.detail > 1) return
-                        if (!selected) {
-                          onDestination("monitor")
-                          selectProject(project.projectId)
-                        }
-                        return
-                      }
-                      if (selected) {
-                        setExpandedProjectId((value) => value === project.projectId ? null : project.projectId)
-                        return
-                      }
-                      setExpandedProjectId(project.projectId)
-                      onDestination("monitor")
-                      selectProject(project.projectId)
-                    }}
-                    onDoubleClick={() => {
-                      if (selectionBlocked) return
-                      if (expanded) return
-                      manualLayout.current = true
-                      setExpandedProjectId(project.projectId)
-                      setExpanded(true)
-                      onDestination("monitor")
-                      if (!selected) selectProject(project.projectId)
-                    }}
-                    className={cn(
-                      "command-project-button",
-                      selected && "is-selected",
-                      selectionBlocked && "is-unsupported",
-                    )}
-                  >
-                    <span className="command-project-icon"><FolderKanban className="size-4" /></span>
-                    {expanded && (
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate">{project.displayName}</span>
-                        {selectionBlocked && (
-                          <span className="block truncate text-[10px] text-warning">
-                            {selectionBlock.label}
-                          </span>
-                        )}
-                      </span>
-                    )}
-                    {expanded && !selectionBlocked && <span className="command-project-arrow"><ArrowRight className="size-4" /></span>}
-                  </button>
-                </TooltipTrigger>
-                {!expanded && (
-                  <TooltipContent side="right">
-                    {selectionBlocked
-                      ? `${project.displayName}：${selectionBlock.message}`
-                      : project.displayName}
-                  </TooltipContent>
-                )}
-              </Tooltip>
-
-              <div className="command-project-children" aria-label={`${project.displayName}工作区与文件夹`}>
-                    <span
-                      className="command-project-indicator"
-                      style={{ transform: `translateY(${DESTINATIONS.findIndex((item) => item.id === destination) * 34}px)` }}
-                      aria-hidden="true"
-                    />
-                    <div className="contents" role="tablist" aria-label={`${project.displayName}工作区`}>
-                      {DESTINATIONS.map((item) => (
-                        <button
-                          key={item.id}
-                          ref={(node) => {
-                            if (!selected) return
-                            if (node) destinationButtonRefs.current.set(item.id, node)
-                            else destinationButtonRefs.current.delete(item.id)
-                          }}
-                          type="button"
-                          role="tab"
-                          aria-selected={destination === item.id}
-                          aria-current={destination === item.id ? "page" : undefined}
-                          className="command-project-child"
-                          onPointerEnter={item.id === "prompt" ? preloadPromptStudioDrawer : undefined}
-                          onFocus={item.id === "prompt" ? preloadPromptStudioDrawer : undefined}
-                          onClick={() => onDestination(item.id)}
-                        >
-                          {item.label}
-                          {destination === item.id && <ArrowRight className="size-3" />}
-                        </button>
-                      ))}
-                    </div>
-                    <button type="button" className="command-project-child command-project-directory" onClick={onOpenProjectDirectory}>
-                      项目文件夹<FolderOpen className="size-3.5" aria-hidden="true" />
-                    </button>
-                    <button type="button" className="command-project-child" onClick={onOpenOutputDirectory}>
-                      输出文件夹<FileOutput className="size-3.5" aria-hidden="true" />
-                    </button>
-              </div>
-
-            </div>
-          )
-        })}
-        {!projectsLoading && !projects.length && expanded && <p className="px-2 py-4 text-center text-xs text-muted-foreground">还没有项目</p>}
-      </nav>
-
-      <input
-        ref={fileInputRef}
-        className="sr-only"
-        type="file"
-        accept=".txt,.md,.docx"
-        aria-label="导入剧本文件"
-        onChange={(event) => {
-          const file = event.currentTarget.files?.[0]
-          if (file) onImportScreenplay(file)
-        }}
-      />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            aria-label="导入剧本并新建项目"
-            onClick={() => fileInputRef.current?.click()}
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => {
-              event.preventDefault()
-              const file = event.dataTransfer.files?.[0]
-              if (file) onImportScreenplay(file)
-            }}
-            className="command-import-project"
-          >
-            <span className="command-import-icon"><Plus className="size-4" /></span>
-            {expanded && <span className="min-w-0 text-left"><strong className="block truncate text-sm">导入剧本及新建</strong><small className="text-[10px] text-muted-foreground">TXT / Markdown / DOCX</small></span>}
-          </button>
-        </TooltipTrigger>
-        {!expanded && <TooltipContent side="right">导入剧本及新建</TooltipContent>}
-      </Tooltip>
-
-    </m.aside>
+        className="command-project-child"
+        onPointerEnter={item.id === "prompt" ? preloadPromptStudioDrawer : undefined}
+        onFocus={item.id === "prompt" ? preloadPromptStudioDrawer : undefined}
+        onClick={() => navigate(projectId, item.id)}>{item.label}</button>)}
+      <button type="button" role="treeitem" aria-level={level} data-parent={projectId}
+        className="command-project-child command-project-directory" onClick={() => onDirectory(projectId, "project")}>
+        项目文件夹<FolderOpen className="size-3.5" /></button>
+      <button type="button" role="treeitem" aria-level={level} data-parent={projectId}
+        className="command-project-child" onClick={() => onDirectory(projectId, "output")}>
+        输出文件夹<FileOutput className="size-3.5" /></button>
+    </div>
   )
+  const members = new Set(multi.groups.flatMap((group) => group.seasons.map((season) => season.projectId)))
+  const ordinary = projects.filter((project) => !members.has(project.projectId))
+  return <m.aside className="command-sidebar" aria-label="项目空间" data-expanded={expanded} initial={false}
+    animate={{ width: expanded ? 260 : 64, paddingLeft: expanded ? 14 : 10, paddingRight: expanded ? 14 : 10 }} transition={transition}>
+    <div className="command-sidebar-header">
+      <button type="button" onClick={() => { manualLayout.current = true; setExpanded((value) => !value) }}
+        aria-label={expanded ? "收起项目栏" : "展开项目栏"} aria-expanded={expanded} className="command-logo"><CircleDot className="size-5" /></button>
+      {expanded && <div className="command-sidebar-brand min-w-0 overflow-hidden whitespace-nowrap"><p className="command-kicker">Asset production</p><h1 className="text-base font-semibold">KA Batch</h1></div>}
+    </div>
+    <div className="command-project-actions mb-3 shrink-0">
+      <SidebarProjectAction label={multi.activeGroup ? "已设为多季项目" : "设为多季项目"} icon={Layers} onClick={multi.convert}
+        expanded={expanded} disabled={!activeProjectId || Boolean(multi.activeGroup) || renameDisabled || multi.loading || Boolean(multi.error)} />
+      <SidebarProjectAction label="重命名当前项目" icon={Pencil} onClick={onRename} expanded={expanded} disabled={renameDisabled} />
+    </div>
+    <nav ref={treeRef} className="command-project-list" role="tree" aria-label="项目列表" onKeyDown={keys}>
+      {(projectsLoading || multi.loading) && !projects.length && <p role="status" className="p-2 text-xs">正在读取项目…</p>}
+      {multi.error && expanded && <p role="alert" className="p-2 text-xs text-destructive">{multi.error}</p>}
+      {ordinary.map((project) => {
+        const blocked = projectSelectionBlock(project)
+        const selected = !multi.selectedGroupId && project.projectId === activeProjectId
+        const open = expanded && openNodes.has(project.projectId)
+        return <div key={project.projectId} className="command-project-item">
+          <div className="season-tree-row">
+            <button type="button" role="treeitem" aria-level={1} data-node={project.projectId}
+              aria-selected={selected} aria-expanded={open} aria-disabled={Boolean(blocked)}
+              title={blocked ? project.displayName + "：" + blocked.message : project.displayName}
+              aria-label={project.displayName}
+              onClick={() => { if (!blocked) { openNode(project.projectId); navigate(project.projectId) } }}
+              onDoubleClick={() => { if (!blocked && !expanded) { manualLayout.current = true; setExpanded(true); openNode(project.projectId) } }}
+              className={cn("command-project-button", selected && "is-selected", blocked && "is-unsupported")}>
+              <span className="command-project-icon"><FolderKanban className="size-4" /></span>
+              {expanded && <span className="min-w-0 truncate">{project.displayName}{blocked && <small className="block text-warning">{blocked.label}</small>}</span>}
+            </button>
+            {expanded && !blocked && <button type="button" className="season-expand" aria-label={(open ? "收起" : "展开") + project.displayName}
+              aria-expanded={open} onClick={() => toggle(project.projectId)}><ChevronRight className={cn("size-4", open && "rotate-90")} /></button>}
+          </div>
+          {open && !blocked && destinations(project.projectId, project.displayName, 2)}
+        </div>
+      })}
+      {multi.groups.map((group) => {
+        const open = expanded && openNodes.has(group.seriesId)
+        return <div key={group.seriesId} className="command-project-item">
+          <div className="season-tree-row">
+            <button type="button" role="treeitem" aria-level={1} data-node={group.seriesId} aria-label={group.name}
+              aria-selected={multi.selectedGroupId === group.seriesId} aria-expanded={open} title={group.name}
+              onClick={() => { openNode(group.seriesId); multi.selectGroup(group) }}
+              onDoubleClick={() => { manualLayout.current = true; setExpanded(true) }}
+              className={cn("command-project-button", multi.selectedGroupId === group.seriesId && "is-selected")}>
+              <span className="command-project-icon"><Layers className="size-4" /></span>
+              {expanded && <span className="min-w-0 truncate">{group.name}<small className="block text-xs text-muted-foreground">{group.deleting ? "删除未完成" : group.seasons.length + " 季"}</small></span>}
+            </button>
+            {expanded && <button type="button" className="season-expand" aria-label={(open ? "收起" : "展开") + group.name}
+              aria-expanded={open} onClick={() => toggle(group.seriesId)}><ChevronRight className={cn("size-4", open && "rotate-90")} /></button>}
+          </div>
+          {open && <div className="season-children" role="group" aria-label={group.name + "各季"}>
+            {group.seasons.map((season) => {
+              const project = projects.find((item) => item.projectId === season.projectId)
+              const blocked = projectSelectionBlock(project)
+              const seasonOpen = openNodes.has(season.projectId)
+              return <div key={season.projectId}>
+                <div className="season-tree-row">
+                  <button type="button" role="treeitem" aria-level={2} data-node={season.projectId} data-parent={group.seriesId}
+                    aria-selected={!multi.selectedGroupId && season.projectId === activeProjectId}
+                    aria-expanded={seasonOpen} aria-disabled={Boolean(blocked) || group.deleting}
+                    className="command-project-child min-w-0 flex-1" title={blocked?.message ?? seasonLabel(season)}
+                    onClick={() => { if (!blocked && !group.deleting) { openNode(season.projectId); navigate(season.projectId) } }}>
+                    <span className={cn("truncate", season.conflict && "text-warning")}>{seasonLabel(season)}</span>
+                  </button>
+                  <button type="button" className="season-expand" aria-label={"修改第 " + season.seasonNumber + " 季季号"}
+                    title={season.sealed ? "本季已有跨季封板记录，不能修改季号" : "修改季号"}
+                    disabled={multi.busy || group.deleting || season.sealed || seasonProjectBusy(project)}
+                    onClick={() => multi.renumber(group, season)}><Pencil className="size-3" /></button>
+                  <button type="button" className="season-expand" aria-label={(seasonOpen ? "收起" : "展开") + seasonLabel(season)}
+                    aria-expanded={seasonOpen} onClick={() => toggle(season.projectId)}><ChevronRight className={cn("size-3.5", seasonOpen && "rotate-90")} /></button>
+                </div>
+                {seasonOpen && !blocked && !group.deleting && destinations(season.projectId, seasonLabel(season), 3)}
+              </div>
+            })}
+            <Button type="button" variant="ghost" size="sm" className="w-full justify-start text-muted-foreground"
+              disabled={multi.busy || group.deleting || Boolean(multi.error)} onClick={() => multi.add(group)}><Plus className="size-3.5" />添加季</Button>
+          </div>}
+        </div>
+      })}
+      {!projectsLoading && !projects.length && !multi.groups.length && expanded && <p className="p-4 text-center text-xs text-muted-foreground">还没有项目</p>}
+    </nav>
+    <div className="command-sidebar-footer">
+      <AnimatedActionButton icon={Cloud} hoverIcon={CloudUpload} hoverIconClassName="!text-blue-400" label="新建空白项目"
+        iconOnly={!expanded} title="新建空白项目" onClick={onCreate} disabled={multi.busy} className="command-sidebar-action" />
+      <AnimatedActionButton destructive icon={Trash2} interaction="shake" label={deleteLabel} title={deleteLabel}
+        iconOnly={!expanded} onClick={onDelete} disabled={deleteDisabled} className="command-sidebar-action is-destructive [&>span:last-child]:truncate" />
+      <input ref={fileInputRef} className="sr-only" type="file" accept=".txt,.md,.docx" aria-label="导入剧本文件"
+        onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) onImportScreenplay(file) }} />
+      <button type="button" aria-label="导入剧本并新建项目" title="导入剧本并新建项目" onClick={() => fileInputRef.current?.click()}
+        onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files?.[0]; if (file) onImportScreenplay(file) }}
+        className="command-import-project">
+        <span className="command-import-icon grid shrink-0 place-items-center"><Plus className="size-4" /></span>
+        {expanded && <span className="min-w-0 text-left"><strong className="block truncate text-sm">导入剧本及新建</strong><small className="text-[10px] text-muted-foreground">TXT / Markdown / DOCX</small></span>}
+      </button>
+    </div>
+  </m.aside>
 }

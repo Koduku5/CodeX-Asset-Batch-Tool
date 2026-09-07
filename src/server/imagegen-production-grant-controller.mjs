@@ -566,6 +566,31 @@ export const createImagegenProductionGrantController = ({
           receipt: receiptSnapshot,
           boundIdentity
         });
+        if (receiptSnapshot?.state === 'image_recorded' && !isClosed()) {
+          // The provider turn is terminal and its exact PNG receipt is durable,
+          // so this process must stop presenting the project execution lease as
+          // live work.  Keep the scheduler reservation and claim authority, but
+          // turn the record into a recovery-owned context and relinquish the
+          // local execution slot.  The filesystem handoff inspector can then
+          // report ACTIVE_STATE_UNOWNED and the existing persistence RecoveryPort
+          // replays publication without launching ImageGen a second time.
+          record.rehydrated = true;
+          try {
+            await finishExecutionSlot({
+              port: record.port,
+              execution: record.execution,
+              executionKey: record.executionKey,
+              slot: record.fence.slot,
+              result: Object.freeze({
+                done: true,
+                protectedRecovery: true,
+                terminalEvidence: 'image_recorded'
+              })
+            });
+          } catch (releaseError) {
+            error.executionReleaseError = safeError(releaseError);
+          }
+        }
         if (await settleTrustedProviderFailure({
           error,
           record,

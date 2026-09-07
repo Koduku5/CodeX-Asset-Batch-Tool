@@ -84,6 +84,7 @@ from .production_decision import (
 )
 from .production_materialization import materialize_production_assets
 from . import narrative_importance as narrative
+from . import series_stage as series
 from .project_compiler import ProjectCompilation, compile_project
 from .pipeline_stage_support import (
     downstream_artifacts as _downstream_artifacts,
@@ -646,6 +647,8 @@ def prepare_project(
                 # source/rule changes still produce a different run ID.
                 refresh_pending_input=True,
             )
+        if not _has_checkpoint(store, run["runId"], "series-snapshot"):
+            _checkpoint(store, run["runId"], "series-snapshot", series.freeze(project))
         completed_packets = {
             row[0] for row in store.connection.execute(
                 "SELECT item_id FROM stage_items WHERE run_id = ? AND stage = 'observation' "
@@ -1000,6 +1003,11 @@ def commit_stage_item(
                 report = narrative.validate_receipt(receipt, business)
             except ValueError as error:
                 lifecycle.reject(semantic_violation(error))
+        elif stage == "series":
+            try:
+                report = series.validate(receipt, business)
+            except ValueError as error:
+                lifecycle.reject(semantic_violation(error))
         elif stage == "production":
             try:
                 report = asdict(validate_production_receipt(receipt, business))
@@ -1165,6 +1173,7 @@ def advance_stage(
             "production": "production-prepared",
             "narrative": "narrative-prepared",
             "narrative_context": "narrative-context-prepared",
+            "series": "series-prepared",
         }.get(stage)
         existing_items = _stage_items(store, run_id, stage)
         if existing_items or (prepared_key and _has_checkpoint(store, run_id, prepared_key)):
@@ -1228,6 +1237,21 @@ def advance_stage(
             _assert_stage_complete(store, run_id, "narrative")
             descriptors = narrative.prepare_context_items(store, run_id)
             _checkpoint(store, run_id, "narrative-context-prepared", {"items": len(descriptors)})
+        elif stage == "series":
+            if not _has_checkpoint(store, run_id, "production-materialized"):
+                raise ValueError("Production has not been materialized")
+            snapshot = _checkpoint_payload(store, run_id, "series-snapshot")
+            if snapshot is None:
+                snapshot = series.freeze(project_root)
+                _checkpoint(store, run_id, "series-snapshot", snapshot)
+            descriptors = []
+            if snapshot.get("enabled"):
+                from .formal_publisher import _publication_rows
+                descriptors = series.prepare(store, run_id, snapshot, _publication_rows(
+                    store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+                    form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
+                    production_run_id=f"{run_id}:{PRODUCTION_RUN_SUFFIX}"))
+            _checkpoint(store, run_id, "series-prepared", {"items": len(descriptors)})
         elif stage == "production":
             if not _has_checkpoint(store, run_id, "visual-materialized"):
                 raise ValueError("Visual forms have not been materialized")
@@ -1277,12 +1301,13 @@ def materialize_stage(
             "visual": "visual-materialized",
             "production": "production-materialized",
             "narrative": "narrative-materialized",
+            "series": "series-materialized",
         }.get(stage)
         if checkpoint is None:
             raise ValueError(f"Unsupported materialization stage: {stage}")
         prior = _checkpoint_payload(store, run_id, checkpoint)
         if isinstance(prior, dict) and stage != "narrative":
-            if stage != "narrative":
+            if stage not in ("narrative", "series"):
                 _write_candidate_asset_counts(project_root, run, store, stage)
             return {
                 "ok": True, "runId": run_id, "stage": stage,
@@ -1320,6 +1345,9 @@ def materialize_stage(
         elif stage == "narrative":
             _assert_stage_complete(store, run_id, "narrative_context")
             result = narrative.materialize(store, run_id)
+        elif stage == "series":
+            snapshot = _checkpoint_payload(store, run_id, "series-snapshot")
+            result = series.materialize(store, run_id, snapshot) if snapshot.get("enabled") else {}
         elif stage == "production":
             batches = {
                 str(item["payload"]["businessPayload"]["batchId"]):
@@ -1339,7 +1367,7 @@ def materialize_stage(
             )
             result = {"report": asdict(report), "assetCount": len(assets)}
         _checkpoint(store, run_id, checkpoint, result)
-        if stage != "narrative":
+        if stage not in ("narrative", "series"):
             _write_candidate_asset_counts(project_root, run, store, stage)
         return {
             "ok": True, "runId": run_id, "stage": stage,
@@ -1400,6 +1428,10 @@ def publish_project(
     try:
         if not _has_checkpoint(store, run_id, "production-materialized"):
             raise ValueError("Production has not been materialized")
+        migration = _safe_json_file(project / ".ka/state/series/migration.json") or {}
+        migrated_publication = migration.get("complete") and store.meta().get("published_run_id") == run_id
+        if series.settings_for(project) and not migrated_publication and not _has_checkpoint(store, run_id, "series-materialized"):
+            raise ValueError("Cross-season decisions have not been materialized")
         if not shadow:
             existing_publisher = store.meta().get("published_run_id")
             artifacts = _downstream_artifacts(project)
@@ -1465,7 +1497,11 @@ def publish_project(
             production_run_id=f"{run_id}:{PRODUCTION_RUN_SUFFIX}",
             review_cases=cases,
             previous_history=previous_history,
+            series_decisions=_checkpoint_payload(store, run_id, "series-materialized"),
         )
+        series_pending = len((bundle.series_usage or {}).get("pending", []))
+        if series_pending:
+            workflow_status = "WAITING_FOR_REVIEW"
         # Preserve a complete run-local candidate before touching the public
         # compatibility projection.  The active pointer is moved only after
         # both the public write and the published checkpoint succeed.
@@ -1480,7 +1516,7 @@ def publish_project(
                 "qualityFlags": quality_flags,
                 "assets": {key: len(value) for key, value in bundle.cumulative.items()},
                 "episodes": len(bundle.episode_results),
-                "pending": len(bundle.pending_records),
+                "pending": len(bundle.pending_records) + series_pending,
                 "formalRoot": str(run_local.root),
                 "shadow": True,
             }
@@ -1498,7 +1534,7 @@ def publish_project(
             "qualityFlags": quality_flags,
             "assets": {key: len(value) for key, value in bundle.cumulative.items()},
             "episodes": len(bundle.episode_results),
-            "pending": len(bundle.pending_records),
+            "pending": len(bundle.pending_records) + series_pending,
             "formalRoot": str(written.root),
         }
         _write_compatibility_prepare(
@@ -1573,6 +1609,7 @@ def republish_review_decisions(
             review_cases=cases,
             review_decisions=review_decisions,
             previous_history=_safe_json_file(output.asset_id_history),
+            series_decisions=_checkpoint_payload(store, run_id, "series-materialized"),
         )
         deferred_count = sum(choice == "defer" for choice in review_decisions.values())
         if len(bundle.pending_records) != deferred_count:
@@ -1586,9 +1623,15 @@ def republish_review_decisions(
             "assets": {key: len(value) for key, value in bundle.cumulative.items()},
             "formalRoot": str(written.root),
             "deferredCount": deferred_count,
-            "status": "COMPLETED",
+            "status": "WAITING_FOR_REVIEW" if (bundle.series_usage or {}).get("pending") else "COMPLETED",
             "qualityFlags": (["UNRESOLVED_ASSETS_WITHHELD"] if deferred_count else []),
         }
+        if bundle.series_usage:
+            _checkpoint(store, run_id, "series-materialized", {
+                "snapshot": bundle.series_usage["review"]["snapshot"],
+                "mappings": bundle.series_usage["decisions"],
+                "reviewForms": bundle.series_usage["review"]["forms"],
+            })
         if isinstance(case_document, dict):
             _atomic_json(paths.review_cases, {
                 **case_document,
@@ -1613,12 +1656,12 @@ def engine_status(
     skills_root: str | Path | None = None,
     current_opener: CurrentOpener | None = None,
 ) -> dict[str, Any]:
-    _, _, run, paths, store = _acquire_current(
+    project, _, run, paths, store = _acquire_current(
         project_root, skills_root=skills_root, current_opener=current_opener,
     )
     try:
         stages = {}
-        for stage in ("observation", "exclusion", "identity", "visual", "narrative", "narrative_context", "production"):
+        for stage in ("observation", "exclusion", "identity", "visual", "narrative", "narrative_context", "production", "series"):
             rows = store.connection.execute(
                 "SELECT status, count(*) FROM stage_items WHERE run_id = ? AND stage = ? "
                 "GROUP BY status", [run["runId"], stage]
@@ -1657,6 +1700,9 @@ def engine_status(
             if review_document.get("status") in {"WAITING_FOR_REVIEW", "COMPLETED"}
             else "RUNNING"
         )
+        series_usage = _safe_json_file(project / "cache/screenplay/series-usage.json") or {}
+        if series_usage.get("pending"):
+            workflow_status = "WAITING_FOR_REVIEW"
         review_started_at = review_document.get("generatedAt")
         review_finished_at = review_document.get("finalizedAt")
         human_elapsed_seconds = 0.0

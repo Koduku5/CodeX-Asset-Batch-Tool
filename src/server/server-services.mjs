@@ -1,4 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises';
+import { createSeriesProductionService } from './series-production-service.mjs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -416,6 +417,7 @@ export const createServerServices = (options = {}) => {
       });
       let attemptStoreReady = null;
       let startupActiveAttemptCount = null;
+      let startupAttemptRecovery = null;
       const ensureAttemptStore = () => {
         if (attemptStoreReady === null) {
           attemptStoreReady = attemptStore.initialize()
@@ -439,6 +441,58 @@ export const createServerServices = (options = {}) => {
         error.protectedRecovery = true;
         throw error;
       };
+      const recoverInterruptedStartupAttempts = async () => {
+        await ensureAttemptStore();
+        if (startupActiveAttemptCount === 0) return;
+        if (startupAttemptRecovery === null) {
+          startupAttemptRecovery = (async () => {
+            const snapshot = await attemptStore.readSnapshot();
+            const activeClaims = new Set(snapshot.activeClaimIds);
+            const recoverable = snapshot.attempts.filter((attempt) => (
+              activeClaims.has(attempt.identity.claimId)
+              && attempt.settlement === null
+              && attempt.turnOutcome === 'started'
+              && typeof attempt.threadId === 'string'
+              && typeof attempt.turnId === 'string'
+            ));
+            if (recoverable.length === 0) return;
+            await codexAppServerManager.withClientAdmission(async (client) => {
+              if (!client || typeof client.readThread !== 'function') return;
+              for (const attempt of recoverable) {
+                const response = await client.readThread(attempt.threadId, { includeTurns: true });
+                const thread = response?.thread;
+                if (!thread || thread.id !== attempt.threadId || !Array.isArray(thread.turns)) continue;
+                const exactTurns = thread.turns.filter(({ id }) => id === attempt.turnId);
+                if (exactTurns.length !== 1
+                  || !['failed', 'interrupted'].includes(exactTurns[0].status)) continue;
+                const terminalError = new PromptBranchAppServerClassificationServiceError(
+                  'CODEX_CLASSIFICATION_TURN_TERMINATED_DURING_RESTART',
+                  `分类 turn 已在应用重启期间进入 ${exactTurns[0].status} 终态`
+                );
+                await attemptStore.settleAttempt(Object.freeze({
+                  attemptIdentity: attempt.identity,
+                  outcome: 'classification_failed',
+                  threadId: attempt.threadId,
+                  turnId: attempt.turnId,
+                  unit: Object.freeze({
+                    kind: attempt.identity.unitKind,
+                    key: attempt.identity.unitKey
+                  }),
+                  retryIndex: attempt.identity.retryIndex,
+                  businessCommitted: false,
+                  error: terminalError
+                }));
+              }
+            });
+            const recovered = await attemptStore.readSnapshot();
+            startupActiveAttemptCount = recovered.activeClaimIds.length;
+          })().finally(() => {
+            startupAttemptRecovery = null;
+          });
+        }
+        await startupAttemptRecovery;
+        assertNoStartupAttempts();
+      };
       const useAttemptStore = (method) => async (...args) => {
         await ensureAttemptStore();
         assertNoStartupAttempts();
@@ -457,8 +511,7 @@ export const createServerServices = (options = {}) => {
       promptBranchAppServerClassificationService = createPromptBranchAppServerClassificationService({
         assertAppServerAvailable: async () => {
           await managedCodexWorkspace.prepare();
-          await ensureAttemptStore();
-          assertNoStartupAttempts();
+          await recoverInterruptedStartupAttempts();
           return codexAppServerManager.withClientAdmission(async () => true);
         },
         resolveProjectRecord,
@@ -494,6 +547,7 @@ export const createServerServices = (options = {}) => {
     })
   }) : null;
   const builtinGenerationSupervisor = softwareWorkspace ? createBuiltinGenerationSupervisor({
+    prepareGeneration: (projectId) => seriesProductionService.prepareGeneration(projectId),
     resolveProjectRoot: resolveProjectRecord,
     scanProjects: projectIndex.scanResolvedProjects,
     builtinBatchService,
@@ -571,6 +625,10 @@ export const createServerServices = (options = {}) => {
     beginDispatch: galleryRevisionSupervisor.beginDispatch,
     galleryConcurrency: options.galleryConcurrency ?? 3
   }) : null;
+  const seriesProductionService = softwareWorkspace ? createSeriesProductionService({
+    workspace: softwareWorkspace, galleryService, galleryRevisionService,
+    withIdle: taskRunner.withProjectIdle, runDefaults: screenplayCodexTurnPorts.runMergeTurn
+  }) : null;
   const pendingAssetService = softwareWorkspace ? createPendingAssetService({
     resolveProjectRoot,
     materializeProjectRuntime,
@@ -620,6 +678,7 @@ export const createServerServices = (options = {}) => {
     skillsRoot: resolvedSkillsRoot,
     staticDirectory: resolvedStaticDirectory,
     softwareWorkspace,
+    seriesProductionService,
     projectIndex,
     projectExecutionCoordinator,
     taskRunner,

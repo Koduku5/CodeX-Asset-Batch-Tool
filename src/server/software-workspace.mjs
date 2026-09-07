@@ -67,9 +67,9 @@ import {
 } from './software-workspace/runtime-materialization.mjs';
 import { renameWithRetry } from './software-workspace/rename-retry.mjs';
 import { normalizeSeriesSettings, SeriesAssetLibrary } from './series-assets.mjs';
-import { readScreenplayPipelineState } from './screenplay-pipeline/state-store.mjs';
-import { readMergeBlocks } from './screenplay-pipeline/first-merge-block-state.mjs';
-import { readScreenplayRun } from './screenplay-pipeline/run-control.mjs';
+import { assertSeasonMembership, withSeasonMembership } from './multi-season-membership.mjs';
+import { assertProjectSeriesMutable } from './series-project-mutability.mjs';
+import { migrateSeasonProject } from './season-migration.mjs';
 
 export {
   MAX_SCREENPLAY_BYTES,
@@ -305,7 +305,7 @@ export class SoftwareWorkspace {
     }
     return toPublicProject(metadata, projectRoot);
   }
-  async #createProject(displayName, screenplay = null) {
+  async #createProject(displayName, screenplay = null, seriesAssets = undefined) {
     const normalizedName = validateDisplayName(displayName, this.maxDisplayNameLength);
     await this.initialize();
     const projectId = projectIdFromDisplayName(normalizedName);
@@ -314,12 +314,17 @@ export class SoftwareWorkspace {
     const projectIds = await this.#scanProjectIds();
     await assertNoPendingProjectDeletion(this.projectsRoot, projectId);
     return createProjectDirectory(this, {
-      normalizedName, projectId, projectRoot, projectIds, screenplay
+      normalizedName, projectId, projectRoot, projectIds, screenplay, seriesAssets
     });
   }
 
-  async createProject(displayName) {
-    return this.#createProject(displayName);
+  async createProject(displayName, options = {}) {
+    if (!options.seriesAssets) return this.#createProject(displayName);
+    return withSeasonMembership(this, async () => {
+      const seriesAssets = normalizeSeriesSettings(options.seriesAssets);
+      await assertSeasonMembership(this, { projectId: projectIdFromDisplayName(displayName) }, seriesAssets, new SeriesAssetLibrary(this.workspaceRoot));
+      return this.#createProject(displayName, null, seriesAssets);
+    });
   }
 
   async createProjectFromScreenplay(displayName, screenplay) {
@@ -352,24 +357,18 @@ export class SoftwareWorkspace {
 
   async configureSeriesAssets(projectId, settings) {
     const seriesAssets = normalizeSeriesSettings(settings);
-    return this.#withProjectMutation(projectId, async () => {
+    return withSeasonMembership(this, () => this.#withProjectMutation(projectId, async () => {
       const project = await this.getProject(projectId);
-      const screenplayState = await readScreenplayPipelineState(project.projectRoot, projectId).catch((error) => {
-        if (error.code === 'SCREENPLAY_NOT_PREPARED') return null;
-        throw error;
-      });
-      if (screenplayState?.document?.phase === 'frozen') {
-        const blocks = await readMergeBlocks(project.projectRoot, screenplayState.document);
-        if (blocks) {
-          const run = await readScreenplayRun(project.projectRoot, screenplayState.document, blocks);
-          if (run && !['completed', 'cancelled'].includes(run.lifecycle)) fail('PROJECT_TASK_BUSY', '当前剧本任务尚未结束，不能改变已冻结的跨季设置');
-        }
+      await assertProjectSeriesMutable(project);
+      await assertSeasonMembership(this, project, seriesAssets, new SeriesAssetLibrary(this.workspaceRoot));
+      if (seriesAssets.enabled && !project.seriesAssets?.enabled) {
+        await migrateSeasonProject({ projectRoot: project.projectRoot, settings: seriesAssets,
+          softwareScriptsRoot: join(this.engineRoot, 'scripts') });
       }
-      if (seriesAssets.enabled) await new SeriesAssetLibrary(this.workspaceRoot).read(seriesAssets.seriesId);
       const current = await readProjectMetadata(project.projectRoot, projectId, this.maxDisplayNameLength);
       await writeProjectMetadataAtomically(this.softwareRoot, project.projectRoot, { ...current.document, seriesAssets });
       return { ...project, seriesAssets };
-    });
+    }));
   }
 
   async deleteProject(projectId) {

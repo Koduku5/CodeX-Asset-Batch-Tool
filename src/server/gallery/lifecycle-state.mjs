@@ -1,4 +1,5 @@
 import { GALLERY_TYPES, IMAGE_ID_PATTERN } from './constants.mjs';
+import { readAssetAliases, projectAliasedAsset } from './asset-aliases.mjs';
 import { fail } from './errors.mjs';
 import { GALLERY_DELETION_ID_PATTERN, IMAGE_GROUP_ID_PATTERN } from './identity-contracts.mjs';
 import { validFileIdentity } from './publication-identity.mjs';
@@ -348,7 +349,8 @@ export const loadGalleryLifecycleState = async (projectRoot, paths) => {
   ]);
   return Object.freeze({
     bindings: normalizeBindingState(bindings),
-    trash: normalizeTrashState(trash)
+    trash: normalizeTrashState(trash),
+    assetAliases: await readAssetAliases(projectRoot)
   });
 };
 
@@ -394,7 +396,7 @@ export const projectGalleryReceipts = (receipts, lifecycle) => {
     const binding = bindings.get(receipt.assetKey);
     if (!binding) {
       projected.set(imageId, Object.freeze({
-        ...receipt,
+        ...projectAliasedAsset(receipt, lifecycle.assetAliases),
         storageAssetKey: receipt.assetKey,
         storageAssetId: receipt.assetId,
         storageAssetName: receipt.assetName,

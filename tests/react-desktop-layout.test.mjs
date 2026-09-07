@@ -148,18 +148,19 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(sidebar, /监听[\s\S]*Prompt Studio[\s\S]*图库[\s\S]*回收站/u);
   assert.match(sidebar, /项目文件夹[\s\S]*输出文件夹/u);
   assert.match(sidebar, /command-sidebar-brand min-w-0 overflow-hidden whitespace-nowrap[\s\S]*Asset production/u);
-  assert.match(sidebar, /const SIDEBAR_SECTION_TRANSITION[\s\S]*duration: 0\.3[\s\S]*<m\.aside[\s\S]*width: expanded \? 240 : 64[\s\S]*transition=\{SIDEBAR_SECTION_TRANSITION\}/u);
-  assert.match(sidebar, /height: expanded \? "auto" : 0,[\s\S]*marginBottom: expanded \? 10 : 0,[\s\S]*command-sidebar-expanded-controls overflow-hidden/u);
-  assert.doesNotMatch(sidebar, /expanded && \([\s\S]{0,300}command-project-actions/u);
-  assert.match(sidebar, /const projectOpen = selected && expandedProjectId === project\.projectId[\s\S]*const menuOpen = expanded && projectOpen/u);
-  assert.match(sidebar, /if \(!expanded\)[\s\S]*if \(event\.detail > 1\) return[\s\S]*if \(!selected\)[\s\S]*selectProject\(project\.projectId\)/u);
-  assert.match(sidebar, /onDoubleClick=\{\(\) => \{[\s\S]*manualLayout\.current = true[\s\S]*setExpandedProjectId\(project\.projectId\)[\s\S]*setExpanded\(true\)/u);
+  assert.match(sidebar, /<m\.aside[\s\S]*width: expanded \? 260 : 64[\s\S]*transition=\{transition\}/u);
+  assert.match(sidebar, /role="tree"[\s\S]*role="treeitem"[\s\S]*role="group"/u);
+  assert.match(sidebar, /multi\.selectGroup\(group\)/u);
+  assert.match(sidebar, /onDoubleClick=\{\(\) => \{[\s\S]*manualLayout\.current = true[\s\S]*setExpanded\(true\)/u);
   assert.doesNotMatch(sidebar, /command-project-flyout|AnimatePresence/u);
   assert.match(css, /command-sidebar\[data-expanded="false"\] \.command-project-button\.is-selected \{[^}]*background: transparent/u);
   assert.match(css, /\.command-pill-label \{[^}]*justify-self: center[^}]*margin-left: 0/u);
-  assert.match(app, /onOpenOutputDirectory=\{\(\) => void openDirectory\("output"\)\}[\s\S]*onOpenProjectDirectory=\{\(\) => void openDirectory\("project"\)\}/u);
+  assert.match(app, /onDirectory=\{\(projectId, kind\)[\s\S]*workspaceAdapter\.openProjectDirectory\(\{ projectId, kind \}\)/u);
   assert.match(sidebar, /accept="\.txt,\.md,\.docx"/u);
-  assert.match(sidebar, /if \(selected\)[\s\S]*setExpandedProjectId[\s\S]*selectProject\(project\.projectId\)/u);
+  assert.match(sidebar, /toggle\(group\.seriesId\)[\s\S]*seasonLabel\(season\)/u);
+  assert.match(css, /\.command-project-list \{[^}]*flex: 1 1 0;[^}]*overflow-y: auto;/u);
+  assert.match(css, /\.command-project-list \{[^}]*grid-auto-rows: max-content;/u);
+  assert.match(sidebar, /command-sidebar-footer[\s\S]*label="新建空白项目"[\s\S]*label=\{deleteLabel\}[\s\S]*导入剧本并新建项目/u);
   assert.match(dashboard, /五类资产总量与已完成数量[\s\S]*对比/u);
   assert.match(dashboard, /useState<ChartLayout>\("horizontal"\)/u);
   assert.match(dashboard, /const VERTICAL_PILL_HEIGHT_SCALE = 125/u);
@@ -214,6 +215,9 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(css, /\.command-generation-dock-target[\s\S]*box-shadow: 0 16px 42px rgba\(0,0,0,\.4\)[\s\S]*font-size: 12px;[\s\S]*font-weight: 600;[\s\S]*letter-spacing: -\.01em;/u);
   assert.match(css, /\.command-root \.command-generation-dock-trigger \{[\s\S]*font-size: 12px;[\s\S]*font-weight: 600;/u);
   assert.match(css, /\.command-generation-dock\[data-handoff="true"\][\s\S]*transition: none !important/u);
+  assert.match(css, /\.command-main \{[^}]*padding: 16px 16px 74px;[^}]*overflow-y: auto;/u);
+  assert.match(css, /\.command-generation-dock-root \{[\s\S]*position: absolute;[\s\S]*bottom: 16px;[\s\S]*pointer-events: none;/u);
+  assert.doesNotMatch(css, /\.command-generation-dock-root \{[^}]*border-top:/u);
   assert.doesNotMatch(app, /<WorkbenchStatusBar|<CodexStatusCard|<AssetOverview/u);
 });
 
@@ -382,9 +386,10 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   const apiController = await read('src/ui/features/generation/backends/use-api-generation.ts');
   const apiStatus = await read('src/ui/features/generation/backends/use-api-batch-status.ts');
   const generationDockStyles = await read('src/ui/features/workbench/workbench-generation-batch-workspace.css');
+  const assetDashboard = await read('src/ui/features/workbench/workbench-asset-dashboard.tsx');
 
-  assert.match(generationWorkspace, /根据资产表建立批量队列/u);
-  assert.match(generationWorkspace, /generationProjectAdapter\.buildQueueFromAssetTable/u);
+  assert.doesNotMatch(generationWorkspace, /根据资产表建立批量队列/u);
+  assert.doesNotMatch(generationWorkspace, /generationProjectAdapter\.buildQueueFromAssetTable/u);
   assert.doesNotMatch(generationWorkspace, /registerExternalAssetWorkbook/u);
 
   for (const text of [
@@ -465,7 +470,8 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   assert.match(generationDockStyles, /\.generation-dock-runtime \.command-wheel-combo \{[\s\S]*width: 88px;[\s\S]*align-items: center;[\s\S]*justify-content: center;[\s\S]*border-radius: 999px;/u);
   assert.match(generationDockStyles, /\.generation-dock-runtime \.command-concurrency \{[\s\S]*display: flex;[\s\S]*width: 86px;[\s\S]*align-items: center;[\s\S]*justify-content: center;/u);
   assert.match(toolbar, /暂停任务/u);
-  assert.match(toolbar, /<Tooltip>[\s\S]*aria-label=\{`任务状态：\$\{statusTitle\}`\}[\s\S]*<TooltipContent side="top"/u);
+  assert.doesNotMatch(toolbar, /待处理/u);
+  assert.match(assetDashboard, /batch\.pending[\s\S]*待处理/u);
   assert.match(toolbar, /role="status" aria-live="polite"/u);
   assert.doesNotMatch(toolbar, /title=\{statusTitle\}/u);
   assert.doesNotMatch(toolbar, /取消本次派发|重新尝试接管|回收卡住会话/u);
@@ -591,7 +597,7 @@ test('monitor exposes four peer import targets with zero-JS sibling blur', async
   assert.match(styles, /\.command-import-focus-target:hover,[\s\S]*color: #fff;[\s\S]*opacity: 1;/u);
   assert.match(styles, /\.command-import-focus-line:last-child \{ justify-content: center; \}/u);
   assert.match(styles, /font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;[\s\S]*font-size: clamp\(2\.15rem, 2\.6vw, 2\.65rem\);/u);
-  assert.match(app, /<WorkbenchProjectHeading projectName=\{activeProject\?\.displayName\} \/>/u);
+  assert.match(app, /<WorkbenchProjectHeading projectName=\{multi\.title\} \/>/u);
   assert.match(primitives, /className="command-workspace-project-title"[\s\S]*aria-live="polite"[\s\S]*\{displayName\}/u);
   assert.match(styles, /\.command-workspace-project-title \{[\s\S]*font-size: clamp\(2\.5rem, 3vw, 3\.15rem\);[\s\S]*font-weight: 800;[\s\S]*letter-spacing: -\.04em;/u);
   assert.match(styles, /\.command-workspace-project-title \{[\s\S]*font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;/u);
@@ -682,17 +688,18 @@ test('Prompt Studio configuration actions preserve the requested Amicro interact
 
 test('project management buttons animate on hover before their dialogs open', async () => {
   const sidebar = await read('src/ui/features/workbench/workbench-command-sidebar.tsx');
+  const sidebarAction = await read('src/ui/features/workbench/sidebar-project-action.tsx');
   const actionButton = await read('src/ui/components/ui/animated-action-button.tsx');
   const fieldList = await read('src/ui/features/prompt-studio/fields/prompt-field-list.tsx');
 
-  assert.match(sidebar, /const \[isHovered, setIsHovered\] = React\.useState\(false\)/u);
-  assert.match(sidebar, /onMouseEnter=\{\(\) => setIsHovered\(true\)\}/u);
-  assert.match(sidebar, /onMouseLeave=\{\(\) => setIsHovered\(false\)\}/u);
-  assert.match(sidebar, /whileHover=\{disabled \? undefined : \{ scale: 1\.02 \}\}/u);
-  assert.match(sidebar, /animate=\{\{ rotate: active \? 45 : 0 \}\}/u);
-  assert.match(sidebar, /animate=\{\{ y: active \? -18 : 0 \}\}/u);
+  assert.match(sidebarAction, /const \[isHovered, setIsHovered\] = React\.useState\(false\)/u);
+  assert.match(sidebarAction, /onMouseEnter=\{\(\) => setIsHovered\(true\)\}/u);
+  assert.match(sidebarAction, /onMouseLeave=\{\(\) => setIsHovered\(false\)\}/u);
+  assert.match(sidebarAction, /whileHover=\{disabled \? undefined : \{ scale: 1\.02 \}\}/u);
+  assert.match(sidebarAction, /animate=\{\{ rotate: active \? 45 : 0 \}\}/u);
+  assert.match(sidebarAction, /animate=\{\{ y: active \? -18 : 0 \}\}/u);
   assert.match(sidebar, /icon=\{Cloud\}[\s\S]*hoverIcon=\{CloudUpload\}[\s\S]*hoverIconClassName="!text-blue-400"[\s\S]*label="新建空白项目"/u);
-  assert.match(sidebar, /interaction="shake"[\s\S]*label="删除当前项目"/u);
+  assert.match(sidebar, /interaction="shake"[\s\S]*label=\{deleteLabel\}/u);
   assert.match(actionButton, /interaction === "shake"[\s\S]*y: \[0, -2, 0, -2, 0\][\s\S]*rotate: \[0, -10, 10, -10, 0\]/u);
   assert.match(actionButton, /iconOnly && "size-8 h-8 w-8 px-0"/u);
   assert.match(actionButton, /iconOnly \? "sr-only"/u);

@@ -1,4 +1,5 @@
 import { lstat } from 'node:fs/promises';
+import { readAssetAliases, projectAliasedSource } from './asset-aliases.mjs';
 
 import { installGalleryBlob, readGalleryBlob } from './blob-store.mjs';
 import { GalleryServiceError, fail } from './errors.mjs';
@@ -7,6 +8,7 @@ import { fileIdentity, sameFileIdentity } from './publication-identity.mjs';
 import { normalizeReceipt } from './receipt-contracts.mjs';
 import { readSafeJson } from './path-safety.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
+import { restoreExternalRevisionFamilies } from './external-revision-identity.mjs';
 
 const readReceiptFile = async (
   projectRoot,
@@ -20,7 +22,7 @@ const readReceiptFile = async (
   let raw;
   try {
     raw = await readSafeJson(projectRoot, file.path);
-    const normalized = normalizeReceipt(raw);
+    const normalized = projectAliasedSource(normalizeReceipt(raw), await readAssetAliases(projectRoot));
     if (file.name !== `${normalized.imageId}.json`) {
       fail('INVALID_GALLERY_RECEIPT', '图库回执文件名与 imageId 不一致', { status: 409 });
     }
@@ -98,9 +100,10 @@ export const loadReceipts = async (
     receipts.set(receipt.imageId, receipt);
     if (includeOwnership) ownershipByImageId[receipt.imageId] = loadedReceipt.ownership;
   }
+  const restored = restoreExternalRevisionFamilies(receipts);
   return includeOwnership
-    ? Object.freeze({ receipts, ownershipByImageId: Object.freeze(ownershipByImageId) })
-    : receipts;
+    ? Object.freeze({ receipts: restored, ownershipByImageId: Object.freeze(ownershipByImageId) })
+    : restored;
 };
 
 export { readReceiptFile };

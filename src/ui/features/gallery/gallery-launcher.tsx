@@ -23,6 +23,8 @@ export function GalleryLauncher({
   presentation = "dialog",
   imageImportRequest = null,
   onImageImportRequestHandled,
+  seriesEnabled = false,
+  projectBusy = false,
 }: {
   adapter: GalleryAdapterLike
   projectId: string | null
@@ -38,6 +40,8 @@ export function GalleryLauncher({
   presentation?: "dialog" | "workspace"
   imageImportRequest?: ProjectFileSelectionRequest | null
   onImageImportRequestHandled?: (requestId: number) => void
+  seriesEnabled?: boolean
+  projectBusy?: boolean
 }) {
   const [internalOpen, setInternalOpen] = React.useState(false)
   const launcherRef = React.useRef<HTMLButtonElement>(null)
@@ -60,6 +64,7 @@ export function GalleryLauncher({
       open={open}
       onOpenChange={setOpen}
       projectId={projectId}
+      projectName={projectName}
       adapter={adapter}
       notify={notify}
       onChanged={() => onStateInvalidated?.()}
@@ -90,6 +95,8 @@ export function GalleryLauncher({
         adapter={adapter}
         projectId={projectId}
         projectName={projectName}
+        seriesEnabled={seriesEnabled}
+        projectBusy={projectBusy}
         notify={notify}
         revisions={revisions}
         initialSurface={initialSurface}

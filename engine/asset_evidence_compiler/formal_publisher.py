@@ -7,7 +7,7 @@ import re
 import tempfile
 from copy import deepcopy
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -52,6 +52,7 @@ class FormalPublicationBundle:
     asset_id_history: dict[str, Any]
     pending_records: list[dict[str, Any]]
     narrative_catalog: dict[str, Any] | None = None
+    series_usage: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -654,6 +655,7 @@ def build_formal_publication(
     review_cases: Iterable[dict[str, Any]] = (),
     review_decisions: dict[str, str] | None = None,
     previous_history: dict[str, Any] | None = None,
+    series_decisions: dict[str, Any] | None = None,
 ) -> FormalPublicationBundle:
     """Project globally resolved state into legacy-compatible formal outputs.
 
@@ -704,6 +706,14 @@ def build_formal_publication(
     ]
     rows = [row for row in all_rows if row not in affected_rows]
     cumulative, by_internal_asset, public_entity_ids = _assign_public_ids(rows)
+    series_usage = None
+    if series_decisions:
+        from .series_stage import apply_publication, reconcile_review
+        if review_decisions:
+            series_decisions = reconcile_review(series_decisions, rows)
+        series_usage = apply_publication(rows, cumulative, by_internal_asset, series_decisions, previous_history)
+        pending_ids = {m["internalAssetId"] for m in series_usage["pending"]}
+        by_internal_asset = {key: value for key, value in by_internal_asset.items() if key not in pending_ids}
     world_by_episode = _world_records_by_episode(store, block_episodes)
     exclusions_by_episode = _exclusions_by_episode(
         store,
@@ -716,10 +726,15 @@ def build_formal_publication(
     )
     for value in by_internal_asset.values():
         for episode in sorted({pair[0] for pair in value["occurrenceRows"]}):
-            assets_by_episode[episode][value["category"]].append(dict(value["record"]))
+            # Episode evidence keeps deferred visual fields empty, even when
+            # the cumulative asset inherits an earlier season's production notes.
+            assets_by_episode[episode][value["category"]].append({
+                **value["record"], "productionNotes": None, "inferenceBasis": None,
+            })
     for groups in assets_by_episode.values():
         for category in CATEGORY_FILES:
-            groups[category].sort(key=lambda record: record["assetId"])
+            groups[category] = sorted({record["assetId"]: record for record in groups[category]}.values(),
+                                      key=lambda record: record["assetId"])
 
     source_by_episode = {
         episode.episode: episode.source_name
@@ -784,6 +799,7 @@ def build_formal_publication(
         asset_id_history=history,
         pending_records=_pending_records(unresolved_cases, block_episodes, affected_rows),
         narrative_catalog=publication_catalog(store, production_run_id.removesuffix(":production"), by_internal_asset, compilation.document.source_sha256),
+        series_usage=series_usage,
     )
 
 
@@ -815,6 +831,20 @@ def write_formal_publication(
 ) -> FormalOutputPaths:
     """Write only formal published outputs; no source or Agent snapshot is created."""
 
+    if output_root is None:
+        alias_path = Path(project_root) / ".ka/state/gallery/asset-aliases.json"
+        if alias_path.exists():
+            from .series_stage import _read
+            aliases = (_read(alias_path) or {}).get("assets", {})
+            def project_ids(value):
+                if isinstance(value, str):
+                    return aliases.get(value, value)
+                if isinstance(value, list):
+                    return [project_ids(item) for item in value]
+                if isinstance(value, dict):
+                    return {aliases.get(key, key): project_ids(item) for key, item in value.items()}
+                return value
+            bundle = FormalPublicationBundle(**project_ids(asdict(bundle)))
     paths = formal_output_paths(project_root, output_root=output_root)
     for category, filename in CATEGORY_FILES.items():
         _atomic_write_json(paths.cumulative_records / filename, bundle.cumulative[category])
@@ -829,6 +859,9 @@ def write_formal_publication(
     _atomic_write_json(paths.pending_records, bundle.pending_records)
     if bundle.narrative_catalog:
         _atomic_write_json(paths.root / "narrative" / "current.json", bundle.narrative_catalog)
+    if bundle.series_usage:
+        _atomic_write_json(paths.root / "series-usage.json", {**bundle.series_usage,
+                           "sourceFingerprint": bundle.source_sha256})
     return paths
 
 

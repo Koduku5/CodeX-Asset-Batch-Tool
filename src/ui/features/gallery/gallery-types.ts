@@ -12,6 +12,7 @@ export type GalleryLineageStatus =
   | "ancestor_invalid"
 export type GalleryTone = "good" | "warning" | "error"
 export type GalleryOriginKind =
+  | "cross_season"
   | "generation"
   | "revision"
   | "prompt_redraw"
@@ -51,6 +52,7 @@ export type GalleryVersion = {
 }
 
 export type GalleryAsset = {
+  readonly series?: { readonly status: string; readonly sourceAssetId: string | null; readonly sourceUpdated: boolean; readonly missingImage?: 'source' | 'local' | null }
   readonly assetId: string
   readonly assetName: string
   readonly assetType: GalleryAssetType
@@ -65,7 +67,15 @@ export type GalleryAsset = {
   readonly versions: readonly GalleryVersion[]
 }
 
+export type GalleryMissingAsset = {
+  readonly assetId: string
+  readonly assetName: string
+  readonly assetType: GalleryAssetType
+  readonly missingImage: 'source' | 'local'
+}
+
 export type GalleryState = {
+  readonly missingAssets?: readonly GalleryMissingAsset[]
   readonly version: 1
   readonly projectId: string
   readonly assets: readonly GalleryAsset[]
@@ -273,6 +283,7 @@ export type GalleryCurrentReceipt = {
 }
 
 export type GalleryPage = {
+  readonly missingAssets?: readonly GalleryMissingAsset[]
   readonly version: 2
   readonly projectId: string
   readonly generation: string

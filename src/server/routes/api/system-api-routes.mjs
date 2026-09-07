@@ -1,7 +1,10 @@
+import { handleMultiSeasonApiRoute } from './multi-season-api-routes.mjs';
+import { deleteManagedProject } from './project-deletion-operation.mjs';
 const PROJECT_ITEM_PATH = /^\/api\/projects\/[^/]+$/u;
 
 export const isSystemApiPath = (pathname) => (
-  pathname === '/api/codex-agent/status'
+  pathname.startsWith('/api/multi-season-projects')
+  || pathname === '/api/codex-agent/status'
   || pathname === '/api/codex-agent/authorize'
   || pathname === '/api/codex-agent/runtime-config'
   || pathname === '/api/workbench/snapshot'
@@ -26,6 +29,7 @@ export const createSystemApiRouteHandler = (context) => {
   } = context;
 
   return async (request, response, pathname, services) => {
+    if (await handleMultiSeasonApiRoute({ request, response, pathname, services, context })) return;
     if (pathname === '/api/codex-agent/status') {
       requireMethod(request, 'GET');
       const status = await services.codexStatusService.getStatus();
@@ -162,24 +166,7 @@ export const createSystemApiRouteHandler = (context) => {
     }
     let deleted;
     try {
-      deleted = await services.builtinGenerationMutationAdmissions.withProjectDeletion(
-        projectId,
-        async () => {
-          if (typeof services.screenplayPipelineSupervisor?.coordinateProjectDeletion !== 'function') {
-            throw new HttpError(
-              503,
-              'SCREENPLAY_PIPELINE_SUPERVISOR_UNAVAILABLE',
-              '剧本流水线安全协调器尚未启用'
-            );
-          }
-          await services.screenplayPipelineSupervisor.coordinateProjectDeletion({
-            projectId,
-            operationId: `delete-project-${projectId}`
-          });
-          const result = await services.softwareWorkspace.deleteProject(projectId);
-          return result;
-        }
-      );
+      deleted = await deleteManagedProject(services, projectId, HttpError);
     } catch (error) {
       if (error instanceof PipelineTaskRunnerError) throw error;
       const converted = serviceHttpError(error);

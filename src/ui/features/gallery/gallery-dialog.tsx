@@ -21,15 +21,21 @@ import {
 import {
   GALLERY_ASSET_TYPES,
 } from "@/features/gallery/gallery-constants"
+import { GalleryBatchProgress } from "@/features/gallery/gallery-batch-progress"
 import { GalleryGrid, GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
 import { GalleryDerivationDrawer } from "@/features/gallery/gallery-derivation-drawer"
 import { GalleryLightbox } from "@/features/gallery/gallery-lightbox"
+import {
+  galleryTerminalRevisionFingerprint,
+  shouldRefreshGalleryForRevisionSnapshot,
+} from "@/features/gallery/gallery-terminal-refresh.mjs"
 import { GalleryImportDialog } from "@/features/gallery/gallery-import-dialog"
 import { GalleryTrashDrawer } from "@/features/gallery/gallery-trash-drawer"
 import { GalleryBindingDialog } from "@/features/gallery/gallery-binding-dialog"
 import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
 import { GalleryToolRail } from "@/features/gallery/gallery-tool-rail"
 import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
+import { SeriesReuseDialog } from "@/features/workbench/series-reuse-dialog"
 import type {
   GalleryAdapterLike,
   GalleryAsset,
@@ -40,21 +46,6 @@ import { useGallery } from "@/features/gallery/use-gallery"
 import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
 import type { ProjectFileSelectionRequest } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
-
-const GALLERY_RUNTIME_LABELS = {
-  queued: "已排队",
-  awaiting_capacity: "等待容量",
-  turn_starting: "正在启动任务",
-  worker_active: "正在生成",
-  recovering_output: "正在恢复落库",
-  retry_wait: "等待重试",
-  environment_blocked: "环境阻断",
-  integrity_blocked: "完整性阻断",
-  completed: "已完成",
-  completed_with_failures: "完成但有失败",
-  cancelled: "已取消",
-  unknown: "状态待确认",
-} as const
 
 export function GalleryDialog({
   open,
@@ -70,6 +61,8 @@ export function GalleryDialog({
   presentation = "dialog",
   imageImportRequest = null,
   onImageImportRequestHandled,
+  seriesEnabled = false,
+  projectBusy = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -84,9 +77,13 @@ export function GalleryDialog({
   presentation?: "dialog" | "workspace"
   imageImportRequest?: ProjectFileSelectionRequest | null
   onImageImportRequestHandled?: (requestId: number) => void
+  seriesEnabled?: boolean
+  projectBusy?: boolean
 }) {
   const workspace = presentation === "workspace"
   const gallery = useGallery({ adapter, notify, open, projectId })
+  const activeProjectId = React.useRef(projectId)
+  activeProjectId.current = projectId
   const [revisionOpen, setRevisionOpen] = React.useState(false)
   const [revisionTarget, setRevisionTarget] = React.useState<{
     asset: (typeof gallery.selectedAssets)[number]
@@ -199,19 +196,10 @@ export function GalleryDialog({
   }, [pendingDerivationImageIds, selectedAssets, setDerivationVisibility])
 
   const terminalRevisionFingerprint = React.useMemo(
-    () => revisions.batches
-      .filter((batch) => ["completed", "completed_with_failures", "cancelled"]
-        .includes(batch.runtimeStatus))
-      .map((batch) => `${batch.batchId}:${batch.updatedAt}`)
-      .join("|"),
+    () => galleryTerminalRevisionFingerprint(revisions.batches),
     [revisions.batches],
   )
   const retryablePreparationBatch = revisions.batches.find((batch) => batch.canRetryPreparation) ?? null
-  const visibleRuntimeBatches = React.useMemo(() => (
-    revisions.batches
-      .filter((batch) => !["completed", "completed_with_failures", "cancelled"]
-        .includes(batch.runtimeStatus))
-  ), [revisions.batches])
   const thumbnailUrl = React.useCallback(
     (imageId: string) => projectId ? adapter.thumbnailUrl({ projectId, imageId }) : "",
     [adapter, projectId],
@@ -226,7 +214,10 @@ export function GalleryDialog({
     }
     const previous = previousTerminalFingerprint.current
     previousTerminalFingerprint.current = terminalRevisionFingerprint
-    if (previous !== null && previous !== terminalRevisionFingerprint) void gallery.refresh()
+    if (shouldRefreshGalleryForRevisionSnapshot({
+      previousFingerprint: previous,
+      nextFingerprint: terminalRevisionFingerprint,
+    })) void gallery.refresh()
   }, [gallery, open, terminalRevisionFingerprint])
 
   return (
@@ -249,7 +240,7 @@ export function GalleryDialog({
             setDerivationVisibility(false)
           }}
           className={cn(
-            "studio-control-theme grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0",
+            "studio-control-theme dark grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0",
             workspace && "command-destination-surface !static !top-auto !left-auto !h-full !max-h-none !w-full !translate-x-0 !translate-y-0 !rounded-none !border-0 data-[state=closed]:animate-none data-[state=open]:animate-none",
             workspace && initialSurface === "trash" && "hidden",
           )}
@@ -262,6 +253,12 @@ export function GalleryDialog({
           <GalleryToolbar
             actions={(
               <div className="flex items-center gap-2">
+                {seriesEnabled && projectId && <SeriesReuseDialog projectId={projectId} busy={projectBusy} onChanged={async () => {
+                  if (activeProjectId.current !== projectId) return
+                  gallery.clearSelection()
+                  gallery.setLightboxOpen(false)
+                  await gallery.refresh()
+                }} />}
                 <Button variant="outline" size="sm" onClick={() => {
                   setImportBoundAsset(null)
                   setImportOpen(true)
@@ -285,6 +282,8 @@ export function GalleryDialog({
             projectId={projectId}
           />
           <main className={cn("min-h-0 overflow-y-auto p-4 transition-[margin] sm:p-5", derivationOpen && "md:mr-[28rem]")} aria-busy={gallery.loading || gallery.refreshing}>
+            {seriesEnabled && <p className="mb-3 text-sm text-muted-foreground">{projectName}</p>}
+            <GalleryBatchProgress batches={revisions.batches} loading={revisions.loading} />
             {retryablePreparationBatch && (
               <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
                 <span>
@@ -305,24 +304,6 @@ export function GalleryDialog({
                 {revisions.error}
               </div>
             )}
-            {visibleRuntimeBatches.map((batch) => (
-              <div key={batch.batchId} role="status" className="mb-4 rounded-lg border border-border bg-muted/40 px-4 py-3 text-xs">
-                <span className="font-medium">
-                  {batch.lane === "gallery-revision" ? "返修 lane" : "衍生 lane"}
-                  {` · ${GALLERY_RUNTIME_LABELS[batch.runtimeStatus]}`}
-                  {batch.queuePosition ? ` · 队列第 ${batch.queuePosition} 位` : ""}
-                  {batch.capacity
-                    ? ` · 可用容量 ${batch.capacity.available}/${batch.capacity.effective}`
-                    : " · 容量待确认"}
-                  {batch.capacity?.accountEffective
-                    ? ` · 账号容量 ${batch.capacity.accountEffective}` : ""}
-                  {batch.capacity?.cooldownUntil ? " · 账号容量冷却中" : ""}
-                </span>
-                <span className="ml-2 text-muted-foreground">
-                  {batch.recovery.message || batch.message}
-                </span>
-              </div>
-            ))}
             {gallery.error && gallery.state && (
               <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
                 <span>{gallery.error}</span>
@@ -335,17 +316,18 @@ export function GalleryDialog({
               <div className="grid min-h-72 place-items-center text-center">
                 <div><ImageIcon className="mx-auto size-10 text-destructive/70" /><p role="alert" className="mt-3 text-sm font-semibold">{gallery.error}</p><Button variant="outline" className="mt-4" onClick={() => void gallery.refresh()}><RefreshCw />重新读取</Button></div>
               </div>
-            ) : !gallery.state?.assets.length && !hasActiveFilters ? (
+            ) : !gallery.state?.assets.length && !gallery.state?.missingAssets?.length && !hasActiveFilters ? (
               <div className="grid min-h-72 place-items-center text-center text-muted-foreground">
                 <div><ImageIcon className="mx-auto size-12 opacity-55" /><p className="mt-3 text-sm font-semibold text-foreground">这个项目还没有图库图片</p><p className="mt-1 text-xs">可以完成资产出图，或直接从本地导入图片。</p><Button variant="outline" className="mt-4" onClick={() => setImportOpen(true)}><ImagePlus />导入图片</Button></div>
               </div>
-            ) : !gallery.visibleAssets.length ? (
+            ) : !gallery.visibleAssets.length && !gallery.state?.missingAssets?.length ? (
               <div className="grid min-h-72 place-items-center text-center text-muted-foreground">
                 <div><Search className="mx-auto size-10 opacity-55" /><p className="mt-3 text-sm font-semibold text-foreground">没有匹配的资产</p><p className="mt-1 text-xs">调整类型筛选或搜索关键词后重试。</p></div>
               </div>
             ) : (
               <GalleryGrid
                 assets={gallery.visibleAssets}
+                missingAssets={gallery.state?.missingAssets}
                 compact={derivationOpen}
                 imageUrl={thumbnailUrl}
                 selectedImageIds={gallery.selectedImageIds}
@@ -364,7 +346,7 @@ export function GalleryDialog({
             )}
           </main>
 
-          <footer className={cn("flex min-h-14 flex-wrap items-center justify-between gap-3 border-t bg-background px-5 py-3 transition-[margin] sm:px-6", derivationOpen && "md:mr-[28rem]")}>
+          <footer className={cn("flex min-h-14 flex-wrap items-center justify-between gap-3 border-t bg-background px-5 py-3 text-foreground transition-[margin] sm:px-6", derivationOpen && "md:mr-[28rem]")}>
             <div className="min-w-0 text-xs" aria-live="polite">
               {orderedSelectedImageIds.length ? (
                 <span><strong>已选择 {orderedSelectedImageIds.length} 张</strong><span className="ml-2 text-muted-foreground">可批量返修，或把角色加入衍生生成</span></span>

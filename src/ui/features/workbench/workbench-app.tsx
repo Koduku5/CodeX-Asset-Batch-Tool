@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils"
 import { useBuiltinGenerationRun } from "@/features/generation/progress/use-builtin-generation-run"
 import { PendingAssetDialog } from "@/features/pending-assets/pending-asset-dialog"
 import { ExternalAssetWorkbookRegistrationControls } from "@/features/workbench/external-asset-workbook-registration"
-import { galleryAdapter } from "@/features/workbench/workbench-adapters"
+import { galleryAdapter, workspaceAdapter } from "@/features/workbench/workbench-adapters"
 import { useWorkbenchAssetCompletion } from "@/features/workbench/use-workbench-asset-completion"
 import { useWorkbenchCodex } from "@/features/workbench/use-workbench-codex"
 import { useWorkbenchPipelineActions } from "@/features/workbench/use-workbench-pipeline-actions"
@@ -28,6 +28,8 @@ import { WorkbenchMotion } from "@/features/workbench/workbench-motion"
 import { WorkbenchPipelineOverview } from "@/features/workbench/workbench-pipeline-overview"
 import { WorkbenchProjectHeading } from "@/features/workbench/workbench-primitives"
 import { WorkbenchProjectDialogs } from "@/features/workbench/workbench-project-dialogs"
+import { useMultiSeasonProjects } from "@/features/workbench/use-multi-season-projects"
+import { MultiSeasonProjectDialogs, MultiSeasonOverview } from "@/features/workbench/multi-season-project-dialogs"
 import { PendingAssetBanner } from "@/features/workbench/pending-asset-banner"
 import { WorkbenchRuntimeControls } from "@/features/workbench/workbench-runtime-controls"
 import { ScreenplayPipelinePanel } from "@/features/workbench/screenplay-pipeline-panel"
@@ -52,7 +54,7 @@ export default function App() {
 
   const {
     activeProject, activeProjectId, createProject, createProjectFromScreenplay,
-    deleteCurrentProject, deleteProjectOpen, fileInputRef, focusProjectFromKey,
+    deleteCurrentProject, deleteProjectOpen, deletionProject, fileInputRef, focusProjectFromKey,
     newProjectName, newProjectOpen, openDirectory, projectButtonRefs,
     projects, projectsLoading, readProjectSelectionIntent, refreshActiveProjectState,
     refreshProjects, renameCurrentProject, renameProjectName, renameProjectOpen,
@@ -236,6 +238,13 @@ export default function App() {
     }
   }, [closeStudio, setStudioOpen])
 
+  const multi = useMultiSeasonProjects({ activeProjectId, projects, projectBusy: monitoredProjectBusy,
+    refreshProjects, selectProject, openDestination, notify })
+  const parentSelected = Boolean(multi.selectedGroupId && multi.activeGroup)
+  const showWorkspace = !parentSelected && !multi.pending
+  const deleteTarget = parentSelected ? multi.activeGroup!.name
+    : multi.activeSeason ? `${multi.activeGroup!.name} / 第 ${multi.activeSeason.seasonNumber} 季` : activeProject?.displayName ?? ''
+
   const galleryOpen = destination === "gallery" || destination === "trash"
   const quickImports = useWorkbenchQuickImports({
     activeProjectId, destinationButtonRefs, openDestination, setDestination, setGenerationDockOpen,
@@ -262,33 +271,40 @@ export default function App() {
         <section className="command-shell">
           <WorkbenchCommandSidebar
             activeProjectId={activeProjectId}
-            deleteDisabled={!activeProject || monitoredProjectBusy || Boolean(busyAction)}
+            multi={multi}
+            deleteLabel={deleteTarget ? `删除${deleteTarget}` : '删除当前选中项'}
+            deleteDisabled={(!parentSelected && !activeProject) || multi.deleteBlocked || multi.mutationBlocked || Boolean(busyAction)}
             destination={destination}
             destinationButtonRefs={destinationButtonRefs}
             fileInputRef={fileInputRef}
-            focusProjectFromKey={focusProjectFromKey}
             onCreate={() => setNewProjectOpen(true)}
-            onDelete={() => setDeleteProjectOpen(true)}
-            onDestination={openDestination}
-            onImportScreenplay={(file) => void createProjectFromScreenplay(file)}
-            onOpenOutputDirectory={() => void openDirectory("output")} onOpenProjectDirectory={() => void openDirectory("project")}
+            onDelete={() => parentSelected ? multi.remove() : setDeleteProjectOpen(true)}
+            onImportScreenplay={(file) => void createProjectFromScreenplay(file).then((id) => { if (id) void multi.navigate(id) })}
+            onDirectory={(projectId, kind) => {
+              void multi.navigate(projectId).then((selected) => { if (selected) return workspaceAdapter.openProjectDirectory({ projectId, kind }) })
+                .catch((error: Error) => notify(error.message, 'warning'))
+            }}
             onRename={() => {
+              if (multi.activeGroup) { multi.rename(); return }
               if (!activeProject) return
               setRenameProjectName(activeProject.displayName)
               setRenameProjectOpen(true)
             }}
-            projectButtonRefs={projectButtonRefs}
             projects={projects}
             projectsLoading={projectsLoading}
-            renameDisabled={!activeProject || monitoredProjectBusy || Boolean(busyAction)}
-            selectProject={(projectId) => void selectProject(projectId)}
+            renameDisabled={(!parentSelected && !activeProject) || (!parentSelected && monitoredProjectBusy) || multi.mutationBlocked || Boolean(busyAction) || Boolean(multi.activeGroup?.deleting)}
+            navigate={(projectId, next) => void multi.navigate(projectId, next)}
           />
 
-          {destination === "monitor" && <div className="command-monitor-workspace">
+          {parentSelected && !multi.pending && <MultiSeasonOverview group={multi.activeGroup!} projects={projects} add={multi.add} navigate={(id) => void multi.navigate(id)} />}
+          {multi.pending && <main className="command-main" role="status">正在切换工作区…</main>}
+          {showWorkspace && destination === "monitor" && <div className="command-monitor-workspace">
           <WorkbenchMonitorBackground motionLevel={motionMode} reduced={reducedMotion} />
           <main className="command-main">
             <div className="command-main-inner">
-              <WorkbenchProjectHeading projectName={activeProject?.displayName} />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <WorkbenchProjectHeading projectName={multi.title} />
+              </div>
 
               <ScreenplayPipelinePanel
                 ref={screenplayRuntime.pipelineRef}
@@ -423,9 +439,12 @@ export default function App() {
           />
           </div>}
 
-        <WorkbenchDestinationSurfaces
+        {showWorkspace && <WorkbenchDestinationSurfaces
+          key={activeProjectId}
           activeProjectId={activeProjectId}
-          activeProjectName={activeProject?.displayName ?? null}
+          activeProjectName={multi.title || null}
+          seriesEnabled={Boolean(multi.activeSeason)}
+          projectBusy={monitoredProjectBusy}
           destination={destination}
           drawerMounted={drawerMounted}
           drawerOpen={drawerOpen}
@@ -442,7 +461,7 @@ export default function App() {
           onPresetImportRequestHandled={quickImports.onPresetImportRequestHandled}
           imageImportRequest={quickImports.imageImportRequest}
           onImageImportRequestHandled={quickImports.onImageImportRequestHandled}
-        />
+        />}
         </section>
 
         <ExternalAssetWorkbookRegistrationControls
@@ -452,7 +471,7 @@ export default function App() {
           onValidationDialogOpenChange={(open) => { if (!open) clearValidationErrors() }}
         />
         <PendingAssetDialog
-          open={pendingAssetDialogOpen}
+          open={showWorkspace && pendingAssetDialogOpen}
           onOpenChange={setPendingAssetDialogOpen}
           projectId={activeProjectId}
           projectBusy={projectBusy}
@@ -470,7 +489,7 @@ export default function App() {
               name: newProjectName,
               setOpen: setNewProjectOpen,
               setName: setNewProjectName,
-              submit: () => void createProject(),
+              submit: () => void createProject().then((id) => { if (id) void multi.navigate(id) }),
             },
             rename: {
               open: renameProjectOpen,
@@ -481,7 +500,7 @@ export default function App() {
             },
             remove: {
               open: deleteProjectOpen,
-              projectName: activeProject?.displayName ?? "",
+              projectName: deletionProject?.projectId === activeProjectId ? deleteTarget : deletionProject?.displayName ?? '',
               projectIsIsolated: activeProjectIsIsolated,
               projectHasRunningTask: projectBusy,
               setOpen: setDeleteProjectOpen,
@@ -489,6 +508,8 @@ export default function App() {
             },
           }}
         />
+        <MultiSeasonProjectDialogs dialog={multi.dialog} setDialog={multi.setDialog} dialogTrigger={multi.dialogTrigger} groups={multi.groups} projects={projects}
+          busy={multi.busy} submitted={multi.submitted} error={multi.dialogError} submit={multi.submit} />
         <WorkbenchToast toast={toast} close={() => setToast(null)} />
       </div>
     </WorkbenchMotion>

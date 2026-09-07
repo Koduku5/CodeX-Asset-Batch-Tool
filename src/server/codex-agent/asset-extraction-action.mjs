@@ -1,4 +1,6 @@
 import { performance } from 'node:perf_hooks';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import { runAdaptivePool } from './adaptive-concurrency.mjs';
 import {
@@ -490,6 +492,16 @@ export async function runAssetExtractionAction({
     await serializeMutation(() => callEngine('advance', 'production'));
     await barrier('production');
     await serializeMutation(() => callEngine('materialize', 'production'));
+
+    const metadata = await readFile(join(projectRoot, '.ka', 'project.json'), 'utf8')
+      .then(JSON.parse).catch((error) => { if (error.code === 'ENOENT') return {}; throw error; });
+    if (metadata.seriesAssets?.enabled) {
+      emitProgress('正在判断跨季身份、默认形态及复用造型');
+      await serializeMutation(() => callEngine('advance', 'series'));
+      await runPendingItems('series', await callEngine('inputs', 'series'), '跨季资产判断');
+      await barrier('series');
+      await serializeMutation(() => callEngine('materialize', 'series'));
+    }
 
     emitProgress('实体、形态和制作分区完成；正在生成组件级待确认并发布兼容累计 JSON');
     await verifySkills(softwareSkills);

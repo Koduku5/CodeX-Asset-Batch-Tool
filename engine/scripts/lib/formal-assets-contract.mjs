@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { validateImportance } from './asset-importance.mjs';
+import { matchesAssetId } from './pipeline-runtime/asset-id-contract.mjs';
 
 export const CURRENT_FORMAL_ASSETS_VERSION = 2;
 export const CURRENT_FORMAL_ASSETS_KIND = 'formal-assets-current';
@@ -25,13 +26,6 @@ const CATEGORY_TO_SHEET = Object.freeze({
 const SHEET_TO_CATEGORY = Object.freeze(Object.fromEntries(
   Object.entries(CATEGORY_TO_SHEET).map(([category, sheet]) => [sheet, category])
 ));
-const ASSET_ID_PATTERNS = Object.freeze({
-  characters: /^(?:CHAR-\d{3,}(?:-EP[1-9]\d*)?|CHR-\d{3,}-S\d{2})$/u,
-  creatures: /^(?:CREATURE-\d{3,}(?:-EP[1-9]\d*)?|CRE-\d{3,}-S\d{2})$/u,
-  extras: /^(?:CROWD-\d{3,}(?:-EP[1-9]\d*)?|EXT-\d{3,}-S\d{2})$/u,
-  scenes: /^(?:SCENE-\d{3,}(?:-EP[1-9]\d*)?|ENV-\d{3,}-S\d{2})$/u,
-  props: /^(?:PROP-\d{3,}(?:-EP[1-9]\d*)?|PRP-\d{3,}-S\d{2})$/u
-});
 
 export class FormalAssetsContractError extends Error {
   constructor(message, { cause = null } = {}) {
@@ -65,7 +59,7 @@ const normalizeAsset = (asset, index) => {
   if (!CURRENT_FORMAL_ASSET_CATEGORIES.includes(category)) {
     fail(`正式资产第 ${index + 1} 项 category 无效`);
   }
-  if (!ASSET_ID_PATTERNS[category].test(assetId)) {
+  if (!matchesAssetId(CATEGORY_TO_SHEET[category], assetId, { externalAssetSource: true })) {
     fail(`正式资产第 ${index + 1} 项 assetId 与 category 不匹配`);
   }
   if (!assetName || assetName.length > MAX_ASSET_NAME_LENGTH) {

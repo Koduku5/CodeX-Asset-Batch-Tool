@@ -12,7 +12,9 @@ import {
   assertCurrentOperationId,
   readCurrentOperation
 } from './current-version-operations.mjs';
+import { assertExpectedCurrentPng } from './current-publication-images.mjs';
 import { publishCurrentVersion } from './current-version-publication.mjs';
+import { projectPath } from './path-safety.mjs';
 
 const readMatchingReplay = async (projectRoot, paths, operationId, imageId) => {
   const replay = await readCurrentOperation(projectRoot, paths, operationId);
@@ -84,12 +86,27 @@ export const createGalleryCurrentOperations = ({
           fail('GALLERY_GROUP_STATE_INVALID', '主图组输出主图身份无效', { status: 409 });
         }
         const persistedCurrent = await readCurrentState(projectRoot, context.paths);
-        if (persistedCurrent?.unownedOutputByGroup?.[groupId]) {
-          fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '主图组稳定输出已由外部写入者占用', {
-            status: 409
+        const unownedCurrentImageId = persistedCurrent?.unownedOutputByGroup?.[groupId] ?? null;
+        let previousOutputIdentity = persistedCurrent?.outputIdentityByGroup?.[groupId] ?? null;
+        if (unownedCurrentImageId) {
+          if (unownedCurrentImageId !== previousCurrent.imageId) {
+            fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '主图文件在切换前发生变化，请重试', {
+              status: 409
+            });
+          }
+          const unownedOutput = projectPath(projectRoot, outputMainPath);
+          const verified = await assertExpectedCurrentPng(
+            projectRoot,
+            unownedOutput.absolute,
+            previousCurrent.source,
+            '未登记的当前输出主图'
+          );
+          previousOutputIdentity = verified.identity;
+          await currentVersionFault('after_unowned_current_output_identity_capture', {
+            targetPath: unownedOutput.absolute,
+            outputIdentity: verified.identity
           });
         }
-        const previousOutputIdentity = persistedCurrent?.outputIdentityByGroup?.[groupId] ?? null;
         if (!previousOutputIdentity) {
           fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '主图组稳定输出缺少可验证的写入所有权', {
             status: 409

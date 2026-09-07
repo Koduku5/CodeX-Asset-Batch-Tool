@@ -36,6 +36,7 @@ export const GALLERY_BACKEND_LABELS: Record<GalleryBackend, string> = {
 }
 
 export const GALLERY_ORIGIN_LABELS: Record<GalleryOriginKind, string> = {
+  cross_season: "跨季复用",
   generation: "普通出图",
   revision: "图片返修",
   prompt_redraw: "Prompt 重绘",

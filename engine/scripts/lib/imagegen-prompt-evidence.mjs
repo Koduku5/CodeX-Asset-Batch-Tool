@@ -18,6 +18,7 @@ import {
   isIsoDateTime,
 } from "./image-revision/constants.mjs";
 import {
+  encodedPngSha256,
   outputReferencesSavedPath,
   submittedPromptFromExecInput,
 } from "./imagegen-prompt-evidence/exec-wrapper.mjs";
@@ -419,6 +420,38 @@ const readMatchingEvents = async ({
           && isIsoDateTime(event?.timestamp)) {
           pendingExecOutputs.push({ event, payload });
           wrappedOutputCount += 1;
+          continue;
+        }
+        const completedItem = payload?.item;
+        if (event?.type === "event_msg"
+          && payload?.type === "item_completed"
+          && completedItem?.type === "Extension"
+          && completedItem?.kind === "image_gen.generation"
+          && completedItem?.id === callId
+          && completedItem?.status === "completed"
+          && isIsoDateTime(event?.timestamp)) {
+          let eventSavedPath = "";
+          try {
+            eventSavedPath = await fs.realpath(completedItem.savedPath ?? "");
+          } catch {
+            continue;
+          }
+          if (normalizedPath(eventSavedPath) !== normalizedPath(savedPath)
+            || encodedPngSha256(completedItem.result) !== savedImageSha256) {
+            conflictingLegacyCount += 1;
+            continue;
+          }
+          const revisedPrompt = exactString(
+            completedItem.revisedPrompt,
+            "image_gen.generation.item.revisedPrompt",
+            MAX_REVISION_PROMPT_CHARS,
+          );
+          const key = JSON.stringify([event.timestamp, callId, revisedPrompt]);
+          events.set(key, {
+            eventTimestamp: event.timestamp,
+            revisedPrompt,
+            submittedPrompt: null,
+          });
           continue;
         }
         if (!line.includes('"image_generation_end"')

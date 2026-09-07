@@ -396,12 +396,14 @@ export const workspaceHttpError = (error) => {
   if (!(error instanceof SoftwareWorkspaceError)) return error;
   const status = error.code === 'SCREENPLAY_TOO_LARGE' ? 413
     : error.code === 'PROJECT_NOT_FOUND' ? 404
-      : ['PROJECT_EXISTS', 'SCREENPLAY_EXISTS', 'PROJECT_MUTATION_BUSY'].includes(error.code) ? 409
+      : ['PROJECT_EXISTS', 'SCREENPLAY_EXISTS', 'PROJECT_MUTATION_BUSY', 'PROJECT_TASK_BUSY',
+        'PROJECT_ALREADY_SEASON', 'SEASON_NUMBER_CONFLICT', 'SEASON_SEALED', 'SEASON_DETACH_UNSUPPORTED',
+        'SERIES_DELETING', 'SERIES_MEMBERS_CHANGED', 'OPERATION_CONFLICT', 'SERIES_DELETE_INCOMPLETE'].includes(error.code) ? 409
       : ['UNSAFE_REPARSE_POINT', 'PATH_OUTSIDE_SOFTWARE_ROOT'].includes(error.code) ? 403
         : [
           'INVALID_DISPLAY_NAME', 'INVALID_PROJECT_ID', 'INVALID_FILENAME', 'UNSAFE_FILENAME',
           'UNSUPPORTED_SCREENPLAY_TYPE', 'INVALID_UPLOAD_BODY', 'INVALID_OVERWRITE_OPTION',
-          'EMPTY_SCREENPLAY'
+          'EMPTY_SCREENPLAY', 'INVALID_OPERATION_ID', 'INVALID_SEASON_MODE'
         ].includes(error.code) ? 400
           : 503;
   if (error.code !== 'PROJECT_DELETE_FAILED') {

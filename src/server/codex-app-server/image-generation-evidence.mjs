@@ -6,8 +6,7 @@ import {
 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-// These shapes are intentionally tied to the locally verified Codex 0.150
-// App Server schemas.  A future protocol version must be reviewed explicitly;
+// Keep 0.150 for persistence; audited for additive 0.153, future versions need review.
 // broad "best effort" coercion would turn an unproven image into project data.
 export const CODEX_IMAGE_GENERATION_EVIDENCE_PROTOCOL = '0.150';
 export const MAX_CODEX_IMAGE_GENERATION_EVIDENCE_JSON_BYTES = 32 * 1024 * 1024;
@@ -76,9 +75,10 @@ const THREAD_READ_RESPONSE_KEYS = new Set(['thread']);
 const THREAD_KEYS = new Set([
   'agentNickname', 'agentRole', 'canAcceptDirectInput', 'cliVersion',
   'createdAt', 'cwd', 'ephemeral', 'extra', 'forkedFromId', 'gitInfo',
-  'historyMode', 'id', 'modelProvider', 'name', 'parentThreadId', 'path',
-  'preview', 'projectId', 'recencyAt', 'section', 'sectionEnteredAt',
-  'sessionId', 'source', 'status', 'threadSource', 'turns', 'updatedAt'
+  'historyMode', 'id', 'model', 'modelProvider', 'name', 'parentThreadId',
+  'path', 'preview', 'projectId', 'reasoningEffort', 'recencyAt', 'section',
+  'sectionEnteredAt', 'sessionId', 'source', 'status', 'threadSource',
+  'turns', 'updatedAt'
 ]);
 const COLLECTED_EVIDENCE_KEYS = new Set([
   'completedAtMs', 'evidenceComplete', 'failure', 'fileEvidenceProven',
@@ -1366,6 +1366,7 @@ export const collectCodexAppServerV0150ImageGenerationEvidenceFromThreadRead = (
   threadReadResponse,
   startedAtMs,
   completedAtMs,
+  rawCompletedNotification = null,
   protocolToken = null
 } = {}) => {
   requireVerifiedProtocol(protocolToken);
@@ -1447,6 +1448,9 @@ export const collectCodexAppServerV0150ImageGenerationEvidenceFromThreadRead = (
     }
   });
   accumulator.addThreadReadResponse(threadReadResponse);
+  if (rawCompletedNotification !== null) {
+    accumulator.addRawCompletedNotification(rawCompletedNotification);
+  }
   return accumulator.build();
 };
 

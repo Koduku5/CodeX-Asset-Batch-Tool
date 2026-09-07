@@ -36,6 +36,7 @@ export const GALLERY_ORIGIN_KINDS = Object.freeze([
   'derivation',
   'historical_import',
   'external_import',
+  'cross_season',
   'other'
 ]);
 export const PROMPT_SOURCES = Object.freeze(['exact', 'reconstructed', 'unavailable']);

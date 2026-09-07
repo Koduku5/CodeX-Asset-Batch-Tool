@@ -31,7 +31,7 @@ import {
 } from './service-contracts.mjs';
 import { assertStableOutputPathOwnership } from './stable-output-paths.mjs';
 
-const INDEX_VERSION = 6;
+const INDEX_VERSION = 7;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
 const LINEAGE_STATUSES = new Set([
   'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'parent_group_mismatch',
@@ -78,6 +78,7 @@ export const toIndexReceipt = (receipt) => Object.freeze({
   inputFingerprint: receipt.inputFingerprint,
   blobPath: receipt.blobPath,
   source: Object.freeze({ ...receipt.source }),
+  ...(receipt.storageSource ? { storageSource: receipt.storageSource } : {}),
   createdAt: receipt.createdAt,
   integrityStatus: INTEGRITY_STATUSES.has(receipt.integrityStatus)
     ? receipt.integrityStatus
@@ -147,6 +148,7 @@ const normalizeIndexReceipt = (value) => {
     storageAssetName: value.storageAssetName,
     storageAssetType: value.storageAssetType,
     binding: value.binding,
+    ...(value.storageSource ? { storageSource: value.storageSource } : {}),
     promptAvailable: value.promptAvailable,
     integrityStatus: value.integrityStatus,
     lineageStatus: value.lineageStatus
@@ -222,6 +224,8 @@ export const captureGalleryFileSnapshot = async (projectRoot, paths, receipts) =
   targets.set(relativePath(projectRoot, paths.current), paths.current);
   targets.set(relativePath(projectRoot, paths.bindings), paths.bindings);
   targets.set(relativePath(projectRoot, paths.trash), paths.trash);
+  const aliases = join(projectRoot, '.ka', 'state', 'gallery', 'asset-aliases.json');
+  targets.set(relativePath(projectRoot, aliases), aliases);
   for (const receipt of receipts) {
     for (const candidate of [receipt.blobPath, receipt.source?.path]) {
       if (typeof candidate !== 'string') continue;

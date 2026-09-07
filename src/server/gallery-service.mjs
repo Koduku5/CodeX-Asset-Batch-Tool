@@ -1,4 +1,5 @@
 import { fail } from './gallery/errors.mjs';
+import { join } from 'node:path';
 import { installGalleryBlob } from './gallery/blob-store.mjs';
 import {
   buildAndStoreIndex,
@@ -13,7 +14,7 @@ import { scanHistoricalImages } from './gallery/historical-import.mjs';
 import { loadFreshStoredIndex } from './gallery/index-cache.mjs';
 import { loadGalleryLifecycleState, projectGalleryReceipts, restoreStorageIdentity } from './gallery/lifecycle-state.mjs';
 import { normalizeReceipt, receiptSourcePath } from './gallery/receipt-contracts.mjs';
-import { identifyCanonicalProjectRoot, readVerifiedPng, rootFromResolution } from './gallery/path-safety.mjs';
+import { identifyCanonicalProjectRoot, readVerifiedPng, rootFromResolution, readSafeJson } from './gallery/path-safety.mjs';
 import {
   assertProjectId,
   findReceipt,
@@ -95,13 +96,23 @@ export function createGalleryService({
     const id = assertProjectId(projectId);
     const resolution = await resolveProjectRoot(id);
     const identified = await identifyCanonicalProjectRoot(rootFromResolution(resolution));
+    const seasonMigration = await readSafeJson(identified.projectRoot,
+      join(identified.projectRoot, '.ka/state/series/migration.json'), { optional: true });
+    if (seasonMigration && !seasonMigration.complete) {
+      fail('SEASON_MIGRATION_PENDING', '季号迁移尚未完成，恢复完成后图库将重新可用', { status: 409 });
+    }
+    const seriesReview = await readSafeJson(identified.projectRoot,
+      join(identified.projectRoot, '.ka/state/series/review-active.json'), { optional: true });
+    if (seriesReview && !seriesReview.complete) {
+      fail('SERIES_REVIEW_PENDING', '跨季审核正在恢复，完成后图库将重新可用', { status: 409 });
+    }
     await ensureProjectLayout(identified);
     return { id, ...identified };
   };
 
   const reconcileInternal = async (
     { id, projectRoot, rootIdentity },
-    { allowStored = true, rejectPurgedImageId = null } = {}
+    { allowStored = true, rejectPurgedImageId = null, registeringSourcePath = null } = {}
   ) => {
     const rootContext = { id, projectRoot, rootIdentity };
     const checkpoint = () => assertRootIdentityUnchanged(rootContext);
@@ -153,6 +164,7 @@ export function createGalleryService({
     const outputMainPaths = new Set(Object.entries(currentState?.outputByGroup ?? {})
       .filter(([groupId]) => receipts.has(currentState.currentByGroup?.[groupId]))
       .map(([, outputPath]) => outputPath));
+    if (registeringSourcePath) outputMainPaths.add(registeringSourcePath);
     const historical = lifecyclePublication
       ? []
       : await scanHistoricalImagesImpl(projectRoot, {
@@ -362,7 +374,7 @@ export function createGalleryService({
           fallbackCreatedAt: normalizeClock(clock)
         });
         const context = await reconcileAndCache(prepared,
-          { allowStored: true, rejectPurgedImageId: normalized.imageId });
+          { allowStored: true, rejectPurgedImageId: normalized.imageId, registeringSourcePath: normalized.source.path });
         await assertRootIdentityUnchanged(context);
         context.purgeTombstones.assertMutable(normalized.imageId);
         if (normalized.parentImageId) {

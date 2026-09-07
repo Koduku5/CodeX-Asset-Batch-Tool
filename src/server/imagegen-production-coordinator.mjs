@@ -190,6 +190,9 @@ export const createImagegenProductionCoordinator = ({
 
   const projectClaimingState = (projectId) => projectClaimingStates.get(projectId) ?? 'open';
   const projectClaimingOpen = (projectId) => projectClaimingState(projectId) === 'open';
+  const protectedRecoveryError = () => [...claims.values()]
+    .find((record) => record.preparationState === 'protected_recovery')
+    ?.preparationError ?? null;
   const projectGateOpen = async (projectId) => projectIntegrityGate === null
     || !await projectIntegrityGate.readProjectGate({ projectId });
   const assertLocalProjectIntegrityClear = (projectId) => {
@@ -992,6 +995,24 @@ export const createImagegenProductionCoordinator = ({
           retainedRecoveryClaims.set(claimKey(candidate.identity), record);
         } else {
           claims.set(claimKey(candidate.identity), record);
+        }
+        if (storedReceipt.state === 'image_recorded') {
+          // Restart recovery owns this exact terminal provider result.  Keeping
+          // the old project execution lease would make the filesystem handoff
+          // report healthy active work and permanently suppress RecoveryPort.
+          // Release only the local execution slot; the scheduler reservation,
+          // receipt, journal, and claim remain intact for publication replay.
+          await finishExecutionSlot({
+            port,
+            execution,
+            executionKey,
+            slot: fence.slot,
+            result: Object.freeze({
+              done: true,
+              protectedRecovery: true,
+              terminalEvidence: 'image_recorded'
+            })
+          });
         }
       }
     }
@@ -2328,7 +2349,7 @@ export const createImagegenProductionCoordinator = ({
       await executionController.maintain(leaseRenewalNowMs);
       if (snapshot.runtimeGeneration !== accountContext.runtimeGeneration) {
         lastPollAt = readNow().toISOString();
-        lastError = null;
+        lastError = protectedRecoveryError();
         return Object.freeze({
           status: 'runtime_recovery_required',
           actions: 0,
@@ -2369,7 +2390,11 @@ export const createImagegenProductionCoordinator = ({
       });
       routeGrants(dispatched.grants, scheduler, accountContext);
       lastPollAt = readNow().toISOString();
-      lastError = null;
+      // A grant flight settles outside this poll flight.  Do not erase its
+      // protected-recovery diagnostic while the exact claim is still retained;
+      // doing so made a terminal publication failure look like healthy active
+      // generation forever.
+      lastError = protectedRecoveryError();
       lastWarning = null;
       return Object.freeze({
         status: dispatched.status,

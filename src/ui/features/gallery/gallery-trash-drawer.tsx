@@ -29,6 +29,7 @@ export function GalleryTrashDrawer({
   open,
   onOpenChange,
   projectId,
+  projectName = null,
   adapter,
   notify,
   onChanged,
@@ -38,6 +39,7 @@ export function GalleryTrashDrawer({
   open: boolean
   onOpenChange: (open: boolean) => void
   projectId: string | null
+  projectName?: string | null
   adapter: GalleryAdapterLike
   notify: GalleryNotify
   onChanged: () => void | Promise<unknown>
@@ -101,6 +103,7 @@ export function GalleryTrashDrawer({
   const contents = <>
         <header className="flex items-center justify-between border-b px-5 py-4">
           <div className="min-w-0">
+            {projectName && <p className="mb-1 truncate text-xs text-muted-foreground">{projectName}</p>}
             {workspace ? <h2 className="truncate text-base font-semibold">项目图库回收站</h2> : <DialogTitle className="truncate text-base">项目图库回收站</DialogTitle>}
             {workspace ? <p className="mt-0.5 text-xs text-muted-foreground">删除内容保留 7 天，只显示当前项目。</p> : <DialogDescription className="mt-0.5 text-xs">删除内容保留 7 天，只显示当前项目。</DialogDescription>}
           </div>

@@ -227,6 +227,16 @@ const screenplayClient = createProjectControlScreenplayClient({
 });
 
 export class ProjectControlAdapter {
+  async seriesRequest(id, suffix = '', method = 'GET', body) {
+    return this.requestJson(`/api/projects/${encodeURIComponent(projectId(id))}/series-assets${suffix}`,
+      { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) },
+      (value) => value, 'seriesAssets');
+  }
+  readSeriesSettings(id) { return this.seriesRequest(id); }
+  saveSeriesSettings(id, settings) { return this.seriesRequest(id, '', 'PUT', settings); }
+  listSeries(id) { return this.seriesRequest(id, '/catalog'); }
+  createSeries(id, name) { return this.seriesRequest(id, '/catalog', 'POST', { name }); }
+
   constructor({ bridge = defaultBridge(), fetchImpl = globalThis.fetch?.bind(globalThis), baseUrl = '' } = {}) {
     this.bridge = bridge;
     this.fetchImpl = fetchImpl;
