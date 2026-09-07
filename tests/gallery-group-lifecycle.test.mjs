@@ -8,6 +8,8 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 import { createGalleryService } from '../src/server/gallery-service.mjs';
+import { fileIdentity } from '../src/server/gallery/publication-identity.mjs';
+import { setWindowsCreationTime } from './support/windows-creation-time.mjs';
 
 const PRIMARY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -1860,6 +1862,7 @@ test('active trash suppresses a stored historical alias covered by the deleted f
   const formalImageId = imageId('formal-receipt-with-stored-historical-alias');
   const outputPath = '输出/资产图/角色/CHAR-NEW-LIFECYCLE_回收身份.png';
   await writePng(fixture.root, outputPath, DERIVED_PNG);
+  await fixture.service.list({ projectId: PROJECT_ID, refresh: true });
   const request = {
     projectId: PROJECT_ID,
     receipt: {
@@ -2510,6 +2513,16 @@ test('owned removal replay accepts Windows tunneled birthtime for its exact acqu
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       if (stage !== 'after_owned_remove_acquire_move') return;
+      const journalPath = join(fixture.root, '.ka', 'state', 'gallery', 'lifecycle-publication.v1.json');
+      const moved = JSON.parse(await readFile(journalPath, 'utf8'));
+      const before = fileIdentity(await lstat(acquisitionPath, { bigint: true }));
+      await setWindowsCreationTime(acquisitionPath);
+      const acquired = fileIdentity(await lstat(acquisitionPath, { bigint: true }));
+      assert.equal(acquired.inoExact, before.inoExact);
+      assert.deepEqual(await readFile(acquisitionPath), PRIMARY_PNG);
+      // Model the native bridge recording its post-rename identity durably.
+      moved.ownedRemoval.acquiredIdentity = acquired;
+      await writeJson(journalPath, moved);
       const error = new Error('crash:owned-remove-tunneled-birthtime');
       error.simulateProcessCrash = true;
       throw error;

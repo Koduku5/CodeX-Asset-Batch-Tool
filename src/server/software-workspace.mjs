@@ -1,11 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import {
-  lstat,
-  mkdir,
-  readdir,
-  realpath,
-  rm
-} from 'node:fs/promises';
+import { initializeSharedAssets } from './software-workspace/shared-assets-initialization.mjs';
+
+import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import {
@@ -44,15 +39,7 @@ import {
 import { createProjectDeletion } from './software-workspace/project-deletion.mjs';
 import { createProjectDirectory } from './software-workspace/project-creation.mjs';
 import { assertNoPendingProjectDeletion, recoverProjectLifecycle } from './software-workspace/project-lifecycle-recovery.mjs';
-import {
-  buildTreeManifest,
-  copySafeTree,
-  makeLegacyPromptCatalogManifest,
-  readTreeManifest,
-  sameTreeManifest,
-  validateSourceTree,
-  writeTreeManifest
-} from './software-workspace/shared-assets.mjs';
+import { validateSourceTree } from './software-workspace/shared-assets.mjs';
 import {
   prepareScreenplayImport,
   recoverScreenplayImports,
@@ -60,12 +47,8 @@ import {
 } from './software-workspace/screenplay-import.mjs';
 import { screenplaySourceIsFrozen } from './screenplay-pipeline/state-store.mjs';
 import { resolveSoftwareWorkspaceConfig } from './software-workspace/config.mjs';
-import {
-  materializeProjectRuntime,
-  recoverDirectoryReplacement,
-  replaceDirectory
-} from './software-workspace/runtime-materialization.mjs';
-import { renameWithRetry } from './software-workspace/rename-retry.mjs';
+import { materializeProjectRuntime } from './software-workspace/runtime-materialization.mjs';
+
 import { normalizeSeriesSettings, SeriesAssetLibrary } from './series-assets.mjs';
 import { assertSeasonMembership, withSeasonMembership } from './multi-season-membership.mjs';
 import { assertProjectSeriesMutable } from './series-project-mutability.mjs';
@@ -125,79 +108,7 @@ export class SoftwareWorkspace {
       softwareRoot: this.softwareRoot,
       projectsRoot: this.projectsRoot
     });
-    const engineAssetsRoot = join(this.engineRoot, 'assets');
-    const engineAssetsManifest = await buildTreeManifest(engineAssetsRoot, 'engineRoot/assets', {
-      files: 0,
-      bytes: 0,
-      maxFiles: this.maxRuntimeFiles,
-      maxBytes: this.maxRuntimeBytes
-    });
-    await recoverDirectoryReplacement(this, this.sharedAssetsRoot, 'sharedAssetsRoot');
-    const sharedAssetsInfo = await lstatOrNull(this.sharedAssetsRoot);
-    if (sharedAssetsInfo === null) {
-      const stagingRoot = join(this.workspaceRoot, `.shared-assets-${randomUUID()}`);
-      assertPathInside(this.softwareRoot, stagingRoot, 'shared-assets 临时目录');
-      try {
-        await copySafeTree(engineAssetsRoot, stagingRoot, 'engineRoot/assets', {
-          files: 0,
-          bytes: 0,
-          maxFiles: this.maxRuntimeFiles,
-          maxBytes: this.maxRuntimeBytes
-        });
-        const stagingManifest = await buildTreeManifest(stagingRoot, 'shared-assets 临时目录', {
-          files: 0,
-          bytes: 0,
-          maxFiles: this.maxRuntimeFiles,
-          maxBytes: this.maxRuntimeBytes
-        });
-        if (!sameTreeManifest(stagingManifest, engineAssetsManifest)) {
-          fail('SOURCE_CHANGED_DURING_COPY', 'engineRoot/assets 在复制期间发生变化');
-        }
-        try {
-          await renameWithRetry(stagingRoot, this.sharedAssetsRoot);
-        } catch (error) {
-          if ((error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') && await lstatOrNull(this.sharedAssetsRoot)) {
-            // Another initializer completed the same first-run snapshot.
-          } else {
-            throw error;
-          }
-        }
-      } finally {
-        if (await lstatOrNull(stagingRoot)) await rm(stagingRoot, { recursive: true, force: true });
-      }
-    }
-    await assertSafeTargetChain(this.softwareRoot, this.sharedAssetsRoot, 'sharedAssetsRoot');
-    const sharedAssetsManifest = await buildTreeManifest(this.sharedAssetsRoot, 'sharedAssetsRoot', {
-      files: 0,
-      bytes: 0,
-      maxFiles: this.maxRuntimeFiles,
-      maxBytes: this.maxRuntimeBytes
-    });
-    const recordedManifest = await readTreeManifest(this.sharedAssetsManifestPath);
-    if (sameTreeManifest(sharedAssetsManifest, engineAssetsManifest)) {
-      if (!sameTreeManifest(recordedManifest, engineAssetsManifest)) {
-        await writeTreeManifest(this.softwareRoot, this.sharedAssetsManifestPath, engineAssetsManifest);
-      }
-      return this.paths;
-    }
-
-    let safeSourceManifest = null;
-    if (recordedManifest && sameTreeManifest(sharedAssetsManifest, recordedManifest)) {
-      safeSourceManifest = recordedManifest;
-    } else if (recordedManifest === null) {
-      const legacyManifest = await makeLegacyPromptCatalogManifest(engineAssetsRoot, engineAssetsManifest);
-      if (sameTreeManifest(sharedAssetsManifest, legacyManifest)) safeSourceManifest = legacyManifest;
-    }
-    if (safeSourceManifest) {
-      const upgraded = await replaceDirectory(this, engineAssetsRoot, this.sharedAssetsRoot, 'sharedAssetsRoot', {
-        expectedTargetManifest: safeSourceManifest,
-        sourceManifest: engineAssetsManifest
-      });
-      if (upgraded) {
-        await writeTreeManifest(this.softwareRoot, this.sharedAssetsManifestPath, engineAssetsManifest);
-      }
-    }
-    return this.paths;
+    return initializeSharedAssets(this);
   }
 
   #projectRoot(projectId) {

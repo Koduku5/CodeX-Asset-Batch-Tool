@@ -36,6 +36,7 @@ const readScreenplayPipelineSource = async () => (await Promise.all([
 const readWorkbenchSource = async () => (await Promise.all([
   read('src/ui/features/workbench/workbench-types.ts'),
   read('src/ui/features/workbench/workbench-adapters.ts'),
+  read('src/ui/services/application-adapters.ts'),
   read('src/ui/features/workbench/workbench-constants.ts'),
   read('src/ui/features/workbench/workbench-utils.ts'),
   read('src/ui/components/ui/feature-primitives.tsx'),
@@ -43,6 +44,7 @@ const readWorkbenchSource = async () => (await Promise.all([
   read('src/ui/lib/asset-catalog.ts'),
   read('src/ui/features/workbench/workbench-app.tsx'),
   read('src/ui/features/workbench/workbench-shell.tsx'),
+  read('src/ui/features/workbench/use-workbench-navigation.ts'),
   read('src/ui/features/workbench/workbench-view-model.ts'),
   read('src/ui/features/workbench/use-workbench-codex.ts'),
   read('src/ui/features/workbench/use-workbench-projects.ts'),
@@ -262,7 +264,8 @@ test('pending asset review separates model rules, record editing, and dialog orc
 
 test('workbench separates controllers, shared domains and app orchestration', async () => {
   const app = await read('src/ui/features/workbench/workbench-app.tsx');
-  const adapters = await read('src/ui/features/workbench/workbench-adapters.ts');
+  const adapters = await read('src/ui/services/application-adapters.ts');
+  const adapterFacade = await read('src/ui/features/workbench/workbench-adapters.ts');
   const promptAdapters = await read('src/ui/features/prompt-studio/prompt-studio-adapters.ts');
   const generationAdapters = await read('src/ui/features/generation/generation-adapters.ts');
   const constants = await read('src/ui/features/workbench/workbench-constants.ts');
@@ -322,6 +325,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.equal((`${statusBar}\n${pipelineOverview}`.match(/useProjectStageTimingDisplay\(/gu) ?? []).length, 2);
   assert.match(taskController, /export function useWorkbenchTasks[\s\S]*taskRevisionByProject[\s\S]*watchTaskWithRecovery[\s\S]*controlAdapter\.getTask[\s\S]*controlAdapter\.listTasks/u);
   assert.match(adapters, /export const workspaceAdapter = new ProjectWorkspaceAdapter\(\)[\s\S]*export const galleryAdapter/u);
+  assert.match(adapterFacade, /^export \* from ['"]@\/services\/application-adapters['"]\s*$/u);
   assert.doesNotMatch(adapters, /BatchControlAdapter|CatalogResolverAdapter|ImagegenHandoffAdapter|RouteClassifierAdapter|RouteModuleAdminAdapter/u);
   assert.match(promptAdapters, /export const promptCatalogAdapter[\s\S]*export const promptRouteAdminAdapter[\s\S]*export const promptRouteClassifierAdapter/u);
   assert.match(generationAdapters, /export const generationBatchAdapter[\s\S]*export const generationRunAdapter[\s\S]*export const generationCatalogAdapter/u);

@@ -1,6 +1,9 @@
+import {
+  createGalleryReceiptRegistration
+} from './gallery/receipt-registration.mjs';
 import { fail } from './gallery/errors.mjs';
 import { join } from 'node:path';
-import { installGalleryBlob } from './gallery/blob-store.mjs';
+
 import {
   buildAndStoreIndex,
   loadReceipts,
@@ -12,19 +15,10 @@ import {
 } from './gallery/gallery-index.mjs';
 import { scanHistoricalImages } from './gallery/historical-import.mjs';
 import { loadFreshStoredIndex } from './gallery/index-cache.mjs';
-import { loadGalleryLifecycleState, projectGalleryReceipts, restoreStorageIdentity } from './gallery/lifecycle-state.mjs';
-import { normalizeReceipt, receiptSourcePath } from './gallery/receipt-contracts.mjs';
+import { loadGalleryLifecycleState, projectGalleryReceipts } from './gallery/lifecycle-state.mjs';
+
 import { identifyCanonicalProjectRoot, readVerifiedPng, rootFromResolution, readSafeJson } from './gallery/path-safety.mjs';
-import {
-  assertProjectId,
-  findReceipt,
-  generationCoverage,
-  imageGroupIdForReceipt,
-  makePrimaryImageGroupId,
-  normalizeClock,
-  reviewStatus,
-  sourceCoverageKey
-} from './gallery/service-contracts.mjs';
+import { assertProjectId, generationCoverage, imageGroupIdForReceipt, makePrimaryImageGroupId, normalizeClock, sourceCoverageKey } from './gallery/service-contracts.mjs';
 import { createGalleryReadOperations } from './gallery/service-read-operations.mjs';
 import { createGalleryMutationGuard } from './gallery/mutation-guards.mjs';
 import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
@@ -40,6 +34,7 @@ import { applyRestorePublicationState } from './gallery/lifecycle-restore-state.
 import { makeGallerySerializer } from './gallery/serialization.mjs';
 import { createGalleryMutationSerializer } from './gallery/mutation-serialization.mjs';
 import { createGalleryStyleOperations } from './gallery/style-operations.mjs';
+import { historicalAliasCoveredByReceipt } from './gallery/stable-output-paths.mjs';
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
   GALLERY_TYPES,
@@ -180,6 +175,7 @@ export function createGalleryService({
       if (purgeTombstones.has(imported.imageId) || receipts.has(imported.imageId)) continue;
       if (outputMainPaths.has(imported.source.path)) continue;
       if (coveredGenerationSources.has(sourceCoverageKey(imported))) continue;
+      if ([...receipts.values()].some((receipt) => historicalAliasCoveredByReceipt(imported, receipt))) continue;
       await storeImmutableReceipt(projectRoot, paths, imported, { beforeWrite: checkpoint });
       await checkpoint();
       receipts.set(imported.imageId, imported);
@@ -363,75 +359,17 @@ export function createGalleryService({
     assertRootIdentityUnchanged
   });
 
-  const registerReceipt = async ({ projectId, receipt } = {}) => {
-    const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async (prepared) => {
-      return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
-        invalidateChangedRoot(id, prepared);
-        const verified = await readVerifiedPngImpl(projectRoot, receiptSourcePath(receipt));
-        await assertRootIdentityUnchanged(prepared);
-        const normalized = normalizeReceipt(receipt, {
-          snapshot: verified.snapshot,
-          fallbackCreatedAt: normalizeClock(clock)
-        });
-        const context = await reconcileAndCache(prepared,
-          { allowStored: true, rejectPurgedImageId: normalized.imageId, registeringSourcePath: normalized.source.path });
-        await assertRootIdentityUnchanged(context);
-        context.purgeTombstones.assertMutable(normalized.imageId);
-        if (normalized.parentImageId) {
-          const parent = findReceipt(context.index, normalized.parentImageId);
-          if (![parent.storageAssetKey, parent.assetKey].includes(normalized.assetKey)) {
-            fail('GALLERY_PARENT_MISMATCH', '返修版本与父版本不属于同一资产', { status: 409 });
-          }
-          if (normalized.originKind === 'revision'
-            && parent.groupId !== imageGroupIdForReceipt(normalized)) {
-            fail('GALLERY_PARENT_GROUP_MISMATCH', '返修版本与父版本不属于同一图片组', {
-              status: 409
-            });
-          }
-        }
-        const checkpoint = () => assertRootIdentityUnchanged(context);
-        await checkpoint();
-        await installGalleryBlob(
-          projectRoot,
-          normalized.source.path,
-          normalized.source,
-          { beforeWrite: checkpoint }
-        );
-        await checkpoint();
-        await registrationFault('after_blob_install');
-        const stored = await storeImmutableReceipt(
-          projectRoot,
-          context.paths,
-          normalized,
-          { beforeWrite: checkpoint }
-        );
-        await checkpoint();
-        await registrationFault('after_receipt_store');
-        const receipts = new Map(context.index.receipts.map((item) => [
-          item.imageId, restoreStorageIdentity(item)
-        ]));
-        receipts.set(stored.imageId, stored);
-        const advanceDerivedImageId = normalized.outputPurpose === 'primary' ? null : normalized.imageId;
-        const next = await rebuildAndCache(
-          context, receipts, normalizeClock(clock), { advanceDerivedImageId }
-        );
-        await registrationFault('after_group_store');
-        const groupId = imageGroupIdForReceipt(normalized);
-        return {
-          version: 2,
-          projectId: id,
-          imageId: normalized.imageId,
-          assetId: normalized.assetId,
-          groupId,
-          purpose: normalized.outputPurpose,
-          currentVersionId: groupId ? next.index.currentByGroup[groupId] : null,
-          currentImageId: next.index.currentByAsset[normalized.assetKey],
-          reviewStatus: reviewStatus(normalized, next.index)
-        };
-      });
-    }, { invalidateOnError: true });
-  };
+  const { registerReceipt } = createGalleryReceiptRegistration({
+    serializeWithCacheSafety,
+    runWithRootCheckpoint,
+    invalidateChangedRoot,
+    readVerifiedPngImpl,
+    assertRootIdentityUnchanged,
+    reconcileAndCache,
+    rebuildAndCache,
+    clock,
+    registrationFault
+  });
 
   const { setCurrent } = createGalleryCurrentOperations({
     serializeWithCacheSafety,

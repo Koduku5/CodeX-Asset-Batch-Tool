@@ -1,4 +1,7 @@
 import {
+  createGalleryRevisionSelection
+} from './gallery-revision/selection.mjs';
+import {
   createRevisionBatchId
 } from '../../engine/scripts/lib/image-revision/constants.mjs';
 import { selectImageRevisionJob } from '../../engine/scripts/lib/image-revision/job-selection.mjs';
@@ -175,29 +178,9 @@ export function createGalleryRevisionService({
     )
   });
 
-  const resolveSelection = async ({ projectId, imageIds }) => {
-    const id = requireProjectId(projectId);
-    const selectedImageIds = requireImageIds(imageIds);
-    await materializeProjectRuntime({ projectId: id });
-    const [project, sources] = await Promise.all([
-      resolveRoot(id),
-      galleryService.getRevisionSources({ projectId: id, imageIds: selectedImageIds })
-    ]);
-    if (
-      !Array.isArray(sources)
-      || sources.length !== selectedImageIds.length
-      || sources.some((source, index) => (
-        source.imageId !== selectedImageIds[index]
-        || !samePath(source.projectRoot, project.projectRoot)
-        || typeof source.rootIdentity !== 'string'
-        || !source.rootIdentity
-        || source.rootIdentity !== project.rootIdentity
-      ))
-    ) {
-      fail('REVISION_SOURCE_MISMATCH', '所选图片与当前项目不一致', { status: 409 });
-    }
-    return { id, selectedImageIds, project, sources };
-  };
+  const { resolveSelection } = createGalleryRevisionSelection({
+    materializeProjectRuntime, resolveRoot, galleryService
+  });
 
   const createBatchUnadmitted = async ({
     projectId,

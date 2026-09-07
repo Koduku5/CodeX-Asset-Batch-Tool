@@ -23,7 +23,7 @@ import { WorkbenchGenerationDock } from "@/features/workbench/workbench-generati
 import { WorkbenchImportFocus } from "@/features/workbench/workbench-import-focus"
 import { externalAssetWorkbookEntryIsEnabled } from "@/features/workbench/workbench-import-focus-gate.mjs"
 import { WorkbenchMonitorBackground } from "@/features/workbench/workbench-monitor-background"
-import type { WorkbenchDestination } from "@/features/workbench/workbench-command-center-types"
+import { useWorkbenchNavigation } from "@/features/workbench/use-workbench-navigation"
 import { WorkbenchMotion } from "@/features/workbench/workbench-motion"
 import { WorkbenchPipelineOverview } from "@/features/workbench/workbench-pipeline-overview"
 import { WorkbenchProjectHeading } from "@/features/workbench/workbench-primitives"
@@ -45,12 +45,8 @@ export default function App() {
   } = useWorkbenchShell()
   const [pendingAssetDialogOpen, setPendingAssetDialogOpen] = React.useState(false)
   const [busyAction, setBusyAction] = React.useState<string | null>(null)
-  const [destination, setDestination] = React.useState<WorkbenchDestination>("monitor")
-  const [generationDockOpen, setGenerationDockOpen] = React.useState(false)
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const promptedPendingStates = React.useRef(new Set<string>())
-  const destinationButtonRefs = React.useRef(new Map<WorkbenchDestination, HTMLButtonElement>())
-  const galleryReturnFocusRef = React.useRef<HTMLButtonElement>(null)
 
   const {
     activeProject, activeProjectId, createProject, createProjectFromScreenplay,
@@ -116,11 +112,10 @@ export default function App() {
     setPendingAssetDialogOpen(false)
   }, [activeTask?.taskId])
 
-  React.useEffect(() => {
-    setDestination("monitor")
-    setGenerationDockOpen(false)
-    closeStudio()
-  }, [activeProjectId, closeStudio])
+  const {
+    destination, setDestination, generationDockOpen, setGenerationDockOpen,
+    destinationButtonRefs, galleryReturnFocusRef, closePromptStudio, openDestination,
+  } = useWorkbenchNavigation({ activeProjectId, closeStudio, setStudioOpen })
 
   const removeDeletedProjectState = React.useCallback((projectId: string) => {
     removeProjectTask(projectId)
@@ -219,24 +214,6 @@ export default function App() {
     promptedPendingStates.current.add(activeProjectId)
     setPendingAssetDialogOpen(true)
   }, [activeProjectId, drawerOpen, monitoredProjectBusy, pendingAssetCount, pendingAssetsReady])
-
-  const closePromptStudio = React.useCallback(() => {
-    closeStudio()
-    setDestination("monitor")
-  }, [closeStudio])
-
-  const openDestination = React.useCallback((next: WorkbenchDestination) => {
-    setGenerationDockOpen(false)
-    setDestination(next)
-    if (next === "prompt") {
-      void setStudioOpen(true, "templates")
-      return
-    }
-    closeStudio()
-    if (next === "gallery" || next === "trash") {
-      galleryReturnFocusRef.current = destinationButtonRefs.current.get(next) ?? null
-    }
-  }, [closeStudio, setStudioOpen])
 
   const multi = useMultiSeasonProjects({ activeProjectId, projects, projectBusy: monitoredProjectBusy,
     refreshProjects, selectProject, openDestination, notify })

@@ -12,7 +12,7 @@ import type { GalleryAsset, GalleryMissingAsset, GalleryVersion } from "@/featur
 import { GalleryMissingImage } from "@/features/gallery/gallery-missing-image"
 import { currentVersionOf } from "@/features/gallery/gallery-types"
 import { cn } from "@/lib/utils"
-import { AssetImportanceBadge } from "@/features/workbench/asset-importance-panel"
+import { AssetImportanceBadge } from "@/features/asset-importance/asset-importance-panel"
 
 const THUMBNAIL_HEIGHT_REM = 10
 

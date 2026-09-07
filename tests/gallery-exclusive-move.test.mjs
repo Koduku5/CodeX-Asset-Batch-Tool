@@ -17,6 +17,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { setWindowsCreationTime } from './support/windows-creation-time.mjs';
 
 import {
   createOwnedPublicationCandidate,
@@ -587,7 +588,7 @@ test('publication rename identity requires the same volume file id and immutable
   }, 'win32'), false);
 });
 
-test('Windows name tunneling changes birthtime while preserving the moved file id', {
+test('Windows publication accepts changed birthtime while preserving the moved file id', {
   skip: process.platform !== 'win32'
 }, async (context) => {
   const directory = await mkdtemp(join(tmpdir(), 'gallery-exclusive-move-'));
@@ -603,10 +604,12 @@ test('Windows name tunneling changes birthtime while preserving the moved file i
   const preparedInfo = await lstat(candidate);
   const prepared = fileIdentity(await lstat(candidate, { bigint: true }));
   await moveFileNoReplace(candidate, target, { expectedIdentity: prepared });
+  await setWindowsCreationTime(target);
   const installedInfo = await lstat(target);
   const installed = fileIdentity(await lstat(target, { bigint: true }));
 
   assert.equal(preparedInfo.ino, installedInfo.ino);
+  assert.equal(await readFile(target, 'utf8'), 'candidate');
   assert.notEqual(preparedInfo.birthtimeMs, installedInfo.birthtimeMs);
   assert.equal(sameFileAcrossPublicationRename(prepared, installed), true);
 });

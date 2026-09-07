@@ -1,3 +1,8 @@
+import {
+  claimFenceFromIdentity,
+  quarantinedResultFromStoredAuthorities,
+  exactQuarantinedResultForRecord
+} from './imagegen-production-quarantine-authority.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,13 +16,7 @@ import { readTrustedImagegenTerminalOutcome } from './imagegen-app-server-attemp
 import { openImagegenGlobalScheduler } from './imagegen-global-scheduler.mjs';
 import { PROJECT_ADMISSION_SET } from './imagegen-global-scheduler-contract.mjs';
 import { createImagegenInvocationReceiptStore } from './imagegen-invocation-receipt-store.mjs';
-import {
-  QUARANTINE_REASON_CODES,
-  createQuarantinedResult,
-  quarantinedResultSha256,
-  quarantineReasonRequiresProjectBlock,
-  validateQuarantinedResult
-} from './builtin-generation/quarantined-result-contract.mjs';
+import { QUARANTINE_REASON_CODES, createQuarantinedResult, quarantinedResultSha256, quarantineReasonRequiresProjectBlock } from './builtin-generation/quarantined-result-contract.mjs';
 import {
   createImagegenProductionExecutionController
 } from './imagegen-production-execution-controller.mjs';
@@ -493,72 +492,6 @@ export const createImagegenProductionCoordinator = ({
     }));
     schedulers.set(account.accountIdentityHash, scheduler);
     return reconcileSchedulerRuntime(scheduler, account);
-  };
-
-  const claimFenceFromIdentity = (identity) => normalizeClaimFenceV1({
-    projectId: identity.projectId,
-    lane: identity.lane,
-    executionId: identity.executionId,
-    slot: identity.slot,
-    claimId: identity.claimId,
-    nonce: identity.nonce,
-    fenceEpoch: identity.fenceEpoch,
-    runtimeGeneration: identity.runtimeGeneration
-  });
-
-  const quarantinedResultFromStoredAuthorities = ({ claim, receipt, identity }) => {
-    const disposition = claim?.integrityDispositions?.at(-1) ?? null;
-    const diagnostic = claim?.state?.overlay === 'integrity_blocked'
-      ? claim.overlayDiagnostic
-      : disposition?.action === 'recheck_quarantined_result'
-        || disposition?.action === 'discard_quarantined_result'
-        ? disposition.blockedDiagnostic
-        : null;
-    if (!diagnostic || typeof diagnostic.reasonCode !== 'string'
-      || typeof diagnostic.message !== 'string'
-      || typeof diagnostic.observedAt !== 'string') {
-      throw new ImagegenProductionCoordinatorError(
-        'IMAGEGEN_QUARANTINE_REHYDRATION_CONFLICT',
-        'released quarantine authority lacks its immutable claim diagnostic'
-      );
-    }
-    return createQuarantinedResult({
-      claimId: identity.claimId,
-      executionId: identity.executionId,
-      lane: identity.lane,
-      assetKey: claim.queueItemKey,
-      reasonCode: diagnostic.reasonCode,
-      message: diagnostic.message.slice(0, 500),
-      generatedImagePath: receipt.savedPath,
-      pngSha256: receipt.pngSha256,
-      threadId: receipt.threadId,
-      turnId: receipt.turnId,
-      itemId: receipt.itemId,
-      createdAt: diagnostic.observedAt
-    });
-  };
-
-  const exactQuarantinedResultForRecord = (record, value) => {
-    const result = validateQuarantinedResult(value);
-    if (result.claimId !== record.fence.claimId
-      || result.executionId !== record.fence.executionId
-      || result.lane !== record.fence.lane
-      || result.assetKey !== record.claim.queueItemKey) {
-      throw new ImagegenProductionCoordinatorError(
-        'IMAGEGEN_QUARANTINE_AUTHORITY_MISMATCH',
-        '隔离结果不属于当前完整 ClaimFence 与资产身份'
-      );
-    }
-    if (record.quarantinedResult !== null
-      && record.quarantinedResult !== undefined
-      && quarantinedResultSha256(record.quarantinedResult)
-        !== quarantinedResultSha256(result)) {
-      throw new ImagegenProductionCoordinatorError(
-        'IMAGEGEN_QUARANTINE_AUTHORITY_MISMATCH',
-        '隔离结果与持久 scheduler quarantine authority 不一致'
-      );
-    }
-    return result;
   };
 
   const assertVerifiedQuarantineDisposition = async (record, quarantinedResult) => {

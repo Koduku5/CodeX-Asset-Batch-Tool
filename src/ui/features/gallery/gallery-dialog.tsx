@@ -35,7 +35,7 @@ import { GalleryBindingDialog } from "@/features/gallery/gallery-binding-dialog"
 import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
 import { GalleryToolRail } from "@/features/gallery/gallery-tool-rail"
 import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
-import { SeriesReuseDialog } from "@/features/workbench/series-reuse-dialog"
+import { SeriesReuseDialog } from "@/features/series/series-reuse-dialog"
 import type {
   GalleryAdapterLike,
   GalleryAsset,

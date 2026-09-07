@@ -1,6 +1,7 @@
 import {
   ImagegenAppServerAttemptError,
-  isRecord
+  isRecord,
+  requiredId
 } from './imagegen-app-server-attempt-contract.mjs';
 
 export const imagegenNotificationTurnIdentity = (notification) => {
@@ -31,4 +32,32 @@ export const isImagegenRelatedNotification = (notification, itemId) => {
     || type === 'imageGeneration'
     || type === 'image_generation_call'
     || (itemId !== null && routedItemId === itemId);
+};
+
+export const assertNotificationEnvelope = (notification, { expectedThreadId, expectedTurnId }) => {
+  if (!isRecord(notification) || typeof notification.method !== 'string'
+    || notification.method.length === 0 || !isRecord(notification.params)) {
+    throw new ImagegenAppServerAttemptError(
+      'CODEX_IMAGEGEN_EVIDENCE_NOTIFICATION_INVALID',
+      'Codex App Server notification envelope is invalid'
+    );
+  }
+  const { params } = notification;
+  if (typeof params.threadId === 'string'
+    && requiredId(params.threadId, 'notification.threadId') !== expectedThreadId) {
+    throw new ImagegenAppServerAttemptError(
+      'CODEX_IMAGEGEN_EVIDENCE_IDENTITY_CONFLICT',
+      'notification belongs to another managed thread',
+      { details: { expectedThreadId, observedThreadId: params.threadId } }
+    );
+  }
+  const observedTurnId = imagegenNotificationTurnIdentity(notification);
+  if (observedTurnId !== null && expectedTurnId !== null
+    && requiredId(observedTurnId, 'notification.turnId') !== expectedTurnId) {
+    throw new ImagegenAppServerAttemptError(
+      'CODEX_IMAGEGEN_EVIDENCE_IDENTITY_CONFLICT',
+      'notification belongs to another managed turn',
+      { details: { expectedTurnId, observedTurnId } }
+    );
+  }
 };

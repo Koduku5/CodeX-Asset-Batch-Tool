@@ -253,7 +253,7 @@ export const publishJsonExclusive = async (
 const acquirePipelineLockUncoordinated = async (
   lockPath,
   payload,
-  { recoverStale = true, checkTransaction = true } = {},
+  { recoverStale = true, checkTransaction = true, ownerObservation } = {},
 ) => {
   const layout = lockLayout(lockPath);
   const transactionPath = layout.known
@@ -289,7 +289,9 @@ const acquirePipelineLockUncoordinated = async (
       if (error?.code !== "EEXIST") throw error;
       const existing = await readPipelineLock(lockPath);
       if (attempt === 0 && recoverStale) {
-        const state = await classifyTransientPipelineLockOwner(existing);
+        const state = ownerObservation === undefined
+          ? await classifyTransientPipelineLockOwner(existing)
+          : sameObservedOwner(existing, ownerObservation.lock) ? ownerObservation.state : 'unknown';
         if (state === "dead" || state === "identity_mismatch") {
           await quarantineStaleLock(lockPath, existing);
           continue;
@@ -371,9 +373,26 @@ const withLockMutation = async (lockPath, operation) => {
   }
 };
 
-export const acquirePipelineLock = async (lockPath, payload, options) => (
-  withLockMutation(lockPath, () => acquirePipelineLockUncoordinated(lockPath, payload, options))
-);
+const sameObservedOwner = (current, observed) => current && observed
+  && ['token', 'protocolVersion', 'leaseMode', 'host', 'processId', 'processStartTime']
+    .every((field) => current[field] === observed[field]);
+
+export const acquirePipelineLock = async (lockPath, payload, options) => {
+  // Process inspection may block on the OS. Never hold the mutation guard
+  // while inspecting a target owner that needs that same guard to release.
+  // Exclusive Windows copy can expose incomplete JSON until its publisher
+  // drains the guard. An unreadable observation conveys no recovery right;
+  // authoritative validation still runs inside the guard below.
+  const observed = options?.recoverStale === false
+    ? null : await readPipelineLock(lockPath).catch(() => null);
+  const ownerObservation = {
+    lock: observed,
+    state: observed ? await classifyTransientPipelineLockOwner(observed) : 'unknown',
+  };
+  return withLockMutation(lockPath, () => acquirePipelineLockUncoordinated(
+    lockPath, payload, { ...options, ownerObservation },
+  ));
+};
 
 export const rotatePipelineLock = async (lockPath, expected, payload = {}) => {
   return withLockMutation(lockPath, async () => {

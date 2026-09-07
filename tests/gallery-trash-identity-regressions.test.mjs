@@ -120,10 +120,11 @@ const primaryRevisionRequest = ({ parentImageId, childImageId, outputPath, bytes
 });
 
 const registerOrdinaryPrimary = async (fixture, {
-  assetId, assetName, bytes = OTHER_PNG, seed = assetId
+  assetId, assetName, bytes = OTHER_PNG, seed = assetId, importHistoricalFirst = false
 }) => {
   const outputPath = `输出/资产图/角色/${assetId}_${assetName}.png`;
   await writePng(fixture.root, outputPath, bytes);
+  if (importHistoricalFirst) await fixture.service.list({ projectId: PROJECT_ID, refresh: true });
   const id = imageId(seed);
   const registered = await fixture.service.registerReceipt({
     projectId: PROJECT_ID,
@@ -341,7 +342,7 @@ test('permanent purge removes only exact covered aliases and preserves reference
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   await initialIdentity(fixture);
   const formal = await registerOrdinaryPrimary(fixture, {
-    assetId: 'CHAR-003-EP1', assetName: '回收别名', seed: 'formal-covered-alias'
+    assetId: 'CHAR-003-EP1', assetName: '回收别名', seed: 'formal-covered-alias', importHistoricalFirst: true
   });
   const keeper = await registerOrdinaryPrimary(fixture, {
     assetId: 'CHAR-004-EP1', assetName: '共享存储', seed: 'keeper-shared-blob'

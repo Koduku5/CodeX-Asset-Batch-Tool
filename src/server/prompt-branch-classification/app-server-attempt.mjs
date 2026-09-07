@@ -1,3 +1,10 @@
+import {
+  SAFE_ITEM_TYPES,
+  INPUT_SNAPSHOT_ITEM_TYPES,
+  TOOL_ITEM_TYPES,
+  SAFE_DELTA_METHOD_TYPES,
+  TOOL_NOTIFICATION_PREFIXES
+} from './notification-policy.mjs';
 import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -11,31 +18,6 @@ export const MAX_INLINE_CLASSIFICATION_JSON_BYTES = 1024 * 1024;
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 const MAX_IDENTIFIER_LENGTH = 512;
-const SAFE_ITEM_TYPES = new Set(['agentMessage', 'reasoning']);
-const INPUT_SNAPSHOT_ITEM_TYPES = new Set(['userMessage', 'hookPrompt']);
-const TOOL_ITEM_TYPES = new Set([
-  'commandExecution',
-  'fileChange',
-  'mcpToolCall',
-  'dynamicToolCall',
-  'collabAgentToolCall',
-  'subAgentActivity',
-  'webSearch',
-  'imageView',
-  'imageGeneration',
-  'sleep'
-]);
-const SAFE_DELTA_METHOD_TYPES = new Map([
-  ['item/agentMessage/delta', 'agentMessage'],
-  ['item/reasoning/summaryTextDelta', 'reasoning'],
-  ['item/reasoning/summaryPartAdded', 'reasoning'],
-  ['item/reasoning/textDelta', 'reasoning']
-]);
-const TOOL_NOTIFICATION_PREFIXES = Object.freeze([
-  'item/commandExecution/',
-  'item/fileChange/',
-  'item/mcpToolCall/'
-]);
 
 const isRecord = (value) => value !== null && typeof value === 'object'
   && !Array.isArray(value);

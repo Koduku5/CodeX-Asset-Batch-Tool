@@ -20,10 +20,7 @@ import {
   readImagegenThreadBeforeDeadline,
   recoverImagegenEvidenceFromThreadRead
 } from './imagegen-app-server-thread-read-recovery.mjs';
-import {
-  imagegenNotificationTurnIdentity,
-  isImagegenRelatedNotification
-} from './imagegen-app-server-notification-routing.mjs';
+import { assertNotificationEnvelope, isImagegenRelatedNotification } from './imagegen-app-server-notification-routing.mjs';
 import { performance } from 'node:perf_hooks';
 
 export const createImagegenNotificationObserver = ({
@@ -84,34 +81,6 @@ export const createImagegenNotificationObserver = ({
     clearFallbackTimer();
     resolveOutcome(Object.freeze({ ok: false, error: failure }));
     return failure;
-  };
-
-  const assertNotificationEnvelope = (notification) => {
-    if (!isRecord(notification) || typeof notification.method !== 'string'
-      || notification.method.length === 0 || !isRecord(notification.params)) {
-      throw new ImagegenAppServerAttemptError(
-        'CODEX_IMAGEGEN_EVIDENCE_NOTIFICATION_INVALID',
-        'Codex App Server notification envelope is invalid'
-      );
-    }
-    const { params } = notification;
-    if (typeof params.threadId === 'string'
-      && requiredId(params.threadId, 'notification.threadId') !== expectedThreadId) {
-      throw new ImagegenAppServerAttemptError(
-        'CODEX_IMAGEGEN_EVIDENCE_IDENTITY_CONFLICT',
-        'notification belongs to another managed thread',
-        { details: { expectedThreadId, observedThreadId: params.threadId } }
-      );
-    }
-    const observedTurnId = imagegenNotificationTurnIdentity(notification);
-    if (observedTurnId !== null && expectedTurnId !== null
-      && requiredId(observedTurnId, 'notification.turnId') !== expectedTurnId) {
-      throw new ImagegenAppServerAttemptError(
-        'CODEX_IMAGEGEN_EVIDENCE_IDENTITY_CONFLICT',
-        'notification belongs to another managed turn',
-        { details: { expectedTurnId, observedTurnId } }
-      );
-    }
   };
 
   const finishCollectedEvidence = async (evidence) => {
@@ -300,7 +269,7 @@ export const createImagegenNotificationObserver = ({
 
   const handleNotification = async (notification) => {
     if (terminal) return;
-    assertNotificationEnvelope(notification);
+    assertNotificationEnvelope(notification, { expectedThreadId, expectedTurnId });
     const { method, params } = notification;
     const item = isRecord(params.item) ? params.item : null;
 

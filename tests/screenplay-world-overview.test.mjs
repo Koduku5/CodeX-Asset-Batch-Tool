@@ -59,7 +59,8 @@ const emptyCategoryTurn = async (invocation) => {
       episodeIndex: invocation.episodeIndex,
       category: invocation.category,
       sourceFingerprint: invocation.sourceFingerprint,
-      candidates: []
+      entities: [],
+      narrativeEvents: []
     },
     toolCalls: []
   };
@@ -202,31 +203,39 @@ test('world overview stays behind the formal identity seal and binds the complet
           episodeIndex: invocation.episodeIndex,
           category: invocation.category,
           sourceFingerprint: invocation.sourceFingerprint,
-          candidates: invocation.episodeIndex === 1 && invocation.category === 'characters'
+          entities: invocation.episodeIndex === 1 && invocation.category === 'characters'
             ? [{
-                proposedName: '林舟',
-                scriptSetting: '深色外套',
-                occurrenceFacts: [{
-                  sceneIndex: 1,
-                  text: evidenceText
+                name: '林舟',
+                aliases: [],
+                evidence: [{ sceneIndex: 1, text: evidenceText }],
+                visualForms: [{
+                  proposedName: '林舟',
+                  scriptSetting: '深色外套',
+                  evidence: [{ sceneIndex: 1, text: evidenceText }]
                 }]
               }]
-            : []
+            : [],
+          narrativeEvents: []
         },
         toolCalls: []
       };
     },
     runMergeTurn: async (invocation) => {
-      const candidates = invocation.episodeCandidateResults.flatMap((result) => result.candidates);
+      const candidates = invocation.candidates;
       return {
         operations: candidates.length === 0 ? [] : [{
           type: 'group',
           category: 'characters',
           candidateIds: candidates.map(({ candidateId }) => candidateId),
           referenceCandidateId: candidates[0].candidateId,
+          identityCandidateId: candidates[0].candidateId,
+          entityId: '',
+          visualId: '',
+          visualVersion: 0,
+          decision: 'new',
           reviewReasons: [],
           inputFingerprint: invocation.inputFingerprint,
-          rulesFingerprint: invocation.rules.fingerprint
+          rulesFingerprint: invocation.rulesFingerprint
         }]
       };
     }
@@ -333,6 +342,15 @@ test('cancel permanently fences review initialization, edits, undo, and formal i
 test('merge never retries an exact turn whose terminal outcome is unknown', async (context) => {
   let turns = 0;
   const fixture = await createFixture(context, {
+    runCategoryTurn: async (invocation) => {
+      const result = await emptyCategoryTurn(invocation);
+      if (invocation.episodeIndex === 1 && invocation.category === 'characters') {
+        const evidence = [{ sceneIndex: 1, text: '林舟' }];
+        result.output.entities = [{ name: '林舟', aliases: [], evidence,
+          visualForms: [{ proposedName: '林舟', scriptSetting: '深色外套', evidence }] }];
+      }
+      return result;
+    },
     runMergeTurn: async (_invocation, control) => {
       turns += 1;
       const identity = {
