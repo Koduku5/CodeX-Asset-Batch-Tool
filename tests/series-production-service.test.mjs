@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, readFile, rm, rename, unlink } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, writeFile, readFile, rm, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SeriesAssetLibrary } from '../src/server/series-assets.mjs';
@@ -29,7 +29,7 @@ test('non-series preparation does not acquire an idle lease', async () => {
   await service.sync('ordinary');
 });
 
-test('reselecting a trashed source gets an independent id that survives interrupted import replay', async (t) => {
+for (const legacyPending of [false, true]) test(`reselecting a trashed source survives ${legacyPending ? 'legacy flat-path' : 'grouped-path'} interrupted import replay`, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'series-reselect-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const library = new SeriesAssetLibrary(root);
@@ -42,8 +42,19 @@ test('reselecting a trashed source gets an independent id that survives interrup
   let imports = 0;
   const service = createSeriesProductionService({ workspace, galleryService: { ...gallery,
     registerReceipt: async (input) => {
+      imports++;
+      if (legacyPending && imports === 3) {
+        // An older release froze a flat delivery path before writing its receipt.
+        const pendingPath = join(projects[1].projectRoot, '.ka/state/series/production.json');
+        const document = JSON.parse(await readFile(pendingPath, 'utf8'));
+        const flat = `输出/资产图/角色/${input.receipt.assetId}_${input.receipt.assetName}.png`;
+        await copyFile(join(projects[1].projectRoot, input.receipt.sourcePath), join(projects[1].projectRoot, flat));
+        document.assets[input.receipt.assetId].pendingImport.relativePath = flat;
+        await writeJson(pendingPath, document);
+        input = { ...input, receipt: { ...input.receipt, sourcePath: flat } };
+      }
       const result = await gallery.registerReceipt(input);
-      if (++imports === 3) throw new Error('interrupted reselect import');
+      if (imports === 3) throw new Error('interrupted reselect import');
       return result;
     }
   } });

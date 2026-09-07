@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { publishSeriesImage } from './storage/series-image-publication.mjs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { SeriesAssetLibrary, withSeriesPublication } from './series-assets.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { assertSafeTargetChain } from './software-workspace/path-safety.mjs';
@@ -130,21 +130,19 @@ export function createSeriesProductionService({ workspace, galleryService,
     // were adopted before. A durable pending intent retains its exact identity.
     if (replace && !pendingImport) identity.push(randomUUID());
     const imageId = pendingImport?.imageId ?? stableId('img', ...identity);
-    const layout = await readGalleryOutputLayout(project.projectRoot, [asset]);
-    const folder = layout.folders.get(asset.assetId);
-    const directory = join(project.projectRoot, '输出', '资产图', names[asset.category], folder ?? '');
-    await assertSafeTargetChain(project.projectRoot, directory, '跨季图片');
-    await mkdir(directory, { recursive: true });
+    const layout = pendingImport ? null : await readGalleryOutputLayout(project.projectRoot, [asset]);
+    const folder = layout?.folders.get(asset.assetId);
     // First import owns the standard delivery name; updates are versioned and setCurrent publishes the mirror.
-    const relativePath = ['输出', '资产图', names[asset.category], ...(folder ? [folder] : []),
+    const relativePath = pendingImport?.relativePath ?? ['输出', '资产图', names[asset.category], ...(folder ? [folder] : []),
       `${asset.assetId}_${safeName(asset.assetName)}${replace ? `_${imageId.slice(-12)}` : ''}.png`].join('/');
     const target = join(project.projectRoot, relativePath);
     await assertSafeTargetChain(project.projectRoot, target, '跨季主图');
+    await mkdir(dirname(target), { recursive: true });
     state.pendingImport = { imageId, sourceImageId: image.imageId, relativePath, replace,
       sourceAssetId: visual.sourceAssetId, sourceProjectId: visual.sourceProjectId,
       sourceGalleryImageId: image.galleryImageId, contentSha256: hash(bytes), image };
     await save(project, state.document);
-    await layout.assertUnchanged();
+    await layout?.assertUnchanged();
     await publishSeriesImage(project.projectRoot, target, bytes);
     await galleryService.registerReceipt({ projectId: project.projectId, receipt: {
       imageId, assetId: asset.assetId, assetName: asset.assetName, assetType: asset.category,
