@@ -1,0 +1,769 @@
+{
+  "records": [
+    {
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-dcd7fe95c5b412c0f40081652b9f6f96",
+        "status": "queued",
+        "imageIds": [
+          "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1"
+        ],
+        "preset": {
+          "id": "character-turnaround",
+          "version": 2,
+          "title": "角色三视图",
+          "assetType": "characters",
+          "acceptedSourceAssetTypes": [
+            "characters",
+            "external"
+          ],
+          "sourcePurpose": "primary",
+          "outputPurpose": "turnaround",
+          "description": "以选中的角色图为参考图 1，生成同一角色的正面、严格侧面和背面全身设定图。"
+        },
+        "sourceImageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "imageId": "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1",
+            "groupId": "grp-98f795f1980938106bcbb6367899644e9c7a0fc8c2d55abe29298aa5095d4ed8",
+            "purpose": "turnaround"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "presetId": "character-turnaround",
+        "requestId": "dcd7fe95c5b412c0f40081652b9f6f96",
+        "instruction": "三视图A，浅灰背景",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "job": {
+        "batchId": "rev-batch-dcd7fe95c5b412c0f40081652b9f6f96",
+        "imageId": "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1",
+        "assetKey": "characters:CHAR-001-EP1",
+        "assetId": "CHAR-001-EP1",
+        "assetName": "小明（校服）",
+        "assetType": "characters",
+        "parentImageId": null,
+        "sourceImage": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "referenced_image_paths": [
+          "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png"
+        ],
+        "basePrompt": "旧图校服说明",
+        "revisionInstruction": "三视图A，浅灰背景",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作一份独立补充图片。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n三视图A，浅灰背景\n本次要求决定需要改变的内容。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "operation": "derivation",
+        "outputPurpose": "turnaround",
+        "presetSnapshot": {
+          "id": "character-turnaround",
+          "version": 2,
+          "title": "角色三视图"
+        },
+        "outputPath": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\输出\\资产图\\返修\\角色\\CHAR-001-EP1\\img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1.png",
+        "outputRelativePath": "输出/资产图/返修/角色/CHAR-001-EP1/img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1.png",
+        "inputFingerprint": "db5e84ff2f4c1b80bfe6d60756d9c7b6d85736adeb31ed659336340c930eb770",
+        "attempts": 1,
+        "resumed": false,
+        "resumePhase": "generate",
+        "workerReceiptReady": false,
+        "workerReceipt": {
+          "version": 1,
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\worker-receipt.json",
+          "relativePath": ".ka/state/image-revisions/worker-receipt.json",
+          "nonce": "73346316-a94a-4585-b234-28d7382a27d1"
+        },
+        "promptEvidence": {
+          "version": 1,
+          "kind": "imagegen-revised-prompt-evidence",
+          "claimType": "revision",
+          "claimId": "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1",
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\prompt-evidence.json",
+          "relativePath": ".ka/state/image-revisions/prompt-evidence.json"
+        }
+      }
+    },
+    {
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-8dea90e34086b29846c381f7f088392e",
+        "status": "queued",
+        "imageIds": [
+          "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5"
+        ],
+        "preset": {
+          "id": "character-turnaround",
+          "version": 2,
+          "title": "角色三视图",
+          "assetType": "characters",
+          "acceptedSourceAssetTypes": [
+            "characters",
+            "external"
+          ],
+          "sourcePurpose": "primary",
+          "outputPurpose": "turnaround",
+          "description": "以选中的角色图为参考图 1，生成同一角色的正面、严格侧面和背面全身设定图。"
+        },
+        "sourceImageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "imageId": "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5",
+            "groupId": "grp-00f4d66896443fc16efee8aa8e2dedafc070d1f6940ef04003d224dae985c4d3",
+            "purpose": "turnaround"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "presetId": "character-turnaround",
+        "requestId": "8dea90e34086b29846c381f7f088392e",
+        "instruction": "三视图B，白色背景",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "job": {
+        "batchId": "rev-batch-8dea90e34086b29846c381f7f088392e",
+        "imageId": "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5",
+        "assetKey": "characters:CHAR-001-EP1",
+        "assetId": "CHAR-001-EP1",
+        "assetName": "小明（校服）",
+        "assetType": "characters",
+        "parentImageId": null,
+        "sourceImage": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "referenced_image_paths": [
+          "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png"
+        ],
+        "basePrompt": "旧图校服说明",
+        "revisionInstruction": "三视图B，白色背景",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作一份独立补充图片。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n三视图B，白色背景\n本次要求决定需要改变的内容。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "operation": "derivation",
+        "outputPurpose": "turnaround",
+        "presetSnapshot": {
+          "id": "character-turnaround",
+          "version": 2,
+          "title": "角色三视图"
+        },
+        "outputPath": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\输出\\资产图\\返修\\角色\\CHAR-001-EP1\\img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5.png",
+        "outputRelativePath": "输出/资产图/返修/角色/CHAR-001-EP1/img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5.png",
+        "inputFingerprint": "97d60733df6593fcbd9d35709f8b93314bc57673222e1860738b055f8fdeb634",
+        "attempts": 1,
+        "resumed": false,
+        "resumePhase": "generate",
+        "workerReceiptReady": false,
+        "workerReceipt": {
+          "version": 1,
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\worker-receipt.json",
+          "relativePath": ".ka/state/image-revisions/worker-receipt.json",
+          "nonce": "f998aa9f-5e62-4b7c-89cc-9b6d1810b213"
+        },
+        "promptEvidence": {
+          "version": 1,
+          "kind": "imagegen-revised-prompt-evidence",
+          "claimType": "revision",
+          "claimId": "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5",
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\prompt-evidence.json",
+          "relativePath": ".ka/state/image-revisions/prompt-evidence.json"
+        }
+      }
+    },
+    {
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-f90348300e43b9c69d1d5376cfc8722b",
+        "status": "queued",
+        "imageIds": [
+          "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5"
+        ],
+        "concurrency": 3
+      },
+      "submitted": {
+        "imageIds": [
+          "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1"
+        ],
+        "instruction": "A第一次返修，修正衣领",
+        "requestId": "f90348300e43b9c69d1d5376cfc8722b"
+      },
+      "job": {
+        "batchId": "rev-batch-f90348300e43b9c69d1d5376cfc8722b",
+        "imageId": "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5",
+        "assetKey": "characters:CHAR-001-EP1",
+        "assetId": "CHAR-001-EP1",
+        "assetName": "小明（校服）",
+        "assetType": "characters",
+        "parentImageId": "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1",
+        "sourceImage": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "referenced_image_paths": [
+          "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png"
+        ],
+        "basePrompt": "根据唯一提供的选定参考图片，制作一份独立补充图片。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n三视图A，浅灰背景\n本次要求决定需要改变的内容。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "revisionInstruction": "A第一次返修，修正衣领",
+        "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\nA第一次返修，修正衣领\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "operation": "derivation_revision",
+        "outputPurpose": "turnaround",
+        "presetSnapshot": {
+          "id": "character-turnaround",
+          "version": 2,
+          "title": "角色三视图"
+        },
+        "outputPath": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\输出\\资产图\\返修\\角色\\CHAR-001-EP1\\img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5.png",
+        "outputRelativePath": "输出/资产图/返修/角色/CHAR-001-EP1/img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5.png",
+        "inputFingerprint": "3261cd399b19cf2e3a2f0bc4e1ef3784ce2a4f502b983a6e00e750f6811f0904",
+        "attempts": 1,
+        "resumed": false,
+        "resumePhase": "generate",
+        "workerReceiptReady": false,
+        "workerReceipt": {
+          "version": 1,
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\worker-receipt.json",
+          "relativePath": ".ka/state/image-revisions/worker-receipt.json",
+          "nonce": "8dd25d5f-4ba4-46cf-8e13-ed54318a328f"
+        },
+        "promptEvidence": {
+          "version": 1,
+          "kind": "imagegen-revised-prompt-evidence",
+          "claimType": "revision",
+          "claimId": "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5",
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\prompt-evidence.json",
+          "relativePath": ".ka/state/image-revisions/prompt-evidence.json"
+        }
+      }
+    },
+    {
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-03d0239a8d635e9321e3e54cca2ca68e",
+        "status": "queued",
+        "imageIds": [
+          "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8"
+        ],
+        "concurrency": 3
+      },
+      "submitted": {
+        "imageIds": [
+          "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5"
+        ],
+        "instruction": "A第二次返修，修正袖口",
+        "requestId": "03d0239a8d635e9321e3e54cca2ca68e"
+      },
+      "job": {
+        "batchId": "rev-batch-03d0239a8d635e9321e3e54cca2ca68e",
+        "imageId": "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8",
+        "assetKey": "characters:CHAR-001-EP1",
+        "assetId": "CHAR-001-EP1",
+        "assetName": "小明（校服）",
+        "assetType": "characters",
+        "parentImageId": "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5",
+        "sourceImage": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "referenced_image_paths": [
+          "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png"
+        ],
+        "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\nA第一次返修，修正衣领\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "revisionInstruction": "A第二次返修，修正袖口",
+        "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\nA第二次返修，修正袖口\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "operation": "derivation_revision",
+        "outputPurpose": "turnaround",
+        "presetSnapshot": {
+          "id": "character-turnaround",
+          "version": 2,
+          "title": "角色三视图"
+        },
+        "outputPath": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\输出\\资产图\\返修\\角色\\CHAR-001-EP1\\img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8.png",
+        "outputRelativePath": "输出/资产图/返修/角色/CHAR-001-EP1/img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8.png",
+        "inputFingerprint": "11c2611510437a6755a768e414ec556e0469c535a619ffc5e696a5f7087d5d21",
+        "attempts": 1,
+        "resumed": false,
+        "resumePhase": "generate",
+        "workerReceiptReady": false,
+        "workerReceipt": {
+          "version": 1,
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\worker-receipt.json",
+          "relativePath": ".ka/state/image-revisions/worker-receipt.json",
+          "nonce": "b31400f6-be2a-4bc2-98b6-a6105dac8b93"
+        },
+        "promptEvidence": {
+          "version": 1,
+          "kind": "imagegen-revised-prompt-evidence",
+          "claimType": "revision",
+          "claimId": "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8",
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\prompt-evidence.json",
+          "relativePath": ".ka/state/image-revisions/prompt-evidence.json"
+        }
+      }
+    },
+    {
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-33c2d9bde60f01fd4861d94e996eddc7",
+        "status": "queued",
+        "imageIds": [
+          "img-c0a5732fd8cb1a26976d166ec639d92ac587ee661c46bbb90f17b0d7cb7f5476"
+        ],
+        "concurrency": 3
+      },
+      "submitted": {
+        "imageIds": [
+          "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5"
+        ],
+        "instruction": "B返修，修正鞋子",
+        "requestId": "33c2d9bde60f01fd4861d94e996eddc7"
+      },
+      "job": {
+        "batchId": "rev-batch-33c2d9bde60f01fd4861d94e996eddc7",
+        "imageId": "img-c0a5732fd8cb1a26976d166ec639d92ac587ee661c46bbb90f17b0d7cb7f5476",
+        "assetKey": "characters:CHAR-001-EP1",
+        "assetId": "CHAR-001-EP1",
+        "assetName": "小明（校服）",
+        "assetType": "characters",
+        "parentImageId": "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5",
+        "sourceImage": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "referenced_image_paths": [
+          "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png"
+        ],
+        "basePrompt": "根据唯一提供的选定参考图片，制作一份独立补充图片。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n三视图B，白色背景\n本次要求决定需要改变的内容。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "revisionInstruction": "B返修，修正鞋子",
+        "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\nB返修，修正鞋子\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "operation": "derivation_revision",
+        "outputPurpose": "turnaround",
+        "presetSnapshot": {
+          "id": "character-turnaround",
+          "version": 2,
+          "title": "角色三视图"
+        },
+        "outputPath": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\输出\\资产图\\返修\\角色\\CHAR-001-EP1\\img-c0a5732fd8cb1a26976d166ec639d92ac587ee661c46bbb90f17b0d7cb7f5476.png",
+        "outputRelativePath": "输出/资产图/返修/角色/CHAR-001-EP1/img-c0a5732fd8cb1a26976d166ec639d92ac587ee661c46bbb90f17b0d7cb7f5476.png",
+        "inputFingerprint": "99fe2893f6b5780a2c34e590b807992f639f5d714f7dda9b3e33ff5547f8f5c0",
+        "attempts": 1,
+        "resumed": false,
+        "resumePhase": "generate",
+        "workerReceiptReady": false,
+        "workerReceipt": {
+          "version": 1,
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\worker-receipt.json",
+          "relativePath": ".ka/state/image-revisions/worker-receipt.json",
+          "nonce": "dcded003-d62c-4e0d-a50d-da2844c0e193"
+        },
+        "promptEvidence": {
+          "version": 1,
+          "kind": "imagegen-revised-prompt-evidence",
+          "claimType": "revision",
+          "claimId": "img-c0a5732fd8cb1a26976d166ec639d92ac587ee661c46bbb90f17b0d7cb7f5476",
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\prompt-evidence.json",
+          "relativePath": ".ka/state/image-revisions/prompt-evidence.json"
+        }
+      }
+    },
+    {
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-9caf6397fc22db19a2497c1222e5c9d2",
+        "status": "queued",
+        "imageIds": [
+          "img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5",
+            "imageId": "img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448",
+            "groupId": "grp-2617898042940d49f5a64dd847f9fbc76b6c7b9dca512834dab2975aa92af846",
+            "purpose": "supplementary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5"
+        ],
+        "presetId": null,
+        "requestId": "9caf6397fc22db19a2497c1222e5c9d2",
+        "instruction": "从满意版本继续制作局部参考",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "job": {
+        "batchId": "rev-batch-9caf6397fc22db19a2497c1222e5c9d2",
+        "imageId": "img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448",
+        "assetKey": "characters:CHAR-001-EP1",
+        "assetId": "CHAR-001-EP1",
+        "assetName": "小明（校服）",
+        "assetType": "characters",
+        "parentImageId": null,
+        "sourceImage": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "referenced_image_paths": [
+          "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png"
+        ],
+        "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\nA第一次返修，修正衣领\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "revisionInstruction": "从满意版本继续制作局部参考",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作一份独立补充图片。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n从满意版本继续制作局部参考\n本次要求决定需要改变的内容。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "operation": "derivation",
+        "outputPurpose": "supplementary",
+        "outputPath": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\输出\\资产图\\返修\\角色\\CHAR-001-EP1\\img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448.png",
+        "outputRelativePath": "输出/资产图/返修/角色/CHAR-001-EP1/img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448.png",
+        "inputFingerprint": "642717ffca5e9ea3d76c5bc4607d9f282b260f9f7b9663a4f74905bf9b3ce54f",
+        "attempts": 1,
+        "resumed": false,
+        "resumePhase": "generate",
+        "workerReceiptReady": false,
+        "workerReceipt": {
+          "version": 1,
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\worker-receipt.json",
+          "relativePath": ".ka/state/image-revisions/worker-receipt.json",
+          "nonce": "16155b42-1906-4ad0-bef8-e32f0a95edcf"
+        },
+        "promptEvidence": {
+          "version": 1,
+          "kind": "imagegen-revised-prompt-evidence",
+          "claimType": "revision",
+          "claimId": "img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448",
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\prompt-evidence.json",
+          "relativePath": ".ka/state/image-revisions/prompt-evidence.json"
+        }
+      }
+    },
+    {
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-84ed5ade56f79237b2d191da92db846e",
+        "status": "queued",
+        "imageIds": [
+          "img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8",
+            "imageId": "img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131",
+            "groupId": "grp-de6a9066b2175d3792aedbfef24a38c145c5c518218bd79d78a5526f1dee213e",
+            "purpose": "supplementary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8"
+        ],
+        "presetId": null,
+        "requestId": "84ed5ade56f79237b2d191da92db846e",
+        "instruction": "直接从未采用版本制作细节参考",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "job": {
+        "batchId": "rev-batch-84ed5ade56f79237b2d191da92db846e",
+        "imageId": "img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131",
+        "assetKey": "characters:CHAR-001-EP1",
+        "assetId": "CHAR-001-EP1",
+        "assetName": "小明（校服）",
+        "assetType": "characters",
+        "parentImageId": null,
+        "sourceImage": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "referenced_image_paths": [
+          "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\gallery\\blobs\\43\\431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png"
+        ],
+        "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\nA第二次返修，修正袖口\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "revisionInstruction": "直接从未采用版本制作细节参考",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作一份独立补充图片。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n直接从未采用版本制作细节参考\n本次要求决定需要改变的内容。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "operation": "derivation",
+        "outputPurpose": "supplementary",
+        "outputPath": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\输出\\资产图\\返修\\角色\\CHAR-001-EP1\\img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131.png",
+        "outputRelativePath": "输出/资产图/返修/角色/CHAR-001-EP1/img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131.png",
+        "inputFingerprint": "d640d11bf4e27b961a4e29094b994ac3cd0d11386d3a55eb0afb4c2000e923ec",
+        "attempts": 1,
+        "resumed": false,
+        "resumePhase": "generate",
+        "workerReceiptReady": false,
+        "workerReceipt": {
+          "version": 1,
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\worker-receipt.json",
+          "relativePath": ".ka/state/image-revisions/worker-receipt.json",
+          "nonce": "953dba91-4997-471a-aca1-24a56f291d26"
+        },
+        "promptEvidence": {
+          "version": 1,
+          "kind": "imagegen-revised-prompt-evidence",
+          "claimType": "revision",
+          "claimId": "img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131",
+          "path": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-W6o9H1\\.ka\\state\\image-revisions\\prompt-evidence.json",
+          "relativePath": ".ka/state/image-revisions/prompt-evidence.json"
+        }
+      }
+    }
+  ],
+  "groups": {
+    "ok": true,
+    "data": {
+      "version": 2,
+      "projectId": "p",
+      "assetId": "CHAR-001-EP1",
+      "groups": [
+        {
+          "groupId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+          "groupType": "primary",
+          "purpose": "primary",
+          "assetId": "CHAR-001-EP1",
+          "assetName": "小明（校服）",
+          "assetType": "characters",
+          "currentVersionId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+          "currentVersion": {
+            "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "groupId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+            "assetId": "CHAR-001-EP1",
+            "parentImageId": null,
+            "createdAt": "2026-09-07T03:32:09.093Z",
+            "reviewStatus": "current"
+          },
+          "versionCount": 1,
+          "historyVersionCount": 0
+        },
+        {
+          "groupId": "grp-2617898042940d49f5a64dd847f9fbc76b6c7b9dca512834dab2975aa92af846",
+          "groupType": "derived",
+          "purpose": "supplementary",
+          "assetId": "CHAR-001-EP1",
+          "assetName": "小明（校服）",
+          "assetType": "characters",
+          "currentVersionId": "img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448",
+          "currentVersion": {
+            "imageId": "img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448",
+            "groupId": "grp-2617898042940d49f5a64dd847f9fbc76b6c7b9dca512834dab2975aa92af846",
+            "assetId": "CHAR-001-EP1",
+            "parentImageId": null,
+            "sourceImageId": "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5",
+            "createdAt": "2026-09-07T03:33:08.415Z",
+            "reviewStatus": "current"
+          },
+          "versionCount": 1,
+          "historyVersionCount": 0
+        },
+        {
+          "groupId": "grp-de6a9066b2175d3792aedbfef24a38c145c5c518218bd79d78a5526f1dee213e",
+          "groupType": "derived",
+          "purpose": "supplementary",
+          "assetId": "CHAR-001-EP1",
+          "assetName": "小明（校服）",
+          "assetType": "characters",
+          "currentVersionId": "img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131",
+          "currentVersion": {
+            "imageId": "img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131",
+            "groupId": "grp-de6a9066b2175d3792aedbfef24a38c145c5c518218bd79d78a5526f1dee213e",
+            "assetId": "CHAR-001-EP1",
+            "parentImageId": null,
+            "sourceImageId": "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8",
+            "createdAt": "2026-09-07T03:33:10.309Z",
+            "reviewStatus": "current"
+          },
+          "versionCount": 1,
+          "historyVersionCount": 0
+        },
+        {
+          "groupId": "grp-98f795f1980938106bcbb6367899644e9c7a0fc8c2d55abe29298aa5095d4ed8",
+          "groupType": "derived",
+          "purpose": "turnaround",
+          "assetId": "CHAR-001-EP1",
+          "assetName": "小明（校服）",
+          "assetType": "characters",
+          "currentVersionId": "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5",
+          "currentVersion": {
+            "imageId": "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5",
+            "groupId": "grp-98f795f1980938106bcbb6367899644e9c7a0fc8c2d55abe29298aa5095d4ed8",
+            "assetId": "CHAR-001-EP1",
+            "parentImageId": "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1",
+            "sourceImageId": "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1",
+            "createdAt": "2026-09-07T03:32:56.646Z",
+            "reviewStatus": "current"
+          },
+          "versionCount": 3,
+          "historyVersionCount": 2
+        },
+        {
+          "groupId": "grp-00f4d66896443fc16efee8aa8e2dedafc070d1f6940ef04003d224dae985c4d3",
+          "groupType": "derived",
+          "purpose": "turnaround",
+          "assetId": "CHAR-001-EP1",
+          "assetName": "小明（校服）",
+          "assetType": "characters",
+          "currentVersionId": "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5",
+          "currentVersion": {
+            "imageId": "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5",
+            "groupId": "grp-00f4d66896443fc16efee8aa8e2dedafc070d1f6940ef04003d224dae985c4d3",
+            "assetId": "CHAR-001-EP1",
+            "parentImageId": null,
+            "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "createdAt": "2026-09-07T03:32:55.077Z",
+            "reviewStatus": "current"
+          },
+          "versionCount": 2,
+          "historyVersionCount": 1
+        }
+      ]
+    }
+  },
+  "errors": [],
+  "products": {
+    "a": {
+      "version": 3,
+      "projectId": "p",
+      "batchId": "rev-batch-dcd7fe95c5b412c0f40081652b9f6f96",
+      "status": "queued",
+      "imageIds": [
+        "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1"
+      ],
+      "preset": {
+        "id": "character-turnaround",
+        "version": 2,
+        "title": "角色三视图",
+        "assetType": "characters",
+        "acceptedSourceAssetTypes": [
+          "characters",
+          "external"
+        ],
+        "sourcePurpose": "primary",
+        "outputPurpose": "turnaround",
+        "description": "以选中的角色图为参考图 1，生成同一角色的正面、严格侧面和背面全身设定图。"
+      },
+      "sourceImageIds": [
+        "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+      ],
+      "targets": [
+        {
+          "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+          "imageId": "img-498ea6e5c0da9e60c122db7e924d53d7f419fdea79975436bb8c1f0b8fa940b1",
+          "groupId": "grp-98f795f1980938106bcbb6367899644e9c7a0fc8c2d55abe29298aa5095d4ed8",
+          "purpose": "turnaround"
+        }
+      ]
+    },
+    "b": {
+      "version": 3,
+      "projectId": "p",
+      "batchId": "rev-batch-8dea90e34086b29846c381f7f088392e",
+      "status": "queued",
+      "imageIds": [
+        "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5"
+      ],
+      "preset": {
+        "id": "character-turnaround",
+        "version": 2,
+        "title": "角色三视图",
+        "assetType": "characters",
+        "acceptedSourceAssetTypes": [
+          "characters",
+          "external"
+        ],
+        "sourcePurpose": "primary",
+        "outputPurpose": "turnaround",
+        "description": "以选中的角色图为参考图 1，生成同一角色的正面、严格侧面和背面全身设定图。"
+      },
+      "sourceImageIds": [
+        "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+      ],
+      "targets": [
+        {
+          "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+          "imageId": "img-44e47a4775611538872485c6fc12d44acf4b806fd2572fedb02d12b69a4a77e5",
+          "groupId": "grp-00f4d66896443fc16efee8aa8e2dedafc070d1f6940ef04003d224dae985c4d3",
+          "purpose": "turnaround"
+        }
+      ]
+    },
+    "ar1": {
+      "version": 1,
+      "projectId": "p",
+      "batchId": "rev-batch-f90348300e43b9c69d1d5376cfc8722b",
+      "status": "queued",
+      "imageIds": [
+        "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5"
+      ],
+      "concurrency": 3
+    },
+    "ar2": {
+      "version": 1,
+      "projectId": "p",
+      "batchId": "rev-batch-03d0239a8d635e9321e3e54cca2ca68e",
+      "status": "queued",
+      "imageIds": [
+        "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8"
+      ],
+      "concurrency": 3
+    },
+    "br1": {
+      "version": 1,
+      "projectId": "p",
+      "batchId": "rev-batch-33c2d9bde60f01fd4861d94e996eddc7",
+      "status": "queued",
+      "imageIds": [
+        "img-c0a5732fd8cb1a26976d166ec639d92ac587ee661c46bbb90f17b0d7cb7f5476"
+      ],
+      "concurrency": 3
+    },
+    "c": {
+      "version": 3,
+      "projectId": "p",
+      "batchId": "rev-batch-9caf6397fc22db19a2497c1222e5c9d2",
+      "status": "queued",
+      "imageIds": [
+        "img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448"
+      ],
+      "preset": null,
+      "sourceImageIds": [
+        "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5"
+      ],
+      "targets": [
+        {
+          "sourceImageId": "img-15444cdc635336fb2e75bad8791850fd6850bdaf87dba5dfa651b677a9d6eae5",
+          "imageId": "img-f2ec6a422b5fbee2d06e42f3fb6dfe01a431fc121cc848aa7c895c0579bf4448",
+          "groupId": "grp-2617898042940d49f5a64dd847f9fbc76b6c7b9dca512834dab2975aa92af846",
+          "purpose": "supplementary"
+        }
+      ]
+    },
+    "d": {
+      "version": 3,
+      "projectId": "p",
+      "batchId": "rev-batch-84ed5ade56f79237b2d191da92db846e",
+      "status": "queued",
+      "imageIds": [
+        "img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131"
+      ],
+      "preset": null,
+      "sourceImageIds": [
+        "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8"
+      ],
+      "targets": [
+        {
+          "sourceImageId": "img-39ebeb88d8d6a525688f85c924d05ee724bafca6cd278d2bde1249f5fca3f7b8",
+          "imageId": "img-2b986249f7c14b8e568a34d011b344eeed0e59b72851027a2d47a02ee1c01131",
+          "groupId": "grp-de6a9066b2175d3792aedbfef24a38c145c5c518218bd79d78a5526f1dee213e",
+          "purpose": "supplementary"
+        }
+      ]
+    }
+  }
+}

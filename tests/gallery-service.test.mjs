@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { INDEX_VERSION } from '../src/server/gallery/index-cache.mjs';
 import { createHash } from 'node:crypto';
 import {
   mkdir,
@@ -256,7 +257,7 @@ test('historical PNG files are imported with backend metadata and list DTO never
 
   const storedIndexText = await readFile(join(fixture.root, '.ka', 'state', 'gallery', 'index.json'), 'utf8');
   const storedIndex = JSON.parse(storedIndexText);
-  assert.equal(storedIndex.version, 6);
+  assert.equal(storedIndex.version, INDEX_VERSION);
   assert.equal(storedIndex.receipts.length, 3);
   assert.equal(storedIndexText.includes(fixture.longPrompt), false);
   assert.equal(storedIndex.receipts.some((receipt) => Object.hasOwn(receipt, 'prompt')), false);
@@ -1319,7 +1320,7 @@ test('current selection rejects a corrupt history version before changing pointe
   assert.equal(after.assets[0].currentImageId, original);
 });
 
-test('current selection rejects derived-group, deleted, and unregistered quarantined versions', async (t) => {
+test('current selection rejects already-current derived, deleted, and unregistered quarantined versions', async (t) => {
   const fixture = await makeProject();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   const before = await fixture.service.list({ projectId: 'project-a', types: ['characters'] });
@@ -1348,7 +1349,7 @@ test('current selection rejects derived-group, deleted, and unregistered quarant
     projectId: 'project-a',
     imageId: derivedId,
     operationId: operationId('derived-group-current')
-  }), 'GALLERY_PURPOSE_NOT_CURRENT');
+  }), 'GALLERY_VERSION_NOT_HISTORY');
 
   const deletedId = imageId('deleted-primary-history');
   const deletedPath = `输出/资产图/返修/characters/CHAR-001-EP1/${deletedId}.png`;
@@ -4727,7 +4728,7 @@ test('a corrupt index is rebuilt without losing the durable current-version poin
     selected
   );
   const stored = JSON.parse(await readFile(indexPath, 'utf8'));
-  assert.equal(stored.version, 6);
+  assert.equal(stored.version, INDEX_VERSION);
   assert.equal(stored.receipts.length, 3);
 });
 

@@ -302,6 +302,10 @@ export const assertTrashRestoreRelationships = ({ entry, receipts, groupIdForRec
       status: 409
     });
   }
+  const outputNamespaces = Object.values(entry.outputByGroup).map(galleryNamespaceKey);
+  if (new Set(outputNamespaces).size !== outputNamespaces.length) {
+    fail('GALLERY_TRASH_IDENTITY_CONFLICT', '回收站多个产物占用了同一稳定输出路径', { status: 409 });
+  }
   for (const [groupId, ownership] of Object.entries(entry.outputOwnershipByGroup)) {
     const deletedCurrent = versionsByGroup.get(groupId)?.find((version) => version.wasCurrent);
     if (!Object.hasOwn(entry.outputByGroup, groupId)
