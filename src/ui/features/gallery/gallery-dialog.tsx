@@ -1,10 +1,8 @@
 import * as React from "react"
 import {
-  ImageIcon,
   ImagePlus,
   LoaderCircle,
   RefreshCw,
-  Search,
   Sparkles,
   X,
 } from "lucide-react"
@@ -22,7 +20,9 @@ import {
   GALLERY_ASSET_TYPES,
 } from "@/features/gallery/gallery-constants"
 import { GalleryBatchProgress } from "@/features/gallery/gallery-batch-progress"
-import { GalleryGrid, GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
+import { GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
+import { GalleryStyleBrowser } from "@/features/gallery/gallery-style-browser"
+import { useGalleryStyles } from "@/features/gallery/use-gallery-styles"
 import { GalleryDerivationDrawer } from "@/features/gallery/gallery-derivation-drawer"
 import { GalleryLightbox } from "@/features/gallery/gallery-lightbox"
 import {
@@ -82,6 +82,16 @@ export function GalleryDialog({
 }) {
   const workspace = presentation === "workspace"
   const gallery = useGallery({ adapter, notify, open, projectId })
+  const catalog = useGalleryStyles(adapter, projectId, open, gallery.state)
+  const [organized, setOrganized] = React.useState(false)
+  React.useEffect(() => {
+    try { setOrganized(localStorage.getItem(`gallery-organized:${projectId}`) === "true") }
+    catch { setOrganized(false) }
+  }, [projectId])
+  const chooseOrganized = (value: boolean) => {
+    setOrganized(value)
+    try { localStorage.setItem(`gallery-organized:${projectId}`, String(value)) } catch { /* In-memory preference remains available. */ }
+  }
   const activeProjectId = React.useRef(projectId)
   activeProjectId.current = projectId
   const [revisionOpen, setRevisionOpen] = React.useState(false)
@@ -204,8 +214,6 @@ export function GalleryDialog({
     (imageId: string) => projectId ? adapter.thumbnailUrl({ projectId, imageId }) : "",
     [adapter, projectId],
   )
-  const hasActiveFilters = Boolean(gallery.query)
-    || gallery.enabledTypes.size !== GALLERY_ASSET_TYPES.length
   const previousTerminalFingerprint = React.useRef<string | null>(null)
   React.useEffect(() => {
     if (!open) {
@@ -280,6 +288,8 @@ export function GalleryDialog({
             refreshing={gallery.refreshing}
             loading={gallery.loading}
             projectId={projectId}
+            organized={organized}
+            setOrganized={chooseOrganized}
           />
           <main className={cn("min-h-0 overflow-y-auto p-4 transition-[margin] sm:p-5", derivationOpen && "md:mr-[28rem]")} aria-busy={gallery.loading || gallery.refreshing}>
             {seriesEnabled && <p className="mb-3 text-sm text-muted-foreground">{projectName}</p>}
@@ -310,39 +320,35 @@ export function GalleryDialog({
                 <Button variant="outline" size="sm" onClick={() => void gallery.refresh()}>重试</Button>
               </div>
             )}
-            {gallery.loading && !gallery.state ? (
+            {catalog.loading && !catalog.styles.length ? (
               <GalleryGridSkeleton />
-            ) : gallery.error && !gallery.state ? (
-              <div className="grid min-h-72 place-items-center text-center">
-                <div><ImageIcon className="mx-auto size-10 text-destructive/70" /><p role="alert" className="mt-3 text-sm font-semibold">{gallery.error}</p><Button variant="outline" className="mt-4" onClick={() => void gallery.refresh()}><RefreshCw />重新读取</Button></div>
-              </div>
-            ) : !gallery.state?.assets.length && !gallery.state?.missingAssets?.length && !hasActiveFilters ? (
-              <div className="grid min-h-72 place-items-center text-center text-muted-foreground">
-                <div><ImageIcon className="mx-auto size-12 opacity-55" /><p className="mt-3 text-sm font-semibold text-foreground">这个项目还没有图库图片</p><p className="mt-1 text-xs">可以完成资产出图，或直接从本地导入图片。</p><Button variant="outline" className="mt-4" onClick={() => setImportOpen(true)}><ImagePlus />导入图片</Button></div>
-              </div>
-            ) : !gallery.visibleAssets.length && !gallery.state?.missingAssets?.length ? (
-              <div className="grid min-h-72 place-items-center text-center text-muted-foreground">
-                <div><Search className="mx-auto size-10 opacity-55" /><p className="mt-3 text-sm font-semibold text-foreground">没有匹配的资产</p><p className="mt-1 text-xs">调整类型筛选或搜索关键词后重试。</p></div>
-              </div>
+            ) : catalog.error ? (
+              <div role="alert"><p>{catalog.error}</p><Button variant="outline" onClick={catalog.retry}>重新读取造型</Button></div>
             ) : (
-              <GalleryGrid
-                assets={gallery.visibleAssets}
-                missingAssets={gallery.state?.missingAssets}
-                compact={derivationOpen}
+              <GalleryStyleBrowser
+                key={projectId}
+                styles={catalog.styles}
+                organized={organized}
+                query={gallery.query}
+                enabledTypes={gallery.enabledTypes}
                 imageUrl={thumbnailUrl}
                 selectedImageIds={gallery.selectedImageIds}
-                onOpen={gallery.openLightbox}
-                onToggleSelection={gallery.toggleSelection}
-                onDeleteAsset={(asset) => void deleteImages(asset, asset.currentImageId, "asset")}
+                onOpen={async (style) => {
+                  if (!style.assetId) return
+                  await gallery.ensureAsset(style.assetId)
+                  gallery.openLightbox(style.assetId)
+                }}
+                onSelect={async (style, checked) => {
+                  if (!style.assetId || !style.currentImageId) return
+                  await gallery.ensureAsset(style.assetId)
+                  gallery.toggleSelection(style.currentImageId, checked)
+                }}
+                onDelete={async (style) => {
+                  if (!style.assetId || !style.currentImageId) return
+                  const asset = await gallery.ensureAsset(style.assetId)
+                  await deleteImages(asset, style.currentImageId, "asset")
+                }}
               />
-            )}
-            {gallery.hasMoreAssets && (
-              <div className="mt-4 flex justify-center">
-                <Button variant="outline" onClick={() => void gallery.loadMoreAssets()} disabled={gallery.loadingMore}>
-                  {gallery.loadingMore && <LoaderCircle className="animate-spin" />}
-                  加载更多（已显示 {gallery.visibleAssets.length} / {gallery.matchingAssetCount}）
-                </Button>
-              </div>
             )}
           </main>
 
@@ -391,6 +397,8 @@ export function GalleryDialog({
         onOpenChange={gallery.setLightboxOpen}
         asset={gallery.lightboxAsset}
         primaryGroup={gallery.lightboxPrimaryGroup}
+        imageGroups={gallery.lightboxGroups}
+        organized={organized}
         imageGroupLoading={gallery.lightboxImageGroupLoading}
         imageGroupError={gallery.lightboxImageGroupError}
         retryImageGroup={gallery.retryLightboxImageGroup}

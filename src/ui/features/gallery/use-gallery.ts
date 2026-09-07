@@ -267,7 +267,16 @@ export function useGallery({
     ? imageGroupStates.get(lightboxAssetId) ?? null
     : null
 
+  React.useEffect(() => {
+    if (lightboxAssetId) void loadImageGroup(lightboxAssetId, true)
+  }, [lightboxAssetId, lightboxAsset?.versionGeneration])
+
   return {
+    ensureAsset: async (assetId: string) => {
+      const asset = knownAssets.current.get(assetId) ?? await loadAssetVersions(assetId)
+      if (!asset) throw new Error("造型图片读取失败，请刷新重试")
+      return asset
+    },
     clearSelection,
     ...imageDetails,
     enabledTypes,
@@ -279,6 +288,7 @@ export function useGallery({
       : false,
     lightboxAsset,
     lightboxPrimaryGroup: lightboxImageGroup?.detail ?? null,
+    lightboxGroups: lightboxImageGroup?.groups ?? [],
     lightboxImageGroupError: lightboxImageGroup?.error ?? "",
     lightboxImageGroupLoading: lightboxImageGroup?.loading ?? false,
     lightboxVersionError: lightboxAssetId ? versionPages.get(lightboxAssetId)?.error ?? "" : "",
@@ -298,7 +308,6 @@ export function useGallery({
     matchingAssetCount,
     openLightbox: (assetId: string) => {
       setLightboxAssetId(assetId)
-      void loadImageGroup(assetId)
       void loadAssetVersions(assetId)
     },
     projectId,

@@ -9,6 +9,7 @@ import { safeMessage } from "@/lib/error-message"
 type SharedRef<T> = { current: T }
 
 export type ImageGroupState = {
+  groups: readonly GalleryImageGroupDetail[]
   detail: GalleryImageGroupDetail | null
   loading: boolean
   error: string
@@ -46,6 +47,7 @@ export function useGalleryImageGroups({
     const request = (requests.current.get(assetId) ?? 0) + 1
     requests.current.set(assetId, request)
     setStates((current) => new Map(current).set(assetId, {
+      groups: current.get(assetId)?.groups ?? [],
       detail: current.get(assetId)?.detail ?? null,
       loading: true,
       error: "",
@@ -54,10 +56,8 @@ export function useGalleryImageGroups({
       const list = await adapter.listImageGroups({ projectId, assetId })
       const primary = list.groups.find((group) => group.groupType === "primary")
       if (!primary) throw new Error("视觉资产缺少主图组")
-      const detail = await adapter.getImageGroup({
-        projectId,
-        groupId: primary.groupId,
-      })
+      const groups = await Promise.all(list.groups.map((group) => adapter.getImageGroup({ projectId, groupId: group.groupId })))
+      const detail = groups.find((group) => group.groupId === primary.groupId)!
       if (detail.assetId !== assetId
         || detail.groupId !== primary.groupId
         || detail.currentVersionId !== primary.currentVersionId) {
@@ -67,6 +67,7 @@ export function useGalleryImageGroups({
         || activeProjectId.current !== requestProjectId
         || requests.current.get(assetId) !== request) return
       setStates((current) => new Map(current).set(assetId, {
+        groups,
         detail,
         loading: false,
         error: "",
@@ -76,6 +77,7 @@ export function useGalleryImageGroups({
         || activeProjectId.current !== requestProjectId
         || requests.current.get(assetId) !== request) return
       setStates((current) => new Map(current).set(assetId, {
+        groups: current.get(assetId)?.groups ?? [],
         detail: current.get(assetId)?.detail ?? null,
         loading: false,
         error: safeMessage(groupError, "主图组读取失败"),

@@ -6,6 +6,10 @@ import { join } from 'node:path';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
 import { writeCurrentFormalAssets, readCurrentFormalAssets } from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
+import { Readable } from 'node:stream';
+import { createGalleryApiRouteHandler } from '../src/server/routes/api/gallery-api-routes.mjs';
+import * as http from '../src/server/server-http.mjs';
+import { GalleryAdapter } from '../src/ui/services/gallery-adapter.mjs';
 
 const fixture = async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'gallery-entity-'));
@@ -50,11 +54,30 @@ test('current project catalog removes unused formal styles while retaining free 
   } });
   const current = await readCurrentFormalAssets(f.root);
   await writeCurrentFormalAssets(f.root, { expectedSha256: current.sha256, operationId: 'republish',
-    assets: [{ ...f.assets[0], productionNotes: '人工修正后制作说明' }] });
+    assets: [{ ...f.assets[0], assetName: '小明（夏季校服）', productionNotes: '人工修正后制作说明' }] });
   const result = (await createGalleryService(f.options).listStyles({ projectId: 'p' })).styles;
   assert.equal(result.length, 2);
   const formal = result.find((style) => style.currentFormalBinding);
   assert.equal(formal.galleryStyleId, before[0].galleryStyleId);
   assert.equal(formal.description, '人工修正后制作说明');
+  assert.equal(formal.name, '夏季校服');
   assert.ok(result.some((style) => style.galleryStyleId === free.galleryStyleId));
+});
+
+test('gallery adapter reads current style covers and entity grouping from the real API, including imageless styles', async (t) => {
+  const f = await fixture(t);
+  const handler = createGalleryApiRouteHandler(http);
+  const adapter = new GalleryAdapter({ fetchImpl: async (url, init) => {
+    const request = Object.assign(Readable.from([]), { method: init.method, url, headers: {} });
+    let status;
+    let body;
+    await handler(request, { writeHead: (value) => { status = value; }, end: (value) => { body = value; } },
+      url, { galleryService: f.gallery });
+    return { ok: status === 200, json: async () => JSON.parse(body) };
+  } });
+  const catalog = await adapter.listStyles({ projectId: 'p' });
+  assert.equal(catalog.styles.length, 3);
+  assert.equal(catalog.styles[0].assetId, 'CHAR-001-EP1');
+  assert.equal(catalog.styles[0].currentImageId, null);
+  assert.equal(catalog.styles[0].entity.defaultStyleId, catalog.styles[0].galleryStyleId);
 });

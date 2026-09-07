@@ -59,17 +59,12 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(lightbox, /loadMoreVersions/u);
   assert.match(lightbox, /detail\?\.revisionInstruction/u);
   assert.doesNotMatch(lightbox, /selectedVersion\.revisionInstruction/u);
-  assert.match(lightbox, /groupVersions\(versions, primaryGroup\)/u);
   assert.match(lightbox, /primaryGroup\.currentVersionId/u);
   assert.doesNotMatch(lightbox, /group\.id === "primary"/u);
   assert.doesNotMatch(lightbox, /Date\.parse\(right\.createdAt\) - Date\.parse\(left\.createdAt\)/u);
   assert.match(lightbox, /view === "group"/u);
-  assert.match(lightbox, /groups\.length > 1 \? "group" : "detail"/u);
   assert.match(lightbox, /<DialogDescription className="sr-only">选择要查看的图片/u);
   assert.match(lightbox, /setView\("detail"\)/u);
-  assert.match(lightbox, /<ArrowLeft \/>图片组/u);
-  assert.match(lightbox, /groups\.length > 1 && \(/u);
-  assert.match(lightbox, /if \(groups\.length > 1\) setView\("group"\)/u);
   assert.doesNotMatch(lightbox, />\{group\.label\}<|个\{activeGroup\.label\}版本|所属分组/u);
   assert.doesNotMatch(lightbox, /图片用途分组/u);
   assert.match(lightbox, /大图与历史版本/u);
@@ -79,8 +74,6 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(lightbox, /md:grid-cols-\[minmax\(0,1fr\)_20rem\]/u);
   assert.match(lightbox, /md:border-t-0 md:border-l/u);
   assert.match(lightbox, /selectedVersion\.outputPurpose === "primary"/u);
-  assert.match(lightbox, /version\.derivationTitle/u);
-  assert.match(lightbox, /version\.derivationPresetId/u);
   assert.doesNotMatch(lightbox, /生成角色三视图/u);
   assert.match(dialog, /GalleryDerivationDrawer/u);
   assert.match(dialog, /GalleryToolRail/u);
@@ -122,7 +115,6 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(grid, /key=\{primary\.imageId\}/u);
   assert.match(grid, /key=\{turnaround\.imageId\}/u);
   assert.doesNotMatch(grid, /setLoaded\(false\)[\s\S]*\[version\.imageId\]/u);
-  assert.match(lightbox, /columns-2 gap-2[\s\S]*break-inside-avoid/u);
   assert.doesNotMatch(grid, /blur-xl|opacity-25/u);
   assert.doesNotMatch(grid, />主图<|>三视图<|>新</u);
   assert.doesNotMatch(grid, /overflow-x-auto|编组成员/u);

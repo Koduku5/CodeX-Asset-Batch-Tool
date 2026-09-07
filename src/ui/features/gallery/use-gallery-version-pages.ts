@@ -74,14 +74,13 @@ export function useGalleryVersionPages({
           code: "GALLERY_VERSION_PAGE_CHANGED",
         })
       }
-      const base = knownAssets.current.get(assetId)
-      if (base) {
-        knownAssets.current.set(assetId, page.asset)
-        setState((current) => current ? {
-          ...current,
-          assets: current.assets.map((asset) => asset.assetId === assetId ? page.asset : asset),
-        } : current)
-      }
+      knownAssets.current.set(assetId, page.asset)
+      setState((current) => current ? {
+        ...current,
+        assets: current.assets.some((asset) => asset.assetId === assetId)
+          ? current.assets.map((asset) => asset.assetId === assetId ? page.asset : asset)
+          : [...current.assets, page.asset],
+      } : { version: 1, projectId: requestProjectId, assets: [page.asset] })
       setVersionPages((current) => {
         const existing = offset ? current.get(assetId)?.versions ?? [] : []
         const merged = new Map(existing.map((version) => [version.imageId, version]))
@@ -96,6 +95,7 @@ export function useGalleryVersionPages({
           error: "",
         })
       })
+      return page.asset
     } catch (versionError) {
       if (requestContext !== contextVersion.current
         || activeProjectId.current !== requestProjectId

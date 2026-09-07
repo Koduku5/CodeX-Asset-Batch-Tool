@@ -55,6 +55,7 @@ export const styleDto = (style, context, receiptsByKey) => {
   } : null;
   return {
     ...publicStyle,
+    assetId: currentFormalBinding?.assetId ?? first?.assetId ?? null,
     entity: context.entities?.get(style.entityId) ?? {
       entityId: style.entityId, name: style.name, defaultStyleId: null, defaultReason: '来源尚未确认基础形态'
     },

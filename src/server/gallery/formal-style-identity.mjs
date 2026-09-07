@@ -68,7 +68,7 @@ export const readFormalStyleIdentity = async (context, stored) => {
       defaults.set(entityId, candidates);
       const existing = stored.find((style) => style.galleryStyleId === galleryStyleId);
       const style = normalizeStyle({ galleryStyleId, entityId, assetType: asset.category,
-        name: label(row.assetName, entity.name), description: asset.productionNotes ?? '',
+        name: label(asset.assetName, entity.name), description: asset.productionNotes ?? '',
         creationSource: existing?.creationSource ?? { projectId: context.id,
           seasonNumber: series?.settings?.seasonNumber ?? null, galleryStyleId },
         firstFormalBinding: existing?.firstFormalBinding ?? { projectId: context.id,

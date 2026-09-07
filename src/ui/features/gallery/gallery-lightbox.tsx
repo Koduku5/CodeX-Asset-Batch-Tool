@@ -40,56 +40,13 @@ import type {
   GalleryNotify,
   GalleryVersion,
 } from "@/features/gallery/gallery-types"
+import { GalleryProductGrid, galleryVersionGroups } from "./gallery-product-grid"
 import { cn } from "@/lib/utils"
 
 const formatDateTime = (value: string) => new Intl.DateTimeFormat("zh-CN", {
   dateStyle: "medium",
   timeStyle: "short",
 }).format(new Date(value))
-
-type VersionGroup = {
-  id: string
-  label: string
-  versions: GalleryVersion[]
-  currentVersionId: string | null
-}
-
-const groupLabel = (version: GalleryVersion) => version.derivationTitle ?? "其他衍生图"
-
-const groupId = (version: GalleryVersion) => version.derivationPresetId
-    ? `preset:${version.derivationPresetId}`
-    : `legacy:${version.outputPurpose}:${version.derivationTitle ?? "other"}`
-
-const groupVersions = (
-  versions: readonly GalleryVersion[],
-  primaryGroup: GalleryImageGroupDetail,
-): VersionGroup[] => {
-  const byImageId = new Map(versions.map((version) => [version.imageId, version]))
-  const primaryVersions = [primaryGroup.currentVersion, ...primaryGroup.historyVersions]
-    .flatMap((member) => {
-      const version = byImageId.get(member.imageId)
-      return version ? [version] : []
-    })
-  const groups = new Map<string, VersionGroup>()
-  for (const version of versions) {
-    if (version.outputPurpose === "primary") continue
-    const id = groupId(version)
-    const existing = groups.get(id)
-    if (existing) existing.versions.push(version)
-    else groups.set(id, {
-      id,
-      label: groupLabel(version),
-      versions: [version],
-      currentVersionId: null,
-    })
-  }
-  return [{
-    id: primaryGroup.groupId,
-    label: "资产主图",
-    versions: primaryVersions,
-    currentVersionId: primaryGroup.currentVersionId,
-  }, ...[...groups.values()].sort((left, right) => left.label.localeCompare(right.label, "zh-CN"))]
-}
 
 function VersionBadge({ version }: { version: GalleryVersion }) {
   const variant = version.reviewStatus === "pending"
@@ -174,6 +131,8 @@ export function GalleryLightbox({
   onOpenChange,
   asset,
   primaryGroup,
+  imageGroups,
+  organized,
   imageGroupLoading,
   imageGroupError,
   retryImageGroup,
@@ -201,6 +160,8 @@ export function GalleryLightbox({
   onOpenChange: (open: boolean) => void
   asset: GalleryAsset | null
   primaryGroup: GalleryImageGroupDetail | null
+  imageGroups: readonly GalleryImageGroupDetail[]
+  organized: boolean
   imageGroupLoading: boolean
   imageGroupError: string
   retryImageGroup: () => void | Promise<unknown>
@@ -229,8 +190,8 @@ export function GalleryLightbox({
   const [imageFailed, setImageFailed] = React.useState(false)
   const versions = React.useMemo(() => [...(asset?.versions ?? [])], [asset?.versions])
   const groups = React.useMemo(
-    () => primaryGroup ? groupVersions(versions, primaryGroup) : [],
-    [primaryGroup, versions],
+    () => primaryGroup ? galleryVersionGroups(versions, imageGroups) : [],
+    [primaryGroup, imageGroups, versions],
   )
   const selectedVersion = versions.find((version) => version.imageId === selectedImageId)
     ?? versions.find((version) => version.imageId === primaryGroup?.currentVersionId)
@@ -242,7 +203,7 @@ export function GalleryLightbox({
 
   React.useEffect(() => {
     if (open && asset && primaryGroup) {
-      setView(groups.length > 1 ? "group" : "detail")
+      setView("group")
       setSelectedImageId(primaryGroup.currentVersionId)
     }
     else {
@@ -312,34 +273,10 @@ export function GalleryLightbox({
             <DialogDescription className="sr-only">选择要查看的图片。</DialogDescription>
           </DialogHeader>
           <ScrollArea className="min-h-0">
-            <div className="columns-2 gap-2 p-3 sm:columns-3 sm:p-4">
-              {groups.map((group) => {
-                const cover = group.currentVersionId
-                  ? group.versions.find((version) => version.imageId === group.currentVersionId)
-                  : group.versions[0]
-                if (!cover) return null
-                return (
-                  <button
-                    type="button"
-                    key={group.id}
-                    className="group mb-2 block w-full break-inside-avoid overflow-hidden rounded-lg bg-transparent text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                    onClick={() => {
-                      setSelectedImageId(cover.imageId)
-                      setView("detail")
-                    }}
-                    aria-label={`查看${group.label}`}
-                  >
-                    <span className="relative block overflow-hidden">
-                      <img
-                        src={thumbnailUrl(cover.imageId)}
-                        alt={`${asset.assetName}，${group.label}`}
-                        className="block h-auto w-full transition-[filter,transform] duration-200 group-hover:scale-[1.01] group-hover:brightness-95"
-                      />
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
+            <GalleryProductGrid groups={groups} organized={organized} thumbnailUrl={thumbnailUrl} onPick={(imageId) => {
+              setSelectedImageId(imageId)
+              setView("detail")
+            }} />
           </ScrollArea>
         </DialogContent>
       </Dialog>
@@ -351,16 +288,15 @@ export function GalleryLightbox({
       open={open}
       onOpenChange={(next) => {
         if (next) return
-        if (groups.length > 1) setView("group")
-        else onOpenChange(false)
+        setView("group")
       }}
     >
       <DialogContent className="grid h-[min(96dvh,64rem)] max-w-[min(98vw,96rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
         <DialogHeader className="border-b px-5 py-4 sm:px-6">
           <div className="flex flex-wrap items-center gap-2">
-            {groups.length > 1 && (
+            {groups.length > 0 && (
               <Button variant="ghost" size="sm" className="-ml-2" onClick={() => setView("group")}>
-                <ArrowLeft />图片组
+                <ArrowLeft />造型图片
               </Button>
             )}
             <DialogTitle>{asset.assetName}</DialogTitle>
@@ -371,6 +307,7 @@ export function GalleryLightbox({
           </div>
           <DialogDescription>
             {activeGroup.versions.length} 个版本 · {formatDateTime(selectedVersion.createdAt)}
+            {activeGroup.sourceImageId && <span className="mt-1 block break-all text-xs">制作来源版本：{activeGroup.sourceImageId}</span>}
           </DialogDescription>
         </DialogHeader>
 

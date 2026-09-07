@@ -32,6 +32,20 @@ export const createGalleryApiRouteHandler = (context) => {
         : operation()
     );
 
+    if (resource === 'styles') {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        const catalog = await services.galleryService.listStyles({ projectId });
+        sendJson(response, 200, { ok: true, data: { ...catalog, styles: catalog.styles.map((style) => ({
+          galleryStyleId: style.galleryStyleId, entityId: style.entityId, entity: style.entity,
+          name: style.name, description: style.description, assetType: style.assetType,
+          assetId: style.assetId, currentImageId: style.currentImageId
+        })) } });
+      } catch (error) { throw serviceHttpError(error); }
+      return;
+    }
+
     if (!resource) {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);

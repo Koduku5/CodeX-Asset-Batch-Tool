@@ -412,7 +412,19 @@ export type GalleryOperationPolicy = {
   readonly message: string
 }
 
+export type GalleryStyle = {
+  readonly galleryStyleId: string
+  readonly entityId: string
+  readonly name: string
+  readonly description: string
+  readonly assetType: GalleryAssetType
+  readonly assetId: string | null
+  readonly currentImageId: string | null
+  readonly entity: { readonly entityId: string; readonly name: string; readonly defaultStyleId: string | null; readonly defaultReason: string }
+}
+
 export type GalleryAdapterLike = {
+  listStyles(input: { projectId: string }): Promise<{ version: 1; projectId: string; styles: readonly GalleryStyle[] }>
   imageUrl(input: { projectId: string; imageId: string }): string
   thumbnailUrl(input: { projectId: string; imageId: string }): string
   trashImageUrl(input: { projectId: string; deletionId: string; imageId: string }): string

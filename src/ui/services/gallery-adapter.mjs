@@ -28,6 +28,7 @@ import {
   validateVersionPage
 } from './gallery-adapter-contracts.mjs';
 import { GalleryLifecycleAdapterBase } from './gallery-lifecycle-adapter.mjs';
+import { validateStyleCatalog } from './gallery-style-contract.mjs';
 export { GalleryAdapterError } from './gallery-adapter-contracts.mjs';
 export class GalleryAdapter extends GalleryLifecycleAdapterBase {
   constructor({
@@ -78,6 +79,14 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
     return browserApiResourceUrl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/thumbnail`);
+  }
+
+  async listStyles({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    const catalog = await this.request(`/api/projects/${encodeURIComponent(id)}/gallery/styles`,
+      { method: 'GET' }, validateStyleCatalog, '读取图库造型');
+    if (catalog.projectId !== id) fail('PROJECT_MISMATCH', '图库造型不属于当前项目');
+    return catalog;
   }
 
   async getState({ projectId: requestedProjectId }) {

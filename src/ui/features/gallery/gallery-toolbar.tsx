@@ -7,6 +7,7 @@ import { SegmentedFilter } from "@/components/ui/segmented-filter"
 import { GALLERY_ASSET_TYPES } from "@/features/gallery/gallery-constants"
 import type { GalleryAssetType } from "@/features/gallery/gallery-types"
 import { cn } from "@/lib/utils"
+import { Switch } from "@/components/ui/switch"
 
 const GALLERY_TYPE_OPTIONS: readonly { value: "all" | GalleryAssetType; label: string }[] = [
   { value: "all", label: "全部" },
@@ -15,7 +16,7 @@ const GALLERY_TYPE_OPTIONS: readonly { value: "all" | GalleryAssetType; label: s
 
 export function GalleryToolbar({
   actions, derivationOpen, enabledTypes, showAllTypes, showOnlyType,
-  query, setQuery, refresh, refreshing, loading, projectId,
+  query, setQuery, refresh, refreshing, loading, projectId, organized, setOrganized,
 }: {
   actions?: ReactNode
   derivationOpen: boolean
@@ -28,6 +29,8 @@ export function GalleryToolbar({
   refreshing: boolean
   loading: boolean
   projectId: string | null
+  organized: boolean
+  setOrganized: (value: boolean) => void
 }) {
   const activeType: "all" | GalleryAssetType = enabledTypes.size === 1
     ? [...enabledTypes][0] ?? "all"
@@ -48,6 +51,7 @@ export function GalleryToolbar({
         {actions && <div className="flex justify-end lg:col-start-3 lg:row-start-1">{actions}</div>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <label className="mr-auto flex cursor-pointer items-center gap-2 text-sm"><Switch checked={organized} onCheckedChange={setOrganized} aria-label="收纳" />收纳</label>
         <div className="relative w-full min-w-0 sm:w-72">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={query} onChange={(event) => setQuery(event.target.value)} className="pr-8 pl-8" placeholder="搜索资产 ID 或名称" aria-label="搜索资产 ID 或名称" />

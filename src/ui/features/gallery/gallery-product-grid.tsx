@@ -1,0 +1,48 @@
+import type { GalleryImageGroupDetail, GalleryVersion } from "./gallery-types"
+
+export type VersionGroup = {
+  id: string; label: string; versions: GalleryVersion[]; currentVersionId: string
+  sourceImageId: string | null
+}
+
+export const galleryVersionGroups = (versions: readonly GalleryVersion[], details: readonly GalleryImageGroupDetail[]): VersionGroup[] => {
+  const byId = new Map(versions.map((version) => [version.imageId, version]))
+  return details.map((detail) => {
+    const members = [detail.currentVersion, ...detail.historyVersions]
+    const memberIds = new Set(members.map((version) => version.imageId))
+    const byMemberId = new Map(members.map((version) => [version.imageId, version]))
+    let root = detail.currentVersion
+    const visited = new Set<string>()
+    while (root.parentImageId && memberIds.has(root.parentImageId) && !visited.has(root.imageId)) {
+      visited.add(root.imageId)
+      root = byMemberId.get(root.parentImageId)!
+    }
+    return { id: detail.groupId, label: detail.groupType === "primary" ? "造型主图"
+      : byId.get(detail.currentVersionId)?.derivationTitle ?? (detail.purpose === "turnaround" ? "三视图" : detail.purpose),
+      versions: members.flatMap((member) => byId.has(member.imageId) ? [{ ...byId.get(member.imageId)!, reviewStatus: member.reviewStatus }] : []),
+      currentVersionId: detail.currentVersionId,
+      sourceImageId: detail.groupType === "primary" ? null : root.parentImageId }
+  })
+}
+
+export function GalleryProductGrid({ groups, organized, thumbnailUrl, onPick }: {
+  groups: readonly VersionGroup[]; organized: boolean; thumbnailUrl: (imageId: string) => string
+  onPick: (imageId: string) => void
+}) {
+  const cards = (members: readonly VersionGroup[]) => <div className="grid grid-cols-2 items-start gap-3 sm:grid-cols-3">
+    {members.map((group) => <button key={group.id} type="button" onClick={() => onPick(group.currentVersionId)}
+      className="min-w-0 overflow-hidden rounded-lg border bg-card text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      aria-label={`查看${group.label}`}>
+      <img src={thumbnailUrl(group.currentVersionId)} alt={group.label} className="h-40 w-full object-contain" />
+      <span className="block px-2 pt-2 text-sm font-medium">{group.label}</span>
+      <span className="block break-all px-2 pb-2 text-[10px] text-muted-foreground">{group.sourceImageId ? `来源版本 ${group.sourceImageId}` : "本造型主图"}</span>
+    </button>)}
+  </div>
+  if (!organized) return <div className="p-4">{cards(groups)}</div>
+  const sources = new Map<string, VersionGroup[]>()
+  for (const group of groups) sources.set(group.sourceImageId ?? "primary", [...(sources.get(group.sourceImageId ?? "primary") ?? []), group])
+  return <div className="space-y-3 p-4">{[...sources].map(([source, members]) => <details key={source} open className="rounded-lg border p-3">
+    <summary className="cursor-pointer break-all text-xs font-medium">{source === "primary" ? "造型主图" : `制作来源版本 ${source}`} · {members.length} 项</summary>
+    <div className="mt-3">{cards(members)}</div>
+  </details>)}</div>
+}
