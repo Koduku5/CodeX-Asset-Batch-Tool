@@ -8,7 +8,7 @@ import { safeMessage } from "@/lib/error-message"
 import { cn } from "@/lib/utils"
 import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
 
-type Source = { imageId: string; assetName: string; assetType: GalleryAsset["assetType"] }
+type Source = { imageId: string; assetId: string; assetName: string; assetType: GalleryAsset["assetType"] }
 export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets, imageIds, adapter, notify, onCreated }: {
   open: boolean; onOpenChange: (open: boolean) => void; projectId: string | null
   assets: readonly GalleryAsset[]; imageIds?: readonly string[]; adapter: GalleryAdapterLike
@@ -42,7 +42,7 @@ export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets,
     const selected = selection.current
     setSource(selected.assets.length === 1 ? {
       imageId: selected.imageIds?.[0] ?? selected.assets[0]!.currentImageId,
-      assetName: selected.assets[0]!.assetName, assetType: selected.assets[0]!.assetType,
+      assetId: selected.assets[0]!.assetId, assetName: selected.assets[0]!.assetName, assetType: selected.assets[0]!.assetType,
     } : null)
     if (!open || !projectId) return
     setLoading(true)
@@ -56,7 +56,7 @@ export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets,
     }).finally(() => { if (version === requestVersion.current) setLoading(false) })
   }, [adapter, open, projectId])
   const change = () => { requestId.current = ""; setError("") }
-  const sourceStyle = styles.find((style) => style.images?.some((image) => image.imageId === source?.imageId))
+  const sourceStyle = styles.find((style) => (style.assetId ?? style.galleryStyleId) === source?.assetId)
   const targets = styles.filter((style) => style.entityId === sourceStyle?.entityId && style.galleryStyleId !== sourceStyle.galleryStyleId)
   const validTarget = targetMode === "supplementary" || identityInstruction.trim() && (targetMode === "existing" ? targetId : targetName.trim() && description.trim())
   const submit = async () => {

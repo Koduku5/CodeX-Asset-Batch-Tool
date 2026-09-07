@@ -9,7 +9,6 @@ export type GalleryStyle = {
   readonly assetId: string | null
   readonly currentImageId: string | null
   readonly coverImageId?: string | null
-  readonly images?: readonly { imageId: string }[]
   readonly entity: { readonly entityId: string; readonly name: string; readonly defaultStyleId: string | null; readonly defaultReason: string }
 }
 

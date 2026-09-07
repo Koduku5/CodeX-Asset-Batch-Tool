@@ -39,6 +39,9 @@ for (const projectKind of ["ordinary", "series", "external"]) for (const formal 
     assert.equal(c1.sourceReference.imageId, b2.imageIds[0]);
     assert.equal(c1.sourceReference.galleryStyleId, b1.imageOwner.galleryStyleId);
     assert.equal(c1.parentImageId, null);
+    assert.equal(c1.sourceReference.sha256, hash(revisedPng));
+    assert.equal(c1.outputPath.split('/').at(-3), b1.outputPath.split('/').at(-3));
+    assert.match(c1.outputPath, /小明--/u);
     const styles = (await f.gallery.listStyles({ projectId: 'p' })).styles;
     styleB = styles.find((style) => style.galleryStyleId === b1.imageOwner.galleryStyleId);
     const styleC = styles.find((style) => style.galleryStyleId === c1.imageOwner.galleryStyleId);
