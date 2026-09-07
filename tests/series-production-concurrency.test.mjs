@@ -7,7 +7,6 @@ import { createHash } from 'node:crypto';
 import { SeriesAssetLibrary } from '../src/server/series-assets.mjs';
 import { createSeriesProductionService } from '../src/server/series-production-service.mjs';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
-import { createGalleryRevisionService } from '../src/server/gallery-revision-service.mjs';
 import { createProjectExecutionCoordinator } from '../src/server/project-execution-coordinator.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
@@ -20,7 +19,7 @@ const writeJson = async (path, value) => {
 };
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 
-test('revision preparation serializes source imports and never publishes an unadopted temporary main', { timeout: 60_000 }, async (t) => {
+test('ordinary preparation serializes reference synchronization without publishing temporary images', { timeout: 60_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'series-preparation-race-'));
   let release;
   let preparation;
@@ -44,15 +43,18 @@ test('revision preparation serializes source imports and never publishes an unad
   let preparationLease;
   const entered = new Promise((resolve) => { enter = resolve; });
   const gate = new Promise((resolve) => { release = resolve; });
-  const revisions = createGalleryRevisionService({ galleryService: gallery, resolveProjectRoot,
-    materializeProjectRuntime: async () => {
-      preparationLease = await readProjectExecutionLease(join(projects[1].projectRoot, 'cache/screenplay'));
-      enter();
-      await gate;
-    } });
   const coordinator = createProjectExecutionCoordinator({ resolveProjectRoot });
+  let holdNextPreparation = false;
   const service = createSeriesProductionService({ workspace, galleryService: gallery,
-    galleryRevisionService: revisions, withIdle: coordinator.withProjectExecution });
+    withIdle: (id, operation) => coordinator.withProjectExecution(id, async () => {
+      if (id === 's2' && holdNextPreparation) {
+        holdNextPreparation = false;
+        preparationLease = await readProjectExecutionLease(join(projects[1].projectRoot, 'cache/screenplay'));
+        enter();
+        await gate;
+      }
+      return operation();
+    }) });
   const base = { category: 'characters', scriptSetting: 'base', productionNotes: 'new costume', appearanceCount: 1 };
   const rows = (n) => ['A', 'B'].map((name, index) => ({ ...base, sourceOrder: index + 1,
     assetId: `CHAR-00${index + 1}-EP1-S0${n}`, assetName: name, entityName: name, internalEntityId: name, internalAssetId: name,
@@ -77,19 +79,21 @@ test('revision preparation serializes source imports and never publishes an unad
   };
   await publishSource('A');
   await service.sync('s2');
+  holdNextPreparation = true;
   preparation = service.prepareGeneration('s2');
   await entered;
-  assert.ok(preparationLease, 'revision creation must remain inside the project execution lease');
+  assert.ok(preparationLease, 'series synchronization owns the project execution lease');
   await publishSource('B');
   const concurrentSync = service.sync('s2');
-  // With the old implementation this import completes while createBatch is blocked;
-  // preparation then overwrites its temporaryImageId with a stale document.
+  // Another source may appear while this project's preparation holds its lease.
   await Promise.race([concurrentSync, new Promise((resolve) => setTimeout(resolve, 100))]);
   release();
   await Promise.all([preparation, concurrentSync]);
   const state = (await service.sync('s2')).assets.find((asset) => asset.assetName === 'B');
-  assert.equal(state.status, 'needs_revision');
-  assert.ok(state.temporaryImageId);
+  assert.equal(state.status, 'awaiting_derivation');
+  assert.equal(state.temporaryImageId, undefined);
+  assert.equal(state.referenceImageId, `img-${hash('B')}`);
+  assert.equal((await gallery.list({ projectId: 's2' })).assets.length, 0);
   const visual = (await library.read(series.seriesId)).visuals.find((v) => v.sourceProjectId === 's2' && v.name === 'B');
   assert.equal(visual.provisional, true);
   assert.equal(visual.currentImage, undefined);

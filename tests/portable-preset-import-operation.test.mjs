@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -58,14 +59,17 @@ const makeHarness = (presets, activePresetId) => {
   };
 };
 
-test('portable preset UI operation executes planning, both fences, atomic commit, and selection behavior', async (t) => {
+test('portable preset UI operation executes planning, both fences, atomic commit, and selection behavior', { timeout: 60_000 }, async (t) => {
+  const cacheRoot = await mkdtemp(join(tmpdir(), 'preset-ui-vite-'));
+  t.after(() => rm(cacheRoot, { recursive: true, force: true }));
   const vite = await createServer({
     appType: 'custom',
     configFile: false,
     logLevel: 'silent',
     root: projectRoot,
+    cacheDir: cacheRoot,
     resolve: { alias: { '@': join(projectRoot, 'src', 'ui') } },
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null },
   });
   try {
     const { planRouteImport } = await vite.ssrLoadModule(
