@@ -37,10 +37,33 @@ test('free styles publish without formal usage; missing sources wait and ingest 
   assert.equal(local.assetId, null);
   assert.equal(local.images[0].crossSeasonSource.imageId, sourceId);
   assert.deepEqual((await f.gallery.readImage({ projectId: 's2', imageId: local.currentImageId })).bytes, png);
+  const receipt = JSON.parse(await readFile(join(f.projects[1].projectRoot, '.ka/state/gallery/receipts', `${local.currentImageId}.json`), 'utf8'));
+  assert.match(receipt.source.path, /^输出\/资产图\/角色\/[^/]+--[a-f0-9]{16}\/[^/]+--[a-f0-9]{16}\//u);
   const shared = await f.library.read(f.series.seriesId);
   assert.equal(shared.seasons.length, 0);
   assert.equal(shared.visuals.length, 1);
   assert.equal(validateSeriesStyleCatalog(await f.service.list('s2')).styles.length, 1);
+});
+
+test('an older pending series intake keeps its original delivery path through recovery', async (t) => {
+  const f = await fixture(t);
+  await f.service.sync('s1');
+  await f.service.take('s2', { action: 'take', galleryStyleId: f.style.galleryStyleId });
+  await f.addImage('s1', f.style, 'legacy-intake-source');
+  await f.service.sync('s1');
+  const image = (await f.library.read(f.series.seriesId)).visuals[0].currentImage;
+  const statePath = join(f.projects[1].projectRoot, '.ka/state/series/gallery.json');
+  const state = JSON.parse(await readFile(statePath, 'utf8'));
+  const entry = Object.values(state.entries)[0];
+  const imageId = `img-${hash('legacy-intake-pending')}`;
+  entry.pending = { image, imageId, createdAt: '2026-09-07T00:00:00.000Z' };
+  await writeFile(statePath, JSON.stringify(state));
+  await f.service.sync('s2');
+  const restarted = createSeriesGalleryService({ workspace: f.workspace, galleryService: f.gallery });
+  await restarted.sync('s2');
+  const receipt = JSON.parse(await readFile(join(f.projects[1].projectRoot, '.ka/state/gallery/receipts', `${imageId}.json`), 'utf8'));
+  assert.equal(receipt.source.path, `输出/资产图/跨季接图/${entry.style.galleryStyleId}/${imageId}.png`);
+  assert.equal((await f.gallery.getStyle({ projectId: 's2', galleryStyleId: entry.style.galleryStyleId })).currentImageId, imageId);
 });
 
 test('reanalysis retains a free visual and formal reuse projects its original creation source once', async (t) => {

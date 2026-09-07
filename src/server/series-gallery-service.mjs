@@ -8,11 +8,13 @@ import { assertStyleId, normalizeStyle } from './gallery/style-contracts.mjs';
 import { makePrimaryImageGroupId } from './gallery/service-contracts.mjs';
 import { fail } from './gallery/errors.mjs';
 import { captureProductOutputIdentity, persistProductOutputOwnership } from '../../engine/scripts/lib/image-revision/product-output-ownership.mjs';
+import { galleryIdentityFolder } from '../../engine/scripts/lib/gallery-output-layout.mjs';
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const pathFor = (project) => join(project.projectRoot, '.ka/state/series/gallery.json');
 const localId = (projectId, style) => `style-${hash(JSON.stringify([projectId, style.creationSource])).slice(0, 32)}`;
 const keyFor = (style) => `${style.creationSource.projectId}:${style.galleryStyleId}`;
+const categories = { characters: '角色', creatures: '生物', extras: '群演', scenes: '场景', props: '道具', external: '外部资产' };
 
 // This service consumes the same visual catalog as identity matching. Local
 // intake is a durable intent, independent of screenplay use and formal IDs.
@@ -70,15 +72,20 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
   const ingest = async (project, state, entry, visual) => {
     if (!entry.pending && !visual.currentImage) return;
     if (!entry.pending) {
-      entry.pending = { image: visual.currentImage, imageId: `img-${hash(randomUUID())}`,
-        createdAt: new Date().toISOString() };
+      const imageId = `img-${hash(randomUUID())}`;
+      const style = entry.style;
+      const folder = galleryIdentityFolder({ subject: style.entityName ?? style.name, form: style.name,
+        entityId: style.entityId, styleId: style.galleryStyleId });
+      entry.pending = { image: visual.currentImage, imageId,
+        createdAt: new Date().toISOString(),
+        relativePath: `输出/资产图/${categories[style.assetType]}/${folder}/${imageId}.png` };
       await save(project, state);
     }
     const pending = entry.pending;
     const bytes = await library.readImage(project.seriesAssets.seriesId, pending.image.imageId);
     const style = entry.style;
     const assetKey = `${style.assetType}:${style.galleryStyleId}`;
-    const relativePath = `输出/资产图/跨季接图/${style.galleryStyleId}/${pending.imageId}.png`;
+    const relativePath = pending.relativePath ?? `输出/资产图/跨季接图/${style.galleryStyleId}/${pending.imageId}.png`;
     const target = join(project.projectRoot, relativePath);
     await publishSeriesImage(project.projectRoot, target, bytes);
     await persistProductOutputOwnership({ galleryRoot: join(project.projectRoot, '.ka/state/gallery') }, {
