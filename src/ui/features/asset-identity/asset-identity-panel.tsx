@@ -59,7 +59,7 @@ function IdentityDialog({ projectId }: { projectId: string }) {
         <Button variant="outline" disabled={busy} onClick={() => void load()}>重新读取</Button></div> : null}
       {data ? <div className="space-y-4" aria-busy={busy}>
         {data.source ? <p className="break-all text-sm text-muted-foreground">来源：{data.source.filename}</p> : null}
-        {!data.groups.length && !data.pending.length ? <p className="text-sm text-muted-foreground">尚无明确分组资料。旧资产需确认主体关系；导入时可提供主体与造型列。</p> : null}
+        {!data.groups.length && !data.pending.length ? <p className="text-sm text-muted-foreground">尚无主体与造型资料。导入后会沿用资产名称中的主体与造型信息。</p> : null}
         {data.groups.map((group) => <fieldset key={group.entityId} disabled={busy} className="min-w-0 space-y-2 rounded-lg border p-3">
           <legend className="max-w-full break-words px-1 font-medium">{group.subjectName} · {categories[group.assetType]}</legend>
           <p className="text-sm">{group.defaultStyleId

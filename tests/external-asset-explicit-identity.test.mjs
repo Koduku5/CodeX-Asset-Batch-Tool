@@ -80,6 +80,73 @@ test('import, restart and replacement preserve grouped stable styles and chosen 
   assert.equal(JSON.stringify(formal).includes('entityId'), false);
 });
 
+test('three-column import groups names containing subject and costume without a review operation', async (t) => {
+  const f = await fixture(t);
+  f.matrices.sheets = ['角色', '生物', '群演', '场景', '道具'].map((name) => ({ name,
+    rows: [['资产ID', '资产名称', '制作说明'], ...(name === '角色' ? [
+      ['CHAR-001', '小明（校服）', '蓝白校服，保留人工说明'],
+      ['CHAR-002', '小明(礼服)', '黑色礼服，保留人工说明']
+    ] : [])] }));
+  await f.upload();
+  const listing = await f.service.getIdentity({ projectId: 'p' });
+  assert.equal(listing.pending.length, 0);
+  assert.equal(listing.groups.length, 1);
+  assert.equal(listing.groups[0].subjectName, '小明');
+  assert.deepEqual(listing.groups[0].styles.map((style) => style.name), ['校服', '礼服']);
+  const formal = JSON.parse(await readFile(f.storage.formalAssets, 'utf8'));
+  assert.deepEqual(formal.assets.map(({ assetName, productionNotes }) => ({ assetName, productionNotes })), [
+    { assetName: '小明（校服）', productionNotes: '蓝白校服，保留人工说明' },
+    { assetName: '小明(礼服)', productionNotes: '黑色礼服，保留人工说明' }
+  ]);
+  const restarted = createExternalAssetRegistrationService(f.options);
+  assert.deepEqual(await restarted.getIdentity({ projectId: 'p' }), listing);
+  await f.upload(restarted);
+  assert.deepEqual((await restarted.getIdentity({ projectId: 'p' })).groups, listing.groups);
+});
+
+test('name parsing keeps three required columns and preserves explicit identities when present', () => {
+  const standard = (name) => ({ sheets: ['角色', '生物', '群演', '场景', '道具'].map((sheet) => ({ name: sheet,
+    rows: [['资产ID', '资产名称', '制作说明'], ...(sheet === '角色' ? [['CHAR-001', name, '人工说明']] : [])] })) });
+  const row = validateExternalAssetWorkbookMatrices(standard(' 小明 （ 夏季校服 ） ')).identityRows[0];
+  assert.equal(row.subjectName, '小明'); assert.equal(row.formName, '夏季校服'); assert.deepEqual(row.reasons, []);
+  const explicit = standard('小明（校服）');
+  explicit.sheets[0].rows[0].push('主体', '造型');
+  explicit.sheets[0].rows[1].push('小明老师', '工作服');
+  const explicitRow = validateExternalAssetWorkbookMatrices(explicit).identityRows[0];
+  assert.equal(explicitRow.subjectName, '小明老师'); assert.equal(explicitRow.formName, '工作服');
+  for (const name of ['小明（校服)', '小明（ ）', '（校服）']) {
+    const malformed = validateExternalAssetWorkbookMatrices(standard(name)).identityRows[0];
+    assert.equal(malformed.subjectName, null); assert.equal(malformed.formName, null);
+  }
+  for (let index = 0; index < 3; index++) {
+    const missing = standard('小明（校服）'); missing.sheets[0].rows[1][index] = '';
+    assert.throws(() => validateExternalAssetWorkbookMatrices(missing), { code: 'EXTERNAL_ASSET_WORKBOOK_INVALID' });
+  }
+});
+
+test('real three-column XLSX imports its name identities through the existing upload service', async (t) => {
+  const f = await fixture(t);
+  const { loadArtifactTool } = await import('../engine/scripts/lib/load_artifact_tool.mjs');
+  const { Workbook, SpreadsheetFile } = await loadArtifactTool();
+  const workbook = Workbook.create();
+  for (const name of ['角色', '生物', '群演', '场景', '道具']) {
+    const sheet = workbook.worksheets.add(name);
+    sheet.getRange('A1:C1').values = [['资产ID', '资产名称', '制作说明']];
+    if (name === '角色') sheet.getRange('A2:C3').values = [
+      ['CHAR-001', '小明（校服）', '蓝色校服'], ['CHAR-002', '小明（礼服）', '黑色礼服']
+    ];
+  }
+  const xlsx = await SpreadsheetFile.exportXlsx(workbook);
+  const service = createExternalAssetRegistrationService({ resolveProjectRoot: async () => f.root,
+    materializeProjectRuntime: async () => {} });
+  await service.registerWorkbook({ projectId: 'p', filename: '人物.xlsx', stream: Readable.from([Buffer.from(xlsx.data)]) });
+  const view = await service.getIdentity({ projectId: 'p' });
+  assert.equal(view.pending.length, 0);
+  assert.equal(view.groups.length, 1);
+  assert.equal(view.groups[0].subjectName, '小明');
+  assert.deepEqual(view.groups[0].styles.map((style) => style.name), ['校服', '礼服']);
+});
+
 for (const usageFile of ['series-usage.json', 'asset-identity-usage.json']) {
 test(`${usageFile}: upstream semantic default survives actual Excel export and import without renaming a school uniform or asking for a new choice`, async (t) => {
   const source = await fixture(t);
