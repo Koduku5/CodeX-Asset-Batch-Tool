@@ -28,10 +28,11 @@ const versionDto = (receipt, index, groupId) => ({
   groupId,
   assetId: receipt.assetId,
   parentImageId: receipt.parentImageId,
+  ...(receipt.sourceReference ? { sourceImageId: receipt.sourceReference.imageId } : {}),
   createdAt: receipt.createdAt,
   reviewStatus: index.currentByGroup[groupId] === receipt.imageId
     ? 'current'
-    : receipt.outputPurpose === 'primary'
+    : (receipt.imageOwner || receipt.outputPurpose === 'primary')
       && receipt.storedStatus === 'pending'
       && !index.approvedImageIds.includes(receipt.imageId)
       ? 'pending'
@@ -305,6 +306,8 @@ export function createGalleryReadOperations({
         prompt: receipt.prompt,
         promptSource: receipt.promptSource,
         parentImageId: receipt.parentImageId,
+        groupId: indexed.groupId,
+        ...(receipt.imageOwner ? { imageOwner: receipt.imageOwner, sourceReference: receipt.sourceReference } : {}),
         outputPurpose: receipt.outputPurpose ?? 'primary',
         derivation: receipt.derivation ?? null,
         createdAt: receipt.createdAt

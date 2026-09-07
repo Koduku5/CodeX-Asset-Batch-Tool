@@ -181,6 +181,10 @@ const chooseDerivedCurrent = ({
   restoredHistoryImageIds
 }) => {
   const eligible = versions.filter((receipt) => ['root', 'ok'].includes(receipt.lineageStatus));
+  if (versions[0]?.imageOwner) {
+    return eligible.find((item) => item.imageId === savedImageId)
+      ?? [...eligible].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.imageId.localeCompare(b.imageId))[0] ?? null;
+  }
   const advancing = eligible.find((receipt) => receipt.imageId === advancingImageId);
   if (advancing) return advancing;
   const ordinary = eligible.filter((receipt) => !restoredHistoryImageIds.has(receipt.imageId));
@@ -263,7 +267,7 @@ export const buildAndStoreIndex = async (
   const missingOutputByGroup = {};
   for (const [assetKey, versions] of grouped) {
     const primaryVersions = versions.filter((item) => item.outputPurpose === 'primary');
-    if (!primaryVersions.length) continue;
+    if (primaryVersions.length) {
     const groupId = makePrimaryImageGroupId(assetKey);
     const requested = saved?.currentByGroup?.[groupId] ?? saved?.currentByAsset?.[assetKey];
     const requestedReceipt = primaryVersions.find((item) => item.imageId === requested);
@@ -318,11 +322,12 @@ export const buildAndStoreIndex = async (
         legacyUnsyncedOutputByGroup[groupId] = currentImageId;
       }
     }
+    }
     const derivedByPurpose = new Map();
     for (const version of versions.filter((item) => item.outputPurpose !== 'primary')) {
-      const groupVersions = derivedByPurpose.get(version.outputPurpose) ?? [];
+      const groupVersions = derivedByPurpose.get(version.groupId) ?? [];
       groupVersions.push(version);
-      derivedByPurpose.set(version.outputPurpose, groupVersions);
+      derivedByPurpose.set(version.groupId, groupVersions);
     }
     for (const groupVersions of derivedByPurpose.values()) {
       const groupId = groupVersions[0].groupId;
@@ -333,7 +338,20 @@ export const buildAndStoreIndex = async (
         advancingImageId: advanceDerivedImageId,
         restoredHistoryImageIds
       });
-      if (derivedCurrent) currentByGroup[groupId] = derivedCurrent.imageId;
+      if (derivedCurrent) {
+        currentByGroup[groupId] = derivedCurrent.imageId;
+        if (groupVersions.some((item) => item.imageOwner)) {
+          const outputPath = chooseStableOutputPath(groupVersions, saved?.outputByGroup?.[groupId], derivedCurrent.imageId);
+          outputByGroup[groupId] = outputPath;
+          const observed = await observeExpectedPngIdentity(projectRoot, outputPath, derivedCurrent.source);
+          const owned = saved?.outputIdentityByGroup?.[groupId];
+          if (observed.identity && (owned ? sameFileIdentity(owned, observed.identity)
+            : !saved?.outputByGroup?.[groupId] && sameFileIdentity(sourceIdentityByImageId[derivedCurrent.imageId], observed.identity))) {
+            outputIdentityByGroup[groupId] = observed.identity;
+          } else if (observed.disposition === 'missing') missingOutputByGroup[groupId] = derivedCurrent.imageId;
+          else unownedOutputByGroup[groupId] = derivedCurrent.imageId;
+        }
+      }
     }
   }
   assertStableOutputPathOwnership(indexedReceipts, outputByGroup);
@@ -418,10 +436,10 @@ export const makeCurrentState = (index, receipt, nowIso) => {
   return {
     version: 1,
     updatedAt: nowIso,
-    currentByAsset: { ...index.currentByAsset, [receipt.assetKey]: receipt.imageId },
+    currentByAsset: { ...index.currentByAsset, ...(receipt.outputPurpose === 'primary' ? { [receipt.assetKey]: receipt.imageId } : {}) },
     primaryGroupByAsset: {
       ...index.primaryGroupByAsset,
-      [receipt.assetKey]: groupId
+      ...(receipt.outputPurpose === 'primary' ? { [receipt.assetKey]: groupId } : {})
     },
     currentByGroup: { ...index.currentByGroup, [groupId]: receipt.imageId },
     outputByGroup: { ...index.outputByGroup },

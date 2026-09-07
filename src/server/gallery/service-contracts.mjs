@@ -25,9 +25,9 @@ export const makeDerivedImageGroupId = (assetKey, purpose) => (
 );
 
 export const imageGroupIdForReceipt = (receipt) => (
-  (receipt.outputPurpose ?? 'primary') === 'primary'
+  receipt.imageOwner?.productId ?? ((receipt.outputPurpose ?? 'primary') === 'primary'
     ? makePrimaryImageGroupId(receipt.assetKey)
-    : makeDerivedImageGroupId(receipt.assetKey, receipt.outputPurpose)
+    : makeDerivedImageGroupId(receipt.assetKey, receipt.outputPurpose))
 );
 
 export const assertProjectId = (value) => {
@@ -69,7 +69,7 @@ export const normalizeClock = (clock) => {
 export const reviewStatus = (receipt, index) => {
   const groupId = receipt.groupId ?? imageGroupIdForReceipt(receipt);
   if (index.currentByGroup[groupId] === receipt.imageId) return 'current';
-  if ((receipt.outputPurpose ?? 'primary') === 'primary'
+  if ((receipt.imageOwner || (receipt.outputPurpose ?? 'primary') === 'primary')
     && receipt.storedStatus === 'pending'
     && !index.approvedImageIds.includes(receipt.imageId)) {
     return 'pending';

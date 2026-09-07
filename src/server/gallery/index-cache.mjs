@@ -31,7 +31,7 @@ import {
 } from './service-contracts.mjs';
 import { assertStableOutputPathOwnership } from './stable-output-paths.mjs';
 
-const INDEX_VERSION = 7;
+const INDEX_VERSION = 8;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
 const LINEAGE_STATUSES = new Set([
   'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'parent_group_mismatch',
@@ -58,6 +58,7 @@ export const toIndexReceipt = (receipt) => Object.freeze({
   assetName: receipt.assetName,
   assetType: receipt.assetType,
   parentImageId: receipt.parentImageId,
+  ...(receipt.imageOwner ? { imageOwner: receipt.imageOwner, sourceReference: receipt.sourceReference } : {}),
   outputPurpose: receipt.outputPurpose ?? 'primary',
   derivation: receipt.derivation ?? null,
   backend: receipt.backend,
@@ -116,7 +117,7 @@ const normalizeIndexReceipt = (value) => {
   }
   const normalized = normalizeReceipt({
     ...value,
-    version: 3,
+    version: value.imageOwner ? 4 : 3,
     kind: 'gallery-image-receipt',
     assetKey: value.storageAssetKey,
     assetId: value.storageAssetId,
@@ -342,6 +343,19 @@ const normalizeStoredIndex = (raw) => {
         || version.outputPurpose !== receipt.outputPurpose)) return null;
     if (!['root', 'ok'].includes(receipt.lineageStatus)) return null;
     currentByGroup[groupId] = imageId;
+    if (versions.some((item) => item.imageOwner)) {
+      const outputPath = raw.outputByGroup[groupId];
+      if (typeof outputPath !== 'string') return null;
+      try { normalizeProjectRelativePath(outputPath); } catch { return null; }
+      outputByGroup[groupId] = outputPath;
+      const owned = raw.outputIdentityByGroup[groupId];
+      const unowned = raw.unownedOutputByGroup[groupId];
+      const missing = rawMissingOutputByGroup[groupId];
+      if (owned && validFileIdentity(owned)) outputIdentityByGroup[groupId] = owned;
+      else if (unowned === imageId) unownedOutputByGroup[groupId] = unowned;
+      else if (missing === imageId) missingOutputByGroup[groupId] = missing;
+      else return null;
+    }
   }
   if (Object.keys(primaryGroupByAsset).length !== Object.keys(currentByAsset).length
     || Object.keys(currentByGroup).length !== Object.keys(raw.currentByGroup).length

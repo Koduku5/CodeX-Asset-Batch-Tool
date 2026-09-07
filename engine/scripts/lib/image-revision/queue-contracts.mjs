@@ -1,3 +1,4 @@
+import { createProductTask, validateProductTask, productTaskFingerprint } from './product-task-contracts.mjs';
 import {
   canonicalSha256,
   cleanText,
@@ -152,7 +153,7 @@ const fingerprintPayload = (item, keys = IMAGE_REVISION_ITEM_KEYS) => Object.fro
 );
 
 export const makeImageRevisionInputFingerprint = (item) =>
-  canonicalSha256({
+  item.taskVersion === 5 ? productTaskFingerprint(item) : canonicalSha256({
     version: Object.hasOwn(item, "promptRedraw")
       ? 4
       : Object.hasOwn(item, "presetSnapshot")
@@ -171,6 +172,7 @@ export const makeImageRevisionInputFingerprint = (item) =>
   });
 
 export const validateImageRevisionQueueItem = (value) => {
+  if (value?.taskVersion !== undefined) return validateProductTask(value);
   if (!isObject(value)) throw new Error("图片返修队列项字段无效");
   const isDerivation = hasExactKeys(value, withDeliveryFolder(value, IMAGE_DERIVATION_ITEM_KEYS));
   const isPromptRedraw = hasExactKeys(value, withDeliveryFolder(value, IMAGE_PROMPT_REDRAW_ITEM_KEYS));
@@ -345,6 +347,10 @@ export const createImageRevisionQueueItems = async ({
     };
     assertRevisionAssetIdentity(identity);
     const deliveryFolder = outputLayout.folders.get(identity.assetId);
+    if (request.imageOwner) {
+      items.push(await createProductTask({ skillRoot, batchId, request, now, deliveryFolder }));
+      continue;
+    }
     const imageId = cleanText(request.imageId) || createImageId();
     const parentImageId = cleanText(request.parentImageId);
     const source = resolveRevisionSourcePath(paths, request.sourcePath);

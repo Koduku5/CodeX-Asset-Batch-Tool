@@ -1,0 +1,73 @@
+import { getImageDerivationPreset, listImageDerivationPresets, makeImageDerivationPresetSnapshot, publicImageDerivationPreset } from '../../engine/scripts/lib/image-revision/derivation-presets.mjs';
+import { makeProductId, normalizeProductParameters, productInstruction } from '../../engine/scripts/lib/image-revision/product-contracts.mjs';
+
+export function createGalleryProductDerivation({
+  assertProjectId, normalizeImageIds, resolveSelection, resolveDurableQueue,
+  enqueueBatch, makeBatchId, fail, galleryService
+}) {
+  const listDerivationPresets = ({ projectId } = {}) => {
+    assertProjectId(projectId);
+    return { version: 1, presets: listImageDerivationPresets().map((preset) => ({
+      ...publicImageDerivationPreset(preset), instruction: preset.buildPrompt({ basePrompt: '' })
+    })) };
+  };
+  const receipt = (projectId, batchId, preset, items) => ({
+    version: 3, projectId, batchId, status: 'queued', imageIds: items.map((item) => item.imageId),
+    preset: preset ? publicImageDerivationPreset(preset) : null,
+    sourceImageIds: items.map((item) => item.sourceReference.imageId),
+    targets: items.map((item) => ({ sourceImageId: item.sourceReference.imageId,
+      imageId: item.imageId, groupId: item.imageOwner.productId, purpose: item.outputPurpose }))
+  });
+  const createDerivation = async ({ projectId, imageIds, presetId = null, instruction, parameters, requestId = null } = {}) => {
+    const id = assertProjectId(projectId);
+    const ids = normalizeImageIds(imageIds);
+    if (ids.length !== 1) fail('SINGLE_DERIVATION_REQUIRED', '请选择一个具体图片版本发起衍生');
+    if (requestId !== null && !/^[a-f0-9]{32}$/u.test(requestId)) fail('INVALID_DERIVATION_REQUEST_ID', '图片衍生请求编号无效');
+    let preset, text, params;
+    try {
+      preset = presetId ? getImageDerivationPreset(presetId) : null;
+      text = productInstruction(instruction ?? preset?.buildPrompt({ basePrompt: '' }));
+      params = normalizeProductParameters(parameters);
+    } catch (cause) { fail('INVALID_DERIVATION_REQUEST', '请检查衍生预设、制作要求及画幅', { cause }); }
+    const batchId = requestId ? `rev-batch-${requestId}` : makeBatchId();
+    const matches = (items) => items.length === 1 && items.every((item) => item.taskVersion === 5
+      && item.operation === 'derivation' && item.sourceReference.imageId === ids[0]
+      && (item.presetSnapshot?.id ?? null) === (preset?.id ?? null)
+      && (item.presetSnapshot?.version ?? null) === (preset?.version ?? null)
+      && item.revisionInstruction === text && item.parameters.aspectRatio === params.aspectRatio);
+    const existing = async () => {
+      const { queue } = await resolveDurableQueue(id);
+      const items = queue.items.filter((item) => item.batchId === batchId);
+      if (!items.length) return null;
+      if (!matches(items)) fail('DERIVATION_REQUEST_CONFLICT', '同一衍生请求编号已用于不同参数', { status: 409 });
+      return receipt(id, batchId, preset, items);
+    };
+    if (requestId) { const replay = await existing(); if (replay) return replay; }
+    const { project, sources } = await resolveSelection({ projectId: id, imageIds: ids });
+    const source = sources[0];
+    if (preset && !(preset.acceptedSourceAssetTypes ?? [preset.assetType]).includes(source.effectiveAssetType ?? source.assetType)) {
+      fail('DERIVATION_ASSET_UNSUPPORTED', '预设不支持选中图片的类型', { status: 409 });
+    }
+    const { styles } = await galleryService.listStyles({ projectId: id });
+    const style = styles.find((item) => item.images.some((image) => image.imageId === source.imageId));
+    const selected = style?.images.find((image) => image.imageId === source.imageId);
+    if (!selected) fail('DERIVATION_SOURCE_STYLE_UNAVAILABLE', '选定图片缺少可确认的造型归属', { status: 409 });
+    const imageOwner = { version: 1, productId: makeProductId(batchId, source.imageId),
+      galleryStyleId: style.galleryStyleId, purpose: preset?.outputPurpose ?? 'supplementary' };
+    try {
+      const result = await enqueueBatch({ skillRoot: project.projectRoot, batchId, requests: [{
+        assetKey: source.assetKey, assetId: source.assetId, assetName: source.assetName, assetType: source.assetType,
+        parentImageId: null, sourcePath: source.sourcePath, sourceSha256: source.sha256, sourceSize: source.size,
+        projectRootIdentity: source.rootIdentity, basePrompt: source.prompt ?? '', revisionInstruction: text,
+        operation: 'derivation', presetSnapshot: preset ? makeImageDerivationPresetSnapshot(preset) : null,
+        imageOwner, parameters: params, sourceReference: { imageId: source.imageId,
+          galleryStyleId: style.galleryStyleId, productId: selected.groupId, sha256: source.sha256, size: source.size }
+      }] });
+      return receipt(id, batchId, preset, result.items);
+    } catch (cause) {
+      if (requestId) { const replay = await existing(); if (replay) return replay; }
+      fail(cause?.code ?? 'REVISION_QUEUE_UNAVAILABLE', '衍生任务写入失败', { status: 503, cause });
+    }
+  };
+  return { createDerivation, listDerivationPresets };
+}

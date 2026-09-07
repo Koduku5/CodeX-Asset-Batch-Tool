@@ -14,7 +14,8 @@ import {
   retryFailedPromptRedrawPreparations,
   settlePromptRedrawPreparation
 } from '../../engine/scripts/lib/image-revision/queue-store.mjs';
-import { createDerivedGroupRevisionOperation, createGalleryDerivationOperations } from './gallery-derivation-operations.mjs';
+import { createDerivedGroupRevisionOperation } from './gallery-derivation-operations.mjs';
+import { createGalleryProductDerivation } from './gallery-product-derivation.mjs';
 import { identifyCanonicalProjectRoot } from './gallery/path-safety.mjs';
 import { createProjectPreparationScheduler } from './gallery/preparation-scheduler.mjs';
 import { createPromptPreparationRecovery } from './gallery/preparation-recovery.mjs';
@@ -313,6 +314,12 @@ export function createGalleryRevisionService({
             size: reference.size
           }))
         }
+      } : source.imageOwner ? {
+        operation: 'derivation_revision', imageOwner: source.imageOwner,
+        sourceReference: { imageId: source.imageId, productId: source.imageOwner.productId,
+          galleryStyleId: source.imageOwner.galleryStyleId, sha256: source.sha256, size: source.size },
+        parameters: { aspectRatio: 'auto' },
+        presetSnapshot: source.derivation ? { id: source.derivation.presetId, version: source.derivation.presetVersion, title: source.derivation.presetTitle } : null
       } : source.derivation ? {
         operation: 'derivation_revision',
         presetSnapshot: {
@@ -393,7 +400,8 @@ export function createGalleryRevisionService({
     requireImageIds, requireProjectId, resolveProject: resolveRoot,
     withCreationAdmission
   });
-  const derivations = createGalleryDerivationOperations({
+  const derivations = createGalleryProductDerivation({
+    galleryService,
     assertProjectId: requireProjectId,
     normalizeImageIds: requireImageIds,
     resolveSelection,

@@ -57,7 +57,7 @@ export const createGalleryCurrentOperations = ({
         const checkpoint = () => assertRootIdentityUnchanged(context);
         await checkpoint();
         const receipt = findReceipt(context.index, imageIdValue);
-        if ((receipt.outputPurpose ?? 'primary') !== 'primary') {
+        if ((receipt.outputPurpose ?? 'primary') !== 'primary' && !receipt.imageOwner) {
           fail('GALLERY_PURPOSE_NOT_CURRENT', '三视图衍生版本不能设为角色主图', { status: 409 });
         }
         if (receipt.integrityStatus !== 'available'
@@ -78,10 +78,10 @@ export const createGalleryCurrentOperations = ({
         await assertImagesNotReferencedByActiveWork(context, [receipt.imageId]);
         const nowIso = normalizeClock(clock);
         const previousCurrent = context.index.receipts.find((item) => (
-          item.imageId === context.index.currentByAsset[receipt.assetKey]
+          item.imageId === context.index.currentByGroup[groupId]
         ));
         const outputMainPath = context.index.outputByGroup[groupId];
-        if (!previousCurrent || previousCurrent.outputPurpose !== 'primary'
+        if (!previousCurrent || previousCurrent.groupId !== groupId
           || previousCurrent.assetKey !== receipt.assetKey || !outputMainPath) {
           fail('GALLERY_GROUP_STATE_INVALID', '主图组输出主图身份无效', { status: 409 });
         }

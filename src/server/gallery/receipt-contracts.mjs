@@ -1,3 +1,4 @@
+import { validateImageOwner, validateProductReference } from '../../../engine/scripts/lib/image-revision/product-contracts.mjs';
 import { createHash } from 'node:crypto';
 
 import {
@@ -151,8 +152,15 @@ export const makeGalleryBlobPath = (sha256) => {
 };
 
 export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null } = {}) => {
-  if (!isObject(receipt) || (receipt.version !== undefined && ![1, 2, 3].includes(receipt.version))) {
+  if (!isObject(receipt) || (receipt.version !== undefined && ![1, 2, 3, 4].includes(receipt.version))) {
     fail('INVALID_GALLERY_RECEIPT', '图库回执必须使用 v1、v2 或 v3 对象', { status: 422 });
+  }
+  let product = null;
+  if (receipt.version === 4) {
+    try { product = { imageOwner: validateImageOwner(receipt.imageOwner), sourceReference: validateProductReference(receipt.sourceReference) }; }
+    catch (cause) { fail('INVALID_GALLERY_RECEIPT', 'v4 产物归属及参考无效', { status: 422, cause }); }
+  } else if (receipt.imageOwner || receipt.sourceReference) {
+    fail('INVALID_GALLERY_RECEIPT', '旧回执不支持独立产物字段', { status: 422 });
   }
   const asset = assetFrom(receipt);
   if (!TYPE_SET.has(asset.assetType)) {
@@ -234,6 +242,13 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
   }
   const backend = normalizeBackend(receipt.backend ?? receipt.origin?.backend);
   const originKind = normalizeOriginKind(receipt, backend);
+  if (product && (product.sourceReference.imageId === imageIdValue
+    || !['derivation', 'revision'].includes(originKind)
+    || (originKind === 'derivation' ? parentImageId !== null : parentImageId !== product.sourceReference.imageId
+      || product.imageOwner.productId !== product.sourceReference.productId)
+    || (derivation && derivation.outputPurpose !== product.imageOwner.purpose))) {
+    fail('INVALID_GALLERY_RECEIPT', '独立产物版本关系无效', { status: 422 });
+  }
   const sourceName = boundedText(receipt.sourceName ?? receipt.origin?.sourceName, {
     field: 'sourceName', maxBytes: 1024
   });
@@ -245,7 +260,8 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
     fail('INVALID_GALLERY_RECEIPT', '外部导入回执缺少来源文件名或 importId', { status: 422 });
   }
   return Object.freeze({
-    version: GALLERY_VERSION,
+    version: product ? 4 : GALLERY_VERSION,
+    ...(product ?? {}),
     kind: 'gallery-image-receipt',
     imageId: imageIdValue,
     assetKey: expectedAssetKey,
@@ -253,7 +269,7 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
     assetName: asset.assetName,
     assetType: asset.assetType,
     parentImageId,
-    outputPurpose: derivation?.outputPurpose ?? 'primary',
+    outputPurpose: product?.imageOwner.purpose ?? derivation?.outputPurpose ?? 'primary',
     derivation,
     backend,
     originKind,

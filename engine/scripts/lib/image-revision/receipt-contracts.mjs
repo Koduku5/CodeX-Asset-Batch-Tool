@@ -1,3 +1,6 @@
+import { boundedExactString } from './worker-receipt-contracts.mjs';
+export { IMAGE_REVISION_WORKER_RECEIPT_KIND, WORKER_RECEIPT_NONCE_PATTERN, createWorkerReceiptNonce, validateImageRevisionWorkerReceipt, makeImageRevisionWorkerReceipt, writeImageRevisionWorkerReceipt, readImageRevisionWorkerReceipt, assertWorkerReceiptMatchesClaim } from './worker-receipt-contracts.mjs';
+import { validateImageOwner, validateProductReference } from './product-contracts.mjs';
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -41,123 +44,9 @@ import {
   validateImageDerivationMetadata,
 } from "./derivation-presets.mjs";
 
-export const IMAGE_REVISION_WORKER_RECEIPT_KIND = "image-revision-worker-receipt";
 export const GALLERY_RECEIPT_KIND = "gallery-image-receipt";
 export const GALLERY_RECEIPT_BACKENDS = Object.freeze(["builtin", "api", "imported", "other"]);
 export const GALLERY_PROMPT_SOURCES = Object.freeze(["exact", "reconstructed", "unavailable"]);
-export const WORKER_RECEIPT_NONCE_PATTERN =
-  /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
-
-const WORKER_RECEIPT_KEYS = Object.freeze([
-  "version",
-  "kind",
-  "nonce",
-  "imageId",
-  "status",
-  "outputPath",
-  "usedPrompt",
-  "error",
-]);
-
-const boundedExactString = (value, label, maxLength, { allowEmpty = false } = {}) => {
-  if (typeof value !== "string" || value.length > maxLength) {
-    throw new Error(`${label}不是受支持的字符串`);
-  }
-  if (!allowEmpty && !value.trim()) throw new Error(`${label}不能为空`);
-  return value;
-};
-
-export const createWorkerReceiptNonce = () => crypto.randomUUID();
-
-export const validateImageRevisionWorkerReceipt = (value) => {
-  if (
-    !hasExactKeys(value, WORKER_RECEIPT_KEYS) ||
-    value.version !== IMAGE_REVISION_WORKER_RECEIPT_VERSION ||
-    value.kind !== IMAGE_REVISION_WORKER_RECEIPT_KIND ||
-    !WORKER_RECEIPT_NONCE_PATTERN.test(value.nonce) ||
-    !IMAGE_ID_PATTERN.test(value.imageId) ||
-    !["completed", "failed"].includes(value.status)
-  ) {
-    throw new Error("图片返修 worker receipt 结构无效");
-  }
-  const receipt = {
-    ...value,
-    outputPath: toPosixRelativePath(value.outputPath, "worker receipt 输出路径"),
-    usedPrompt: boundedExactString(
-      value.usedPrompt,
-      "worker receipt usedPrompt",
-      MAX_REVISION_PROMPT_CHARS,
-      { allowEmpty: value.status === "failed" },
-    ),
-    error: boundedExactString(value.error, "worker receipt error", 2_000, {
-      allowEmpty: value.status === "completed",
-    }),
-  };
-  if (
-    (receipt.status === "completed" && receipt.error !== "") ||
-    (receipt.status === "failed" && receipt.usedPrompt !== "")
-  ) {
-    throw new Error("worker receipt 的 completed/failed 字段组合无效");
-  }
-  return Object.freeze(receipt);
-};
-
-export const makeImageRevisionWorkerReceipt = ({
-  nonce,
-  imageId,
-  status,
-  outputPath,
-  usedPrompt = "",
-  error = "",
-}) => validateImageRevisionWorkerReceipt({
-  version: IMAGE_REVISION_WORKER_RECEIPT_VERSION,
-  kind: IMAGE_REVISION_WORKER_RECEIPT_KIND,
-  nonce,
-  imageId,
-  status,
-  outputPath,
-  usedPrompt,
-  error,
-});
-
-export const writeImageRevisionWorkerReceipt = async (paths, receipt) => {
-  const normalized = validateImageRevisionWorkerReceipt(receipt);
-  await ensureImageRevisionCache(paths);
-  await writeJsonAtomic(paths.workerReceiptPath, normalized);
-  return { ...normalized, path: workerReceiptRelativePath(paths) };
-};
-
-export const readImageRevisionWorkerReceipt = async (paths, { allowMissing = false } = {}) => {
-  await ensureImageRevisionCache(paths);
-  let stat;
-  try {
-    stat = await fs.lstat(paths.workerReceiptPath);
-  } catch (error) {
-    if (error?.code === "ENOENT" && allowMissing) return null;
-    throw error;
-  }
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_WORKER_RECEIPT_BYTES) {
-    throw new Error("图片返修 worker receipt 不是安全的普通 JSON 文件");
-  }
-  const raw = await fs.readFile(paths.workerReceiptPath, "utf8");
-  return validateImageRevisionWorkerReceipt(parseJsonText(raw, "图片返修 worker receipt"));
-};
-
-export const assertWorkerReceiptMatchesClaim = ({ receipt, item, state, requestedStatus }) => {
-  if (
-    receipt.nonce !== state.workerReceiptNonce ||
-    receipt.imageId !== item.imageId ||
-    receipt.status !== requestedStatus ||
-    receipt.outputPath !== item.outputPath
-  ) {
-    throw new Error("worker receipt 不属于当前图片返修 claim");
-  }
-  if (requestedStatus === "completed" && receipt.usedPrompt !== item.effectivePrompt) {
-    throw new Error("worker receipt 的 usedPrompt 与实际获准发送的 effectivePrompt 不一致");
-  }
-  return receipt;
-};
-
 const FILE_KEYS = Object.freeze(["sha256", "size", "width", "height"]);
 const SOURCE_FILE_KEYS = Object.freeze(["path", ...FILE_KEYS]);
 
@@ -187,8 +76,20 @@ export const validateGalleryReceipt = (value) => {
     && (hasExactKeys(value, v2Keys)
       || hasExactKeys(value, v2DerivationKeys)
       || hasExactKeys(value, v2PromptRedrawKeys));
+  const isV4 = value?.version === 4 && hasExactKeys(value, [
+    ...v2Keys, 'imageOwner', 'sourceReference', ...(Object.hasOwn(value, 'derivation') ? ['derivation'] : [])
+  ]);
+  if (isV4) {
+    validateImageOwner(value.imageOwner);
+    const reference = validateProductReference(value.sourceReference);
+    if (!['derivation', 'revision'].includes(value.origin?.kind)
+      || (value.origin.kind === 'derivation' ? value.parentImageId !== null
+        : value.parentImageId !== reference.imageId || value.imageOwner.productId !== reference.productId)
+      || reference.sha256 !== value.sourceFile?.sha256 || reference.size !== value.sourceFile?.size
+      || reference.imageId === value.imageId) throw new Error('v4 产物收据参考或版本关系无效');
+  }
   if (
-    (!isV1 && !isV2) ||
+    (!isV1 && !isV2 && !isV4) ||
     value.kind !== GALLERY_RECEIPT_KIND ||
     !IMAGE_ID_PATTERN.test(value.imageId) ||
     !(value.parentImageId === null || IMAGE_ID_PATTERN.test(value.parentImageId)) ||
@@ -220,7 +121,7 @@ export const validateGalleryReceipt = (value) => {
   if (
     ["revision", "prompt_redraw", "derivation"].includes(value.origin.kind) &&
     (
-      !IMAGE_ID_PATTERN.test(value.parentImageId) ||
+      (!isV4 && !IMAGE_ID_PATTERN.test(value.parentImageId)) ||
       value.status !== "pending_review" ||
       value.promptSource !== "exact" ||
       value.sourceFile === null
@@ -229,8 +130,8 @@ export const validateGalleryReceipt = (value) => {
     throw new Error("图库返修或衍生收据必须包含父版本、精确提示词和源文件");
   }
   let derivation;
-  if (value.origin.kind === "derivation" || (
-    value.origin.kind === "revision" && Object.hasOwn(value, "derivation")
+  if ((!isV4 && value.origin.kind === "derivation") || (
+    ["revision", "derivation"].includes(value.origin.kind) && Object.hasOwn(value, "derivation")
   )) {
     try {
       derivation = validateImageDerivationMetadata(value.derivation);
@@ -284,16 +185,16 @@ export const validateGalleryReceipt = (value) => {
     path.posix.join(".ka", "state", "gallery", "blobs", value.file.sha256.slice(0, 2), `${value.file.sha256}.png`),
     path.posix.join("state", "gallery", "blobs", value.file.sha256.slice(0, 2), `${value.file.sha256}.png`),
   ]);
-  const blobPath = isV2
+  const blobPath = isV2 || isV4
     ? toPosixRelativePath(value.blobPath, "图库 blob 路径")
     : null;
-  if (isV2 && !expectedBlobPaths.has(blobPath)) {
+  if ((isV2 || isV4) && !expectedBlobPaths.has(blobPath)) {
     throw new Error("图库 blobPath 与输出文件指纹不一致");
   }
   return Object.freeze({
     ...value,
     outputPath,
-    ...(isV2 ? { blobPath } : {}),
+    ...(isV2 || isV4 ? { blobPath } : {}),
     ...(derivation ? { derivation } : {}),
     ...(promptLineage ? { promptLineage } : {}),
     sourceFile: sourcePath === null ? null : { ...value.sourceFile, path: sourcePath },
@@ -317,8 +218,11 @@ export const makeGalleryImageReceipt = ({
   createdAt,
   derivation = null,
   promptLineage = null,
+  imageOwner = null,
+  sourceReference = null,
 }) => validateGalleryReceipt({
-  version: GALLERY_RECEIPT_VERSION,
+  version: imageOwner ? 4 : GALLERY_RECEIPT_VERSION,
+  ...(imageOwner ? { imageOwner, sourceReference } : {}),
   kind: GALLERY_RECEIPT_KIND,
   imageId,
   asset,
@@ -349,6 +253,7 @@ export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedP
       type: item.assetType,
     },
     parentImageId: item.parentImageId,
+    ...(item.imageOwner ? { imageOwner: item.imageOwner, sourceReference: item.sourceReference } : {}),
     backend: "builtin",
     originKind: item.operation === "derivation"
       ? "derivation"
@@ -458,7 +363,7 @@ const existingGalleryReceiptMatchesExpected = (existingValue, expectedValue) => 
 
 const receiptWithBlobPath = (paths, value) => {
   const validatedReceipt = validateGalleryReceipt(value);
-  return validatedReceipt.version === GALLERY_RECEIPT_VERSION
+  return [GALLERY_RECEIPT_VERSION, 4].includes(validatedReceipt.version)
     ? Object.freeze({
         ...validatedReceipt,
         blobPath: galleryBlobRelativePath(validatedReceipt.file.sha256, paths),

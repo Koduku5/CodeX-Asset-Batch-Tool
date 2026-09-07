@@ -63,7 +63,7 @@ export const createGalleryMutationGuard = ({ assertRootIdentityUnchanged }) => {
     const conflicting = queue.items.find((item) => {
       const state = progress.items[item.imageId];
       if (state && terminal.has(state.status)) return false;
-      if (selected.has(item.parentImageId)) return true;
+      if (selected.has(item.sourceReference?.imageId ?? item.parentImageId)) return true;
       return item.promptRedraw?.referenceSnapshots?.some((reference) => selected.has(reference.imageId));
     });
     if (conflicting) {
