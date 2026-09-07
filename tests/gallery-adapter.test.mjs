@@ -90,6 +90,15 @@ const response = (data, status = 200) => new Response(JSON.stringify(data), {
   headers: { 'content-type': 'application/json' }
 });
 
+test('gallery adapter accepts independently imported cross-season image provenance', async () => {
+  const imported = { ...originalVersion, backend: 'imported', originKind: 'cross_season' };
+  const adapter = new GalleryAdapter({ fetchImpl: async () => response({ ok: true,
+    data: { ...state, assets: [{ ...asset, pendingReviewCount: 0, versions: [imported] }] } }) });
+  const result = await adapter.getState({ projectId: 'project-a' });
+  assert.equal(result.assets[0].versions[0].originKind, 'cross_season');
+  assert.equal(result.assets[0].currentImageId, originalImageId);
+});
+
 test('gallery adapter loads safe summaries and fetches one full prompt only on demand', async () => {
   const calls = [];
   const adapter = new GalleryAdapter({

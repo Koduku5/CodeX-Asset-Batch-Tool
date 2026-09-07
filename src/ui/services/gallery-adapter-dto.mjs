@@ -16,7 +16,7 @@ export const DERIVATION_PRESET_ID = /^[a-z][a-z0-9-]{0,63}$/u;
 const BACKENDS = new Set(['builtin', 'api', 'imported', 'other']);
 const ORIGIN_KINDS = new Set([
   'generation', 'revision', 'prompt_redraw', 'derivation',
-  'historical_import', 'external_import', 'other'
+  'historical_import', 'external_import', 'cross_season', 'other'
 ]);
 const PROMPT_SOURCES = new Set(['exact', 'reconstructed', 'unavailable']);
 const REVIEW_STATUSES = new Set(['current', 'pending', 'history']);
