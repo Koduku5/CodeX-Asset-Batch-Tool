@@ -94,7 +94,10 @@ _Avoid_: Approved asset queue, merge result
 一次生产采用的资产内容、出图配置与最终生成请求的任务集合。它记录这次实际按什么生成，不等同于最初的 AI 提取结果。
 
 **出图队列工作台（规划中）**:
-出图前核实并修改待出图内容的工作区。用户按实体查看造型，在队列条目旁查阅已提取的剧本段落、出场事实和剧情重要性依据，核实修改后保存出图队列并导出 Excel。它承载用户确认的制作内容，不仅是执行进度展示。
+出图前审核、核实并修改资产内容的工作区。先对照处理 Agent 无法确定的实体及造型关系，再按实体查看、修改完整队列；已复用资产也显示并保留来源资产 ID。已提取的剧本段落、出场事实和剧情重要性依据用于就地核实。
+
+**锁定出图队列（规划中）**:
+用户结束本轮资产内容与关系核实、确认采用该结果并制作资产表的动作。出图参数随后在监听界面的配置出图设置中处理；锁定本身不启动图片生成。
 
 **Final Excel**:
 The human-readable workbook generated from Current Formal Assets. Each asset sheet contains only Asset ID, Asset Name, Production Notes, and verbatim Script Setting. Occurrence Facts remain available in the dedicated Occurrence Facts Catalog and are not expanded into workbook rows. It is the terminal deliverable of the screenplay asset pipeline.
