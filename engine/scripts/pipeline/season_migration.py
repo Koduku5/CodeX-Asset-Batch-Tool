@@ -70,7 +70,7 @@ def migrate(project, settings):
         return {"ok": True, "assetCount": len(journal["aliases"]["assets"]), "resumed": True}
     if not journal:
         screenplay = root / "cache/screenplay"
-        formal = load(safe(root, screenplay / "正式资产.json"), {"assets": []})
+        formal = load(safe(root, screenplay / "正式资产.json"))
         records = []
         cumulative = screenplay / "累计记录"
         for category, name in FILES.items():
@@ -78,8 +78,19 @@ def migrate(project, settings):
             if isinstance(value, dict):
                 value = value.get("records", [])
             records.extend({**r, "category": category} for r in value)
-        by_id = {r["assetId"]: r for r in records}
-        by_id.update({r["assetId"]: {**by_id.get(r["assetId"], {}), **r} for r in formal["assets"]})
+        evidence_by_id = {(r["category"], r["assetId"]): r for r in records}
+        if formal is None:
+            # Legacy analysis-only projects have no published production catalog.
+            by_id = {r["assetId"]: r for r in records}
+        else:
+            # Published production owns both membership and all production fields.
+            # The migration only needs entity identity from earlier evidence.
+            by_id = {}
+            for record in formal["assets"]:
+                evidence = evidence_by_id.get((record["category"], record["assetId"]), {})
+                by_id[record["assetId"]] = {
+                    **record, "entityId": record.get("entityId") or evidence.get("entityId")
+                }
         suffix = f"-S{settings['seasonNumber']:02d}"
         ids = {key: key + suffix for key in by_id if ID.fullmatch(key)}
         if any(to in by_id for to in ids.values()):
