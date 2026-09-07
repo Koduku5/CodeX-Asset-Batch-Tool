@@ -59,7 +59,7 @@ server.middlewares.use(async (req, res, next) => {
     if (url.pathname === '/demo/summary') return http.sendJson(res, 200, { samples, ids });
     if (url.pathname === '/demo/advance' && req.method === 'POST') {
       const batches = await revisions.listBatchStatuses({ projectId: 'p' });
-      const queued = batches.batches.find((item) => item.counts?.pending > 0);
+      const queued = batches.batches.find((item) => item.pending > 0);
       if (!queued) return http.sendJson(res, 200, { message: '没有等待处理的返修；可以先创建一个批次。' });
       await complete({ root, gallery }, queued, bytes[0]);
       return http.sendJson(res, 200, { message: '演示结果已加入图片历史；未调用真实生成。' });
