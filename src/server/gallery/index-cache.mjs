@@ -228,6 +228,10 @@ export const captureGalleryFileSnapshot = async (projectRoot, paths, receipts) =
   targets.set(relativePath(projectRoot, paths.trash), paths.trash);
   const aliases = join(projectRoot, '.ka', 'state', 'gallery', 'asset-aliases.json');
   targets.set(relativePath(projectRoot, aliases), aliases);
+  for (const name of ['production.json', 'migration.json']) {
+    const target = join(projectRoot, '.ka/state/series', name);
+    targets.set(relativePath(projectRoot, target), target);
+  }
   for (const receipt of receipts) {
     for (const candidate of [receipt.blobPath, receipt.source?.path]) {
       if (typeof candidate !== 'string') continue;

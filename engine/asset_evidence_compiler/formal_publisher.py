@@ -850,16 +850,9 @@ def _write_formal_publication(
         alias_path = Path(project_root) / ".ka/state/gallery/asset-aliases.json"
         if alias_path.exists():
             from .series_stage import _read
+            from .series_publication import rebind_projection
             aliases = (_read(alias_path) or {}).get("assets", {})
-            def project_ids(value):
-                if isinstance(value, str):
-                    return aliases.get(value, value)
-                if isinstance(value, list):
-                    return [project_ids(item) for item in value]
-                if isinstance(value, dict):
-                    return {aliases.get(key, key): project_ids(item) for key, item in value.items()}
-                return value
-            bundle = FormalPublicationBundle(**project_ids(asdict(bundle)))
+            bundle = FormalPublicationBundle(**rebind_projection(asdict(bundle), aliases))
     paths = formal_output_paths(project_root, output_root=output_root)
     for category, filename in CATEGORY_FILES.items():
         _atomic_write_json(paths.cumulative_records / filename, bundle.cumulative[category])

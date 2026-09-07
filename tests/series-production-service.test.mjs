@@ -173,6 +173,8 @@ test('season migration preserves immutable gallery identity, selection and revis
   const missingQueue = await buildImageQueueItems(queueInput);
   assert.equal(missingQueue.items.length, 0);
   assert.deepEqual(missingQueue.skippedAdopted, [{ assetId: 'CHAR-001-EP1-S01', imageId }]);
+  assert.equal((await buildImageQueueItems({ ...queueInput,
+    frozenCandidateKeys: ['角色:CHAR-001-EP1-S01'] })).items.length, 1, 'newly adopted images cannot shrink an already frozen batch');
   const rebuildQueue = await buildImageQueueItems({ ...queueInput,
     selectedBuiltinBatch: { enabledSheets: [], completionPolicy: 'rebuild', confirmedAt: '2026-09-07T00:00:00.000Z' } });
   assert.equal(rebuildQueue.items.length, 1);
@@ -207,6 +209,26 @@ test('season migration preserves immutable gallery identity, selection and revis
   await assert.rejects(gallery.setCurrent({ projectId: 'migrate', imageId: nextId,
     operationId: hash('migration-external-conflict').slice(0, 32) }), { code: 'GALLERY_CURRENT_OUTPUT_CONFLICT' });
   assert.deepEqual(await readFile(output), PNG);
+});
+
+test('old temporary images remain readable references and cannot become an adopted target', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'series-reference-only-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const gallery = createGalleryService({ resolveProjectRoot: async () => root });
+  const assetId = 'CHAR-001-EP1';
+  await writeJson(join(root, 'cache/screenplay/正式资产.json'), createCurrentFormalAssetsDocument([{
+    assetId, category: 'characters', assetName: '小明（礼服）', scriptSetting: '', productionNotes: '礼服', sourceOrder: 1, appearanceCount: 1 }]));
+  await writeJson(join(root, 'cache/screenplay/asset-identity-usage.json'), { version: 1, assets: [{
+    assetId, category: 'characters', assetName: '小明（礼服）', internalAssetId: 'formal', internalEntityId: 'ming', entityName: '小明', isDefault: false, decision: 'new' }] });
+  const sourcePath = '输出/资产图/角色/CHAR-001-EP1_小明（礼服）.png';
+  await mkdir(join(root, '输出/资产图/角色'), { recursive: true }); await writeFile(join(root, sourcePath), PNG);
+  const imageId = `img-${hash('reference-only')}`;
+  await gallery.registerReceipt({ projectId: 'reference', receipt: { imageId, assetId, assetName: '小明（礼服）',
+    assetType: 'characters', sourcePath, backend: 'imported', status: 'current' } });
+  await writeJson(join(root, '.ka/state/series/production.json'), { assets: { [assetId]: { temporaryImageId: imageId } } });
+  assert.equal((await gallery.listStyles({ projectId: 'reference' })).styles[0].currentImageId, null);
+  assert.deepEqual((await gallery.readImage({ projectId: 'reference', imageId })).bytes, PNG);
+  await assert.rejects(gallery.setCurrent({ projectId: 'reference', imageId, operationId: hash('reject-reference').slice(0, 32) }), { code: 'GALLERY_REFERENCE_ONLY' });
 });
 
 test('S01 primary is automatically used in S02/S03 without history; source change only signals update', async (t) => {

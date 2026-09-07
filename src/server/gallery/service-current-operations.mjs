@@ -13,6 +13,7 @@ import {
   readCurrentOperation
 } from './current-version-operations.mjs';
 import { publishCurrentVersion } from './current-version-publication.mjs';
+import { readLegacySeriesReferences } from './legacy-series-references.mjs';
 
 const readMatchingReplay = async (projectRoot, paths, operationId, imageId) => {
   const replay = await readCurrentOperation(projectRoot, paths, operationId);
@@ -43,6 +44,9 @@ export const createGalleryCurrentOperations = ({
     const id = assertProjectId(projectId);
     return serializeWithCacheSafety(id, async (prepared) => {
       return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
+        if ((await readLegacySeriesReferences(projectRoot)).has(imageIdValue)) {
+          fail('GALLERY_REFERENCE_ONLY', '这张图片是旧流程的参考底图，请先完成目标造型衍生', { status: 409 });
+        }
         invalidateChangedRoot(id, prepared);
         const context = await reconcileAndCache(prepared, { allowStored: true });
         // Reconciliation may have completed a pointer-persisted crash and

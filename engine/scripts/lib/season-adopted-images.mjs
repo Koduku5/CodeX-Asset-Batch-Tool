@@ -19,6 +19,11 @@ export async function readSeasonAdoptedImages(root) {
   if (migration?.version === 2 && migration.complete) {
     const current = await read('.ka/state/gallery/current.json');
     const aliases = await read('.ka/state/gallery/asset-aliases.json');
+    const catalog = await read('.ka/state/gallery/styles.json');
+    const imported = await read('cache/screenplay/导入身份.json');
+    const bindings = new Map([...(catalog?.styles ?? []), ...(imported?.styles ?? [])]
+      .filter((style) => style.firstFormalBinding?.projectId === migration.plan.projectId)
+      .map((style) => [style.galleryStyleId, style.firstFormalBinding.assetId]));
     const trash = await read('.ka/state/gallery/trash-state.v1.json');
     const unavailable = new Set((trash?.entries ?? []).flatMap((entry) => entry.imageIds));
     for (const image of migration.plan.images) if (image.role === 'reference') unavailable.add(image.imageId);
@@ -34,7 +39,7 @@ export async function readSeasonAdoptedImages(root) {
         const snapshot = await readValidatedPngInfo(target);
         if (snapshot.sha256 !== receipt.source.sha256 || snapshot.size !== receipt.source.size) continue;
         snapshots.push({ target, ...await readStableFileSnapshot(target) });
-        images.set(id, imageId);
+        images.set(bindings.get(receipt.imageOwner?.galleryStyleId) ?? id, imageId);
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
   }

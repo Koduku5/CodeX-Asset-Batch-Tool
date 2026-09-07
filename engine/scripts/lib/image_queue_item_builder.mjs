@@ -195,6 +195,7 @@ export async function buildImageQueueItems({
   conditionMatching,
   config,
   externalAssetSource = false,
+  frozenCandidateKeys = null,
   promptTemplates,
   recordsBySheet,
   referenceRedrawMode,
@@ -210,6 +211,7 @@ export async function buildImageQueueItems({
     const outputLayout = await readGalleryOutputLayout(skillRoot, [...recordsBySheet].flatMap(([sheet, records]) =>
       records.map((asset) => ({ ...asset, category: types[sheet] }))));
     const scopedKeys = scopeItemKeys === null ? null : new Set(scopeItemKeys);
+    const frozenKeys = frozenCandidateKeys === null ? null : new Set(frozenCandidateKeys);
     const classificationFailures = conditionMatching?.classificationFailures ?? [];
     const classificationFailureByKey = new Map(
       classificationFailures.map((failure) => [failure.key, failure]),
@@ -252,7 +254,8 @@ export async function buildImageQueueItems({
           throw new Error(`${sheetName}正式资产存在重复资产名称：${assetName}`);
         }
         assetNames?.add(assetName);
-        if (!referenceRedrawMode && !rebuildEpoch && adoption.images.has(assetId)) {
+        if (frozenKeys && builtinSheetIsEnabled(selectedBuiltinBatch, { sheetName }) && !frozenKeys.has(`${sheetName}:${assetId}`)) continue;
+        if (!frozenKeys && !referenceRedrawMode && !rebuildEpoch && adoption.images.has(assetId)) {
           skippedAdopted.push({ assetId, imageId: adoption.images.get(assetId) });
           continue;
         }

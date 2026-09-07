@@ -19,6 +19,7 @@ import { sameFileIdentity } from './publication-identity.mjs';
 import { isObject, normalizeReceipt, receiptsEquivalent } from './receipt-contracts.mjs';
 import { ensureSafeDirectory, readSafeJson } from './path-safety.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
+import { readLegacySeriesReferences } from './legacy-series-references.mjs';
 import { loadReceipts, readReceiptFile } from './receipt-loader.mjs';
 import {
   imageGroupIdForReceipt,
@@ -238,6 +239,7 @@ export const buildAndStoreIndex = async (
   } = {}
 ) => {
   const activeReceipts = omitCoveredHistoricalAliases(receipts);
+  const referenceOnly = await readLegacySeriesReferences(projectRoot);
   const metadata = new Map([...activeReceipts].map(([imageId, receipt]) => [
     imageId,
     toIndexReceipt({
@@ -269,7 +271,10 @@ export const buildAndStoreIndex = async (
   const unownedOutputByGroup = {};
   const missingOutputByGroup = {};
   for (const [assetKey, versions] of grouped) {
-    const primaryVersions = versions.filter((item) => item.outputPurpose === 'primary');
+    const hadReference = versions.some((item) => referenceOnly.has(item.imageId));
+    const primaryVersions = versions.filter((item) => item.outputPurpose === 'primary' && !referenceOnly.has(item.imageId)
+      && !(hadReference && !item.imageOwner && item.storedStatus === 'pending' && !approved.has(item.imageId)
+        && saved?.currentByAsset?.[assetKey] !== item.imageId));
     if (primaryVersions.length) {
     const groupId = makePrimaryImageGroupId(assetKey);
     const requested = saved?.currentByGroup?.[groupId] ?? saved?.currentByAsset?.[assetKey];

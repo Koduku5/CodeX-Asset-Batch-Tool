@@ -48,9 +48,11 @@ def rebind_projection(value, mapping):
     history["bindings"] = {key: mapping.get(asset_id, asset_id) for key, asset_id in history["bindings"].items()}
     for row in (value.get("narrative_catalog") or {}).get("publishedAssets", []):
         row["assetId"] = mapping.get(row["assetId"], row["assetId"])
-    for row in value["series_usage"]["assets"]:
-        for field in ("assetId", "sourceAssetId"):
-            row[field] = mapping.get(row[field], row[field])
+    for usage in ("series_usage", "identity_usage"):
+        for row in (value.get(usage) or {}).get("assets", []):
+            for field in ("assetId", "sourceAssetId"):
+                if field in row:
+                    row[field] = mapping.get(row[field], row[field])
     return value
 
 

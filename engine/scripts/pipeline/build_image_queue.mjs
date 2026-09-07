@@ -574,6 +574,7 @@ try {
     conditionMatching,
     config,
     externalAssetSource: true,
+    frozenCandidateKeys: frozenCandidateSnapshot?.candidates.map((candidate) => candidate.key) ?? null,
     promptTemplates,
     recordsBySheet,
     referenceRedrawMode,
