@@ -58,9 +58,13 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
             promptSource: source.promptSource, createdAt: source.createdAt };
         }
       }
-      await library.publishGalleryStyle({ seriesId: project.seriesAssets.seriesId, projectId: project.projectId,
+      const published = await library.publishGalleryStyle({ seriesId: project.seriesAssets.seriesId, projectId: project.projectId,
         style: { ...style, creationSource: { ...style.creationSource,
           seasonNumber: style.creationSource.seasonNumber ?? project.seriesAssets.seasonNumber } }, image, bytes });
+      if (published.galleryStyle.firstFormalBinding && !style.firstFormalBinding) {
+        await galleryService.attachSharedSource({ projectId: project.projectId,
+          galleryStyleId: style.galleryStyleId, source: published.galleryStyle });
+      }
     }
   };
   const ingest = async (project, state, entry, visual) => {

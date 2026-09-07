@@ -77,6 +77,23 @@ def review(project, request):
         if not previous or request.get("expectedRevision") != pipeline._sha256(previous["mappings"]):
             raise ValueError("跨季审核已更新，请刷新后重试")
         updated = deepcopy(previous)
+        if request.get("action") == "refresh":
+            from engine.asset_evidence_compiler.series_refresh import refresh_review
+            updated = refresh_review(previous, series_stage.freeze(project))
+        else:
+            updated = apply_review_choice(previous, request, store, run_id)
+        fields = ("decision", "visualId", "referenceVisualId", "historicalEntityId")
+        default_only = request.get("action") != "refresh" and all(
+            {k: m[k] for k in fields} == {k: updated["mappings"][key][k] for k in fields}
+            for key, m in previous["mappings"].items())
+        return publish_review(project, request, operation, journal, previous, updated, default_only,
+                              compilation, run_id, paths, store, pipeline)
+    finally:
+        store.close()
+
+
+def apply_review_choice(previous, request, store, run_id):
+        updated = deepcopy(previous)
         entity_id = request["entityId"]
         if "reviewForms" in previous:
             forms = [f for f in previous["reviewForms"] if f["internalEntityId"] == entity_id]
@@ -94,9 +111,12 @@ def review(project, request):
         series_stage.validate(receipt, payload)
         for form in request["forms"]:
             updated["mappings"][form["internalAssetId"]].update(form, historicalEntityId=request["historicalEntityId"])
-        fields = ("decision", "visualId", "referenceVisualId", "historicalEntityId")
-        default_only = all({k: m[k] for k in fields} == {k: updated["mappings"][key][k] for k in fields}
-                           for key, m in previous["mappings"].items())
+        return updated
+
+
+def publish_review(project, request, operation, journal, previous, updated, default_only,
+                   compilation, run_id, paths, store, pipeline):
+        journal_path = project / ".ka/state/series/review-operations" / (operation + ".json")
         artifacts = pipeline._downstream_artifacts(project)
         usage_path = project / "cache/screenplay/series-usage.json"
         # Default-only changes publish the same revision and need the same
@@ -131,8 +151,6 @@ def review(project, request):
         write_json(journal_path, journal)
         write_json(active, {"operationId": operation, "complete": True})
         return {"ok": True, "revision": pipeline._sha256(updated["mappings"])}
-    finally:
-        store.close()
 
 
 if __name__ == "__main__":

@@ -99,7 +99,8 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       const season = { projectId: project.projectId, seasonNumber: project.seriesAssets.seasonNumber,
         sealId: usage.sourceFingerprint, assets };
       for (const visual of data.visuals) {
-        if (visual.sourceProjectId === project.projectId && (!visual.galleryStyle || visual.galleryStyle.firstFormalBinding)
+        if (visual.sourceProjectId === project.projectId && (!visual.galleryStyle
+          || visual.galleryStyle.firstFormalBinding?.projectId === project.projectId)
           && !assets.some((asset) => asset.visualId === visual.visualId)) visual.retired = true;
       }
       data.seasons = data.seasons.filter((s) => s.projectId !== project.projectId || s.sealId !== usage.sourceFingerprint);

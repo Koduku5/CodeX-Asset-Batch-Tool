@@ -37,7 +37,9 @@ reuse 的 visualId 引用同一历史实体下的造型；保留来源完整资�
 明确换装、形态、场景设计或道具外观变化判 new，visualId 留空，referenceVisualId 指向最适合保持身份一致的历史造型。
 新对象判 new，historicalEntityId、visualId 和 referenceVisualId 留空。
 历史对象新造型需明确参考造型；无法确定身份、唯一默认或底图时判 pending，并说明需要人工确认之处。
-临时主图和未采用返修结果不是定稿，不能把它们作为历史已定设计。每项 reason 说明剧本依据。
+历史目录包含无正式编号的自由造型，可按实体和明确外观匹配；公开编号由正式发布分配。
+galleryStyle.description 是人工生产说明，currentImage 是采用图片元数据，均不是原文证据；每项 reason 说明本季剧本依据。
+未采用图片不是定稿。缺图不代表造型不存在，不得凭图片编号推断身份。
 """
 DEFAULT_PROMPT = """根据同一实体全部已归并造型的剧情、外观和出场依据，判断其日常或基础形态。
 默认形态是造型的角色，不是造型名称；例如校服形态可以是默认，保留原名称。
@@ -81,7 +83,8 @@ def freeze(project):
         raise ValueError("Series library is missing")
     visuals = [v for v in library["visuals"]
                if v.get("sourceSeasonNumber", settings["seasonNumber"]) < settings["seasonNumber"]
-               and v.get("sourceAssetId") and not v.get("provisional") and not v.get("retired")]
+               and (v.get("sourceAssetId") or v.get("galleryStyle"))
+               and not v.get("provisional") and not v.get("retired")]
     entity_ids = {v["entityId"] for v in visuals}
     return {"enabled": True, "settings": settings, "revision": library["revision"],
             "entities": [e for e in library["entities"] if e["entityId"] in entity_ids],
@@ -215,6 +218,7 @@ def apply_publication(rows, cumulative, by_internal, series, previous_history=No
     suffix = f"-S{season:02d}"
     reserved = {value for value in bindings.values() if value.endswith(suffix)}
     allocated = set()
+    free_bindings = {}
     merged = {}
     usages = []
     importance_by_asset = {}
@@ -228,9 +232,9 @@ def apply_publication(rows, cumulative, by_internal, series, previous_history=No
         if decision["decision"] == "pending":
             continue
         source = visuals.get(decision["visualId"])
-        if source:
-            record.update(assetId=source["sourceAssetId"], assetName=source["name"],
-                          productionNotes=source.get("productionNotes"))
+        bound_id = source and (source.get("sourceAssetId") or free_bindings.get(source["visualId"]))
+        if bound_id:
+            record["assetId"] = bound_id
         else:
             previous = bindings.get(internal, "")
             candidate = record["assetId"] + suffix
@@ -244,6 +248,11 @@ def apply_publication(rows, cumulative, by_internal, series, previous_history=No
                 raise ValueError("Persisted series IDs conflict; review required")
             allocated.add(candidate)
             record["assetId"] = candidate
+            if source:
+                free_bindings[source["visualId"]] = candidate
+        if source:
+            record.update(assetName=source["name"], productionNotes=source.get("productionNotes")
+                          or (source.get("galleryStyle") or {}).get("description") or record.get("productionNotes"))
         key = (row["category"], record["assetId"])
         importance_by_asset.setdefault(key, []).append(record.get("importance"))
         if key in merged:
@@ -260,10 +269,10 @@ def apply_publication(rows, cumulative, by_internal, series, previous_history=No
             usages.append({**deepcopy(decision), "assetId": record["assetId"],
                           "assetName": record["assetName"], "category": row["category"],
                           "scriptSetting": record["scriptSetting"], "productionNotes": record["productionNotes"],
-                          "sourceAssetId": source["sourceAssetId"] if source else record["assetId"],
+                          "sourceAssetId": record["assetId"],
                           "sourceProjectId": source.get("sourceProjectId") if source else None,
                           "sourceSeasonNumber": source["sourceSeasonNumber"] if source else season})
-    from .narrative_importance import merge_published_importance
+    from .series_importance import merge_published_importance
     for key, entry in merged.items():
         importance = merge_published_importance(importance_by_asset[key])
         if importance:

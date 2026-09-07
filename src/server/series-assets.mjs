@@ -188,9 +188,10 @@ export class SeriesAssetLibrary {
           sourceAssetId: style.firstFormalBinding?.assetId ?? null, images: [], evidenceIds: [] };
         data.visuals.push(visual);
       }
+      const firstFormalBinding = visual.galleryStyle?.firstFormalBinding ?? style.firstFormalBinding;
       visual.galleryStyle = { galleryStyleId: style.galleryStyleId, entityId: visual.entityId,
         localEntityId: style.entityId, name: style.name, description: style.description, assetType: style.assetType,
-        entityName: style.entity.name, creationSource: style.creationSource, firstFormalBinding: style.firstFormalBinding,
+        entityName: style.entity.name, creationSource: style.creationSource, firstFormalBinding,
         sourceReference: style.sourceReference, createdAt: style.createdAt };
       if (!style.firstFormalBinding) { visual.name = style.name; visual.scriptSetting = style.description; }
       // Shared availability follows the source's adopted primary, never a candidate or a local copy.

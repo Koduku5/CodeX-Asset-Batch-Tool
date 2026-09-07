@@ -830,6 +830,15 @@ def _atomic_write_json(path: Path, payload: object) -> None:
 
 
 def write_formal_publication(
+    project_root, bundle, *, output_root=None,
+) -> FormalOutputPaths:
+    if output_root is None and bundle.series_usage:
+        from .series_publication import publish_series_bundle
+        return publish_series_bundle(project_root, bundle, _write_formal_publication)
+    return _write_formal_publication(project_root, bundle, output_root=output_root)
+
+
+def _write_formal_publication(
     project_root: str | Path,
     bundle: FormalPublicationBundle,
     *,

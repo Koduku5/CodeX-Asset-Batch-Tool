@@ -9,7 +9,8 @@ type Decision = { internalAssetId: string; decision: 'reuse' | 'new' | 'pending'
   visualId: string; referenceVisualId: string; isDefault: boolean; reason: string }
 type Review = { bootstrap?: boolean; revision: string; assets: Form[]; decisions: Record<string, Decision>;
   review?: { forms: Form[]; snapshot: { entities: { entityId: string; name: string; category: string }[];
-    visuals: { visualId: string; entityId: string; name: string; sourceAssetId: string }[] } } }
+    visuals: { visualId: string; entityId: string; name: string; sourceAssetId: string | null;
+      sourceSeasonNumber?: number; galleryStyle?: { firstFormalBinding: { seasonNumber: number } | null } }[] } } }
 type Production = { assetId: string; assetName: string; status: string; sourceAssetId?: string; sourceUpdated?: boolean; missingImage?: 'source' | 'local' | null }
 const labels: Record<string, string> = { waiting_source: '等待前季主图', reused: '已复用', needs_revision: '换装返修 · 临时主图',
   revising: '造型返修中', awaiting_adoption: '返修完成 · 等待设为主图', final: '已定稿', unpictured: '待出图', revision_failed: '返修失败' }
@@ -58,6 +59,8 @@ export function SeriesProductionPanel({ projectId, disabled, onChanged }: {
     <p className="text-sm text-muted-foreground">复用保留来源编号和定稿主图。新造型的临时图需完成返修并设为主图后才可供后续季使用。</p>
     <p className="text-xs text-muted-foreground">修改复用归属后需重新制表。受影响的旧图库条目会保留在回收站，旧表格会归档；仅修改默认形态不会影响现有成图。</p>
     <Button variant="outline" onClick={() => void load()} disabled={busy || disabled}>刷新跨季资产与审核</Button>
+    {review && !review.bootstrap && <Button variant="outline" disabled={busy || disabled}
+      onClick={() => void mutate('/review', { action: 'refresh', expectedRevision: review.revision })}>更新历史匹配资料</Button>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <div className="max-h-[65vh] space-y-3 overflow-y-auto">
       {assets.map((asset) => <div key={asset.assetId} className="rounded-md border p-3 text-sm">
@@ -107,7 +110,10 @@ function EntityReview({ review, forms, disabled, save }: { review: Review; forms
           value={decisions[form.internalAssetId].visualId || decisions[form.internalAssetId].referenceVisualId}
           onChange={(e) => update(form.internalAssetId, decisions[form.internalAssetId].decision === 'reuse'
             ? { visualId: e.target.value } : { referenceVisualId: e.target.value })}>
-          <option value="">请选择造型</option>{visuals.map((v) => <option key={v.visualId} value={v.visualId}>{v.name} · {v.sourceAssetId}</option>)}
+          <option value="">请选择造型</option>{visuals.map((v) => <option key={v.visualId} value={v.visualId}>
+            {v.name} · 创作于第 {v.sourceSeasonNumber} 季 · {v.sourceAssetId
+              ? `${v.sourceAssetId}${v.galleryStyle?.firstFormalBinding ? `（首次编号：第 ${v.galleryStyle.firstFormalBinding.seasonNumber} 季）` : ''}`
+              : '自由造型 · 首次正式使用时编号'}</option>)}
         </select>}
       </div>)}
     </>}
