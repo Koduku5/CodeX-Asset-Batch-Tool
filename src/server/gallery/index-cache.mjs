@@ -355,6 +355,11 @@ const normalizeStoredIndex = (raw) => {
       else if (unowned === imageId) unownedOutputByGroup[groupId] = unowned;
       else if (missing === imageId) missingOutputByGroup[groupId] = missing;
       else return null;
+      const legacyCurrent = raw.legacyUnsyncedOutputByGroup[groupId];
+      if (legacyCurrent !== undefined) {
+        if (legacyCurrent !== imageId || unowned !== imageId) return null;
+        legacyUnsyncedOutputByGroup[groupId] = legacyCurrent;
+      }
     }
   }
   if (Object.keys(primaryGroupByAsset).length !== Object.keys(currentByAsset).length

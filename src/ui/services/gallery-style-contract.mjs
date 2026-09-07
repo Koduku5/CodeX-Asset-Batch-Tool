@@ -13,6 +13,7 @@ export const validateStyleCatalog = (value) => {
       || !text(style.description, 65536) || !ASSET_TYPES.has(style.assetType)
       || !(style.assetId === null || text(style.assetId, 256) && style.assetId)
       || !(style.currentImageId === null || IMAGE_ID.test(style.currentImageId))
+      || !(style.coverImageId === undefined || style.coverImageId === null || IMAGE_ID.test(style.coverImageId))
       || style.entity?.entityId !== style.entityId || !text(style.entity.name, 1024)
       || !(style.entity.defaultStyleId === null || styleId(style.entity.defaultStyleId))
       || !text(style.entity.defaultReason, 65536)) invalid();

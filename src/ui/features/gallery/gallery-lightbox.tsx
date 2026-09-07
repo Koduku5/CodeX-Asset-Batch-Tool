@@ -195,12 +195,13 @@ export function GalleryLightbox({
     () => primaryGroup ? galleryVersionGroups(versions, imageGroups) : [],
     [primaryGroup, imageGroups, versions],
   )
-  const selectedVersion = versions.find((version) => version.imageId === selectedImageId)
+  const candidateVersion = versions.find((version) => version.imageId === selectedImageId)
     ?? versions.find((version) => version.imageId === primaryGroup?.currentVersionId)
     ?? null
   const activeGroup = groups.find((group) => group.versions.some(
-    (version) => version.imageId === selectedVersion?.imageId,
+    (version) => version.imageId === candidateVersion?.imageId,
   )) ?? groups[0] ?? null
+  const selectedVersion = activeGroup?.versions.find((version) => version.imageId === candidateVersion?.imageId) ?? candidateVersion
   const versionIndex = Math.max(0, activeGroup?.versions.findIndex((version) => version.imageId === selectedVersion?.imageId) ?? 0)
 
   React.useEffect(() => {

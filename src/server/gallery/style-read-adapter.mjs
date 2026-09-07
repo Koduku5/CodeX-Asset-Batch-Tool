@@ -63,6 +63,10 @@ export const styleDto = (style, context, receiptsByKey) => {
     currentFormalBinding,
     currentImageId: receipts.find((receipt) => receipt.outputPurpose === 'primary'
       && context.index.currentByAsset[receipt.assetKey] === receipt.imageId)?.imageId ?? null,
+    ...(receipts.some((receipt) => receipt.imageOwner) ? { coverImageId:
+      receipts.find((receipt) => receipt.outputPurpose === 'primary'
+        && context.index.currentByAsset[receipt.assetKey] === receipt.imageId)?.imageId
+      ?? receipts.find((receipt) => context.index.currentByGroup[receipt.groupId] === receipt.imageId)?.imageId ?? null } : {}),
     images: receipts.map((receipt) => ({
       imageId: receipt.imageId,
       galleryStyleId: style.galleryStyleId,

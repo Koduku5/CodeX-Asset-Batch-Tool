@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import { makeImageRevisionWorkerReceipt, writeImageRevisionWorkerReceipt } from '../engine/scripts/lib/image-revision/receipt-contracts.mjs';
 import { makeImagegenPromptEvidence, writeImagegenPromptEvidence } from '../engine/scripts/lib/imagegen-prompt-evidence.mjs';
+import { writeCurrentFormalAssets } from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createGalleryImagegenLanePort } from '../src/server/imagegen-production-lane-ports.mjs';
 import { Readable } from 'node:stream';
 import * as http from '../src/server/server-http.mjs';
@@ -98,6 +100,20 @@ test('adopted product deletion and restore keep different PNG delivery bytes con
   await f.gallery.restoreTrash({ projectId: 'p', deletionId: deleted.deletionId });
   await f.gallery.setCurrent({ projectId: 'p', imageId: repair.imageIds[0], operationId: '3'.repeat(32) });
   assert.deepEqual(await readFile(first.outputPath), revisedPng);
+});
+
+test('deleting and restoring an entire adopted product republishes its own stable output', async (t) => {
+  const f = await fixture(t);
+  const batch = await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '整组恢复', requestId: '7'.repeat(32) });
+  const first = await complete(f, batch);
+  const repair = await f.revisions().createBatch({ projectId: 'p', imageIds: batch.imageIds, instruction: '返修', requestId: '8'.repeat(32) });
+  await complete(f, repair, revisedPng);
+  await f.gallery.setCurrent({ projectId: 'p', imageId: repair.imageIds[0], operationId: '9'.repeat(32) });
+  const deleted = await f.gallery.deleteImages({ projectId: 'p', imageId: batch.imageIds[0], scope: 'branch' });
+  await f.gallery.restoreTrash({ projectId: 'p', deletionId: deleted.deletionId });
+  assert.deepEqual(await readFile(first.outputPath), revisedPng);
+  await f.gallery.setCurrent({ projectId: 'p', imageId: batch.imageIds[0], operationId: 'a'.repeat(32) });
+  assert.deepEqual(await readFile(first.outputPath), png);
 });
 
 test('Prompt redraw of an independent product retains its owner through preparation and real publication', async (t) => {
@@ -239,4 +255,61 @@ test('server-owned production lane claims, retries and publishes independent pro
   assert.equal(group.currentVersion.sourceImageId, f.imageId);
   assert.deepEqual((await restarted.readImage({ projectId: 'p', imageId: item.imageId })).bytes, revisedPng);
   assert.deepEqual(await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '生产通道细节参考', requestId: '6'.repeat(32) }), batch);
+});
+
+
+for (const stage of ['after_trash_persist', 'after_group_persist', 'after_restore_trash_persist', 'after_restore_group_persist']) {
+  test(`independent product lifecycle restart recovers ${stage}`, async (t) => {
+    const f = await fixture(t);
+    const batch = await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '恢复窗口', requestId: 'b'.repeat(32) });
+    const first = await complete(f, batch);
+    const repair = await f.revisions().createBatch({ projectId: 'p', imageIds: batch.imageIds, instruction: '改色', requestId: 'c'.repeat(32) });
+    await complete(f, repair, revisedPng);
+    await f.gallery.setCurrent({ projectId: 'p', imageId: repair.imageIds[0], operationId: 'd'.repeat(32) });
+    const crashing = createGalleryService({ resolveProjectRoot: async () => f.root, dependencies: { lifecycleFault: async (candidate) => {
+      if (candidate === stage) throw Object.assign(new Error('simulated product crash'), { simulateProcessCrash: true });
+    } } });
+    const restore = stage.startsWith('after_restore');
+    if (restore) {
+      const deleted = await f.gallery.deleteImages({ projectId: 'p', imageId: batch.imageIds[0], scope: 'branch' });
+      await assert.rejects(crashing.restoreTrash({ projectId: 'p', deletionId: deleted.deletionId }), /simulated product crash/);
+    } else await assert.rejects(crashing.deleteImages({ projectId: 'p', imageId: repair.imageIds[0], scope: 'branch' }), /simulated product crash/);
+    const restarted = createGalleryService({ resolveProjectRoot: async () => f.root });
+    await restarted.reconcile({ projectId: 'p' });
+    const group = await restarted.getImageGroup({ projectId: 'p', groupId: batch.targets[0].groupId });
+    assert.equal(group.currentVersionId, restore ? repair.imageIds[0] : batch.imageIds[0]);
+    assert.deepEqual(await readFile(first.outputPath), restore ? revisedPng : png);
+    if (restore) await restarted.setCurrent({ projectId: 'p', imageId: batch.imageIds[0], operationId: 'e'.repeat(32) });
+    assert.deepEqual((await restarted.readImage({ projectId: 'p', imageId: f.imageId })).bytes, png);
+  });
+}
+
+
+test('series-bound products preserve confirmed style and formal files and remain browsable without their source', async (t) => {
+  const f = await fixture(t);
+  const asset = { assetId: 'CHAR-001-EP1', category: 'characters', assetName: '小明（校服）',
+    scriptSetting: '校服少年', appearanceCount: 1, sourceOrder: 1, productionNotes: '保留校服' };
+  await writeCurrentFormalAssets(f.root, { expectedSha256: null, operationId: 'fixture', assets: [asset] });
+  const usagePath = join(f.root, 'cache/screenplay/series-usage.json');
+  await writeFile(usagePath, JSON.stringify({ version: 1, settings: { seriesId: 'series-a', seasonNumber: 2 },
+    assets: [{ ...asset, internalEntityId: 'person-1', internalAssetId: 'uniform-1', entityName: '小明',
+      isDefault: true, decision: 'reuse', reason: '沿用校服' }] }));
+  const formalPath = screenplayStoragePaths(join(f.root, 'cache/screenplay')).formalAssets;
+  const formalBefore = await readFile(formalPath), usageBefore = await readFile(usagePath);
+  const before = await f.gallery.listStyles({ projectId: 'p' });
+  const batch = await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '第二季局部参考', requestId: 'f'.repeat(32) });
+  await complete(f, batch);
+  const item = (await readImageRevisionQueue(f.root)).items[0];
+  assert.equal(item.imageOwner.galleryStyleId, before.styles[0].galleryStyleId);
+  assert.equal(before.styles[0].creationSource.seasonNumber, 2);
+  await f.gallery.deleteImages({ projectId: 'p', imageId: f.imageId, scope: 'branch' });
+  const after = await f.gallery.listStyles({ projectId: 'p' });
+  assert.equal(after.styles.length, before.styles.length);
+  assert.equal(after.styles[0].currentImageId, null);
+  assert.equal(after.styles[0].coverImageId, item.imageId);
+  assert.equal(after.styles[0].images[0].sourceReference.imageId, f.imageId);
+  const page = await f.gallery.listVersions({ projectId: 'p', assetId: asset.assetId });
+  assert.equal(page.asset.currentImageId, item.imageId);
+  assert.deepEqual(await readFile(formalPath), formalBefore);
+  assert.deepEqual(await readFile(usagePath), usageBefore);
 });

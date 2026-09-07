@@ -48,16 +48,17 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
         const collected = organized && !entityId
         const style = group[0]!
         const cover = collected ? styles.find((item) => item.galleryStyleId === style.entity.defaultStyleId) : style
+        const coverImageId = cover?.currentImageId ?? cover?.coverImageId
         const title = collected ? style.entity.name : `${style.entity.name === style.name ? "" : `${style.entity.name}·`}${style.name}`
         return <article key={collected ? style.entityId : style.galleryStyleId} className="min-w-0 overflow-hidden rounded-lg border bg-card text-card-foreground">
           <button type="button" className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             aria-label={`打开 ${title}${collected ? " 主体" : " 造型"}`} onClick={() => {
               if (collected) { setEntityId(style.entityId); setLimit(48) }
-              else if (!style.currentImageId) setEmptyStyle(style)
+              else if (!(style.currentImageId ?? style.coverImageId)) setEmptyStyle(style)
               else void run(() => onOpen(style))
             }}>
             <span className="grid h-40 place-items-center overflow-hidden bg-muted">
-              {cover?.currentImageId ? <img src={imageUrl(cover.currentImageId)} alt={title} loading="lazy" className="size-full object-contain" />
+              {coverImageId ? <img src={imageUrl(coverImageId)} alt={title} loading="lazy" className="size-full object-contain" />
                 : <span className="grid justify-items-center gap-2 p-3 text-center text-xs text-muted-foreground"><ImageOff />{collected && !style.entity.defaultStyleId ? style.entity.defaultReason : "尚无主图"}</span>}
             </span>
             <span className="block truncate px-2 pt-2 text-xs font-semibold" title={title}>{title}</span>

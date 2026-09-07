@@ -47,7 +47,7 @@ const repairLifecycleOutputs = async ({
   const entry = lifecycle.trash.entries.find((item) => (
     item.deletionId === publication.deletionId
   ));
-  for (const [assetKey, groupId] of Object.entries(index.primaryGroupByAsset)) {
+  for (const groupId of Object.keys(index.outputByGroup)) {
     const currentImageId = index.currentByGroup[groupId];
     const currentReceipt = index.receipts.find((receipt) => receipt.imageId === currentImageId);
     const outputPath = index.outputByGroup[groupId];
@@ -91,10 +91,10 @@ const repairLifecycleOutputs = async ({
     }
     await checkpoint();
   }
-  const livePrimaryGroups = new Set(Object.values(index.primaryGroupByAsset));
+  const liveOutputGroups = new Set(Object.keys(index.outputByGroup));
   for (const entry of lifecycle.trash.entries) {
     for (const [groupId, outputPath] of Object.entries(entry.outputByGroup)) {
-      if (livePrimaryGroups.has(groupId)) continue;
+      if (liveOutputGroups.has(groupId)) continue;
       const ownership = publication?.outputOwnershipByGroup[groupId]
         ?? entry.outputOwnershipByGroup[groupId];
       if (!ownership) continue;

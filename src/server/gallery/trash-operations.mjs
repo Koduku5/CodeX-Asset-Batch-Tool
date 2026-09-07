@@ -386,8 +386,10 @@ export const createGalleryTrashOperations = ({
           })
         });
         await lifecycleFault('after_restore_group_persist');
-        const priorGroupId = prior ? imageGroupIdForReceipt(prior) : null;
-        if (prior && context.index.currentByAsset[prior.assetKey] === prior.imageId
+        for (const [priorGroupId, priorImageId] of Object.entries(restorePreviousCurrentByGroup)) {
+        const prior = priorImageId ? projected.get(priorImageId) : null;
+        if (prior && context.index.currentByGroup[priorGroupId] === prior.imageId
+          && context.index.outputByGroup[priorGroupId]
           && !restoreOutputIdentityByGroup[priorGroupId]
           && !restoreUnownedOutputByGroup[priorGroupId]) {
           const publication = await replaceOutputMirrorFromBlob(
@@ -418,6 +420,7 @@ export const createGalleryTrashOperations = ({
             },
             { beforeWrite: () => assertRootIdentityUnchanged(context) }
           );
+        }
         }
         context = await rebuildAndCache(context, rawReceipts, nowIso, {
           currentState: preserveCurrentState(context.index, nowIso, {

@@ -50,7 +50,7 @@ test('asset table queue builder reads the selected workbook conversion once then
       },
       document: createCurrentFormalAssetsDocument([{
         assetId: 'CHAR-001-EP1', category: 'characters', assetName: '林舟',
-        appearanceSetting: '青年侦探', appearanceCount: 2, sourceOrder: 1,
+        scriptSetting: '青年侦探', appearanceCount: 2, sourceOrder: 1,
         productionNotes: '雨夜，半身像，冷色侧光'
       }])
     })
