@@ -11,7 +11,7 @@ import {
   readCurrentFormalAssetRecords,
   readOrderedAssetRecords
 } from '../engine/scripts/lib/image_queue_asset_source.mjs';
-import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
+import { CURRENT_FORMAL_ASSETS_VERSION, createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 
 const sheets = ['角色', '生物', '群演', '场景', '道具'];
 const registration = {
@@ -37,10 +37,10 @@ test('image queue source rejects invalid current formal asset fields', async (co
   const cache = await mkdtemp(path.join(os.tmpdir(), 'ka-image-queue-source-'));
   context.after(() => rm(cache, { recursive: true, force: true }));
   await writeFile(path.join(cache, '正式资产.json'), JSON.stringify({
-    version: 1,
+    version: CURRENT_FORMAL_ASSETS_VERSION,
     kind: 'formal-assets-current',
     assets: [{
-      assetId: 'CHAR-001', category: 'characters', assetName: '林舟', appearanceSetting: '',
+      assetId: 'CHAR-001', category: 'characters', assetName: '林舟', scriptSetting: '',
       appearanceCount: 0, sourceOrder: 1
     }]
   }), 'utf8');
@@ -60,11 +60,11 @@ test('image queue source reads only the ordered current formal asset file', asyn
   ]), 'utf8');
   await writeFormalAssets(cache, [
     {
-      assetId: 'CHAR-001', category: 'characters', assetName: '林舟', appearanceSetting: '',
+      assetId: 'CHAR-001', category: 'characters', assetName: '林舟', scriptSetting: '',
       appearanceCount: 2, sourceOrder: 1, productionNotes: '黑发青年，深灰常服。'
     },
     {
-      assetId: 'PROP-001', category: 'props', assetName: '铜钥匙', appearanceSetting: '旧铜钥匙。',
+      assetId: 'PROP-001', category: 'props', assetName: '铜钥匙', scriptSetting: '旧铜钥匙。',
       appearanceCount: 1, sourceOrder: 2, productionNotes: '旧铜钥匙，齿纹清楚。'
     }
   ]);
@@ -80,7 +80,7 @@ test('image queue source rejects a resumable formal draft until every production
   const cache = await mkdtemp(path.join(os.tmpdir(), 'ka-image-queue-source-draft-'));
   context.after(() => rm(cache, { recursive: true, force: true }));
   await writeFormalAssets(cache, [{
-    assetId: 'CHAR-001', category: 'characters', assetName: '林舟', appearanceSetting: '',
+    assetId: 'CHAR-001', category: 'characters', assetName: '林舟', scriptSetting: '',
     appearanceCount: 2, sourceOrder: 1
   }]);
 
@@ -105,7 +105,7 @@ test('current formal source carries only the current external registration epoch
   const cache = await mkdtemp(path.join(os.tmpdir(), 'ka-image-queue-external-source-'));
   context.after(() => rm(cache, { recursive: true, force: true }));
   await writeFormalAssets(cache, [{
-    assetId: 'CHAR-001', category: 'characters', assetName: '林舟', appearanceSetting: '',
+    assetId: 'CHAR-001', category: 'characters', assetName: '林舟', scriptSetting: '',
     appearanceCount: 1, sourceOrder: 1, productionNotes: '黑发青年。'
   }]);
   const binding = externalAssetRegistrationBinding(registration);
@@ -124,7 +124,7 @@ test('current formal source carries only the current external registration epoch
 test('selected asset workbook source is compacted into the queue and restored only from queue JSON', () => {
   const document = createCurrentFormalAssetsDocument([{
     assetId: 'CHAR-001-EP1', category: 'characters', assetName: '林舟',
-    appearanceSetting: '青年侦探', appearanceCount: 2, sourceOrder: 1,
+    scriptSetting: '青年侦探', appearanceCount: 2, sourceOrder: 1,
     productionNotes: '雨夜，半身像，冷色侧光'
   }]);
   const binding = {

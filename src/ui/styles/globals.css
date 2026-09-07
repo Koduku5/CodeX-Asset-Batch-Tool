@@ -510,12 +510,15 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .command-project-list {
   display: grid;
   min-height: 0;
-  flex: 0 1 auto;
+  flex: 1 1 0;
+  grid-auto-rows: max-content;
   align-content: start;
   gap: 5px;
   padding-top: 4px;
-  overflow: visible;
+  overflow-y: auto;
 }
+
+.command-sidebar-footer { flex: 0 0 auto; }
 
 .command-project-item { position: relative; display: grid; min-height: 0; flex: none; gap: 3px; }
 
@@ -696,7 +699,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .command-sidebar[data-expanded="false"] .command-import-project { min-height: 50px; padding: 7px; }
 .command-sidebar[data-expanded="false"] .command-import-icon { width: 32px; height: 32px; }
 
-.command-main { min-width: 0; flex: 1; padding: 16px; overflow-x: hidden; overflow-y: auto; background: transparent; }
+.command-main { min-width: 0; flex: 1; padding: 16px 16px 74px; overflow-x: hidden; overflow-y: auto; background: transparent; }
 .command-main-inner { display: grid; width: 100%; gap: 12px; margin: 0; }
 .command-workspace-project-heading {
   display: flex;

@@ -1,0 +1,29 @@
+{
+  "before": {
+    "overflow": "visible",
+    "listHeight": 358,
+    "listScrollHeight": 414,
+    "listBottom": 538,
+    "footerTop": 538,
+    "footerBottom": 702,
+    "viewportHeight": 720,
+    "actionBottom": 704,
+    "dockTop": 662,
+    "mainPadding": "16px",
+    "mainScrollTop": 933
+  },
+  "after": {
+    "overflow": "auto",
+    "listHeight": 358,
+    "listScrollHeight": 2798,
+    "listBottom": 538,
+    "footerTop": 538,
+    "footerBottom": 702,
+    "viewportHeight": 720,
+    "actionBottom": 646,
+    "dockTop": 662,
+    "mainPadding": "16px 16px 74px",
+    "mainScrollTop": 991
+  },
+  "errors": []
+}

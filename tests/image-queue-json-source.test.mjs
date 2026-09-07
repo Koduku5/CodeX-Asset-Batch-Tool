@@ -168,22 +168,22 @@ test('image queue reads the current formal asset fields without treating Excel a
       writeJson(path.join(cache, '正式资产.json'), createCurrentFormalAssetsDocument([
         {
           assetId: 'CHAR-001-EP1', category: 'characters', assetName: '先出现角色',
-          appearanceSetting: '', appearanceCount: 1, sourceOrder: 1,
+          scriptSetting: '', appearanceCount: 1, sourceOrder: 1,
           productionNotes: '第一集角色制作说明'
         },
         {
           assetId: 'CHAR-002-EP2', category: 'characters', assetName: '后出现角色',
-          appearanceSetting: '', appearanceCount: 1, sourceOrder: 2,
+          scriptSetting: '', appearanceCount: 1, sourceOrder: 2,
           productionNotes: '第二集角色制作说明'
         },
         {
           assetId: 'CHAR-003-EP3', category: 'characters', assetName: '候补角色',
-          appearanceSetting: '', appearanceCount: 1, sourceOrder: 3,
+          scriptSetting: '', appearanceCount: 1, sourceOrder: 3,
           productionNotes: '第三集角色制作说明'
         },
         {
           assetId: 'CREATURE-001-EP1', category: 'creatures', assetName: '首只生物',
-          appearanceSetting: '', appearanceCount: 1, sourceOrder: 4,
+          scriptSetting: '', appearanceCount: 1, sourceOrder: 4,
           productionNotes: '第一集生物制作说明'
         }
       ]))

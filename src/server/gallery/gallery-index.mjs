@@ -32,6 +32,7 @@ import {
 } from './stable-output-paths.mjs';
 import {
   observeReceiptSource,
+  matchesReceiptSourceIdentity,
   persistCreatedReceiptSourceOwnership,
   rebuildReceiptSourceOwnership
 } from './registration-source-ownership.mjs';
@@ -252,7 +253,8 @@ export const buildAndStoreIndex = async (
   const restoredHistoryImageIds = new Set((saved?.restoredHistoryImageIds ?? [])
     .filter((id) => IMAGE_ID_PATTERN.test(id)));
   const { sourceIdentityByImageId, unownedSourceImageIds } =
-    await rebuildReceiptSourceOwnership({ projectRoot, receipts: indexedReceipts, saved });
+    await rebuildReceiptSourceOwnership({ projectRoot, receipts: indexedReceipts, saved,
+      publishedSources: new Map([...activeReceipts].map(([id, receipt]) => [id, receipt.publishedSourceIdentity])) });
   const grouped = new Map();
   for (const receipt of indexedReceipts.values()) {
     if (!grouped.has(receipt.assetKey)) grouped.set(receipt.assetKey, []);
@@ -308,7 +310,10 @@ export const buildAndStoreIndex = async (
     const savedUnowned = saved?.unownedOutputByGroup?.[groupId] === currentImageId;
     const savedMissing = saved?.missingOutputByGroup?.[groupId] === currentImageId;
     const knownGroup = saved?.primaryGroupByAsset?.[assetKey] === groupId;
-    if (savedIdentity && observedIdentity && sameFileIdentity(savedIdentity, observedIdentity)) {
+    if (savedIdentity && observedIdentity
+      && (sameFileIdentity(savedIdentity, observedIdentity)
+        || (outputPath === currentReceipt.source.path
+          && matchesReceiptSourceIdentity(currentReceipt, savedIdentity, observedIdentity)))) {
       outputIdentityByGroup[groupId] = observedIdentity;
     } else if (observed.disposition === 'missing') {
       missingOutputByGroup[groupId] = currentImageId;

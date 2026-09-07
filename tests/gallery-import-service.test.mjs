@@ -61,16 +61,18 @@ const sealApprovedAssets = async (root) => {
     },
     operationId: 'gallery-approved-assets',
     planHash: 'c'.repeat(64),
-    allocateAssets: () => [{
+    allocatePublication: () => ({ assets: [{
       draftAssetId: 'draft-1',
       candidateIds: ['candidate-1'],
-      assetId: 'CHAR-001',
+      assetId: 'CHAR-001-EP1',
       category: 'characters',
       assetName: '林默',
-      appearanceSetting: '',
+      scriptSetting: '',
       appearanceCount: 1,
       sourceOrder: 1
-    }]
+    }], occurrenceFacts: [{
+      assetId: 'CHAR-001-EP1', episodeIndex: 1, sceneIndex: 1, text: '林默走进客厅。'
+    }] })
   });
 };
 

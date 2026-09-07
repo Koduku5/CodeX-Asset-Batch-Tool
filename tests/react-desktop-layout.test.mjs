@@ -392,8 +392,8 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   const generationDockStyles = await read('src/ui/features/workbench/workbench-generation-batch-workspace.css');
   const assetDashboard = await read('src/ui/features/workbench/workbench-asset-dashboard.tsx');
 
-  assert.doesNotMatch(generationWorkspace, /根据资产表建立批量队列/u);
-  assert.doesNotMatch(generationWorkspace, /generationProjectAdapter\.buildQueueFromAssetTable/u);
+  assert.match(generationWorkspace, /根据资产表建立批量队列/u);
+  assert.match(generationWorkspace, /generationProjectAdapter\.buildQueueFromAssetTable\(\{ projectId, file \}\)/u);
   assert.doesNotMatch(generationWorkspace, /registerExternalAssetWorkbook/u);
 
   for (const text of [
@@ -474,8 +474,8 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   assert.match(generationDockStyles, /\.generation-dock-runtime \.command-wheel-combo \{[\s\S]*width: 88px;[\s\S]*align-items: center;[\s\S]*justify-content: center;[\s\S]*border-radius: 999px;/u);
   assert.match(generationDockStyles, /\.generation-dock-runtime \.command-concurrency \{[\s\S]*display: flex;[\s\S]*width: 86px;[\s\S]*align-items: center;[\s\S]*justify-content: center;/u);
   assert.match(toolbar, /暂停任务/u);
-  assert.doesNotMatch(toolbar, /待处理/u);
-  assert.match(assetDashboard, /batch\.pending[\s\S]*待处理/u);
+  assert.match(toolbar, /formatCount\(runStatus\?\.counts\?\.pending\)\} 待处理/u);
+  assert.match(assetDashboard, /batch\.progress\.mode === "determinate"[\s\S]*aria-label="当前批次进度"/u);
   assert.match(toolbar, /role="status" aria-live="polite"/u);
   assert.doesNotMatch(toolbar, /title=\{statusTitle\}/u);
   assert.doesNotMatch(toolbar, /取消本次派发|重新尝试接管|回收卡住会话/u);

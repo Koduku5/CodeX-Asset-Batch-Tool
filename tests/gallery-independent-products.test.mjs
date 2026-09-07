@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, rename, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -31,7 +31,7 @@ const put = async (root, relative, bytes) => {
 };
 const run = async (script, args) => JSON.parse((await promisify(execFile)(process.execPath,
   [fileURLToPath(new URL(`../engine/scripts/pipeline/${script}.mjs`, import.meta.url)), ...args], { windowsHide: true })).stdout);
-const complete = async (f, batch, bytes = png) => {
+const complete = async (f, batch, bytes = png, beforeReconcile = async () => {}) => {
   const { job } = await run('get_next_image_revision_job', [f.root, '--batch-id', batch.batchId]);
   const paths = getImageRevisionPaths(f.root);
   await writeFile(job.outputPath, bytes);
@@ -42,6 +42,7 @@ const complete = async (f, batch, bytes = png) => {
   await writeImageRevisionWorkerReceipt(paths, makeImageRevisionWorkerReceipt({ nonce: job.workerReceipt.nonce,
     imageId: job.imageId, status: 'completed', outputPath: job.outputRelativePath, usedPrompt: job.effectivePrompt }));
   assert.equal((await run('update_image_revision_progress', [f.root, job.imageId, 'completed'])).status, 'completed');
+  await beforeReconcile(job);
   await f.gallery.reconcile({ projectId: 'p' });
   return job;
 };
@@ -91,6 +92,8 @@ test('adopted product deletion and restore keep different PNG delivery bytes con
   const f = await fixture(t);
   const batch = await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '细节参考', requestId: 'f'.repeat(32) });
   const first = await complete(f, batch);
+  const initialState = JSON.parse(await readFile(join(f.root, '.ka/state/gallery/current.json'), 'utf8'));
+  assert.ok(initialState.outputIdentityByGroup[batch.targets[0].groupId], 'first publication must own its output before adoption');
   const repair = await f.revisions().createBatch({ projectId: 'p', imageIds: batch.imageIds, instruction: '改照明', requestId: '1'.repeat(32) });
   await complete(f, repair, revisedPng);
   await f.gallery.setCurrent({ projectId: 'p', imageId: repair.imageIds[0], operationId: '2'.repeat(32) });
@@ -100,6 +103,41 @@ test('adopted product deletion and restore keep different PNG delivery bytes con
   await f.gallery.restoreTrash({ projectId: 'p', deletionId: deleted.deletionId });
   await f.gallery.setCurrent({ projectId: 'p', imageId: repair.imageIds[0], operationId: '3'.repeat(32) });
   assert.deepEqual(await readFile(first.outputPath), revisedPng);
+});
+
+test('an external same-byte replacement of a known product output is never reclaimed', async (t) => {
+  const f = await fixture(t);
+  const batch = await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '独立产物所有权', requestId: '4'.repeat(32) });
+  const first = await complete(f, batch);
+  const repair = await f.revisions().createBatch({ projectId: 'p', imageIds: batch.imageIds, instruction: '修改照明', requestId: '5'.repeat(32) });
+  await complete(f, repair, revisedPng);
+  const replacement = `${first.outputPath}.external`;
+  await writeFile(replacement, png);
+  await unlink(first.outputPath);
+  await rename(replacement, first.outputPath);
+  const restarted = createGalleryService({ resolveProjectRoot: async () => f.root });
+  await assert.rejects(restarted.setCurrent({ projectId: 'p', imageId: repair.imageIds[0], operationId: '6'.repeat(32) }), { code: 'GALLERY_CURRENT_OUTPUT_CONFLICT' });
+  assert.deepEqual(await readFile(first.outputPath), png);
+  const state = JSON.parse(await readFile(join(f.root, '.ka/state/gallery/current.json'), 'utf8'));
+  assert.equal(state.currentByGroup[batch.targets[0].groupId], batch.imageIds[0]);
+  assert.equal(state.unownedOutputByGroup[batch.targets[0].groupId], batch.imageIds[0]);
+});
+
+test('a replacement after executor completion but before first gallery read is not owned', async (t) => {
+  const f = await fixture(t);
+  const batch = await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '首次交接', requestId: '4'.repeat(32) });
+  const first = await complete(f, batch, png, async (job) => {
+    await writeFile(`${job.outputPath}.external`, png);
+    await unlink(job.outputPath);
+    await rename(`${job.outputPath}.external`, job.outputPath);
+  });
+  const state = JSON.parse(await readFile(join(f.root, '.ka/state/gallery/current.json'), 'utf8'));
+  assert.equal(state.outputIdentityByGroup[batch.targets[0].groupId], undefined);
+  assert.equal(state.unownedOutputByGroup[batch.targets[0].groupId], batch.imageIds[0]);
+  const repair = await f.revisions().createBatch({ projectId: 'p', imageIds: batch.imageIds, instruction: '修改照明', requestId: '5'.repeat(32) });
+  await complete(f, repair, revisedPng);
+  await assert.rejects(f.gallery.setCurrent({ projectId: 'p', imageId: repair.imageIds[0], operationId: '6'.repeat(32) }), { code: 'GALLERY_CURRENT_OUTPUT_CONFLICT' });
+  assert.deepEqual(await readFile(first.outputPath), png);
 });
 
 test('deleting and restoring an entire adopted product republishes its own stable output', async (t) => {

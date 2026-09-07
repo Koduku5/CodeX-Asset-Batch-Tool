@@ -1,4 +1,6 @@
 import { lstat } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { validateProductOutputOwnership } from '../../../engine/scripts/lib/image-revision/product-output-ownership.mjs';
 import { readAssetAliases, projectAliasedSource } from './asset-aliases.mjs';
 
 import { installGalleryBlob, readGalleryBlob } from './blob-store.mjs';
@@ -57,7 +59,13 @@ const readReceiptFile = async (
         }
       }
     }
-    const receipt = Object.freeze({ ...normalized, integrityStatus });
+    const publication = normalized.imageOwner ? await readSafeJson(projectRoot,
+      join(dirname(dirname(file.path)), 'product-output-ownership', `${normalized.imageId}.json`), { optional: true }) : null;
+    const publishedSourceIdentity = publication ? validateProductOutputOwnership(publication, {
+      imageId: normalized.imageId, outputPath: (normalized.storageSource ?? normalized.source).path,
+      file: normalized.source
+    }) : null;
+    const receipt = Object.freeze({ ...normalized, integrityStatus, ...(publishedSourceIdentity ? { publishedSourceIdentity } : {}) });
     if (!includeOwnership) return receipt;
     const finalReceiptIdentity = fileIdentity(await lstat(file.path, { bigint: true }));
     if (!sameFileIdentity(receiptIdentity, finalReceiptIdentity)) {

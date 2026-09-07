@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -275,10 +275,13 @@ test('peer supervisor deletion reaps crashed local admission publish and stale a
     projectId: fixture.created.projectId,
     operationId: 'cross-owner-delete-orphan-artifacts'
   });
+  // This checks eventual quiescence, not a 250 ms performance budget. Windows
+  // process-identity probes and filesystem work also compete with other tests.
+  let deadline;
   const outcome = await Promise.race([
     deleting.then(() => 'settled'),
-    delay(250).then(() => 'blocked')
-  ]);
+    new Promise((resolve) => { deadline = setTimeout(() => resolve('blocked'), 10_000); })
+  ]).finally(() => clearTimeout(deadline));
   if (outcome === 'blocked') {
     await rm(publishArtifact, { force: true });
     await rm(staleArtifact, { force: true });
@@ -286,6 +289,9 @@ test('peer supervisor deletion reaps crashed local admission publish and stale a
   }
 
   assert.equal(outcome, 'settled', 'crashed local admission artifacts blocked deletion forever');
+  const remaining = await readdir(paths.screenplayRunCallLocks);
+  assert.equal(remaining.some((name) => name.startsWith(lockName)), false,
+    'deletion returned without reclaiming the crashed admission artifacts');
 });
 
 test('peer supervisor deletion never reaps a live admission publisher candidate', async (context) => {

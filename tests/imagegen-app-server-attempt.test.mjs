@@ -685,7 +685,7 @@ test('terminal thread/read is an accepted fallback but raw evidence never replac
     assert.equal(receiptEvents.filter(([kind]) => kind === 'receipt/record-image').length, 1);
   });
 
-  await t.test('raw plus terminal without formal item events is poisoned', async () => {
+  await t.test('raw plus terminal without formal items or authoritative thread read remains blocked', async () => {
     const savedPath = path.resolve('.node-test-tmp', 'raw-only-item-a.png');
     const receiptStore = createFakeReceipt();
     const harness = createClientHarness({
@@ -699,7 +699,8 @@ test('terminal thread/read is an accepted fallback but raw evidence never replac
       receiptStore,
       events: harness.events
     })));
-    assert.equal(error.code, 'CODEX_IMAGEGEN_EVIDENCE_LIFECYCLE_INCOMPLETE');
+    assert.equal(error.code, 'CODEX_IMAGEGEN_EVIDENCE_TERMINAL_SNAPSHOT_MISSING');
+    assert.ok(harness.events.some(([kind]) => kind === 'thread/read'));
     assert.equal(error.protectedRecovery, true);
     await error.disposeTurnObservers?.();
   });
@@ -996,7 +997,7 @@ test('incomplete lifecycle and unaudited failure schema remain unclassified and 
   const scenarios = [
     {
       name: 'item/completed without exact item/started',
-      expectedCode: 'CODEX_IMAGEGEN_EVIDENCE_LIFECYCLE_INCOMPLETE',
+      expectedCode: 'CODEX_IMAGEGEN_EVIDENCE_TERMINAL_SNAPSHOT_MISSING',
       emit: async (emit) => {
         await emit(completedNotification({
           savedPath: null,

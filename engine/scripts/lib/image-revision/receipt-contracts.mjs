@@ -1,4 +1,5 @@
 import { boundedExactString } from './worker-receipt-contracts.mjs';
+import { captureProductOutputIdentity, persistProductOutputOwnership } from './product-output-ownership.mjs';
 export { IMAGE_REVISION_WORKER_RECEIPT_KIND, WORKER_RECEIPT_NONCE_PATTERN, createWorkerReceiptNonce, validateImageRevisionWorkerReceipt, makeImageRevisionWorkerReceipt, writeImageRevisionWorkerReceipt, readImageRevisionWorkerReceipt, assertWorkerReceiptMatchesClaim } from './worker-receipt-contracts.mjs';
 import { validateImageOwner, validateProductReference } from './product-contracts.mjs';
 import crypto from "node:crypto";
@@ -525,6 +526,7 @@ export const writeGalleryReceiptImmutable = async (
   }
   const output = resolveProjectRelativePath(paths, receipt.outputPath, "图库输出路径");
   await assertSafeOutputPath(paths.imageOutputRoot, output.absolute, { targetMayBeMissing: false });
+  const productIdentity = receipt.imageOwner ? await captureProductOutputIdentity(output.absolute) : null;
   let blob;
   if (preparedPublication === null) {
     blob = await installGalleryBlob({
@@ -565,6 +567,7 @@ export const writeGalleryReceiptImmutable = async (
     if (error?.code !== "ENOENT") throw error;
   }
 
+  if (productIdentity) await persistProductOutputOwnership(paths, receipt, productIdentity, output.absolute);
   const tempPath = path.join(
     paths.galleryReceiptRoot,
     `.${receipt.imageId}.${process.pid}.${crypto.randomUUID()}.tmp`,

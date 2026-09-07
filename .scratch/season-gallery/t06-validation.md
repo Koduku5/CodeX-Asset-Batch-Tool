@@ -2,6 +2,8 @@
 
 基准：`1f38cdb40b7f35086996987aaf7e65883b90c589`。分支：`codex/t06-image-derivation`。日期：2026-09-07。
 
+最终全量修复已完成：Node **2,644 项，2,640 通过、0 失败、4 项平台相关跳过**；Python **315 项通过**。类型、构建及 618 模块语法检查通过。此前失败的修复、最终日志与补充布局证据见 [全量回归修复记录](t06-full-regression-fixes.md)。下文保留先前各阶段的测试结果，不能以首轮失败计数替代此次最终结果。
+
 ## 实现范围
 
 - 从实际选定的主图、三视图、补充产物或有效历史版本创建独立产物。快捷预设文字可编辑，也可以自由填写要求；提交冻结文字、比例、具体图片 ID、内容摘要和产物身份。
@@ -15,10 +17,11 @@
 | 检查 | 结果与限制 |
 | --- | --- |
 | 类型检查 | `npm run typecheck` 通过 |
-| Node 语法 | `npm run check:node-syntax`，617 个模块通过 |
+| Node 语法 | `npm run check:node-syntax`，最终 618 个模块通过 |
 | 构建 | `npm run build` 通过；保留已有 three-vendor 大于 500 kB 提示 |
 | Python 全量 | 使用项目已配置 Python，130 + 185 = 315 项通过 |
 | Node 全量首轮 | 2,636 项：2,553 通过、79 失败、4 跳过；该轮早于最终定向修正，不能视为最终全绿 |
+| Node 最终全量 | 2,644 项：2,640 通过、0 失败、4 项平台相关跳过；退出码 0 |
 | 本票最终定向回归 | 6 个测试文件共 81 项全部通过；恢复一致性另 6 项全部通过 |
 | 列表和采用定向复测 | 15 项：14 通过；唯一失败为下述已在基准复现的 same-bytes 恢复断言 |
 | 大列表与恢复关系 | 1,000 版本分页、10,000 图片投影及回收站关系一致性定向通过 |
@@ -35,7 +38,7 @@ node --test --test-name-pattern='restore rejects relationally inconsistent' test
 
 其中独立产物服务测试覆盖实际 CLI claim/completion，以及应用服务持有的执行通道 claim、重试、settle 和重新读取；覆盖不同 PNG 字节的采用、单版本和整产物删除/恢复、四个生命周期崩溃窗口、跨季正式文件保持不变。图片提供者的结果和证据受测试控制。另一次更宽的重复定向运行在完整生命周期文件执行期间主动停止，其结果不作为整组通过依据；该轮停止前的外部图片返修链 9 项均通过，最终采用上述收窄命令获得完整结果。
 
-## Node 首轮失败的处置
+## Node 首轮失败的处置（后续已扩展全量修复）
 
 本票引起的 API 可选字段转发、索引版本断言、产物当前版本错误码、直接列表投影缺少组状态和回收站稳定输出路径冲突均已修正。两处资产表测试样本的字段与现有正式资产合同同步，定向 18 项通过。
 
@@ -53,7 +56,7 @@ node --test --test-name-pattern='restore rejects relationally inconsistent' test
 | gallery-service 的 same-bytes committed recovery | 当前单独复测失败；基准同名用例也在最后切换当前版本时报告 Missing expected rejection |
 | screenplay-project-deletion-cross-owner 的 peer supervisor deletion | 基准单独通过，当前单独复测也通过；仅全量中出现，原因未确认，不归类为已证实基准失败 |
 
-未扩展为全仓测试修复，也没有重新运行完整 Node 套件并宣称消除了所有失败。沙箱 `spawn EPERM`、中文文件名解压错误属于测试准备问题，已排除。
+首轮仅完成归因，未完成全仓测试修复。用户随后明确要求修复全部失败，已继续处理，最新修复和验证记录见 `t06-full-regression-fixes.md`；下文首轮结果保留为过程证据。沙箱 `spawn EPERM`、中文文件名解压错误属于测试准备问题，已排除。
 
 完整原始日志保存在本机 `C:\Users\liuzhuonan\.codex\visualizations\2026\09\07\01a0799d-91a0-7093-898a-e4f950c980f7\t06-verification\`，包括 `t06-node-full.log`、`t06-python-project-runtime.log`、`t06-baseline-review.log`。
 
@@ -73,4 +76,4 @@ node --test --test-name-pattern='restore rejects relationally inconsistent' test
 
 独立审查未发现剩余 Spec 问题。前轮 Prompt 重绘产物归属问题已修复并经实际发布验证；来源删除后的产物访问和恢复问题已关闭。服务流程证明普通与跨季边界，公开 UI 验收使用普通项目，未宣称真实图像生成质量。
 
-Standards：0 项剩余发现；Spec：0 项剩余发现。Node 全量首轮的失败仍按上文保留，不与两轴代码审查结论混同。
+上述本票审查的 Standards：0 项剩余发现；Spec：0 项剩余发现。后续全量修复及增量复审见 `t06-full-regression-fixes.md`。Node 全量首轮的失败按上文保留，最终全量已零失败，不与两轴代码审查结论混同。

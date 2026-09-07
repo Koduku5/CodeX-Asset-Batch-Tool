@@ -12,9 +12,7 @@ import {
   assertCurrentOperationId,
   readCurrentOperation
 } from './current-version-operations.mjs';
-import { assertExpectedCurrentPng } from './current-publication-images.mjs';
 import { publishCurrentVersion } from './current-version-publication.mjs';
-import { projectPath } from './path-safety.mjs';
 
 const readMatchingReplay = async (projectRoot, paths, operationId, imageId) => {
   const replay = await readCurrentOperation(projectRoot, paths, operationId);
@@ -84,25 +82,11 @@ export const createGalleryCurrentOperations = ({
           fail('GALLERY_GROUP_STATE_INVALID', '主图组输出主图身份无效', { status: 409 });
         }
         const persistedCurrent = await readCurrentState(projectRoot, context.paths);
-        const unownedCurrentImageId = persistedCurrent?.unownedOutputByGroup?.[groupId] ?? null;
         let previousOutputIdentity = persistedCurrent?.outputIdentityByGroup?.[groupId] ?? null;
-        if (unownedCurrentImageId) {
-          if (unownedCurrentImageId !== previousCurrent.imageId) {
-            fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '主图文件在切换前发生变化，请重试', {
-              status: 409
-            });
-          }
-          const unownedOutput = projectPath(projectRoot, outputMainPath);
-          const verified = await assertExpectedCurrentPng(
-            projectRoot,
-            unownedOutput.absolute,
-            previousCurrent.source,
-            '未登记的当前输出主图'
-          );
-          previousOutputIdentity = verified.identity;
-          await currentVersionFault('after_unowned_current_output_identity_capture', {
-            targetPath: unownedOutput.absolute,
-            outputIdentity: verified.identity
+        if (persistedCurrent?.unownedOutputByGroup?.[groupId]) {
+          // Equal image bytes do not prove ownership of an external replacement.
+          fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '产物输出已由外部写入者占用，不能覆盖', {
+            status: 409
           });
         }
         if (legacyProduct) {

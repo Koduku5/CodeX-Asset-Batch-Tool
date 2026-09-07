@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SeriesAssetLibrary } from '../src/server/series-assets.mjs';
@@ -179,6 +179,15 @@ test('season migration preserves immutable gallery identity, selection and revis
     imageId: nextId, sourcePath: nextPath, backend: 'builtin', status: 'pending', parentImageId: imageId } });
   await gallery.setCurrent({ projectId: 'migrate', imageId: nextId, operationId: hash('migration-adopt').slice(0, 32) });
   assert.deepEqual(await readFile(join(root, '输出/资产图/角色/CHAR-001-EP1-S01_小明.png')), PNG2);
+  // The alias authorizes a rename of the same object, never a same-byte replacement.
+  await gallery.setCurrent({ projectId: 'migrate', imageId, operationId: hash('migration-return').slice(0, 32) });
+  const output = join(root, '输出/资产图/角色/CHAR-001-EP1-S01_小明.png');
+  await writeFile(`${output}.external`, PNG);
+  await unlink(output);
+  await rename(`${output}.external`, output);
+  await assert.rejects(gallery.setCurrent({ projectId: 'migrate', imageId: nextId,
+    operationId: hash('migration-external-conflict').slice(0, 32) }), { code: 'GALLERY_CURRENT_OUTPUT_CONFLICT' });
+  assert.deepEqual(await readFile(output), PNG);
 });
 
 test('S01 primary is automatically used in S02/S03 without history; source change only signals update', async (t) => {
