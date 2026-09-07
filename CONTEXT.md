@@ -93,8 +93,8 @@ _Avoid_: Approved asset queue, merge result
 **最终出图队列**:
 一次生产采用的资产内容、出图配置与最终生成请求的任务集合。它记录这次实际按什么生成，不等同于最初的 AI 提取结果。
 
-**队列展示台（规划中）**:
-用户提出的资产资料浏览工作区暂称：展示当前资产表内容，并可按资产查看已保存的出场事实、剧情重要性理由和制作关注点。这里的资产清单不表示每项都已提交生成；最终命名及是否展示某次实际出图队列尚未确认。
+**出图队列工作台（规划中）**:
+出图前核实并修改待出图内容的工作区。用户按实体查看造型，在队列条目旁查阅已提取的剧本段落、出场事实和剧情重要性依据，核实修改后保存出图队列并导出 Excel。它承载用户确认的制作内容，不仅是执行进度展示。
 
 **Final Excel**:
 The human-readable workbook generated from Current Formal Assets. Each asset sheet contains only Asset ID, Asset Name, Production Notes, and verbatim Script Setting. Occurrence Facts remain available in the dedicated Occurrence Facts Catalog and are not expanded into workbook rows. It is the terminal deliverable of the screenplay asset pipeline.
