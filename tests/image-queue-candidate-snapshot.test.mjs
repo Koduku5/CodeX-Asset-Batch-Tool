@@ -226,6 +226,47 @@ test("an existing invalid file is rejected and never overwritten", async (t) => 
   assert.deepEqual(await fs.readFile(target), sentinel);
 });
 
+test("concurrent creation settles a hard-link retirement without relaxing strict reads", async (t) => {
+  const root = await temporaryRoot(t);
+  const input = creationInput(root);
+  const expected = await createOrReadFrozenCandidateSnapshot(input);
+  const target = frozenCandidateSnapshotPath(root, RUN_ID);
+  const temporary = `${target}.publishing`;
+  await fs.link(target, temporary);
+  const open = fs.open.bind(fs);
+  let retire = true;
+  t.mock.method(fs, "open", async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === target) {
+      const read = handle.readFile.bind(handle);
+      handle.readFile = async (...readArgs) => {
+        if (retire) { retire = false; await fs.unlink(temporary); }
+        return read(...readArgs);
+      };
+    }
+    return handle;
+  });
+  assert.deepEqual(await createOrReadFrozenCandidateSnapshot(input), expected);
+  assert.equal(retire, false);
+  assert.deepEqual(await readFrozenCandidateSnapshot({ builtinGenerationRoot: root, runId: RUN_ID }), expected);
+});
+
+test("creation fails closed when snapshot metadata never settles", async (t) => {
+  const root = await temporaryRoot(t);
+  const input = creationInput(root);
+  await createOrReadFrozenCandidateSnapshot(input);
+  const target = frozenCandidateSnapshotPath(root, RUN_ID);
+  const lstat = fs.lstat.bind(fs);
+  let reads = 0;
+  t.mock.method(fs, "lstat", async (...args) => {
+    const stat = await lstat(...args);
+    if (args[0] === target) { stat.ctimeNs += 1n; reads++; }
+    return stat;
+  });
+  await assert.rejects(createOrReadFrozenCandidateSnapshot(input), { code: "FROZEN_CANDIDATE_SNAPSHOT_CHANGED" });
+  assert.equal(reads, 3);
+});
+
 test("strict read rejects non-canonical JSON and a symlink target", async (t) => {
   const root = await temporaryRoot(t);
   const target = frozenCandidateSnapshotPath(root, RUN_ID);

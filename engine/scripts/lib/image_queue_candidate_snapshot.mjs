@@ -309,6 +309,18 @@ export const readFrozenCandidateSnapshot = async ({ builtinGenerationRoot, runId
   return parseStrictSnapshot(bytes, target);
 };
 
+const readSettledCreation = async (input) => {
+  // Publishing a hard link and retiring its temporary name changes ctime.
+  // Concurrent creators may observe that transition; each retry still requires
+  // one wholly stable read and the caller checks the complete proposed identity.
+  for (let attempt = 0; ; attempt++) {
+    try { return await readFrozenCandidateSnapshot(input); }
+    catch (error) {
+      if (error?.code !== "FROZEN_CANDIDATE_SNAPSHOT_CHANGED" || attempt === 2) throw error;
+    }
+  }
+};
+
 export const createOrReadFrozenCandidateSnapshot = async ({
   builtinGenerationRoot,
   runId,
@@ -345,14 +357,13 @@ export const createOrReadFrozenCandidateSnapshot = async ({
   }
   let existing;
   try {
-    existing = await readFrozenCandidateSnapshot({ builtinGenerationRoot, runId });
+    existing = await readSettledCreation({ builtinGenerationRoot, runId });
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
   if (!existing) {
-    const installed = await installSnapshotWithoutOverwrite(target, bytes);
-    if (installed) return readFrozenCandidateSnapshot({ builtinGenerationRoot, runId });
-    existing = await readFrozenCandidateSnapshot({ builtinGenerationRoot, runId });
+    await installSnapshotWithoutOverwrite(target, bytes);
+    existing = await readSettledCreation({ builtinGenerationRoot, runId });
   }
   if (snapshotIdentity(existing) !== snapshotIdentity(proposed)) {
     fail(
