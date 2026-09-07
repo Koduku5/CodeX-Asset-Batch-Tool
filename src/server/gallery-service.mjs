@@ -15,6 +15,7 @@ import {
 } from './gallery/gallery-index.mjs';
 import { scanHistoricalImages } from './gallery/historical-import.mjs';
 import { loadFreshStoredIndex } from './gallery/index-cache.mjs';
+import { readLegacySeriesReferences } from './gallery/legacy-series-references.mjs';
 import { loadGalleryLifecycleState, projectGalleryReceipts } from './gallery/lifecycle-state.mjs';
 
 import { identifyCanonicalProjectRoot, readVerifiedPng, rootFromResolution, readSafeJson } from './gallery/path-safety.mjs';
@@ -160,6 +161,10 @@ export function createGalleryService({
     const outputMainPaths = new Set(Object.entries(currentState?.outputByGroup ?? {})
       .filter(([groupId]) => receipts.has(currentState.currentByGroup?.[groupId]))
       .map(([, outputPath]) => outputPath));
+    const referenceOnly = await readLegacySeriesReferences(projectRoot);
+    for (const receipt of projectGalleryReceipts(receipts, lifecycle).values()) {
+      if (referenceOnly.has(receipt.imageId)) outputMainPaths.add(receipt.source.path);
+    }
     if (registeringSourcePath) outputMainPaths.add(registeringSourcePath);
     const historical = lifecyclePublication
       ? []

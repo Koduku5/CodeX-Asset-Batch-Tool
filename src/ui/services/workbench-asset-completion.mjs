@@ -11,6 +11,17 @@ const safeCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value :
 const validTypes = new Set(WORKBENCH_ASSET_TYPES.map(({ key }) => key));
 const assetKey = (asset) => `${String(asset?.assetType ?? '')}:${String(asset?.assetId ?? '')}`;
 
+// Legacy asset cards may show a readable reference as their cover. Completion
+// uses the style's adopted primary, never that presentation fallback.
+export async function loadWorkbenchGallerySelection(adapter, projectId) {
+  const catalog = await adapter.listStyles({ projectId });
+  return { projectId: catalog.projectId, assets: catalog.styles.map((style) => ({
+    assetType: style.currentFormalBinding?.assetType ?? style.assetType,
+    assetId: style.currentFormalBinding?.assetId ?? style.assetId,
+    currentImageId: style.currentImageId,
+  })) };
+}
+
 export async function loadWorkbenchFormalAssetTargets(adapter, projectId) {
   if (!adapter || typeof adapter.listImportTargets !== 'function'
     || typeof projectId !== 'string' || !projectId) {

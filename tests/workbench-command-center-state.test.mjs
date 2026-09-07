@@ -6,7 +6,8 @@ import test from 'node:test';
 import { deriveCurrentBatchPresentation } from '../src/ui/services/current-batch-presentation.mjs';
 import {
   deriveWorkbenchAssetCompletion,
-  loadWorkbenchFormalAssetTargets
+  loadWorkbenchFormalAssetTargets,
+  loadWorkbenchGallerySelection,
 } from '../src/ui/services/workbench-asset-completion.mjs';
 import {
   UPSTREAM_PIPELINE_ACTIONS,
@@ -236,6 +237,14 @@ test('asset completion counts only current-formal JSON identities and their curr
   assert.equal(completion.percent, 33);
 });
 
+test('completion follows the full formal binding of an external image style', async () => {
+  const state = await loadWorkbenchGallerySelection({ listStyles: async () => ({ projectId: 'p', styles: [{
+    assetType: 'external', assetId: 'external-source', currentImageId: 'selected-image',
+    currentFormalBinding: { assetType: 'characters', assetId: 'CHAR-001-EP1' },
+  }] }) }, 'p');
+  assert.equal(deriveWorkbenchAssetCompletion(state, [{ assetType: 'characters', assetId: 'CHAR-001-EP1' }]).completed, 1);
+});
+
 test('formal asset targets page the entire current-formal catalog', async () => {
   const offsets = [];
   const targets = await loadWorkbenchFormalAssetTargets({
@@ -274,7 +283,8 @@ test('asset completion refresh rejects stale projects and same-project reads sup
   assert.match(hook, /loadWorkbenchFormalAssetTargets\(adapter, projectId\)/u);
   assert.match(hook, /deriveWorkbenchAssetCompletion\(galleryState, formalTargets\)/u);
   assert.match(hook, /if \(!gate\.current\.isCurrent\(token\)/u);
-  assert.match(hook, /adoptGalleryState[\s\S]*formalTargetsRef\.current/u);
+  assert.match(hook, /loadWorkbenchGallerySelection\(adapter, projectId\)/u);
+  assert.match(hook, /adoptGalleryState[\s\S]*gate\.current\.invalidate\(\)[\s\S]*void refresh\(\)/u);
   assert.match(app, /assetCompletion\.status === "error"[\s\S]*resolvedProjectId !== activeProjectId/u);
 });
 

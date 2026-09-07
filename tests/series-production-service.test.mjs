@@ -14,6 +14,7 @@ import { preflightSeasonMigration } from '../src/server/season-migration-preflig
 import { readSeasonAdoptedImages } from '../engine/scripts/lib/season-adopted-images.mjs';
 import { buildImageQueueItems } from '../engine/scripts/lib/image_queue_item_builder.mjs';
 import { resolve } from 'node:path';
+import { deriveWorkbenchAssetCompletion, loadWorkbenchGallerySelection } from '../src/ui/services/workbench-asset-completion.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const PNG2 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
@@ -238,6 +239,10 @@ test('old temporary images remain readable references and cannot become an adopt
     assetType: 'characters', sourcePath, backend: 'imported', status: 'current' } });
   await writeJson(join(root, '.ka/state/series/production.json'), { assets: { [assetId]: { temporaryImageId: imageId } } });
   assert.equal((await gallery.listStyles({ projectId: 'reference' })).styles[0].currentImageId, null);
+  const selection = await loadWorkbenchGallerySelection(gallery, 'reference');
+  assert.equal(deriveWorkbenchAssetCompletion(selection, [{ assetId, assetType: 'characters' }]).completed, 0);
+  const restarted = createGalleryService({ resolveProjectRoot: async () => root });
+  assert.equal((await loadWorkbenchGallerySelection(restarted, 'reference')).assets[0].currentImageId, null);
   assert.deepEqual((await gallery.readImage({ projectId: 'reference', imageId })).bytes, PNG);
   await assert.rejects(gallery.setCurrent({ projectId: 'reference', imageId, operationId: hash('reject-reference').slice(0, 32) }), { code: 'GALLERY_REFERENCE_ONLY' });
 });

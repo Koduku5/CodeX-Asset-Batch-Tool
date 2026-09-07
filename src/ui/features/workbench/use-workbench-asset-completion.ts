@@ -6,6 +6,7 @@ import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 import {
   deriveWorkbenchAssetCompletion,
   loadWorkbenchFormalAssetTargets,
+  loadWorkbenchGallerySelection,
 } from "@/services/workbench-asset-completion.mjs"
 
 export type AssetCompletionCategory = {
@@ -27,8 +28,6 @@ type CompletionState = {
   status: "idle" | "loading" | "ready" | "error"
   value: AssetCompletion
 }
-
-type FormalAssetTarget = { assetType: string; assetId: string }
 
 const EMPTY_COMPLETION = deriveWorkbenchAssetCompletion(null, []) as AssetCompletion
 
@@ -53,8 +52,6 @@ export function useWorkbenchAssetCompletion({
   snapshot: JsonRecord | null
 }) {
   const gate = React.useRef(createLatestRequestGate())
-  const formalTargetsRef = React.useRef<readonly FormalAssetTarget[]>([])
-  const formalTargetsProjectRef = React.useRef<string | null>(null)
   const [state, setState] = React.useState<CompletionState>({
     resolvedProjectId: null,
     status: "idle",
@@ -64,14 +61,8 @@ export function useWorkbenchAssetCompletion({
   const refresh = React.useCallback(async () => {
     const token = gate.current.begin()
     if (!projectId) {
-      formalTargetsRef.current = []
-      formalTargetsProjectRef.current = null
       setState({ resolvedProjectId: null, status: "idle", value: EMPTY_COMPLETION })
       return
-    }
-    if (formalTargetsProjectRef.current !== projectId) {
-      formalTargetsRef.current = []
-      formalTargetsProjectRef.current = null
     }
     setState((current) => current.resolvedProjectId === projectId
       ? { ...current, status: "loading" }
@@ -82,12 +73,10 @@ export function useWorkbenchAssetCompletion({
         })
     try {
       const [galleryState, formalTargets] = await Promise.all([
-        adapter.getState({ projectId }),
+        loadWorkbenchGallerySelection(adapter, projectId),
         loadWorkbenchFormalAssetTargets(adapter, projectId),
       ])
       if (!gate.current.isCurrent(token) || galleryState.projectId !== projectId) return
-      formalTargetsRef.current = formalTargets as readonly FormalAssetTarget[]
-      formalTargetsProjectRef.current = projectId
       setState({
         resolvedProjectId: projectId,
         status: "ready",
@@ -107,19 +96,8 @@ export function useWorkbenchAssetCompletion({
 
   const adoptGalleryState = React.useCallback((galleryState: GalleryState | null) => {
     if (!projectId || !galleryState || galleryState.projectId !== projectId) return
-    if (formalTargetsProjectRef.current !== projectId) {
-      void refresh()
-      return
-    }
     gate.current.invalidate()
-    setState({
-      resolvedProjectId: projectId,
-      status: "ready",
-      value: deriveWorkbenchAssetCompletion(
-        galleryState,
-        formalTargetsRef.current,
-      ) as AssetCompletion,
-    })
+    void refresh()
   }, [projectId, refresh])
 
   const semanticCompletionSources = completionSourceFingerprint(snapshot)
