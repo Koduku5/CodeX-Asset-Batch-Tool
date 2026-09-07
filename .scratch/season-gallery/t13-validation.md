@@ -8,7 +8,7 @@
 
 定向回归：`t13-series.log` 9/9，`t13-upgrade-replay.log` 2/2，`t13-reference-check.log` 2/2，`t13-queue-check.log` 1/1，`t13-completion.log` 3/3，`t13-completion-binding.log` 15/15；类型检查通过。日志是当时文件集的执行结果，重叠用例不累计为独立覆盖数量。
 
-最终 `npm run check` 与图库消费者扩展回归正在运行，完成结果另补。本轮不在每次提交和合并后重复跑全量。
+全量 Node 已执行完毕：2688 项，2682 通过、2 项测试清理失败、4 项平台跳过。两处失败修复后相关单文件 85/85，故本轮发现的问题均已有复测证据；原 `npm run check` 的退出码仍为 1，不记为一次全绿运行。Python、桌面构建和最终类型检查／前端构建分别通过。详细日志及失败闭环见文末，本轮不在每次提交和合并后重复跑全量。
 
 ## 网页与磁盘实测
 
@@ -77,7 +77,7 @@
 | T29 不可变历史保留 | `season-migration-execution.test.mjs`，`series-production-service.test.mjs` migration preserves immutable gallery identity | 原表校验通过；服务历史对比覆盖 |
 | T30 原表缺失仍保留内容 | migration delivery Python 测试；实际正式资料独立建队 | 服务覆盖；本轮未删除原表做网页复验 |
 | T31 临时／候选／已采用区分 | `series-production-service.test.mjs` old temporary、migration preserves… | 连读、重启、完成度不误报定向通过 |
-| T32 既有操作回归 | `gallery-service`、`gallery-revision-e2e`、`gallery-external-revision-chain`、`gallery-derived-groups` | 外部真图绑定与浏览通过；最终全量待补 |
+| T32 既有操作回归 | `gallery-service`、`gallery-revision-e2e`、`gallery-external-revision-chain`、`gallery-derived-groups` | 外部真图绑定与浏览通过；这些文件在最终全量中通过 |
 | T33 普通内部／外部分组收纳 | `gallery-entity-catalog.test.mjs` 两来源、`gallery-ui-contract.test.mjs`；[任务 05](t05-validation.md) | 本轮转换后样例收纳通过；普通双来源网页生成未重做 |
 | T34 A→B→B2→C | `gallery-single-visual-derivation.test.mjs` ordinary/external × formal/free | 服务覆盖；真实工作台连续链未执行 |
 | T35 组内独立后转换 | `gallery-entity-catalog.test.mjs` internal/external independent styles；migration稳定身份 | 分段服务覆盖；整条真实界面链未执行 |
@@ -93,6 +93,6 @@ Standards 与 Spec 两轴均找到旧接图恢复路径重算的问题，已修�
 
 候选快照问题独立重复至第 14 轮复现，修复后 60 轮并发全部通过，并补充硬链接退役与持续变化拒绝两个测试。仅创建阶段最多重读三次，严格读取和完整快照身份比较保留。预设测试隔离缓存并关闭不需要的监听，添加 60 秒上限；原业务断言不变。系列并发测试改为真实执行租约内的引用同步，不再等待旧写入。三文件联合复测 `t13-final-failure-regression.log` 为 18 通过、1 平台跳过。
 
-另外：图库消费者回归 123/123（`t13-consumers.log`），Python 两组 131+190=321 项通过（`t13-python.log`），桌面 Release 构建 0 警告、0 错误（`t13-desktop.log`），最终 UI 构建通过（`t13-final-build.log`，现有 chunk 大小提示未作为失败）。完整复核命令日志为 `t13-verified-check.log`，仍在执行，最终结果待写入。
+另外：图库消费者回归 123/123（`t13-consumers.log`），Python 两组 131+190=321 项通过（`t13-python.log`），桌面 Release 构建 0 警告、0 错误（`t13-desktop.log`），最终类型检查和 UI 构建通过（`t13-final-typecheck.log`、`t13-final-build.log`，现有 chunk 大小提示未作为失败）。完整复核命令日志为 `t13-verified-check.log`，最终 2688 项、2682 通过、2 失败、0 取消、4 平台跳过，耗时约 19 分钟。两项失败都是下述已修复的清理钩子，其他全量用例没有失败。该命令因 Node 失败停止，Python 与桌面结果来自本轮单独执行，未冒充命令后续步骤已运行。
 
-第二轮两项 supervisor 测试清理钩子失败，独立循环第 2 轮复现 `ENOTEMPTY`：后台重建准备任务仍在写 `.ka/state` 时，测试已经开始删除临时目录。`748a510` 在这两项测试的清理钩子先等待全部相关 supervisor 的 `shutdown()`，再删除各自的临时根目录；业务断言不变。修复后两项连续 12 轮全部通过（`t13-supervisor-cleanup-stress.log`），完整相关文件 85/85（`t13-supervisor-cleanup.log`）。此修复没有重启仍在运行的其余全量用例；最终报告保留原全量失败记录，并单列修复后复测。
+第二轮两项 supervisor 测试清理钩子失败，独立循环第 2 轮复现 `ENOTEMPTY`：后台重建准备任务仍在写 `.ka/state` 时，测试已经开始删除临时目录。`748a510` 在这两项测试的清理钩子先等待全部相关 supervisor 的 `shutdown()`，再删除各自的临时根目录；业务断言不变。修复后两项连续 12 轮全部通过（`t13-supervisor-cleanup-stress.log`），完整相关文件 85/85（`t13-supervisor-cleanup.log`）。此修复没有重启当时仍在运行的其余全量用例；最终报告保留原全量失败记录，并单列修复后复测。
