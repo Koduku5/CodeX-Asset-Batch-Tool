@@ -567,6 +567,7 @@ try {
     items,
     skippedMissingSources,
     skippedPending,
+    skippedAdopted,
   } = await buildImageQueueItems({
     apiPromptMode,
     builtinDefinition,
@@ -701,8 +702,8 @@ try {
   if (!referenceRedrawMode && items.length === 0) {
     queue.emptyDelivery = {
       version: 1,
-      reason: 'no_validated_assets',
-      assetCount: 0,
+      reason: skippedAdopted.length ? 'all_assets_adopted' : 'no_validated_assets',
+      assetCount: skippedAdopted.length,
     };
   }
   if (conditionMatching) {

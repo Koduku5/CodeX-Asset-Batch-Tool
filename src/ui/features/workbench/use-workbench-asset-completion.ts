@@ -127,6 +127,11 @@ export function useWorkbenchAssetCompletion({
     void refresh()
     return () => gate.current.invalidate()
   }, [projectId, semanticCompletionSources, refresh])
+  React.useEffect(() => {
+    if (!projectId || state.status !== 'error') return
+    const timer = window.setTimeout(() => void refresh(), 3000)
+    return () => window.clearTimeout(timer)
+  }, [projectId, state.status, refresh])
 
   return {
     ...state,

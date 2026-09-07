@@ -15,6 +15,7 @@ import {
 import { composeApiPrompt } from "./image_queue_prompt_builder.mjs";
 import { compileFinalBuiltinPrompt } from "./image-job/final-request.mjs";
 import { readGalleryOutputLayout } from "./gallery-output-layout.mjs";
+import { readSeasonAdoptedImages } from './season-adopted-images.mjs';
 
 const IMAGE_QUEUE_SCOPE_KEYS = Object.freeze([
   "version",
@@ -216,6 +217,8 @@ export async function buildImageQueueItems({
     const rebuildEpoch = selectedBuiltinBatch?.completionPolicy === "rebuild"
       ? sha256(String(selectedBuiltinBatch.confirmedAt)).slice(0, 16)
       : "";
+    const adoption = await readSeasonAdoptedImages(skillRoot);
+    const skippedAdopted = [];
     const items = [];
     const counts = {};
     const skippedPending = [];
@@ -249,6 +252,10 @@ export async function buildImageQueueItems({
           throw new Error(`${sheetName}正式资产存在重复资产名称：${assetName}`);
         }
         assetNames?.add(assetName);
+        if (!referenceRedrawMode && !rebuildEpoch && adoption.images.has(assetId)) {
+          skippedAdopted.push({ assetId, imageId: adoption.images.get(assetId) });
+          continue;
+        }
   
         const outputFileName = `${assetId}_${safeFilePart(assetName)}.png`;
         const references = [];
@@ -472,5 +479,6 @@ export async function buildImageQueueItems({
     }
   
   await outputLayout.assertUnchanged();
-  return { counts, items, skippedMissingSources, skippedPending };
+  await adoption.assertUnchanged();
+  return { counts, items, skippedMissingSources, skippedPending, skippedAdopted };
 }

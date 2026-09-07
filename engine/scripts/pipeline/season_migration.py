@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -25,8 +26,9 @@ def safe(root, path):
 
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".season-tmp")
-    with temporary.open("w", encoding="utf-8") as stream:
+    descriptor, name = tempfile.mkstemp(prefix=path.name + ".season-", dir=path.parent)
+    temporary = Path(name)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
         json.dump(value, stream, ensure_ascii=False, indent=2)
         stream.write("\n")
         stream.flush()
@@ -61,9 +63,16 @@ def deliver(project, request):
                 raise ValueError("原始表格在转换前发生变化")
             book = load_workbook(source)
             for sheet in book:
-                id_columns = [cell.column for cell in sheet[1] if cell.value in ("资产ID", "资产 ID")]
-                for column in id_columns:
-                    for row in range(2, sheet.max_row + 1):
+                definition = next((item for item in request.get("workbookLayouts", []) if item["sheetName"] == sheet.title), None)
+                required = set(definition["coreHeaders"] if definition else ["资产ID", "资产名称", "制作说明"])
+                headers = [(row[0].row, [cell.column for cell in row if cell.value in ("资产ID", "资产 ID")])
+                           for row in sheet if required.issubset({cell.value.strip() for cell in row if isinstance(cell.value, str)})]
+                headers = [(row, columns) for row, columns in headers if columns]
+                if len(headers) > 1 or any(len(columns) != 1 for _, columns in headers):
+                    raise ValueError("迁移表格资产表头不唯一")
+                for header_row, columns in headers:
+                    column = columns[0]
+                    for row in range(header_row + 1, sheet.max_row + 1):
                         cell = sheet.cell(row, column)
                         if isinstance(cell.value, str) and cell.value in ids:
                             cell.value = ids[cell.value]

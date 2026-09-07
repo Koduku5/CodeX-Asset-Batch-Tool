@@ -10,6 +10,9 @@ import { createGalleryService } from '../src/server/gallery-service.mjs';
 import { createGalleryRevisionService } from '../src/server/gallery-revision-service.mjs';
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { migrateSeasonProject } from '../src/server/season-migration.mjs';
+import { preflightSeasonMigration } from '../src/server/season-migration-preflight.mjs';
+import { readSeasonAdoptedImages } from '../engine/scripts/lib/season-adopted-images.mjs';
+import { buildImageQueueItems } from '../engine/scripts/lib/image_queue_item_builder.mjs';
 import { resolve } from 'node:path';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -144,6 +147,8 @@ test('season migration preserves immutable gallery identity, selection and revis
     scriptSetting: '小明常服', productionNotes: '已定常服', sourceOrder: 1, appearanceCount: 1 };
   const { assetType, ...formal } = asset;
   await writeJson(join(root, 'cache/screenplay/正式资产.json'), createCurrentFormalAssetsDocument([formal]));
+  await writeJson(join(root, 'cache/screenplay/asset-identity-usage.json'), { version: 1, assets: [{ ...formal,
+    internalAssetId: 'form-school', internalEntityId: 'person-ming', entityName: '小明', isDefault: true, decision: 'new' }] });
   const path = '输出/资产图/角色/CHAR-001-EP1_小明.png';
   await mkdir(join(root, '输出/资产图/角色'), { recursive: true });
   await writeFile(join(root, path), PNG);
@@ -151,7 +156,8 @@ test('season migration preserves immutable gallery identity, selection and revis
   await gallery.registerReceipt({ projectId: 'migrate', receipt: { ...asset, imageId, sourcePath: path, backend: 'builtin', status: 'current' } });
   const receiptPath = join(root, '.ka/state/gallery/receipts', `${imageId}.json`);
   const receiptBefore = await readFile(receiptPath);
-  await migrateSeasonProject({ projectRoot: root, softwareScriptsRoot: resolve('engine/scripts'),
+  const migrationPlan = await preflightSeasonMigration({ projectRoot: root, projectId: 'migrate' }, 1);
+  await migrateSeasonProject({ projectRoot: root, projectId: 'migrate', migrationPlan, softwareScriptsRoot: resolve('engine/scripts'),
     settings: { enabled: true, seriesId: 'series-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', seasonNumber: 1 } });
   const view = await gallery.list({ projectId: 'migrate' });
   assert.equal(view.assets.length, 1);
@@ -159,6 +165,19 @@ test('season migration preserves immutable gallery identity, selection and revis
   assert.equal(view.assets[0].currentImageId, imageId);
   assert.deepEqual(await readFile(receiptPath), receiptBefore);
   assert.deepEqual((await gallery.readImage({ projectId: 'migrate', imageId })).bytes, PNG);
+  assert.equal((await readSeasonAdoptedImages(root)).images.get('CHAR-001-EP1-S01'), imageId);
+  const queueInput = { skillRoot: root, externalAssetSource: true, config: { sheetOrder: ['角色'], routes: { 角色: { outputFolder: '角色' } } },
+    recordsBySheet: new Map([['角色', [{ ...formal, assetId: 'CHAR-001-EP1-S01' }]]]),
+    promptTemplates: { 角色: '' }, routeFingerprints: new Map([['角色', hash('route')]]), safeFilePart: (name) => name,
+    resolveOutputFolder: (folder) => join(root, '输出/资产图', folder) };
+  const missingQueue = await buildImageQueueItems(queueInput);
+  assert.equal(missingQueue.items.length, 0);
+  assert.deepEqual(missingQueue.skippedAdopted, [{ assetId: 'CHAR-001-EP1-S01', imageId }]);
+  const rebuildQueue = await buildImageQueueItems({ ...queueInput,
+    selectedBuiltinBatch: { enabledSheets: [], completionPolicy: 'rebuild', confirmedAt: '2026-09-07T00:00:00.000Z' } });
+  assert.equal(rebuildQueue.items.length, 1);
+  assert.equal(rebuildQueue.items[0].productionNotes, formal.productionNotes);
+  assert.match(rebuildQueue.items[0].outputPath, /小明--[a-f0-9]+\/小明--[a-f0-9]+\/重建版本/u);
   const nextPath = '输出/资产图/角色/CHAR-001-EP1-S01_小明_返修.png';
   await writeFile(join(root, nextPath), PNG2);
   const nextId = `img-${hash('migration-revision')}`;
@@ -178,10 +197,10 @@ test('season migration preserves immutable gallery identity, selection and revis
     assetId: revisionRequest.assetId, assetKey: revisionRequest.assetKey,
     imageId: nextId, sourcePath: nextPath, backend: 'builtin', status: 'pending', parentImageId: imageId } });
   await gallery.setCurrent({ projectId: 'migrate', imageId: nextId, operationId: hash('migration-adopt').slice(0, 32) });
-  assert.deepEqual(await readFile(join(root, '输出/资产图/角色/CHAR-001-EP1-S01_小明.png')), PNG2);
+  assert.deepEqual(await readFile(join(root, migrationPlan.images[0].to)), PNG2);
   // The alias authorizes a rename of the same object, never a same-byte replacement.
   await gallery.setCurrent({ projectId: 'migrate', imageId, operationId: hash('migration-return').slice(0, 32) });
-  const output = join(root, '输出/资产图/角色/CHAR-001-EP1-S01_小明.png');
+  const output = join(root, migrationPlan.images[0].to);
   await writeFile(`${output}.external`, PNG);
   await unlink(output);
   await rename(`${output}.external`, output);

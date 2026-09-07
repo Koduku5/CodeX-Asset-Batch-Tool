@@ -40,7 +40,7 @@ test('conversion archives old execution, preserves source evidence and external 
   const f = await fixture(t);
   const plan = await preflightSeasonMigration(f.project, 1);
   const visited = new Set();
-  for (const stop of ['prepared', 'archived', 'images', 'projections', 'workbooks']) {
+  for (const stop of ['prepared', 'archive-staged', 'archived', 'images', 'projections', 'workbooks']) {
     await assert.rejects(migrateSeasonProject({ ...f.options, migrationPlan: plan, checkpoint: async (phase) => {
       visited.add(phase); if (phase === stop) throw new Error(`interrupt:${phase}`);
     } }), new RegExp(`interrupt:${stop}`));

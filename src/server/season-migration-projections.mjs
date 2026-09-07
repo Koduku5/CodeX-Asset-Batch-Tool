@@ -49,7 +49,7 @@ export function migrationProjector(plan, settings, receipts = []) {
       rows(value.rows); rows(value.bindings); value.styles.forEach(style);
       value.formalIdentitySha256 = formalIdentityHash(formal); value = reviseIdentity(value);
     } else if (name === '外部资产注册.json') {
-      Object.values(value.assets).forEach((items) => rows(items)); rows(value.identityRows);
+      Object.values(value.assets ?? {}).forEach((items) => rows(items)); rows(value.identityRows);
     } else if (['series-usage.json', 'asset-identity-usage.json'].includes(name)) {
       rows(value.assets, ['assetId', 'sourceAssetId']); value.assets.forEach(style);
       if (name === 'series-usage.json') value.settings = settings;

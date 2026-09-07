@@ -1,0 +1,47 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { assertSafeOutputPath, readStableFileSnapshot, readValidatedPngInfo } from './pipeline_runtime.mjs';
+
+// Conversion retires execution history. Existing production is represented by
+// verified gallery selection, never by a fabricated successful queue attempt.
+export async function readSeasonAdoptedImages(root) {
+  const snapshots = [];
+  const read = async (relative) => {
+    const target = path.join(root, relative); await assertSafeOutputPath(root, target);
+    const snapshot = await readStableFileSnapshot(target); snapshots.push({ target, ...snapshot });
+    if (!snapshot.exists) return null;
+    if (snapshot.size > 128 * 1024 * 1024) throw new Error('图库采用资料过大');
+    return JSON.parse(await fs.readFile(target, 'utf8'));
+  };
+  const migration = await read('.ka/state/series/migration.json');
+  const images = new Map();
+  if (migration && !migration.complete) throw new Error('项目转换尚未完成，请先恢复转换');
+  if (migration?.version === 2 && migration.complete) {
+    const current = await read('.ka/state/gallery/current.json');
+    const aliases = await read('.ka/state/gallery/asset-aliases.json');
+    const trash = await read('.ka/state/gallery/trash-state.v1.json');
+    const unavailable = new Set((trash?.entries ?? []).flatMap((entry) => entry.imageIds));
+    for (const image of migration.plan.images) if (image.role === 'reference') unavailable.add(image.imageId);
+    for (const [assetKey, imageId] of Object.entries(current?.currentByAsset ?? {})) {
+      if (!/^img-[a-f0-9]{64}$/u.test(imageId) || unavailable.has(imageId)) continue;
+      const receipt = await read(`.ka/state/gallery/receipts/${imageId}.json`);
+      if (!receipt || receipt.imageId !== imageId || (receipt.outputPurpose ?? 'primary') !== 'primary') continue;
+      const id = aliases?.assets?.[receipt.assetId] ?? receipt.assetId;
+      if (assetKey !== `${receipt.assetType}:${id}` || !/^[a-f0-9]{64}$/u.test(receipt.source?.sha256 ?? '')) continue;
+      const target = path.join(root, `.ka/state/gallery/blobs/${receipt.source.sha256.slice(0, 2)}/${receipt.source.sha256}.png`);
+      await assertSafeOutputPath(root, target);
+      try {
+        const snapshot = await readValidatedPngInfo(target);
+        if (snapshot.sha256 !== receipt.source.sha256 || snapshot.size !== receipt.source.size) continue;
+        snapshots.push({ target, ...await readStableFileSnapshot(target) });
+        images.set(id, imageId);
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+  }
+  return { images, assertUnchanged: async () => {
+    for (const before of snapshots) {
+      const after = await readStableFileSnapshot(before.target);
+      if (before.exists !== after.exists || before.sha256 !== after.sha256) throw new Error('图库采用状态在准备队列期间变化，请重试');
+    }
+  } };
+}

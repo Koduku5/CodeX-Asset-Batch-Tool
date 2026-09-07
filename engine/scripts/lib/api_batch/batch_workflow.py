@@ -184,7 +184,7 @@ def sync_canvas(
 
 def run_batch(config: BatchWorkflowConfig) -> None:
     queue = load_queue()
-    if queue.get("emptyDelivery", {}).get("reason") == "no_validated_assets":
+    if queue.get("emptyDelivery", {}).get("reason") in ("no_validated_assets", "all_assets_adopted"):
         freshness_errors = queue_freshness_errors(queue)
         if freshness_errors:
             raise SystemExit(
@@ -192,7 +192,7 @@ def run_batch(config: BatchWorkflowConfig) -> None:
             )
         print(json.dumps({
             "status": "empty_delivery",
-            "reason": "no_validated_assets",
+            "reason": queue["emptyDelivery"]["reason"],
             "total": 0,
             "remote_requests": 0,
             "canvas_skipped": True,

@@ -6,13 +6,14 @@ import { assertSafeTargetChain } from './software-workspace/path-safety.mjs';
 import { readIdentityJson } from './asset-identity-storage.mjs';
 import { migrationHash, migrationSnapshot, migrationError, preflightSeasonMigration } from './season-migration-preflight.mjs';
 import { migrationProjector, migrationUsage } from './season-migration-projections.mjs';
+import { FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT } from '../../engine/scripts/lib/workbook/external-asset-workbook-layout.mjs';
 
 const journalPath = (root) => join(root, '.ka/state/series/migration.json');
 const conflict = () => { throw migrationError('SEASON_PLAN_CHANGED', '转换资料已变化，请重新预检；已开始的转换请先恢复'); };
 const bytes = (value) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 const write = async (path, value) => { await mkdir(dirname(path), { recursive: true }); await writeJsonFileAtomic(path, value); };
 const json = async (root, path) => (await readIdentityJson(root, join(root, path))).value;
-const retired = (path) => !path.includes('/配置/') && !path.endsWith('/pool-config.json');
+const retired = (path) => path.endsWith('/提示词分支匹配.json') || !path.includes('/配置/') && !path.endsWith('/pool-config.json');
 
 export async function prepareSeasonMigration(project, seasonNumber, expectedPlanHash) {
   const pending = (await readIdentityJson(project.projectRoot, journalPath(project.projectRoot))).value;
@@ -85,7 +86,12 @@ export async function migrateSeasonProject({ projectRoot, projectId, settings, s
     else {
       if ((await migrationSnapshot(root, join(root, source))).sha256 !== before.sha256) conflict();
       await mkdir(dirname(target), { recursive: true });
-      await copyFile(join(root, source), target);
+      const staged = `${target}.migration-part`;
+      await assertSafeTargetChain(root, staged, '转换归档暂存');
+      await copyFile(join(root, source), staged);
+      if ((await migrationSnapshot(root, staged)).sha256 !== before.sha256) conflict();
+      await checkpoint('archive-staged');
+      await rename(staged, target);
     }
   }
   await checkpoint('archived');
@@ -107,7 +113,8 @@ export async function migrateSeasonProject({ projectRoot, projectId, settings, s
   }
   await checkpoint('projections');
   if (journal.plan.assets.length || journal.plan.workbooks.length) await runProjectPipelineScript({ projectRoot, softwareScriptsRoot,
-    runtime: 'python', script: 'season_migration.py', argumentsList: [], input: JSON.stringify({ plan: journal.plan, formal: journal.formal }),
+    runtime: 'python', script: 'season_migration.py', argumentsList: [], input: JSON.stringify({ plan: journal.plan, formal: journal.formal,
+      workbookLayouts: FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT }),
     label: '生成季号交付表', errorCode: 'SEASON_WORKBOOK_FAILED' });
   await checkpoint('workbooks');
   for (const source of journal.plan.archivePaths.filter(retired)) {

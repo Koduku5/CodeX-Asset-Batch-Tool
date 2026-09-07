@@ -39,8 +39,8 @@ def valid_empty_delivery(queue: dict) -> bool:
         isinstance(delivery, dict)
         and set(delivery) == {"version", "reason", "assetCount"}
         and delivery.get("version") == 1
-        and delivery.get("reason") == "no_validated_assets"
-        and delivery.get("assetCount") == 0
+        and ((delivery.get("reason") == "no_validated_assets" and delivery.get("assetCount") == 0)
+             or (delivery.get("reason") == "all_assets_adopted" and type(delivery.get("assetCount")) is int and delivery["assetCount"] > 0))
         and queue_operation(queue) == "generate"
         and queue.get("items") == []
     )

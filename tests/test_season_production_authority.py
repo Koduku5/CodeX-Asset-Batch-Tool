@@ -15,6 +15,7 @@ class SeasonProductionAuthorityTests(unittest.TestCase):
             book = Workbook()
             sheet = book.active
             sheet.title = '角色'
+            sheet.append(['人物资产表'])
             sheet.append(['资产ID', '资产名称', '制作说明'])
             sheet.append(['CHR-001-S00', '林舟（常服）', 'CHR-001-S00'])
             sheet.append(['', '', '=1+2'])
@@ -28,10 +29,10 @@ class SeasonProductionAuthorityTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), before)
             delivery = result['deliveries'][0]
             migrated = load_workbook(root / delivery['path'])
-            self.assertEqual(migrated['角色']['A2'].value, 'CHR-001-S01')
-            self.assertEqual(migrated['角色']['B2'].value, '林舟（常服）')
-            self.assertEqual(migrated['角色']['C2'].value, 'CHR-001-S00')
-            self.assertEqual(migrated['角色']['C3'].value, '=1+2')
+            self.assertEqual(migrated['角色']['A3'].value, 'CHR-001-S01')
+            self.assertEqual(migrated['角色']['B3'].value, '林舟（常服）')
+            self.assertEqual(migrated['角色']['C3'].value, 'CHR-001-S00')
+            self.assertEqual(migrated['角色']['C4'].value, '=1+2')
             migrated.close()
             self.assertEqual(deliver(root, {'plan': plan, 'formal': {'assets': []}}), result)
             self.assertNotEqual(delivery['sourceSha256'], delivery['sha256'])
