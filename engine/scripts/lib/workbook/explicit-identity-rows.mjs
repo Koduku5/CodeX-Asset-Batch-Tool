@@ -1,3 +1,5 @@
+import { readDefaultFormEvidence } from './default-form-evidence.mjs';
+
 const normalize = (value) => typeof value === 'string' ? value.normalize('NFC').trim() : '';
 const subjects = ['角色主体', '主体', '场景名称', '群演名称', '名称', '道具名称'];
 const forms = ['服装类型', '造型', '形态'];
@@ -44,4 +46,19 @@ export const extractExplicitIdentityRows = (sheets, assets, definitions) => Obje
       originalHeaders: [...header], originalRow: [...originalRow], originalFormulas: [...originalFormulas], reasons };
   });
 });
-import { readDefaultFormEvidence } from './default-form-evidence.mjs';
+
+export const findDuplicateIdentityRows = (identityRows, assets) => {
+  const assetNames = new Set();
+  const formNames = new Set();
+  const recordsById = new Map(Object.values(assets).flat().map((asset) => [asset.assetId, asset]));
+  return identityRows.filter((row) => {
+    const record = recordsById.get(row.assetId);
+    const nameKey = JSON.stringify([row.category, record.assetName]);
+    const formKey = row.subjectName && row.formName
+      ? JSON.stringify([row.category, row.subjectName, row.formName]) : null;
+    const duplicate = assetNames.has(nameKey) || Boolean(formKey && formNames.has(formKey));
+    assetNames.add(nameKey);
+    if (formKey) formNames.add(formKey);
+    return duplicate;
+  });
+};

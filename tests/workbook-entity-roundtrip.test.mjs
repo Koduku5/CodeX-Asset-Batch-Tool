@@ -167,14 +167,14 @@ test('same entity visual forms survive workbook, registration, and queue roundtr
   const assets = [
     makeFormalAsset({
       assetId: 'CHAR-001-EP1',
-      assetName: '林舟',
+      assetName: '林舟（常服）',
       productionNotes: '黑色短发青年，穿深灰常服与轻便外套。',
       episode: 1,
       order: 1
     }),
     makeFormalAsset({
       assetId: 'CHAR-002-EP8',
-      assetName: '林舟',
+      assetName: '林舟（雨夜侦察服）',
       productionNotes: '同一人物，额角受伤，换穿深色防水侦察外套并携带低亮度照明。',
       episode: 8,
       order: 1

@@ -55,7 +55,7 @@ test('revision preparation serializes source imports and never publishes an unad
     galleryRevisionService: revisions, withIdle: coordinator.withProjectExecution });
   const base = { category: 'characters', scriptSetting: 'base', productionNotes: 'new costume', appearanceCount: 1 };
   const rows = (n) => ['A', 'B'].map((name, index) => ({ ...base, sourceOrder: index + 1,
-    assetId: `CHAR-00${index + 1}-EP1-S0${n}`, assetName: name, internalEntityId: name, internalAssetId: name,
+    assetId: `CHAR-00${index + 1}-EP1-S0${n}`, assetName: name, entityName: name, internalEntityId: name, internalAssetId: name,
     isDefault: true, decision: 'new', visualId: '',
     referenceVisualId: n === 1 ? '' : `visual-${hash(`s1\0${name}`)}`,
     historicalEntityId: n === 1 ? '' : `entity-${hash(`s1\0${name}`)}` }));
