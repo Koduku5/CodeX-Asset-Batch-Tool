@@ -1,5 +1,6 @@
 import { MultiSeasonProjects } from '../../multi-season-projects.mjs';
 import { deleteManagedProject } from './project-deletion-operation.mjs';
+import { preflightSeasonMigration } from '../../season-migration-preflight.mjs';
 
 export const handleMultiSeasonApiRoute = async ({ request, response, pathname, services, context }) => {
   if (!pathname.startsWith('/api/multi-season-projects')) return false;
@@ -14,7 +15,14 @@ export const handleMultiSeasonApiRoute = async ({ request, response, pathname, s
   });
   let data;
   try {
-    if (pathname === '/api/multi-season-projects') {
+    if (pathname === '/api/multi-season-projects/preflight') {
+      requireMethod(request, 'POST');
+      const input = exactRequestKeys(await readJsonBody(request), ['projectId', 'seasonNumber'], '转换预检');
+      data = await services.taskRunner.withProjectIdle(input.projectId, async () =>
+        preflightSeasonMigration(await services.softwareWorkspace.getProject(input.projectId), input.seasonNumber));
+      sendJson(response, 200, { ok: true, data });
+      return true;
+    } else if (pathname === '/api/multi-season-projects') {
       requireMethod(request, 'GET', 'POST');
       data = request.method === 'GET' ? await service.list()
         : await service.convert(exactRequestKeys(await readJsonBody(request), ['projectId', 'seasonNumber', 'operationId'], '设为多季项目'));

@@ -1,4 +1,5 @@
 import type { ProjectCard } from './workbench-types'
+import type { MigrationPreview } from '@/features/series/season-migration-preview'
 
 export type SeasonNode = { projectId: string; name: string; seasonNumber: number; sealed: boolean; conflict: boolean }
 export type MultiSeasonGroup = { seriesId: string; name: string; deleting: boolean; seasons: SeasonNode[]
@@ -12,6 +13,7 @@ export type SeasonDialogState = {
   seasonNumber: string
   mode: 'new' | 'existing'
   operationId: string
+  migrationPlan?: MigrationPreview | null
 }
 export type MultiSeasonNavigation = {
   groups: MultiSeasonGroup[]

@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { seasonLabel, seasonProjectBusy, type MultiSeasonGroup, type SeasonDialogState } from './multi-season-types'
 import type { ProjectCard } from './workbench-types'
 import type { Dispatch, SetStateAction, RefObject } from 'react'
+import { SeasonMigrationPreview } from '@/features/series/season-migration-preview'
 
 const titles = { convert: '设为多季项目', add: '添加季', rename: '重命名多季项目', renumber: '修改季号', delete: '删除多季项目' }
 export function MultiSeasonProjectDialogs({ dialog, setDialog, dialogTrigger, groups, projects, busy, submitted, error, submit }: {
@@ -73,6 +74,9 @@ export function MultiSeasonProjectDialogs({ dialog, setDialog, dialogTrigger, gr
           <p id="season-number-help" className="text-xs text-muted-foreground">{numberConflict ? '该季号已存在，请使用其他季号。' : '填写 1–10000 之间的整数。'}</p>
         </div>}
         {deleteBusy && <p role="status" className="text-sm text-muted-foreground">部分季正在运行或状态不可用，目前不能删除整个项目。</p>}
+        {d.kind === 'convert' && d.projectId && <SeasonMigrationPreview projectId={d.projectId}
+          seasonNumber={Number(d.seasonNumber)} disabled={busy || submitted}
+          onPlan={(migrationPlan) => change({ migrationPlan })} />}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {submitted && error && <p className="text-xs text-muted-foreground">可重试继续本次操作。若要修改填写内容，请关闭后重新打开。</p>}
         <DialogFooter><Button variant="outline" disabled={busy} onClick={() => setDialog(null)}>取消</Button>
