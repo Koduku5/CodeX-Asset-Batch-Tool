@@ -44,7 +44,7 @@ def bundle(root, season):
     usage = dict(settings=settings, assets=[dict(row, sourceAssetId=asset_id,
         historicalEntityId='person', visualId='dress', decision='reuse')])
     value = FormalPublicationBundle(source_sha256='a' * 64, cumulative=dict(characters=[row], creatures=[], extras=[], scenes=[], props=[]),
-        world_records={}, episode_results={}, aliases={},
+        world_records={}, episode_results={1: dict(assets={'characters': [deepcopy(row)]})}, aliases={},
         asset_id_history=dict(bindings={'internal': asset_id}, revisions=[dict(old=asset_id)]),
         pending_records=[], series_usage=usage)
     return project, value
@@ -132,3 +132,7 @@ class SeriesFreeBindingTests(unittest.TestCase):
         self.assertEqual(updated['mappings']['a']['decision'], 'pending')
         self.assertEqual(updated['mappings']['b'], previous['mappings']['b'])
         self.assertEqual(previous['mappings']['a']['reason'], '原始判断')
+        fresh = deepcopy(old)
+        fresh['visuals'][0]['isDefault'] = True
+        self.assertEqual(refresh_review(previous, fresh)['mappings']['a']['decision'], 'pending')
+        self.assertEqual(refresh_review(previous, old)['mappings'], previous['mappings'])

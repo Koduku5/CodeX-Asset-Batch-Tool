@@ -210,6 +210,8 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       await save(project, document);
       gallery = await galleryService.list({ projectId });
     }
+    const localStyles = galleryService.listStyles && usage.assets.some((asset) => asset.creationSource)
+      ? (await galleryService.listStyles({ projectId })).styles : [];
     for (const asset of usage.assets) {
       const registered = data.seasons.find((season) => season.projectId === projectId
         && season.sealId === usage.sourceFingerprint)?.assets.find((item) => item.assetId === asset.assetId);
@@ -227,9 +229,16 @@ export function createSeriesProductionService({ workspace, galleryService, galle
           { replace: Boolean(intent.replace), temporary: Boolean(intent.temporary) }));
         gallery = await galleryService.list({ projectId });
       }
-      const displayed = gallery.assets.find((a) => a.assetId === asset.assetId);
+      const boundStyle = localStyles.find((style) => style.currentFormalBinding?.assetId === asset.assetId);
+      const displayed = boundStyle?.currentImageId ? { currentImageId: boundStyle.currentImageId, versions: boundStyle.images }
+        : gallery.assets.find((a) => a.assetId === asset.assetId);
       const current = displayed?.currentImageId;
       const currentVersion = displayed?.versions?.find((v) => v.imageId === current);
+      if (currentVersion?.crossSeasonSource && !state.sourceImageId) {
+        state.sourceImageId = `image-${currentVersion.crossSeasonSource.sha256}`;
+        state.sourceGalleryImageId = currentVersion.crossSeasonSource.imageId;
+        state.status = 'reused';
+      }
       const localMissing = Boolean(current ? currentVersion && currentVersion.integrityStatus !== 'available'
         : state.imageId || state.temporaryImageId);
       state.hasGalleryEntry = Boolean(displayed);

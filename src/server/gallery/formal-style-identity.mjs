@@ -60,7 +60,10 @@ export const readFormalStyleIdentity = async (context, stored) => {
         || !text(row.entityName) || !text(row.assetName) || typeof row.isDefault !== 'boolean'
         || !['new', 'reuse', 'pending'].includes(row.decision)) invalid();
       const entityId = row.historicalEntityId || stableId('entity', context.id, row.internalEntityId);
-      const galleryStyleId = stableId('style', context.id, row.visualId || row.internalAssetId, entityId);
+      const adopted = row.creationSource && stored.find((style) =>
+        style.creationSource.projectId === row.creationSource.projectId
+        && style.creationSource.galleryStyleId === row.creationSource.galleryStyleId);
+      const galleryStyleId = adopted?.galleryStyleId ?? stableId('style', context.id, row.visualId || row.internalAssetId, entityId);
       const entity = entities.get(entityId) ?? { entityId, name: row.entityName.trim(),
         defaultStyleId: null, defaultReason: '来源尚未确认基础形态' };
       if (row.decision === 'pending' && row.reason) entity.defaultReason = row.reason;
@@ -71,9 +74,9 @@ export const readFormalStyleIdentity = async (context, stored) => {
       const existing = stored.find((style) => style.galleryStyleId === galleryStyleId);
       const style = normalizeStyle({ galleryStyleId, entityId, assetType: asset.category,
         name: label(asset.assetName, entity.name), description: asset.productionNotes ?? '',
-        creationSource: existing?.creationSource ?? { projectId: context.id,
+        creationSource: row.creationSource ?? existing?.creationSource ?? { projectId: context.id,
           seasonNumber: series?.settings?.seasonNumber ?? null, galleryStyleId },
-        firstFormalBinding: existing?.firstFormalBinding ?? { projectId: context.id,
+        firstFormalBinding: row.firstFormalBinding ?? existing?.firstFormalBinding ?? { projectId: context.id,
           seasonNumber: series?.settings?.seasonNumber ?? null, assetType: asset.category, assetId: asset.assetId },
         createdAt: existing?.createdAt ?? new Date(0).toISOString(),
         sourceReference: existing?.sourceReference ?? null,

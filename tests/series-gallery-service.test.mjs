@@ -95,6 +95,41 @@ test('atomic image publication leaves final path absent on interruption and reje
   assert.deepEqual(await readFile(target), png);
 });
 
+test('first formal use keeps an already taken free style and its creation authority', async (t) => {
+  const f = await fixture(t);
+  await f.addImage('s1', f.style, 'free-first'); await f.service.sync('s1');
+  const taken = await f.service.take('s2', { action: 'take', galleryStyleId: f.style.galleryStyleId });
+  const localId = taken.styles[0].localStyleId;
+  const local = await f.gallery.getStyle({ projectId: 's2', galleryStyleId: localId });
+  const data = await f.library.read(f.series.seriesId);
+  const visual = data.visuals[0];
+  const assetId = 'CHAR-001-EP1-S02';
+  visual.sourceAssetId = assetId;
+  visual.galleryStyle.firstFormalBinding = { projectId: 's2', seasonNumber: 2, assetType: 'characters', assetId };
+  await put(join(await f.library.path(f.series.seriesId), 'library.json'), JSON.stringify(data));
+  const asset = { assetId, category: 'characters', assetName: '林舟（礼服）', scriptSetting: '本季原文',
+    productionNotes: '本季确认说明', sourceOrder: 1, appearanceCount: 1 };
+  await put(join(f.projects[1].projectRoot, 'cache/screenplay/正式资产.json'), JSON.stringify(createCurrentFormalAssetsDocument([asset])));
+  await put(join(f.projects[1].projectRoot, 'cache/screenplay/series-usage.json'), JSON.stringify({ version: 1,
+    settings: f.projects[1].seriesAssets, sourceFingerprint: hash('free-binding'), pending: [], assets: [{ ...asset,
+      entityName: '林舟', internalEntityId: 'person', internalAssetId: 'formal', decision: 'reuse', isDefault: false,
+      historicalEntityId: visual.entityId, visualId: visual.visualId,
+      creationSource: visual.galleryStyle.creationSource, firstFormalBinding: visual.galleryStyle.firstFormalBinding }] }));
+  const production = createSeriesProductionService({ workspace: f.workspace, galleryService: f.gallery });
+  await production.syncAll(); await production.syncAll();
+  const catalog = await f.gallery.listStyles({ projectId: 's2' });
+  assert.equal(catalog.styles.length, 1);
+  assert.equal(catalog.styles[0].galleryStyleId, localId);
+  assert.equal(catalog.styles[0].currentImageId, local.currentImageId);
+  assert.equal(catalog.styles[0].currentFormalBinding.assetId, assetId);
+  const source = await f.gallery.getStyle({ projectId: 's1', galleryStyleId: f.style.galleryStyleId });
+  assert.equal(source.firstFormalBinding.projectId, 's2');
+  assert.equal(source.currentFormalBinding, null);
+  const shared = (await f.library.read(f.series.seriesId)).visuals[0];
+  assert.notEqual(shared.retired, true);
+  assert.equal(shared.sourceProjectId, 's1');
+});
+
 test('formal registration after an earlier free design uses the registered entity during production sync', async (t) => {
   const f = await fixture(t);
   const entityId = `entity-${hash(JSON.stringify(['s1', 'person'])).slice(0, 32)}`;

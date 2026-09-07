@@ -107,10 +107,18 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
     const state = await read(project);
     const data = await library.read(project.seriesAssets.seriesId);
     for (const entry of Object.values(state.entries)) {
-      await galleryService.registerSharedStyle({ projectId, style: entry.style });
       const visual = data.visuals.find((item) => item.galleryStyle && keyFor(item.galleryStyle) === entry.sourceKey);
       if (!visual) continue;
-      const local = await galleryService.getStyle({ projectId, galleryStyleId: entry.style.galleryStyleId });
+      let local = (await galleryService.listStyles({ projectId })).styles.find((style) => style.galleryStyleId === entry.style.galleryStyleId);
+      if (!local) {
+        await galleryService.registerSharedStyle({ projectId, style: entry.style });
+        local = await galleryService.getStyle({ projectId, galleryStyleId: entry.style.galleryStyleId });
+      }
+      if (visual.galleryStyle.firstFormalBinding && !entry.style.firstFormalBinding) {
+        await galleryService.attachSharedSource({ projectId, galleryStyleId: entry.style.galleryStyleId, source: visual.galleryStyle });
+        entry.style = { ...entry.style, firstFormalBinding: visual.galleryStyle.firstFormalBinding };
+        await save(project, state);
+      }
       if (entry.pending || !entry.adoptedSourceImageId && !local.currentImageId) await ingest(project, state, entry, visual);
     }
   };

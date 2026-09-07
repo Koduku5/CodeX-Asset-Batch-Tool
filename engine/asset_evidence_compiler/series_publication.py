@@ -62,6 +62,8 @@ def publish_series_bundle(project, bundle, writer):
     project_id = (_read(project / ".ka/project.json") or {}).get("projectId", project.name)
     intent_path = project / ".ka/state/series/formal-publication.json"
     original = asdict(bundle)
+    def intent(value, operation, complete):
+        return {"version": 1, "projectId": project_id, "operationId": operation, "bundle": value, "complete": complete}
     def commit(value):
         usage = value["series_usage"]
         operation = hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -86,17 +88,24 @@ def publish_series_bundle(project, bundle, writer):
                     "assetType": asset["category"], "assetId": asset["assetId"]}
                 changed = True
             mapping[asset["assetId"]] = visual["sourceAssetId"]
+            if visual.get("galleryStyle"):
+                asset["creationSource"] = visual["galleryStyle"].get("creationSource")
+                asset["firstFormalBinding"] = visual["galleryStyle"].get("firstFormalBinding")
         value = rebind_projection(value, mapping)
         # Intent precedes the binding. Recovery never allocates a second ID.
-        _atomic_write_json(intent_path, {"operationId": operation, "bundle": value, "complete": False})
+        _atomic_write_json(intent_path, intent(value, operation, False))
         if changed:
             data["revision"] += 1
             _atomic_write_json(root / "library.json", data)
-        result = writer(project, FormalPublicationBundle(**value))
-        _atomic_write_json(intent_path, {"operationId": operation, "bundle": value, "complete": True})
+        restored = {**value, "episode_results": {int(key): episode for key, episode in value["episode_results"].items()}}
+        result = writer(project, FormalPublicationBundle(**restored))
+        _atomic_write_json(intent_path, intent(value, operation, True))
         return result
     with publication_lock(root):
         pending = _read(intent_path)
+        if pending and (pending.get("version") != 1 or pending.get("projectId") != project_id
+                        or pending["bundle"]["series_usage"]["settings"] != usage["settings"]):
+            raise ValueError("Formal publication intent belongs to different project settings")
         if pending and not pending.get("complete"):
             # Re-resolve against committed bindings even if interruption preceded
             # the library write and another season published in the meantime.

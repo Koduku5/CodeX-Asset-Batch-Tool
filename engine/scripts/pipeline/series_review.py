@@ -80,10 +80,13 @@ def review(project, request):
         if request.get("action") == "refresh":
             from engine.asset_evidence_compiler.series_refresh import refresh_review
             updated = refresh_review(previous, series_stage.freeze(project))
+            if "reviewForms" not in updated:
+                updated["reviewForms"] = [form for item in items_with_receipts(store, run_id, "series")
+                                          for form in item["payload"]["businessPayload"]["forms"]]
         else:
             updated = apply_review_choice(previous, request, store, run_id)
         fields = ("decision", "visualId", "referenceVisualId", "historicalEntityId")
-        default_only = request.get("action") != "refresh" and all(
+        default_only = all(
             {k: m[k] for k in fields} == {k: updated["mappings"][key][k] for k in fields}
             for key, m in previous["mappings"].items())
         return publish_review(project, request, operation, journal, previous, updated, default_only,
@@ -93,64 +96,66 @@ def review(project, request):
 
 
 def apply_review_choice(previous, request, store, run_id):
-        updated = deepcopy(previous)
-        entity_id = request["entityId"]
-        if "reviewForms" in previous:
-            forms = [f for f in previous["reviewForms"] if f["internalEntityId"] == entity_id]
-            if not forms:
-                raise ValueError("跨季审核实体不存在")
-            payload = series_stage.review_payload(previous["snapshot"], entity_id, forms)
-        else:
-            item = next((i for i in items_with_receipts(store, run_id, "series") if i["itemId"] == entity_id), None)
-            if not item:
-                raise ValueError("跨季审核实体不存在")
-            payload = item["payload"]["businessPayload"]
-        receipt = {"entityId": entity_id, "historicalEntityId": request["historicalEntityId"], "forms": request["forms"]}
-        from jsonschema import Draft202012Validator
-        Draft202012Validator(series_stage.SCHEMA).validate(receipt)
-        series_stage.validate(receipt, payload)
-        for form in request["forms"]:
-            updated["mappings"][form["internalAssetId"]].update(form, historicalEntityId=request["historicalEntityId"])
-        return updated
+    updated = deepcopy(previous)
+    entity_id = request["entityId"]
+    if "reviewForms" in previous:
+        forms = [f for f in previous["reviewForms"] if f["internalEntityId"] == entity_id]
+        if not forms:
+            raise ValueError("跨季审核实体不存在")
+        payload = series_stage.review_payload(previous["snapshot"], entity_id, forms)
+    else:
+        item = next((i for i in items_with_receipts(store, run_id, "series") if i["itemId"] == entity_id), None)
+        if not item:
+            raise ValueError("跨季审核实体不存在")
+        payload = item["payload"]["businessPayload"]
+    receipt = {"entityId": entity_id, "historicalEntityId": request["historicalEntityId"], "forms": request["forms"]}
+    from jsonschema import Draft202012Validator
+    Draft202012Validator(series_stage.SCHEMA).validate(receipt)
+    series_stage.validate(receipt, payload)
+    for form in request["forms"]:
+        updated["mappings"][form["internalAssetId"]].update(form, historicalEntityId=request["historicalEntityId"])
+    return updated
 
 
 def publish_review(project, request, operation, journal, previous, updated, default_only,
-                   compilation, run_id, paths, store, pipeline):
-        journal_path = project / ".ka/state/series/review-operations" / (operation + ".json")
-        artifacts = pipeline._downstream_artifacts(project)
-        usage_path = project / "cache/screenplay/series-usage.json"
-        # Default-only changes publish the same revision and need the same
-        # durable intent, even though they do not archive downstream outputs.
-        if not journal:
-            journal = {"request": request, "updated": updated,
-                       "previousHistory": pipeline._safe_json_file(pipeline.formal_output_paths(project).asset_id_history)}
-            write_json(journal_path, journal)
-        active = project / ".ka/state/series/review-active.json"
-        write_json(active, {"operationId": operation, "complete": False})
-        if default_only:
-            usage = pipeline._safe_json_file(usage_path)
-            usage["decisions"] = updated["mappings"]
-            for asset in usage["assets"]:
-                asset["isDefault"] = updated["mappings"][asset["internalAssetId"]]["isDefault"]
-            pipeline._atomic_json(usage_path, usage)
-        else:
-            archive_current_outputs(project, operation, journal)
-            cases = (pipeline._safe_json_file(paths.review_cases) or {}).get("cases", [])
-            decisions = {d["reviewCaseId"]: d["caseOptionId"] for d in
-                         (pipeline._safe_json_file(paths.review_decisions) or {}).get("decisions", [])}
-            bundle = build_formal_publication(store, compilation,
-                entity_run_id=f"{run_id}:{pipeline.ENTITY_RUN_SUFFIX}",
-                form_run_id=f"{run_id}:{pipeline.FORM_RUN_SUFFIX}",
-                production_run_id=f"{run_id}:{pipeline.PRODUCTION_RUN_SUFFIX}",
-                review_cases=cases, review_decisions=decisions,
-                previous_history=journal["previousHistory"],
-                series_decisions=updated)
-            write_formal_publication(project, bundle)
-        pipeline._checkpoint(store, run_id, "series-materialized", updated)
-        journal.update(complete=True, revision=pipeline._sha256(updated["mappings"]))
+               compilation, run_id, paths, store, pipeline):
+    journal_path = project / ".ka/state/series/review-operations" / (operation + ".json")
+    artifacts = pipeline._downstream_artifacts(project)
+    usage_path = project / "cache/screenplay/series-usage.json"
+    # Default-only changes publish the same revision and need the same
+    # durable intent, even though they do not archive downstream outputs.
+    if not journal:
+        journal = {"request": request, "updated": updated,
+                   "previousHistory": pipeline._safe_json_file(pipeline.formal_output_paths(project).asset_id_history)}
         write_json(journal_path, journal)
-        write_json(active, {"operationId": operation, "complete": True})
-        return {"ok": True, "revision": pipeline._sha256(updated["mappings"])}
+    active = project / ".ka/state/series/review-active.json"
+    write_json(active, {"operationId": operation, "complete": False})
+    if default_only:
+        usage = pipeline._safe_json_file(usage_path)
+        usage["decisions"] = updated["mappings"]
+        usage["review"] = {"snapshot": updated["snapshot"],
+                           "forms": updated.get("reviewForms", usage.get("review", {}).get("forms", []))}
+        for asset in usage["assets"]:
+            asset["isDefault"] = updated["mappings"][asset["internalAssetId"]]["isDefault"]
+        pipeline._atomic_json(usage_path, usage)
+    else:
+        archive_current_outputs(project, operation, journal)
+        cases = (pipeline._safe_json_file(paths.review_cases) or {}).get("cases", [])
+        decisions = {d["reviewCaseId"]: d["caseOptionId"] for d in
+                     (pipeline._safe_json_file(paths.review_decisions) or {}).get("decisions", [])}
+        bundle = build_formal_publication(store, compilation,
+            entity_run_id=f"{run_id}:{pipeline.ENTITY_RUN_SUFFIX}",
+            form_run_id=f"{run_id}:{pipeline.FORM_RUN_SUFFIX}",
+            production_run_id=f"{run_id}:{pipeline.PRODUCTION_RUN_SUFFIX}",
+            review_cases=cases, review_decisions=decisions,
+            previous_history=journal["previousHistory"],
+            series_decisions=updated)
+        write_formal_publication(project, bundle)
+    pipeline._checkpoint(store, run_id, "series-materialized", updated)
+    journal.update(complete=True, revision=pipeline._sha256(updated["mappings"]))
+    write_json(journal_path, journal)
+    write_json(active, {"operationId": operation, "complete": True})
+    return {"ok": True, "revision": pipeline._sha256(updated["mappings"])}
 
 
 if __name__ == "__main__":

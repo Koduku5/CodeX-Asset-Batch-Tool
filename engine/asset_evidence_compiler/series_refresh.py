@@ -7,7 +7,7 @@ def refresh_review(previous, snapshot):
     old = previous["snapshot"]
     def shape(source, entity_id):
         return {"entity": next((e for e in source["entities"] if e["entityId"] == entity_id), None),
-                "visuals": [{k: v.get(k) for k in ("visualId", "name", "scriptSetting", "productionNotes")}
+                "visuals": [{k: v.get(k) for k in ("visualId", "version", "name", "scriptSetting", "productionNotes", "isDefault")}
                             | {"description": (v.get("galleryStyle") or {}).get("description")}
                             for v in source["visuals"] if v["entityId"] == entity_id]}
     ids = {e["entityId"] for source in (old, snapshot) for e in source["entities"]}
