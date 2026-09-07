@@ -11,4 +11,3 @@ export type GalleryStyle = {
   readonly coverImageId?: string | null
   readonly entity: { readonly entityId: string; readonly name: string; readonly defaultStyleId: string | null; readonly defaultReason: string }
 }
-
