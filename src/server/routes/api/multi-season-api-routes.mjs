@@ -24,7 +24,7 @@ export const handleMultiSeasonApiRoute = async ({ request, response, pathname, s
     } else if (pathname === '/api/multi-season-projects') {
       requireMethod(request, 'GET', 'POST');
       data = request.method === 'GET' ? await service.list()
-        : await service.convert(exactRequestKeys(await readJsonBody(request), ['projectId', 'seasonNumber', 'operationId'], '设为多季项目'));
+        : await service.convert(exactRequestKeys(await readJsonBody(request), ['projectId', 'seasonNumber', 'operationId', 'expectedPlanHash'], '设为多季项目'));
     } else {
       const match = pathname.match(/^\/api\/multi-season-projects\/(series-[a-f0-9-]{36})(?:\/(seasons)(?:\/([a-z0-9-]+))?)?$/u);
       if (!match) throw new HttpError(404, 'NOT_FOUND', '未知多季项目端点');

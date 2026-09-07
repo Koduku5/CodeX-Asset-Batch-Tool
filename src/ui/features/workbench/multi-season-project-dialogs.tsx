@@ -29,6 +29,7 @@ export function MultiSeasonProjectDialogs({ dialog, setDialog, dialogTrigger, gr
   const selectedUnavailable = d?.kind === 'add' && d.mode === 'existing' && (!d.projectId
     || !candidates.some((project) => project.projectId === d.projectId && !seasonProjectBusy(project)))
   const disabled = busy || Boolean(!submitted && (isSeason && (invalidNumber || numberConflict) || selectedUnavailable))
+    || Boolean(d?.kind === 'convert' && (!d.migrationPlan || d.migrationPlan.seasonNumber !== Number(d.seasonNumber)))
     || Boolean(deleteBusy) || Boolean(d?.kind === 'rename' && !d.name.trim())
   return <Dialog open={Boolean(d)} onOpenChange={(open) => { if (!open && !busy) setDialog(null) }}>
     <DialogContent onCloseAutoFocus={(event) => {
@@ -81,7 +82,7 @@ export function MultiSeasonProjectDialogs({ dialog, setDialog, dialogTrigger, gr
         {submitted && error && <p className="text-xs text-muted-foreground">可重试继续本次操作。若要修改填写内容，请关闭后重新打开。</p>}
         <DialogFooter><Button variant="outline" disabled={busy} onClick={() => setDialog(null)}>取消</Button>
           <Button variant={d.kind === 'delete' ? 'destructive' : 'default'} disabled={disabled} onClick={() => void submit()}>
-            {busy ? '正在处理…' : submitted && error ? '重试' : d.kind === 'delete' ? '确认删除整个项目' : '确认'}
+            {busy ? '正在处理…' : submitted && error ? '重试' : d.kind === 'delete' ? '确认删除整个项目' : d.kind === 'convert' ? '按计划转换' : '确认'}
           </Button></DialogFooter>
       </>}
     </DialogContent>

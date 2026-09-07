@@ -1,4 +1,5 @@
 import { SeriesAssetLibrary } from '../../series-assets.mjs';
+import { prepareSeasonMigration } from '../../season-migration.mjs';
 
 export const handleSeriesAssetsApiRoute = async ({ request, response, pathname, services, context, withProjectIdle }) => {
   const { HttpError, requireMethod, readJsonBody, exactRequestKeys, serviceHttpError, sendJson } = context;
@@ -100,7 +101,10 @@ export const handleSeriesAssetsApiRoute = async ({ request, response, pathname, 
         else {
           if (!services.taskRunner?.withProjectIdle) throw new HttpError(503, 'PROJECT_EXECUTION_UNAVAILABLE', '项目空闲协调器未启用');
           const input = await readJsonBody(request);
-          data = (await withProjectIdle(projectId, () => workspace.configureSeriesAssets(projectId, input))).seriesAssets;
+          const migrationPlan = input.enabled && !project.seriesAssets?.enabled
+            ? await prepareSeasonMigration(project, input.seasonNumber) : undefined;
+          data = (await withProjectIdle(projectId, () => workspace.configureSeriesAssets(projectId, input,
+            { migrationPlan, ownsExecutionLease: true }))).seriesAssets;
         }
       }
     } catch (error) { throw serviceHttpError(error); }

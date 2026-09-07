@@ -12,7 +12,7 @@ export const migrationHash = (value) => createHash('sha256').update(value).diges
 export const migrationError = (code, message) => Object.assign(new Error(message), { code, status: 409 });
 export const seasonalAssetId = (assetId, seasonNumber) => {
   if (!Number.isSafeInteger(seasonNumber) || seasonNumber < 1 || seasonNumber > 10000) throw migrationError('SEASON_INVALID', '季号须为 1–10000');
-  const match = /^([A-Z]+-\d{3,}(?:-EP[1-9]\d*)?)(?:-S[1-9]\d*|-S0[1-9])?$/u.exec(assetId);
+  const match = /^([A-Z]+-\d{3,}(?:-EP[1-9]\d*)?)(?:-S\d+)?$/u.exec(assetId);
   if (!match) throw migrationError('SEASON_ASSET_ID_INVALID', `无法解析资产编号：${assetId}`);
   return `${match[1]}-S${String(seasonNumber).padStart(2, '0')}`;
 };

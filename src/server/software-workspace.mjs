@@ -266,15 +266,15 @@ export class SoftwareWorkspace {
     });
   }
 
-  async configureSeriesAssets(projectId, settings) {
+  async configureSeriesAssets(projectId, settings, migrationOptions = {}) {
     const seriesAssets = normalizeSeriesSettings(settings);
     return withSeasonMembership(this, () => this.#withProjectMutation(projectId, async () => {
       const project = await this.getProject(projectId);
       await assertProjectSeriesMutable(project);
       await assertSeasonMembership(this, project, seriesAssets, new SeriesAssetLibrary(this.workspaceRoot));
       if (seriesAssets.enabled && !project.seriesAssets?.enabled) {
-        await migrateSeasonProject({ projectRoot: project.projectRoot, settings: seriesAssets,
-          softwareScriptsRoot: join(this.engineRoot, 'scripts') });
+        await migrateSeasonProject({ projectRoot: project.projectRoot, projectId, settings: seriesAssets,
+          softwareScriptsRoot: join(this.engineRoot, 'scripts'), ...migrationOptions });
       }
       const current = await readProjectMetadata(project.projectRoot, projectId, this.maxDisplayNameLength);
       await writeProjectMetadataAtomically(this.softwareRoot, project.projectRoot, { ...current.document, seriesAssets });

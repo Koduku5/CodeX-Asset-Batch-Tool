@@ -6,6 +6,7 @@ import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { assertSafeTargetChain, assertTreeHasNoReparsePoints, lstatOrNull } from './software-workspace/path-safety.mjs';
 import { fail, validateDisplayName, projectIdFromDisplayName } from './software-workspace/contracts.mjs';
 import { assertProjectSeriesMutable } from './series-project-mutability.mjs';
+import { prepareSeasonMigration } from './season-migration.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const validateSeason = (seriesId, seasonNumber) => normalizeSeriesSettings({ enabled: true, seriesId, seasonNumber });
@@ -89,6 +90,8 @@ export class MultiSeasonProjects {
   }
   async convert(input) {
     return this.operation({ action: 'convert', ...input }, async (prepared, checkpoint) => {
+      validateSeason(`series-${input.operationId}`, input.seasonNumber);
+      const migrationPlan = await prepareSeasonMigration(await this.workspace.getProject(input.projectId), input.seasonNumber, input.expectedPlanHash);
       return this.withIdle(input.projectId, async () => {
         const project = await this.workspace.getProject(input.projectId);
         if (project.seriesAssets?.enabled) {
@@ -103,7 +106,7 @@ export class MultiSeasonProjects {
         prepared.seriesId = seriesId;
         await checkpoint();
         await this.library.create(project.displayName, seriesId);
-        await this.workspace.configureSeriesAssets(project.projectId, validateSeason(seriesId, input.seasonNumber));
+        await this.workspace.configureSeriesAssets(project.projectId, validateSeason(seriesId, input.seasonNumber), { migrationPlan, ownsExecutionLease: true });
         return { seriesId, projectId: project.projectId };
       });
     });
@@ -133,10 +136,11 @@ export class MultiSeasonProjects {
         const created = await this.workspace.createProject(prepared.displayName, { seriesAssets: settings });
         return { seriesId, projectId: created.projectId };
       }
+      const migrationPlan = await prepareSeasonMigration(await this.workspace.getProject(prepared.projectId), input.seasonNumber);
       return this.withIdle(prepared.projectId, async () => {
         const project = await this.workspace.getProject(prepared.projectId);
         if (project.seriesAssets?.enabled) fail('PROJECT_ALREADY_SEASON', '此项目已属于多季项目');
-        await this.workspace.configureSeriesAssets(project.projectId, settings);
+        await this.workspace.configureSeriesAssets(project.projectId, settings, { migrationPlan, ownsExecutionLease: true });
         return { seriesId, projectId: project.projectId };
       });
     });

@@ -101,6 +101,7 @@ export function useMultiSeasonProjects({ activeProjectId, projects, projectBusy,
       let result
       if (d.kind === 'convert') result = await multiSeasonRequest('', 'POST', {
         projectId: d.projectId, seasonNumber: Number(d.seasonNumber), operationId: d.operationId,
+        expectedPlanHash: d.migrationPlan?.planHash,
       })
       else if (d.kind === 'add') result = await multiSeasonRequest(`${suffix}/seasons`, 'POST', {
         mode: d.mode, projectId: d.mode === 'existing' ? d.projectId : null,
