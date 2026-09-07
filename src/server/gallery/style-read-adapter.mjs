@@ -14,13 +14,13 @@ export const adaptLegacyStyles = (context, stored) => {
   const styles = [...stored];
   const receiptsByKey = new Map();
   for (const receipt of context.index.receipts) {
-    const key = legacyKey(receipt, context.lifecycle.assetAliases);
+    const key = receipt.imageOwner ? receipt.imageOwner.galleryStyleId : legacyKey(receipt, context.lifecycle.assetAliases);
     const versions = receiptsByKey.get(key) ?? [];
     versions.push(receipt);
     receiptsByKey.set(key, versions);
   }
   for (const [key, versions] of receiptsByKey) {
-    if (styles.some((style) => style.legacyAssetKey === key)) continue;
+    if (styles.some((style) => style.legacyAssetKey === key || style.galleryStyleId === key)) continue;
     const first = [...versions].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
       || a.imageId.localeCompare(b.imageId))[0];
     const galleryStyleId = `style-${createHash('sha256').update(JSON.stringify([context.id, key])).digest('hex').slice(0, 32)}`;
@@ -47,16 +47,18 @@ export const adaptLegacyStyles = (context, stored) => {
 export const styleDto = (style, context, receiptsByKey) => {
   const { legacyAssetKey: key, ...publicStyle } = style;
   const binding = context.importedBindings?.get(style.galleryStyleId);
-  const receipts = binding ? context.index.receipts.filter((receipt) => receipt.assetKey === `${binding.assetType}:${binding.assetId}`)
-    : receiptsByKey.get(key) ?? [];
+  const receipts = context.index.receipts.filter((receipt) => receipt.imageOwner
+    ? receipt.imageOwner.galleryStyleId === style.galleryStyleId
+    : binding ? receipt.assetKey === `${binding.assetType}:${binding.assetId}`
+      : (receiptsByKey.get(key) ?? []).includes(receipt));
   const first = receipts[0];
   const currentFormalBinding = binding ? { assetId: binding.assetId, assetType: binding.assetType }
-    : first && first.assetType !== 'external' ? {
+    : first && (key || style.firstFormalBinding) && first.assetType !== 'external' ? {
     assetId: first.assetId, assetType: first.assetType
   } : null;
   return {
     ...publicStyle,
-    assetId: currentFormalBinding?.assetId ?? first?.assetId ?? null,
+    assetId: currentFormalBinding?.assetId ?? (key || style.firstFormalBinding ? first?.assetId : null) ?? null,
     entity: context.entities?.get(style.entityId) ?? {
       entityId: style.entityId, name: style.name, defaultStyleId: null, defaultReason: '来源尚未确认基础形态'
     },

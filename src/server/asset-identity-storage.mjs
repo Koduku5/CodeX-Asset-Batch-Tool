@@ -31,7 +31,7 @@ export const readImportedIdentity = async ({ projectRoot, projectId }) => {
       readIdentityJson(projectRoot, storage.externalAssetRegistration)
     ]);
     validateIdentityLedger(identity.value, { projectId, formal: formal.value, registration: registration.value });
-    return { ...identity, cacheRoot, target: storage.externalAssetIdentity };
+    return { ...identity, formalAssets: formal.value.assets, cacheRoot, target: storage.externalAssetIdentity };
   });
 };
 

@@ -10,9 +10,8 @@ import { makeImportedImageId } from './receipt-contracts.mjs';
 
 export { IMAGE_GROUP_ID_PATTERN } from './identity-contracts.mjs';
 
-export const makePrimaryImageGroupId = (assetKey) => (
-  `grp-${createHash('sha256').update('primary').update('\0').update(assetKey).digest('hex')}`
-);
+import { makePrimaryImageGroupId } from '../../shared/gallery-primary-identity.mjs';
+export { makePrimaryImageGroupId };
 
 export const makeDerivedImageGroupId = (assetKey, purpose) => (
   `grp-${createHash('sha256')

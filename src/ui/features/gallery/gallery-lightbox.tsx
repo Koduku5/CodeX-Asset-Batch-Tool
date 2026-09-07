@@ -1,4 +1,5 @@
 import * as React from "react"
+import { GalleryReferenceDialog } from "./gallery-reference-dialog"
 import {
   ArrowLeft,
   ChevronLeft,
@@ -189,6 +190,7 @@ export function GalleryLightbox({
 }) {
   const [view, setView] = React.useState<"group" | "detail">("group")
   const [selectedImageId, setSelectedImageId] = React.useState<string | null>(null)
+  const [referenceImageId, setReferenceImageId] = React.useState<string | null>(null)
   const [imageFailed, setImageFailed] = React.useState(false)
   const versions = React.useMemo(() => [...(asset?.versions ?? [])], [asset?.versions])
   const groups = React.useMemo(
@@ -271,7 +273,7 @@ export function GalleryLightbox({
           <DialogHeader className="border-b px-5 py-4 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle>{asset.assetName}</DialogTitle>
-              <Badge variant="outline" className="font-mono">{asset.assetId}</Badge>
+              <Badge variant="outline" className="font-mono">{asset.assetId.startsWith("style-") ? "自由造型" : asset.assetId}</Badge>
             </div>
             <DialogDescription className="sr-only">选择要查看的图片。</DialogDescription>
           </DialogHeader>
@@ -312,8 +314,8 @@ export function GalleryLightbox({
             {activeGroup.versions.length} 个版本 · {formatDateTime(selectedVersion.createdAt)}
             {(selectedVersion.sourceImageId ?? activeGroup.sourceImageId) && <span className="mt-1 block break-all text-xs">
               <span>制作来源版本：{selectedVersion.sourceImageId ?? activeGroup.sourceImageId}</span>
-              <Button variant="link" size="sm" disabled={!versions.some((version) => version.imageId === (selectedVersion.sourceImageId ?? activeGroup.sourceImageId))}
-                onClick={() => setSelectedImageId(selectedVersion.sourceImageId ?? activeGroup.sourceImageId)}>
+              <Button variant="link" size="sm"
+                onClick={() => { const sourceId = selectedVersion.sourceImageId ?? activeGroup.sourceImageId; if (versions.some((version) => version.imageId === sourceId)) setSelectedImageId(sourceId); else setReferenceImageId(sourceId) }}>
                 查看来源图片
               </Button>
             </span>}
@@ -380,7 +382,7 @@ export function GalleryLightbox({
               <PromptPanel version={selectedVersion} detail={detail} loading={detailLoading} error={detailError} load={() => void loadImageDetail(selectedVersion.imageId)} notify={notify} />
 
               <div className="grid gap-2">
-                {asset.assetType !== "external" && (
+                {asset.assetType !== "external" && !asset.assetId.startsWith("style-") && (
                   <Button variant="outline" className="w-full" onClick={() => onImportVersion(asset)}>
                     <ImagePlus />从本地导入版本
                   </Button>
@@ -390,7 +392,7 @@ export function GalleryLightbox({
                     <Link2 />绑定项目资产
                   </Button>
                 )}
-                {asset.assetType !== "external" && (
+                {asset.assetType !== "external" && !asset.assetId.startsWith("style-") && (
                   <Button variant="outline" className="w-full" onClick={() => onChooseExternal(asset)}>
                     <Link2 />从外部资产中选择
                   </Button>
@@ -426,6 +428,7 @@ export function GalleryLightbox({
           </ScrollArea>
         </div>
       </DialogContent>
+      <GalleryReferenceDialog imageId={referenceImageId} imageUrl={imageUrl} onClose={() => setReferenceImageId(null)} />
     </Dialog>
   )
 }

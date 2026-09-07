@@ -1,3 +1,5 @@
+import type { GalleryStyle } from "./gallery-style-types"
+export type { GalleryStyle } from "./gallery-style-types"
 export type GalleryAssetType = "characters" | "creatures" | "extras" | "scenes" | "props" | "external"
 export type GalleryBackend = "builtin" | "api" | "imported" | "other"
 export type GalleryPromptSource = "exact" | "reconstructed" | "unavailable"
@@ -415,17 +417,6 @@ export type GalleryOperationPolicy = {
   readonly message: string
 }
 
-export type GalleryStyle = {
-  readonly galleryStyleId: string
-  readonly entityId: string
-  readonly name: string
-  readonly description: string
-  readonly assetType: GalleryAssetType
-  readonly assetId: string | null
-  readonly currentImageId: string | null
-  readonly coverImageId?: string | null
-  readonly entity: { readonly entityId: string; readonly name: string; readonly defaultStyleId: string | null; readonly defaultReason: string }
-}
 
 export type GalleryAdapterLike = {
   listStyles(input: { projectId: string }): Promise<{ version: 1; projectId: string; styles: readonly GalleryStyle[] }>
@@ -501,6 +492,7 @@ export type GalleryAdapterLike = {
     presetId: string | null
     instruction?: string
     parameters?: { aspectRatio: string }
+    target?: { kind: "existing"; galleryStyleId: string; identityInstruction: string } | { kind: "free"; name: string; description: string; identityInstruction: string }
     requestId: string
   }): Promise<GalleryDerivationReceipt>
   setCurrent(input: {

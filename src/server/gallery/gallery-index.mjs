@@ -285,10 +285,15 @@ export const buildAndStoreIndex = async (
     // immutable receipt have all committed.  If that receipt is newer than the
     // last explicit gallery selection, it becomes the current version. A later
     // user selection keeps authority and is never silently overwritten.
-    const currentImageId = newestDeclaredCurrent
+    const managedStyle = primaryVersions.some((item) => item.imageOwner);
+    const firstValid = [...primaryVersions].filter((item) => item.integrityStatus === 'available' && ['root', 'ok'].includes(item.lineageStatus))
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.imageId.localeCompare(b.imageId))[0];
+    const currentImageId = managedStyle ? requestedReceipt?.imageId ?? firstValid?.imageId
+      : newestDeclaredCurrent
       && (!saved?.updatedAt || Date.parse(newestDeclaredCurrent.createdAt) > Date.parse(saved.updatedAt))
       ? newestDeclaredCurrent.imageId
       : requestedReceipt?.imageId ?? chooseInitialCurrent(primaryVersions);
+    if (currentImageId) {
     currentByAsset[assetKey] = currentImageId;
     primaryGroupByAsset[assetKey] = groupId;
     currentByGroup[groupId] = currentImageId;
@@ -327,6 +332,7 @@ export const buildAndStoreIndex = async (
       if (savedLegacyUnsynced || migratingUnsynced) {
         legacyUnsyncedOutputByGroup[groupId] = currentImageId;
       }
+    }
     }
     }
     const derivedByPurpose = new Map();

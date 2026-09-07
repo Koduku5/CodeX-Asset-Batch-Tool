@@ -171,7 +171,7 @@ export const makeImageRevisionInputFingerprint = (item) =>
     ),
   });
 
-export const validateImageRevisionQueueItem = (value) => {
+export const validateImageRevisionQueueItem = (value, { imageOwner } = {}) => {
   if (value?.taskVersion !== undefined) return validateProductTask(value);
   if (!isObject(value)) throw new Error("图片返修队列项字段无效");
   const isDerivation = hasExactKeys(value, withDeliveryFolder(value, IMAGE_DERIVATION_ITEM_KEYS));
@@ -188,7 +188,7 @@ export const validateImageRevisionQueueItem = (value) => {
   item.assetId = boundedString(item.assetId, "返修资产 ID", 128);
   item.assetName = boundedString(item.assetName, "返修资产名称", 500);
   item.assetType = boundedString(item.assetType, "返修资产类型", 32);
-  assertRevisionAssetIdentity(item);
+  assertRevisionAssetIdentity({ ...item, imageOwner });
   item.sourcePath = toPosixRelativePath(item.sourcePath, "返修源图路径");
   item.outputPath = toPosixRelativePath(item.outputPath, "返修输出路径");
   if (!SHA256_PATTERN.test(item.sourceSha256)) throw new Error("返修源图 sha256 无效");
@@ -334,7 +334,7 @@ export const createImageRevisionQueueItems = async ({
   if (!isIsoDateTime(now)) throw new Error("返修创建时间无效");
   const paths = getImageRevisionPaths(skillRoot);
   const outputLayout = await readGalleryOutputLayout(skillRoot, requests.map((request) => ({
-    assetId: request?.assetId, category: request?.assetType, assetName: request?.assetName
+    assetId: request?.assetId, category: request?.assetType, assetName: request?.assetName, galleryStyleId: request?.imageOwner?.galleryStyleId
   })));
   const items = [];
   for (const request of requests) {
@@ -345,7 +345,7 @@ export const createImageRevisionQueueItems = async ({
       assetName: boundedString(request.assetName, "返修资产名称", 500),
       assetType: boundedString(request.assetType, "返修资产类型", 32),
     };
-    assertRevisionAssetIdentity(identity);
+    assertRevisionAssetIdentity({ ...identity, imageOwner: request.imageOwner });
     const deliveryFolder = outputLayout.folders.get(identity.assetId);
     if (request.imageOwner) {
       items.push(await createProductTask({ skillRoot, batchId, request, now, deliveryFolder }));

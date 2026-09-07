@@ -20,12 +20,14 @@ const invalid = () => fail('GALLERY_IDENTITY_INVALID', '已确认身份与当前
 const text = (value) => typeof value === 'string' && value.trim() && value.length <= 1024 && !value.includes('\0');
 
 export const readFormalStyleIdentity = async (context, stored) => {
-  const imported = (await readImportedIdentity({ projectRoot: context.projectRoot, projectId: context.id }))?.value;
+  const importedSnapshot = await readImportedIdentity({ projectRoot: context.projectRoot, projectId: context.id });
+  const imported = importedSnapshot?.value;
   if (imported) {
     const rows = imported.rows.filter((row) => row.status === 'confirmed');
     const active = new Set(rows.map((row) => row.galleryStyleId));
     return { imported: true, currentIds: new Set(imported.rows.map((row) => row.assetId)),
-      styles: imported.styles.filter((style) => active.has(style.galleryStyleId)),
+      styles: imported.styles.filter((style) => active.has(style.galleryStyleId)).map((style) => ({ ...style,
+        description: importedSnapshot.formalAssets.find((asset) => asset.assetId === rows.find((row) => row.galleryStyleId === style.galleryStyleId)?.assetId)?.productionNotes ?? '' })),
       bindings: new Map(rows.map((row) => [row.galleryStyleId, { assetId: row.assetId, assetType: row.assetType }])),
       entities: new Map(imported.entities.map((entity) => [entity.entityId, {
         entityId: entity.entityId, name: entity.subjectName, defaultStyleId: entity.defaultStyleId,

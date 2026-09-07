@@ -89,7 +89,7 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
     if (!existing && normalized.sourceReference) {
       const reference = normalized.sourceReference;
       const source = styles.find((item) => item.galleryStyleId === reference.galleryStyleId);
-      const receipt = (receiptsByKey.get(source?.legacyAssetKey) ?? [])
+      const receipt = [...(receiptsByKey.get(source?.legacyAssetKey) ?? []), ...(receiptsByKey.get(source?.galleryStyleId) ?? [])]
         .find((item) => item.imageId === reference.imageId);
       if (reference.projectId !== context.id || !receipt || receipt.source.sha256 !== reference.sha256
         || !['root', 'ok'].includes(receipt.lineageStatus)) {

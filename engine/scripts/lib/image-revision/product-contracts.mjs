@@ -1,3 +1,4 @@
+import { makePrimaryImageGroupId } from '../../../../src/shared/gallery-primary-identity.mjs';
 import { canonicalSha256, hasExactKeys } from '../pipeline_runtime.mjs';
 import { IMAGE_ID_PATTERN, SHA256_PATTERN } from './constants.mjs';
 
@@ -9,7 +10,7 @@ export const validateImageOwner = (value) => {
   if (!hasExactKeys(value, ['version', 'productId', 'galleryStyleId', 'purpose'])
     || value.version !== 1 || !PRODUCT_ID_PATTERN.test(value.productId)
     || !STYLE_ID_PATTERN.test(value.galleryStyleId)
-    || !['turnaround', 'supplementary'].includes(value.purpose)) throw new Error('独立产物归属无效');
+    || !['primary', 'turnaround', 'supplementary'].includes(value.purpose)) throw new Error('独立产物归属无效');
   return Object.freeze({ ...value });
 };
 
@@ -44,3 +45,10 @@ export const buildProductPrompt = ({ operation, revisionInstruction, parameters 
   parameters.aspectRatio === 'auto' ? '画幅根据制作要求确定。' : `目标画幅比例：${parameters.aspectRatio}。`,
   '输出一张完整 PNG。'
 ].join('\n');
+
+export function assertProductAssetOwnership({ imageOwner, assetKey, assetId }) {
+  if (imageOwner.purpose === 'primary' && imageOwner.productId !== makePrimaryImageGroupId(assetKey)
+    || /^style-[a-f0-9]{32}$/u.test(assetId) && imageOwner.galleryStyleId !== assetId) {
+    throw new Error('产物与目标造型主图身份不一致');
+  }
+}

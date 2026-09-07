@@ -1,4 +1,4 @@
-import { validateImageOwner, validateProductReference } from '../../../engine/scripts/lib/image-revision/product-contracts.mjs';
+import { assertProductAssetOwnership, validateImageOwner, validateProductReference } from '../../../engine/scripts/lib/image-revision/product-contracts.mjs';
 import { createHash } from 'node:crypto';
 
 import {
@@ -169,6 +169,10 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
   asset.assetId = boundedText(asset.assetId, { field: 'assetId', maxBytes: 256, required: true });
   asset.assetName = boundedText(asset.assetName, { field: 'assetName', maxBytes: 1024, required: true });
   const expectedAssetKey = makeAssetKey(asset.assetType, asset.assetId);
+  if (product) {
+    try { assertProductAssetOwnership({ imageOwner: product.imageOwner, assetKey: expectedAssetKey, assetId: asset.assetId }); }
+    catch { fail('INVALID_GALLERY_RECEIPT', '产物与目标造型身份不一致', { status: 422 }); }
+  }
   if (asset.assetKey && asset.assetKey !== expectedAssetKey) {
     fail('INVALID_GALLERY_RECEIPT', 'assetKey 与资产信息不一致', { status: 422 });
   }

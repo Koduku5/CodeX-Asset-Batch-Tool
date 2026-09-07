@@ -6,6 +6,10 @@ import { validateImageDerivationPresetSnapshot, resolveImageDerivationPresetVers
 import { getImageRevisionPaths, resolveRevisionSourcePath, toPosixRelativePath, makeRevisionOutputRelativePath } from './paths.mjs';
 import { readProjectRootIdentity, readRevisionSourceSnapshot } from './file-contracts.mjs';
 
+import { buildStyleTargetPrompt, validateStyleTargetSnapshot } from './style-target-contracts.mjs';
+import { makePrimaryImageGroupId } from '../../../../src/shared/gallery-primary-identity.mjs';
+
+const frozenPrompt = (item) => item.targetSnapshot ? buildStyleTargetPrompt(item) : buildProductPrompt(item);
 const KEYS = ['taskVersion', 'batchId', 'imageId', 'assetKey', 'assetId', 'assetName', 'assetType',
   'parentImageId', 'sourcePath', 'sourceSha256', 'sourceSize', 'projectRootIdentity', 'basePrompt',
   'revisionInstruction', 'effectivePrompt', 'outputPath', 'inputFingerprint', 'createdAt',
@@ -13,13 +17,22 @@ const KEYS = ['taskVersion', 'batchId', 'imageId', 'assetKey', 'assetId', 'asset
 export const productTaskFingerprint = ({ inputFingerprint: _ignored, ...item }) => canonicalSha256(item);
 
 export const validateProductTask = (value) => {
-  const keys = [...KEYS, ...(value.operation === 'prompt_redraw' ? ['promptRedraw', 'preparation'] : [])];
+  const keys = [...KEYS, ...(Object.hasOwn(value, 'targetSnapshot') ? ['targetSnapshot'] : []), ...(value.operation === 'prompt_redraw' ? ['promptRedraw', 'preparation'] : [])];
   if (!hasExactKeys(value, Object.hasOwn(value, 'deliveryFolder') ? [...keys, 'deliveryFolder'] : keys)
     || value.taskVersion !== 5 || !REVISION_BATCH_ID_PATTERN.test(value.batchId)
     || !IMAGE_ID_PATTERN.test(value.imageId) || !['derivation', 'derivation_revision', 'prompt_redraw'].includes(value.operation)) {
     throw new Error('v5 独立产物任务结构无效');
   }
   assertRevisionAssetIdentity(value);
+  if (value.targetSnapshot) {
+    const target = validateStyleTargetSnapshot(value.targetSnapshot);
+    if (value.operation !== 'derivation' || value.imageOwner.purpose !== 'primary'
+      || target.galleryStyleId === value.sourceReference.galleryStyleId
+      || target.galleryStyleId !== value.imageOwner.galleryStyleId || target.assetType !== value.assetType
+      || (target.formalAssetId ?? target.galleryStyleId) !== value.assetId) throw new Error('目标造型与任务身份不一致');
+  }
+  if (value.imageOwner.purpose === 'primary' && (value.imageOwner.productId !== makePrimaryImageGroupId(value.assetKey)
+    || value.operation === 'derivation' && !value.targetSnapshot)) throw new Error('造型主图归属无效');
   for (const key of ['assetKey', 'assetId', 'assetName', 'assetType', 'projectRootIdentity']) {
     if (typeof value[key] !== 'string' || !value[key].trim() || value[key].length > 500) throw new Error(`产物 ${key} 无效`);
   }
@@ -29,7 +42,7 @@ export const validateProductTask = (value) => {
   const presetSnapshot = value.presetSnapshot === null ? null : validateImageDerivationPresetSnapshot(value.presetSnapshot);
   if (imageOwner.purpose !== value.outputPurpose
     || (presetSnapshot && resolveImageDerivationPresetVersion(presetSnapshot).outputPurpose !== value.outputPurpose)
-    || (!presetSnapshot && value.outputPurpose !== 'supplementary')
+    || (!presetSnapshot && !['primary', 'supplementary'].includes(value.outputPurpose))
     || (value.operation === 'derivation' ? value.parentImageId !== null
       : value.parentImageId !== sourceReference.imageId || imageOwner.productId !== sourceReference.productId)
     || sourceReference.imageId === value.imageId
@@ -37,12 +50,12 @@ export const validateProductTask = (value) => {
     || !SHA256_PATTERN.test(value.sourceSha256)) throw new Error('产物任务归属或参考不一致');
   if (value.operation === 'prompt_redraw') {
     const { taskVersion, imageOwner, sourceReference, parameters, outputPurpose, presetSnapshot, ...legacy } = value;
-    validateImageRevisionQueueItem({ ...legacy, inputFingerprint: makeImageRevisionInputFingerprint(legacy) });
+    validateImageRevisionQueueItem({ ...legacy, inputFingerprint: makeImageRevisionInputFingerprint(legacy) }, { imageOwner });
   }
   for (const key of ['sourcePath', 'outputPath']) toPosixRelativePath(value[key], key);
   if (typeof value.basePrompt !== 'string' || value.basePrompt.length > 120_000
     || productInstruction(value.revisionInstruction) !== value.revisionInstruction
-    || (value.operation !== 'prompt_redraw' && value.effectivePrompt !== buildProductPrompt(value))
+    || (value.operation !== 'prompt_redraw' && value.effectivePrompt !== frozenPrompt(value))
     || value.outputPath !== makeRevisionOutputRelativePath(value)
     || !isIsoDateTime(value.createdAt) || value.inputFingerprint !== productTaskFingerprint(value)) {
     throw new Error('产物任务冻结提示词、路径或指纹无效');
@@ -68,11 +81,12 @@ export const createProductTask = async ({ skillRoot, batchId, request, now, deli
     projectRootIdentity: rootIdentity, basePrompt: request.basePrompt ?? '',
     revisionInstruction: productInstruction(request.revisionInstruction),
     ...(request.operation === 'prompt_redraw' ? { promptRedraw: request.promptRedraw, preparation: { status: 'preparing', source: '', promptFingerprint: '', diff: '', error: '' } } : {}),
+    ...(request.targetSnapshot ? { targetSnapshot: request.targetSnapshot } : {}),
     operation: request.operation, outputPurpose: request.imageOwner.purpose,
     presetSnapshot: request.presetSnapshot ?? null, imageOwner: request.imageOwner,
     sourceReference: request.sourceReference, parameters: normalizeProductParameters(request.parameters),
     outputPath: makeRevisionOutputRelativePath({ ...request, imageId, deliveryFolder }), createdAt: now
   };
-  draft.effectivePrompt = request.operation === 'prompt_redraw' ? '' : buildProductPrompt(draft);
+  draft.effectivePrompt = request.operation === 'prompt_redraw' ? '' : frozenPrompt(draft);
   return validateProductTask({ ...draft, inputFingerprint: productTaskFingerprint(draft) });
 };

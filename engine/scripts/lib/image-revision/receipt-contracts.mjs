@@ -1,7 +1,7 @@
 import { boundedExactString } from './worker-receipt-contracts.mjs';
 import { captureProductOutputIdentity, persistProductOutputOwnership } from './product-output-ownership.mjs';
 export { IMAGE_REVISION_WORKER_RECEIPT_KIND, WORKER_RECEIPT_NONCE_PATTERN, createWorkerReceiptNonce, validateImageRevisionWorkerReceipt, makeImageRevisionWorkerReceipt, writeImageRevisionWorkerReceipt, readImageRevisionWorkerReceipt, assertWorkerReceiptMatchesClaim } from './worker-receipt-contracts.mjs';
-import { validateImageOwner, validateProductReference } from './product-contracts.mjs';
+import { assertProductAssetOwnership, validateImageOwner, validateProductReference } from './product-contracts.mjs';
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -82,6 +82,7 @@ export const validateGalleryReceipt = (value) => {
   ]);
   if (isV4) {
     validateImageOwner(value.imageOwner);
+    assertProductAssetOwnership({ imageOwner: value.imageOwner, assetKey: value.asset?.key, assetId: value.asset?.id });
     const reference = validateProductReference(value.sourceReference);
     if (!['derivation', 'revision', 'prompt_redraw'].includes(value.origin?.kind)
       || (value.origin.kind === 'derivation' ? value.parentImageId !== null

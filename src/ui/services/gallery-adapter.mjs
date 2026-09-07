@@ -285,13 +285,15 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     );
   }
 
+  /** @param {Parameters<import("../features/gallery/gallery-types").GalleryAdapterLike["createDerivation"]>[0]} input */
   async createDerivation({
     projectId: requestedProjectId,
     imageIds: requestedImageIds,
     presetId: requestedPresetId,
     requestId: requestedRequestId,
     instruction,
-    parameters
+    parameters,
+    target: derivationTarget
   }) {
     const id = projectId(requestedProjectId);
     if (!Array.isArray(requestedImageIds) || requestedImageIds.length < 1
@@ -318,11 +320,11 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       `/api/projects/${encodeURIComponent(id)}/gallery/derivations`,
       {
         method: 'POST',
-        body: JSON.stringify({ imageIds, presetId, requestId, ...(instruction === undefined ? {} : { instruction }), ...(parameters === undefined ? {} : { parameters }) }),
+        body: JSON.stringify({ imageIds, presetId, requestId, ...(derivationTarget ? { target: derivationTarget } : {}), ...(instruction === undefined ? {} : { instruction }), ...(parameters === undefined ? {} : { parameters }) }),
         retryNetwork: true
       },
       validateDerivationReceipt,
-      '创建三视图任务'
+      '创建衍生任务'
     );
     if (receipt.projectId !== id
       || receipt.sourceImageIds.length !== imageIds.length
@@ -330,10 +332,10 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       || receipt.targets.some((target, index) => (
         target.sourceImageId !== imageIds[index]
         || target.imageId !== receipt.imageIds[index]
-        || target.purpose !== (receipt.preset?.outputPurpose ?? 'supplementary')
+        || target.purpose !== (receipt.preset?.outputPurpose ?? (derivationTarget ? 'primary' : 'supplementary'))
       ))
       || (receipt.preset?.id ?? null) !== presetId) {
-      fail('PROJECT_MISMATCH', '三视图任务回执与请求不一致');
+      fail('PROJECT_MISMATCH', '衍生任务回执与请求不一致');
     }
     return receipt;
   }

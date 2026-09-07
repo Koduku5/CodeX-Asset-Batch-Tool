@@ -1,6 +1,8 @@
 import { getImageDerivationPreset, listImageDerivationPresets, makeImageDerivationPresetSnapshot, publicImageDerivationPreset } from '../../engine/scripts/lib/image-revision/derivation-presets.mjs';
 import { makeProductId, normalizeProductParameters, productInstruction } from '../../engine/scripts/lib/image-revision/product-contracts.mjs';
 
+import { normalizeStyleTarget, matchesStyleTarget, resolveStyleDerivation } from './gallery-style-derivation.mjs';
+
 export function createGalleryProductDerivation({
   assertProjectId, normalizeImageIds, resolveSelection, resolveDurableQueue,
   enqueueBatch, makeBatchId, fail, galleryService
@@ -18,20 +20,22 @@ export function createGalleryProductDerivation({
     targets: items.map((item) => ({ sourceImageId: item.sourceReference.imageId,
       imageId: item.imageId, groupId: item.imageOwner.productId, purpose: item.outputPurpose }))
   });
-  const createDerivation = async ({ projectId, imageIds, presetId = null, instruction, parameters, requestId = null } = {}) => {
+  const createDerivation = async ({ projectId, imageIds, presetId = null, instruction, parameters, target, requestId = null } = {}) => {
     const id = assertProjectId(projectId);
     const ids = normalizeImageIds(imageIds);
     if (ids.length !== 1) fail('SINGLE_DERIVATION_REQUIRED', '请选择一个具体图片版本发起衍生');
     if (requestId !== null && (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/u.test(requestId))) fail('INVALID_DERIVATION_REQUEST_ID', '图片衍生请求编号无效');
-    let preset, text, params;
+    let preset, text, params, styleTarget;
     try {
+      styleTarget = normalizeStyleTarget(target, fail);
+      if (styleTarget && presetId) fail('INVALID_DERIVATION_TARGET', '新造型不能同时使用补充图片预设');
       preset = presetId ? getImageDerivationPreset(presetId) : null;
       text = productInstruction(instruction ?? preset?.buildPrompt({ basePrompt: '' }));
       params = normalizeProductParameters(parameters);
     } catch (cause) { fail('INVALID_DERIVATION_REQUEST', '请检查衍生预设、制作要求及画幅', { cause }); }
     const batchId = requestId ? `rev-batch-${requestId}` : makeBatchId();
     const matches = (items) => items.length === 1 && items.every((item) => item.taskVersion === 5
-      && item.operation === 'derivation' && item.sourceReference.imageId === ids[0]
+      && matchesStyleTarget(item, styleTarget) && item.operation === 'derivation' && item.sourceReference.imageId === ids[0]
       && (item.presetSnapshot?.id ?? null) === (preset?.id ?? null)
       && (item.presetSnapshot?.version ?? null) === (preset?.version ?? null)
       && item.revisionInstruction === text && item.parameters.aspectRatio === params.aspectRatio);
@@ -54,13 +58,14 @@ export function createGalleryProductDerivation({
     if (!selected) fail('DERIVATION_SOURCE_STYLE_UNAVAILABLE', '选定图片缺少可确认的造型归属', { status: 409 });
     const imageOwner = { version: 1, productId: makeProductId(batchId, source.imageId),
       galleryStyleId: style.galleryStyleId, purpose: preset?.outputPurpose ?? 'supplementary' };
+    const targetFields = styleTarget ? await resolveStyleDerivation({ galleryService, projectId: id, batchId, source, sourceStyle: style, target: styleTarget, fail }) : {};
     try {
       const result = await enqueueBatch({ skillRoot: project.projectRoot, batchId, requests: [{
         assetKey: source.assetKey, assetId: source.assetId, assetName: source.assetName, assetType: source.assetType,
         parentImageId: null, sourcePath: source.sourcePath, sourceSha256: source.sha256, sourceSize: source.size,
         projectRootIdentity: source.rootIdentity, basePrompt: source.prompt ?? '', revisionInstruction: text,
         operation: 'derivation', presetSnapshot: preset ? makeImageDerivationPresetSnapshot(preset) : null,
-        imageOwner, parameters: params, sourceReference: { imageId: source.imageId,
+        imageOwner, ...targetFields, parameters: params, sourceReference: { imageId: source.imageId,
           galleryStyleId: style.galleryStyleId, productId: selected.groupId, sha256: source.sha256, size: source.size }
       }] });
       return receipt(id, batchId, preset, result.items);

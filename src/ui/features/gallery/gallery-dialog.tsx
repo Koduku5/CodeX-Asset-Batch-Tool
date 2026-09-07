@@ -336,18 +336,17 @@ export function GalleryDialog({
                 imageUrl={thumbnailUrl}
                 selectedImageIds={gallery.selectedImageIds}
                 onOpen={async (style) => {
-                  if (!style.assetId) return
-                  await gallery.ensureAsset(style.assetId)
-                  gallery.openLightbox(style.assetId)
+                  await gallery.ensureAsset(style.assetId ?? style.galleryStyleId)
+                  gallery.openLightbox(style.assetId ?? style.galleryStyleId)
                 }}
                 onSelect={async (style, checked) => {
-                  if (!style.assetId || !style.currentImageId) return
-                  await gallery.ensureAsset(style.assetId)
+                  if (!style.currentImageId) return
+                  await gallery.ensureAsset(style.assetId ?? style.galleryStyleId)
                   gallery.toggleSelection(style.currentImageId, checked)
                 }}
                 onDelete={async (style) => {
-                  if (!style.assetId || !style.currentImageId) return
-                  const asset = await gallery.ensureAsset(style.assetId)
+                  if (!style.currentImageId) return
+                  const asset = await gallery.ensureAsset(style.assetId ?? style.galleryStyleId)
                   await deleteImages(asset, style.currentImageId, "asset")
                 }}
               />
