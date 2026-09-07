@@ -6,7 +6,7 @@ import { writeJsonAtomic } from './persistence.mjs';
 import { assertStyleId, normalizeStyle } from './style-contracts.mjs';
 import { fail } from './errors.mjs';
 import { adaptLegacyStyles, styleDto } from './style-read-adapter.mjs';
-import { readImportedIdentity } from '../asset-identity-storage.mjs';
+import { readFormalStyleIdentity } from './formal-style-identity.mjs';
 
 const catalogPath = (root) => join(root, '.ka/state/gallery/styles.json');
 const readCatalog = async (root) => {
@@ -27,26 +27,36 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
   }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
   const read = async (context) => {
     const stored = await readCatalog(context.projectRoot);
-    const imported = (await readImportedIdentity({ projectRoot: context.projectRoot, projectId: context.id }))?.value;
-    context.importedBindings = new Map((imported?.rows ?? []).filter((row) => row.status === 'confirmed')
-      .map((row) => [row.galleryStyleId, { assetId: row.assetId, assetType: row.assetType }]));
-    context.importedStyleIds = new Set((imported?.styles ?? []).map((style) => style.galleryStyleId));
+    const identity = await readFormalStyleIdentity(context, stored);
+    context.importedBindings = identity?.bindings ?? new Map();
+    context.entities = identity?.entities ?? new Map();
+    context.currentFormalIds = identity?.currentIds ?? null;
+    context.importedStyleIds = new Set(identity?.imported ? identity.styles.map((style) => style.galleryStyleId) : []);
     if (stored.some((style) => context.importedStyleIds.has(style.galleryStyleId))) {
       fail('GALLERY_STYLE_CONFLICT', '导入造型身份与已有图库登记冲突', { status: 409 });
     }
-    const projected = (imported?.styles ?? []).map((style) => {
+    const projected = (identity?.styles ?? []).map((style) => {
       const binding = context.importedBindings.get(style.galleryStyleId);
       return { ...style, ...(binding ? { legacyAssetKey: `${binding.assetType}:${binding.assetId}` } : {}) };
     });
-    const adapted = adaptLegacyStyles(context, [...stored, ...projected]);
-    if (adapted.styles.length !== stored.length + projected.length) await save(context, adapted.styles);
+    const projectedIds = new Set(projected.map((style) => style.galleryStyleId));
+    const projectedKeys = new Set(projected.map((style) => style.legacyAssetKey));
+    const retained = stored.filter((style) => !projectedIds.has(style.galleryStyleId) && !projectedKeys.has(style.legacyAssetKey));
+    const adapted = adaptLegacyStyles(context, [...retained, ...projected]);
+    if (!isDeepStrictEqual(adapted.styles.filter((style) => !context.importedStyleIds.has(style.galleryStyleId)), stored)) {
+      await save(context, adapted.styles);
+    }
     return adapted;
   };
   const listStyles = async ({ projectId } = {}) => withReconciledIndex(projectId, async (snapshot) => {
     const context = { ...snapshot };
     const { styles, receiptsByKey } = await read(context);
     return { version: 1, projectId: context.id,
-      styles: styles.map((style) => styleDto(style, context, receiptsByKey)) };
+      styles: styles.filter((style) => !context.currentFormalIds
+        || context.importedBindings.has(style.galleryStyleId)
+        || !style.firstFormalBinding || style.firstFormalBinding.projectId !== context.id
+        || context.currentFormalIds.has(context.lifecycle.assetAliases.assets[style.firstFormalBinding.assetId]
+          ?? style.firstFormalBinding.assetId)).map((style) => styleDto(style, context, receiptsByKey)) };
   });
   const getStyle = async ({ projectId, galleryStyleId } = {}) => {
     assertStyleId(galleryStyleId);

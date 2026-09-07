@@ -48,11 +48,16 @@ export const styleDto = (style, context, receiptsByKey) => {
   const { legacyAssetKey: key, ...publicStyle } = style;
   const receipts = receiptsByKey.get(key) ?? [];
   const first = receipts[0];
-  const currentFormalBinding = first && first.assetType !== 'external' ? {
+  const binding = context.importedBindings?.get(style.galleryStyleId);
+  const currentFormalBinding = binding ? { assetId: binding.assetId, assetType: binding.assetType }
+    : first && first.assetType !== 'external' ? {
     assetId: first.assetId, assetType: first.assetType
-  } : context.importedBindings?.get(style.galleryStyleId) ?? null;
+  } : null;
   return {
     ...publicStyle,
+    entity: context.entities?.get(style.entityId) ?? {
+      entityId: style.entityId, name: style.name, defaultStyleId: null, defaultReason: '来源尚未确认基础形态'
+    },
     currentFormalBinding,
     currentImageId: receipts.find((receipt) => receipt.outputPurpose === 'primary'
       && context.index.currentByAsset[receipt.assetKey] === receipt.imageId)?.imageId ?? null,
