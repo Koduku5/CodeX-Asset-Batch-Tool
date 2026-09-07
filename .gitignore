@@ -29,3 +29,15 @@ __pycache__/
 *.p12
 *.partial
 *.download
+
+# Keep feature specifications and validation summaries; local snapshots and
+# execution artifacts remain available on disk without flooding Git status.
+.scratch/commit-lock-check-*/
+.scratch/season-gallery/*
+!.scratch/season-gallery/*.md
+!.scratch/season-gallery/issues/
+.scratch/season-gallery/issues/*
+!.scratch/season-gallery/issues/*.md
+!.scratch/season-gallery/regression-fixes/
+.scratch/season-gallery/regression-fixes/*
+!.scratch/season-gallery/regression-fixes/*.md

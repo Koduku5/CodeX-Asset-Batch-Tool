@@ -4,34 +4,105 @@ This context describes how screenplay evidence becomes the asset catalog consume
 
 ## Language
 
+**资产名称**:
+当前生产资产的名称；`小明（校服）` 已同时表达主体“小明”和造型“校服”。外部资产表以资产 ID、资产名称、制作说明为三项必要资料，不因没有独立主体列和造型列而成为“旧表”。
+
 **Candidate Queue**:
-Per-episode visual asset candidates extracted from the screenplay, including any available appearance setting and source evidence.
+Per-episode entities and their distinct visual forms, including verbatim Script Settings and Key Evidence. Repeated appearances are not independent entities or visual forms.
+
+**实体**:
+同一剧本系列中同一个人或对象；别名、代号和不同视觉不自动产生新实体。同名对象也不自动属于同一实体。
+
+**视觉资产**:
+一个实体的一种已确认视觉设计。服装、形态、瞳色等设计差异可以形成不同视觉；出场动作、受冻或濒死等状态本身不构成独立视觉。
+
+**图库自由造型**:
+用户在图库为已有实体创建的独立外观设计，可以有自己的主图和图片版本，但不必出现在当前季的正式资产清单或 Excel 中。登记的自由造型可以成为后续季的复用对象。
+
+**图片版本**:
+某一造型主图或某份补充图片的一次生成、返修结果。礼服和铠甲是不同造型，独立衍生产物具有各自的返修历史，来源图片不因此成为该产物的历史版本。
+
+**参考图片**:
+一次返修或衍生明确使用的具体图片版本，可以来自造型主图、三视图等补充图片，也可以是从历史中选定的有效版本。参考来源说明依据哪张图片制作，不表示新产物属于来源图片的返修历史。
+
+**系列资产库**:
+仅在开启跨季管理后使用的共享实体与视觉集合，包括已登记的图库自由造型。不在某一季出现的历史视觉仍然存在，后续季可再次引用。
+
+**本季图库**:
+当前项目使用或创建的造型及其图片集合，按实体组织；普通项目也具有该图库，启用系列管理后其范围对应本季。
+
+**系列图库**:
+同一系列历季已登记造型的浏览范围，不表示每一季都使用或保存了其中全部图片。
+
+**本季使用清单**:
+本季正式资产与系列实体、视觉及已确认版本之间的引用关系，不是历史资产的整份复制。
+
+**来源资产 ID**:
+视觉资产最初建立时的完整公开编号，例如 `CHAR-001-EP1-S01`。跨季原样复用始终保留这个编号；EP 和 S 分别表示建立时的首次出场集和来源季。本季出场记录另行保存。
+
+**默认形态**:
+某实体日常、基础或最常见的已确认视觉。由 Agent 结合剧本判断并允许人工修正。已确认同一对象、没有新外观描述时复用唯一明确的历史默认形态；默认不唯一时待审核。
+
+**临时主图**:
+新造型返修前复制的旧造型图。可以显示和作为返修底图，但不代表新造型定稿，不能供后续季当作已定主图使用。
+
+**参考造型**:
+为目标造型提供身份、形体或画风依据的已有造型。参考造型的图片不代表目标造型已经完成。
+
+**衍生出图**:
+以选定图片版本为依据制作补充图片或目标造型的操作，包括三视图、人物换装、道具外观变化和场景改造。衍生结果仍是可独立返修、保留版本并作为后续衍生来源的图片；补充图片属于相应造型，新外观设计属于各自的目标造型。
+
+**已定主图**:
+某一造型在图库当前采用的主图片，包括该造型自动采用的首张成功图片及后来明确采用的替换图片。历史版本、未采用候选和三视图不因此成为另一套已定造型。
+
+**跨季独立选图**:
+本季接入来源已定主图时，创建独立图库记录和本地文件。来源更新只提示；用户主动接受后才切图。中间季的本地改图不改变来源资产的权威主图。
+
+**Key Evidence（关键证据）**:
+支持身份、别名、视觉设定、变化或反例的准确原文摘录，附原文版本与位置。它保留判断所需限定，不是逐次出场日志。
+
+**Script Setting**:
+A verbatim, source-backed collection of screenplay passages that explicitly state the asset's appearance, identity, or other stable visual facts. It is preserved without summarization, paraphrase, or production-design inference and is not an occurrence log.
+_Avoid_: Appearance setting, occurrence facts, production notes
+
+**Occurrence Fact**:
+A source-backed fact tied to one actual occurrence of an asset in an episode and scene. Occurrence Facts are normalized detail records linked by Asset ID; they are not appended repeatedly to Script Setting.
+_Avoid_: Script setting, inferred mood, production notes
+
+**Occurrence Facts Catalog**:
+The dedicated `出场事实.json` projection written when the Approved Asset Queue is sealed. It binds every Occurrence Fact to the final Asset ID and its source Identity Seal, while remaining separate from Current Formal Assets and the final workbook.
 
 **Merge Result**:
-The cross-episode grouping proposed by block-by-block identity and visual-form resolution. It can still require human review.
+The cross-episode entity and visual-form assignments proposed after all episode candidates are available. Entity identity and visual reuse are distinct judgments; uncertain items can still require human review.
 _Avoid_: Formal assets
 
 **Review Draft**:
 The editable human-review view of merge results before all uncertainties have been resolved.
 
 **Approved Asset Queue**:
-The reviewed and sealed asset identities, names, categories, appearances, and source relationships. It does not yet contain production notes and is not the current formal asset catalog.
+The reviewed and sealed asset identities, names, categories, Script Settings, Occurrence Facts, and source relationships. Internal asset IDs include the 1-based first-appearance episode suffix (for example, `CHAR-001-EP1`). It does not yet contain production notes and is not the current formal asset catalog.
 _Avoid_: Current formal assets, final assets
 
 **Current Formal Assets**:
-The sole current asset catalog after every approved internal asset has received non-empty production notes. A validated external Excel import may also establish this catalog because its production notes are required at import time.
+The current production asset catalog, established by completed analysis or a successful external asset workbook import. Imported manual corrections are current production content; earlier analysis records are evidence, not a competing source allowed to overwrite those corrections.
 _Avoid_: Approved asset queue, merge result
 
+**外部资产表导入**:
+将用户提供的资产表作为当前生产资料纳入项目的操作。用户修正 AI 提取结果后再次导入，表达的是采用修正后的内容。
+
+**最终出图队列**:
+一次生产采用的资产内容、出图配置与最终生成请求的任务集合。它记录这次实际按什么生成，不等同于最初的 AI 提取结果。
+
 **Final Excel**:
-The human-readable workbook generated from Current Formal Assets. It is the terminal deliverable of the screenplay asset pipeline.
+The human-readable workbook generated from Current Formal Assets. Each asset sheet contains only Asset ID, Asset Name, Production Notes, and verbatim Script Setting. Occurrence Facts remain available in the dedicated Occurrence Facts Catalog and are not expanded into workbook rows. It is the terminal deliverable of the screenplay asset pipeline.
 
 ## Workflow
 
 Each UI stage is independently executable and consumes only the preceding durable artifact:
 
 1. **剧本切分** normalizes the screenplay and materializes one structured JSON document per episode.
-2. **分析与消解** runs concurrent per-episode candidate extraction and block-by-block cross-episode merging.
-3. **人工审核** edits the merge result and seals the Approved Asset Queue; it does not publish Current Formal Assets.
+2. **分析与消解** runs concurrent per-episode extraction followed by parallel related-entity/visual comparisons. Previously frozen six-episode plans retain their legacy protocol.
+3. **人工审核** edits the merge result, seals the Approved Asset Queue, and atomically writes the Occurrence Facts Catalog; it does not publish Current Formal Assets.
 4. **世界观总览** reads the sealed Approved Asset Queue and the complete normalized screenplay, and only publishes the world overview.
 5. **资产设定** generates non-empty production notes and then atomically publishes Current Formal Assets.
 6. **Excel 制表** reads only Current Formal Assets and produces the terminal workbook.
