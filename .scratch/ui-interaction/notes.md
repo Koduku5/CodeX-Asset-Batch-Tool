@@ -215,3 +215,15 @@ Q15 已回答“跟着切换”：衍生预设归当前整套预设并随之切�
 2026-09-08，助手在核对剩余问题后，就三视图的定位提出 Q19：默认整套预设初次自带角色三视图；与用户预设一样可修改、保存、单独导入导出及删除，删除后可从内置模板重新添加；跟随整套预设切换。用户回复“嗯”，确认上述安排。
 
 本轮产品访谈所需用户决策已对齐。规格作为当前方向，保留已确认需求与实现建议的区别；历史讨论中的旧方案和待问标记不恢复为新需求。当前只完成规划文档与术语记录，尚未拆实施 ticket 或更改产品代码。
+
+## U13 追加：卡片重复来源与首次正式编号
+
+用户随后批注原工作台图库：名称下已有 CHR-001-S01，额外的“创作来源”“首次正式编号”多余；询问内部编号是否应为 CHAR-001-EP1-S01，以及复用是否会因第二季第 30 集出现而重新编号、只保留 S01。
+
+沿用已确认的来源资产 ID 规则：原样复用保留完整原编号，原序号、首次出场 EP 和 S 都不重排；第二季第 30 集作为本季出场事实独立保存。界面调整加入 U13，普通卡片保留名称和一份资产 ID，移除重复来源段落；必要追溯信息保留在详情，不删除历史数据。
+
+只读证据：.scratch/season-gallery/t13-validation.md:15 起记录截图“季级图库验收样例”通过外部表登记服务导入并从 S00 转为 S01。gallery-style-browser.tsx 在名称下展示 style.assetId 后，又插入 gallery-style-provenance.tsx:7–8 的 creationSource 与 firstFormalBinding.assetId。首次正式绑定服务于旧方案中先有图库造型、再进入正式资产的关系，与按季重编编号无关。style-read-adapter.mjs:55–61 顶层 assetId 依赖 currentFormalBinding；实施精简不能让只有来源正式绑定的已复用卡片丢失公开编号。
+
+用户追问“你在说啥啊”，助手澄清此前混用了产品规则与实际实现。随后现代链核查确认实际缺口：asset-seal-projection.mjs:32–41 每次从类别序号 1 开始，按本次 firstEpisodeIndex 分配 CHAR-001-EP1 等无 S 编号；identity-seal-store.mjs:100 不接受 S 后缀。identity-review-controller.mjs:103 在封存后才发布系列；series-assets.mjs:261–269 的 reuse 保留 visual，但 usage.assetId 沿用本季新编号。screenplay-pipeline-delivery-service.mjs:173、:229、:433 后续继续沿用，并没有修正为来源 ID。因此不能宣称现代内部流程已实现 CHAR-001-EP1-S01 和原样复用完整 ID。
+
+本季出现事实已有独立位置：asset-seal-projection.mjs:6 与 occurrence-facts-store.mjs:17 保存本次 episodeIndex、sceneIndex、text 并关联 assetId/sourceSeal。本季 EP30 应保留在这些事实中，来源 ID 仍完整保留。该发现纳入 U13 实现范围，不把错误重编号解释成新产品设计；不以旧 Python 链或外部表样例代替现代内部验证。
