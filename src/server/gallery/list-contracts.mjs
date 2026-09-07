@@ -67,9 +67,9 @@ const compareVersions = (left, right) => (
   || right.imageId.localeCompare(left.imageId)
 );
 
-const versionGeneration = (versions, currentImageId) => {
+const versionGeneration = (versions, currentImageId, currentByGroup) => {
   const hash = createHash('sha256').update(currentImageId ?? '').update('\0');
-  for (const receipt of versions) hash.update(receipt.imageId).update('\0');
+  for (const receipt of versions) hash.update(receipt.imageId).update('\0').update(currentByGroup[receipt.groupId] ?? '').update('\0');
   return hash.digest('hex');
 };
 
@@ -112,7 +112,7 @@ const indexProjection = (index) => {
   for (const versions of groupedByAssetKey.values()) {
     versions.sort(compareVersions);
     const requestedCurrentImageId = index.currentByAsset[versions[0].assetKey];
-    const current = versions.find((item) => item.imageId === requestedCurrentImageId) ?? versions[0];
+    const current = versions.find((item) => item.imageId === requestedCurrentImageId) ?? versions.find((item) => index.currentByGroup[item.groupId] === item.imageId) ?? versions[0];
     const currentImageId = current.imageId;
     const immutableVersions = Object.freeze(versions);
     const entry = Object.freeze({
@@ -120,11 +120,11 @@ const indexProjection = (index) => {
       currentImageId,
       versions: immutableVersions,
       pendingReviewCount: versions.reduce((count, item) => count + Number(
-        item.imageId !== currentImageId
+        item.imageId !== index.currentByGroup[item.groupId]
         && item.storedStatus === 'pending'
         && !approvedImageIds.has(item.imageId)
       ), 0),
-      versionGeneration: versionGeneration(versions, currentImageId),
+      versionGeneration: versionGeneration(versions, currentImageId, index.currentByGroup),
       searchText: `${current.assetId}\0${current.assetName}`.toLocaleLowerCase(),
       ...inlineVersionProjection(versions, currentImageId)
     });
@@ -151,7 +151,10 @@ const indexProjection = (index) => {
 };
 
 const reviewStatus = (receipt, index) => {
-  if (index.currentByAsset[receipt.assetKey] === receipt.imageId) return 'current';
+  // The asset summary keeps one cover; product selections are exposed by the versioned group API.
+  const cover = indexProjection(index).assetsByAssetId.get(receipt.assetId)?.find((entry) => entry.current.assetKey === receipt.assetKey)?.currentImageId;
+  if (cover === receipt.imageId) return 'current';
+  if (index.currentByGroup[receipt.groupId] === receipt.imageId) return 'history';
   if (receipt.storedStatus === 'pending' && !indexProjection(index).approvedImageIds.has(receipt.imageId)) {
     return 'pending';
   }
@@ -166,6 +169,7 @@ const promptPreview = (prompt) => {
 const versionDto = (receipt, index, preview = null) => ({
   imageId: receipt.imageId,
   parentImageId: receipt.parentImageId,
+  ...(receipt.sourceReference ? { sourceImageId: receipt.sourceReference.imageId } : {}),
   createdAt: receipt.createdAt,
   backend: receipt.backend,
   originKind: receipt.originKind,

@@ -77,12 +77,12 @@ export const validateGalleryReceipt = (value) => {
       || hasExactKeys(value, v2DerivationKeys)
       || hasExactKeys(value, v2PromptRedrawKeys));
   const isV4 = value?.version === 4 && hasExactKeys(value, [
-    ...v2Keys, 'imageOwner', 'sourceReference', ...(Object.hasOwn(value, 'derivation') ? ['derivation'] : [])
+    ...v2Keys, 'imageOwner', 'sourceReference', ...(Object.hasOwn(value, 'derivation') ? ['derivation'] : []), ...(Object.hasOwn(value, 'promptLineage') ? ['promptLineage'] : [])
   ]);
   if (isV4) {
     validateImageOwner(value.imageOwner);
     const reference = validateProductReference(value.sourceReference);
-    if (!['derivation', 'revision'].includes(value.origin?.kind)
+    if (!['derivation', 'revision', 'prompt_redraw'].includes(value.origin?.kind)
       || (value.origin.kind === 'derivation' ? value.parentImageId !== null
         : value.parentImageId !== reference.imageId || value.imageOwner.productId !== reference.productId)
       || reference.sha256 !== value.sourceFile?.sha256 || reference.size !== value.sourceFile?.size
@@ -131,7 +131,7 @@ export const validateGalleryReceipt = (value) => {
   }
   let derivation;
   if ((!isV4 && value.origin.kind === "derivation") || (
-    ["revision", "derivation"].includes(value.origin.kind) && Object.hasOwn(value, "derivation")
+    (isV4 ? ["revision", "derivation", "prompt_redraw"] : ["revision", "derivation"]).includes(value.origin.kind) && Object.hasOwn(value, "derivation")
   )) {
     try {
       derivation = validateImageDerivationMetadata(value.derivation);

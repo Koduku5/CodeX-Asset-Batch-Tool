@@ -64,7 +64,7 @@ export const createGalleryDtoValidators = ({
       'imageId', 'parentImageId', 'createdAt', 'backend', 'promptSource', 'promptAvailable',
       'revisionInstruction', 'reviewStatus', 'width', 'height'
     ], [
-      'promptPreview', 'integrityStatus', 'lineageStatus', 'outputPurpose',
+      'sourceImageId', 'promptPreview', 'integrityStatus', 'lineageStatus', 'outputPurpose',
       'derivationPresetId', 'derivationPresetVersion', 'derivationTitle',
       'originKind', 'sourceName', 'importId', 'storageAssetId', 'storageAssetType', 'binding'
     ])) {
@@ -125,6 +125,7 @@ export const createGalleryDtoValidators = ({
     }
     return Object.freeze({
       imageId: responseId(value.imageId, `${label}.imageId`, IMAGE_ID),
+      ...(value.sourceImageId === undefined ? {} : { sourceImageId: responseId(value.sourceImageId, `${label}.sourceImageId`, IMAGE_ID) }),
       parentImageId: value.parentImageId === null
         ? null
         : responseId(value.parentImageId, `${label}.parentImageId`, IMAGE_ID),
@@ -373,7 +374,7 @@ export const createGalleryDtoValidators = ({
     if (!exactKeys(value, [
       'version', 'projectId', 'batchId', 'status', 'imageIds', 'concurrency',
       'groupId', 'purpose', 'sourceImageId'
-    ]) || value.version !== 2 || value.status !== 'queued'
+    ]) || ![2, 3].includes(value.version) || value.status !== 'queued'
       || !Array.isArray(value.imageIds) || value.imageIds.length !== 1
       || !Number.isInteger(value.concurrency) || value.concurrency < 1 || value.concurrency > 4) {
       fail('INVALID_RESPONSE', '衍生图组返修回执无效');
@@ -396,7 +397,7 @@ export const createGalleryDtoValidators = ({
   const validateDerivationPreset = (value, label = '图片衍生预设') => {
     if (!hasOnlyKeys(value, [
       'id', 'version', 'title', 'assetType', 'sourcePurpose', 'outputPurpose', 'description'
-    ], ['acceptedSourceAssetTypes']) || !Number.isSafeInteger(value.version) || value.version < 1) {
+    ], ['acceptedSourceAssetTypes', 'instruction']) || !Number.isSafeInteger(value.version) || value.version < 1) {
       fail('INVALID_RESPONSE', `${label}无效`);
     }
     const assetType = enumValue(value.assetType, ASSET_TYPES, `${label}.assetType`);
@@ -416,7 +417,8 @@ export const createGalleryDtoValidators = ({
       acceptedSourceAssetTypes: Object.freeze([...acceptedSourceAssetTypes]),
       sourcePurpose: responseId(value.sourcePurpose, `${label}.sourcePurpose`, OUTPUT_PURPOSE_PATTERN),
       outputPurpose: responseId(value.outputPurpose, `${label}.outputPurpose`, OUTPUT_PURPOSE_PATTERN),
-      description: boundedText(value.description, `${label}.description`, { max: 1000 })
+      description: boundedText(value.description, `${label}.description`, { max: 1000 }),
+      ...(value.instruction === undefined ? {} : { instruction: boundedText(value.instruction, `${label}.instruction`, { max: 20000 }) })
     });
   };
 
@@ -438,7 +440,7 @@ export const createGalleryDtoValidators = ({
     if (!exactKeys(value, [
       'version', 'projectId', 'batchId', 'status', 'imageIds', 'preset', 'sourceImageIds',
       'targets'
-    ]) || value.version !== 2 || value.status !== 'queued'
+    ]) || ![2, 3].includes(value.version) || value.status !== 'queued'
       || !Array.isArray(value.imageIds) || value.imageIds.length < 1
       || !Array.isArray(value.sourceImageIds)
       || value.sourceImageIds.length !== value.imageIds.length
@@ -468,12 +470,12 @@ export const createGalleryDtoValidators = ({
       return normalized;
     });
     return Object.freeze({
-      version: 2,
+      version: value.version,
       projectId: projectId(value.projectId),
       batchId: responseId(value.batchId, 'batchId', BATCH_ID),
       status: 'queued',
       imageIds: Object.freeze(imageIds),
-      preset: validateDerivationPreset(value.preset),
+      preset: value.version === 3 && value.preset === null ? null : validateDerivationPreset(value.preset),
       sourceImageIds: Object.freeze(sourceImageIds),
       targets: Object.freeze(targets)
     });

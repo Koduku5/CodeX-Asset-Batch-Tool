@@ -57,9 +57,6 @@ export const createGalleryCurrentOperations = ({
         const checkpoint = () => assertRootIdentityUnchanged(context);
         await checkpoint();
         const receipt = findReceipt(context.index, imageIdValue);
-        if ((receipt.outputPurpose ?? 'primary') !== 'primary' && !receipt.imageOwner) {
-          fail('GALLERY_PURPOSE_NOT_CURRENT', '三视图衍生版本不能设为角色主图', { status: 409 });
-        }
         if (receipt.integrityStatus !== 'available'
           || !['root', 'ok'].includes(receipt.lineageStatus)) {
           fail('GALLERY_VERSION_UNAVAILABLE', '图片版本完整性或谱系异常，不能设为当前主图', {
@@ -80,7 +77,8 @@ export const createGalleryCurrentOperations = ({
         const previousCurrent = context.index.receipts.find((item) => (
           item.imageId === context.index.currentByGroup[groupId]
         ));
-        const outputMainPath = context.index.outputByGroup[groupId];
+        const legacyProduct = receipt.outputPurpose !== 'primary' && !context.index.outputByGroup[groupId];
+        const outputMainPath = context.index.outputByGroup[groupId] ?? (legacyProduct ? previousCurrent?.source.path : null);
         if (!previousCurrent || previousCurrent.groupId !== groupId
           || previousCurrent.assetKey !== receipt.assetKey || !outputMainPath) {
           fail('GALLERY_GROUP_STATE_INVALID', '主图组输出主图身份无效', { status: 409 });
@@ -107,12 +105,16 @@ export const createGalleryCurrentOperations = ({
             outputIdentity: verified.identity
           });
         }
+        if (legacyProduct) {
+          previousOutputIdentity = persistedCurrent?.sourceIdentityByImageId?.[previousCurrent.imageId] ?? null;
+        }
         if (!previousOutputIdentity) {
           fail('GALLERY_CURRENT_OUTPUT_CONFLICT', '主图组稳定输出缺少可验证的写入所有权', {
             status: 409
           });
         }
         const currentState = makeCurrentState(context.index, receipt, nowIso);
+        if (legacyProduct) currentState.outputByGroup[groupId] = outputMainPath;
         const result = {
           version: 1,
           projectId: id,

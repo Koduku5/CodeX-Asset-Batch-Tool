@@ -120,9 +120,6 @@ export const createGalleryTrashOperations = ({
         });
         const affectedGroupIds = [...new Set(versionIdentities.map((version) => version.groupId))];
         const outputByGroup = Object.fromEntries(affectedGroupIds
-          .filter((groupId) => versionIdentities.some((version) => (
-            version.groupId === groupId && version.purpose === 'primary'
-          )))
           .map((groupId) => [groupId, context.index.outputByGroup[groupId]])
           .filter(([, outputPath]) => typeof outputPath === 'string'));
         const outputOwnershipByGroup = {};
@@ -151,6 +148,7 @@ export const createGalleryTrashOperations = ({
           version: 1,
           updatedAt: now.toISOString(),
           entries: [...context.lifecycle.trash.entries, {
+            version: 2,
             deletionId,
             scope,
             imageIds,

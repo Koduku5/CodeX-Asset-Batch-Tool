@@ -88,7 +88,7 @@ export const planTrashRestoreState = async ({
   for (const [groupId, imageId] of Object.entries(previousCurrentByGroup)) {
     const receipt = imageId ? receipts.get(imageId) : null;
     const outputPath = entry.outputByGroup[groupId];
-    if (!receipt || receipt.outputPurpose !== 'primary' || !outputPath) continue;
+    if (!receipt || !outputPath) continue;
     const delivery = await classifyDelivery(
       context,
       outputPath,

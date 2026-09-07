@@ -1,3 +1,4 @@
+import { validateImageRevisionQueueItem, makeImageRevisionInputFingerprint } from './queue-contracts.mjs';
 import { canonicalSha256, hasExactKeys } from '../pipeline_runtime.mjs';
 import { IMAGE_ID_PATTERN, REVISION_BATCH_ID_PATTERN, SHA256_PATTERN, assertRevisionAssetIdentity, createImageId, isIsoDateTime } from './constants.mjs';
 import { buildProductPrompt, normalizeProductParameters, productInstruction, validateImageOwner, validateProductReference } from './product-contracts.mjs';
@@ -12,9 +13,10 @@ const KEYS = ['taskVersion', 'batchId', 'imageId', 'assetKey', 'assetId', 'asset
 export const productTaskFingerprint = ({ inputFingerprint: _ignored, ...item }) => canonicalSha256(item);
 
 export const validateProductTask = (value) => {
-  if (!hasExactKeys(value, Object.hasOwn(value, 'deliveryFolder') ? [...KEYS, 'deliveryFolder'] : KEYS)
+  const keys = [...KEYS, ...(value.operation === 'prompt_redraw' ? ['promptRedraw', 'preparation'] : [])];
+  if (!hasExactKeys(value, Object.hasOwn(value, 'deliveryFolder') ? [...keys, 'deliveryFolder'] : keys)
     || value.taskVersion !== 5 || !REVISION_BATCH_ID_PATTERN.test(value.batchId)
-    || !IMAGE_ID_PATTERN.test(value.imageId) || !['derivation', 'derivation_revision'].includes(value.operation)) {
+    || !IMAGE_ID_PATTERN.test(value.imageId) || !['derivation', 'derivation_revision', 'prompt_redraw'].includes(value.operation)) {
     throw new Error('v5 独立产物任务结构无效');
   }
   assertRevisionAssetIdentity(value);
@@ -33,10 +35,14 @@ export const validateProductTask = (value) => {
     || sourceReference.imageId === value.imageId
     || sourceReference.sha256 !== value.sourceSha256 || sourceReference.size !== value.sourceSize
     || !SHA256_PATTERN.test(value.sourceSha256)) throw new Error('产物任务归属或参考不一致');
+  if (value.operation === 'prompt_redraw') {
+    const { taskVersion, imageOwner, sourceReference, parameters, outputPurpose, presetSnapshot, ...legacy } = value;
+    validateImageRevisionQueueItem({ ...legacy, inputFingerprint: makeImageRevisionInputFingerprint(legacy) });
+  }
   for (const key of ['sourcePath', 'outputPath']) toPosixRelativePath(value[key], key);
   if (typeof value.basePrompt !== 'string' || value.basePrompt.length > 120_000
     || productInstruction(value.revisionInstruction) !== value.revisionInstruction
-    || value.effectivePrompt !== buildProductPrompt(value)
+    || (value.operation !== 'prompt_redraw' && value.effectivePrompt !== buildProductPrompt(value))
     || value.outputPath !== makeRevisionOutputRelativePath(value)
     || !isIsoDateTime(value.createdAt) || value.inputFingerprint !== productTaskFingerprint(value)) {
     throw new Error('产物任务冻结提示词、路径或指纹无效');
@@ -61,11 +67,12 @@ export const createProductTask = async ({ skillRoot, batchId, request, now, deli
     sourcePath: source.relative, sourceSha256: snapshot.sha256, sourceSize: snapshot.size,
     projectRootIdentity: rootIdentity, basePrompt: request.basePrompt ?? '',
     revisionInstruction: productInstruction(request.revisionInstruction),
+    ...(request.operation === 'prompt_redraw' ? { promptRedraw: request.promptRedraw, preparation: { status: 'preparing', source: '', promptFingerprint: '', diff: '', error: '' } } : {}),
     operation: request.operation, outputPurpose: request.imageOwner.purpose,
     presetSnapshot: request.presetSnapshot ?? null, imageOwner: request.imageOwner,
     sourceReference: request.sourceReference, parameters: normalizeProductParameters(request.parameters),
     outputPath: makeRevisionOutputRelativePath({ ...request, imageId, deliveryFolder }), createdAt: now
   };
-  draft.effectivePrompt = buildProductPrompt(draft);
+  draft.effectivePrompt = request.operation === 'prompt_redraw' ? '' : buildProductPrompt(draft);
   return validateProductTask({ ...draft, inputFingerprint: productTaskFingerprint(draft) });
 };

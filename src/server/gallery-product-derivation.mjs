@@ -22,7 +22,7 @@ export function createGalleryProductDerivation({
     const id = assertProjectId(projectId);
     const ids = normalizeImageIds(imageIds);
     if (ids.length !== 1) fail('SINGLE_DERIVATION_REQUIRED', '请选择一个具体图片版本发起衍生');
-    if (requestId !== null && !/^[a-f0-9]{32}$/u.test(requestId)) fail('INVALID_DERIVATION_REQUEST_ID', '图片衍生请求编号无效');
+    if (requestId !== null && (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/u.test(requestId))) fail('INVALID_DERIVATION_REQUEST_ID', '图片衍生请求编号无效');
     let preset, text, params;
     try {
       preset = presetId ? getImageDerivationPreset(presetId) : null;
@@ -36,10 +36,10 @@ export function createGalleryProductDerivation({
       && (item.presetSnapshot?.version ?? null) === (preset?.version ?? null)
       && item.revisionInstruction === text && item.parameters.aspectRatio === params.aspectRatio);
     const existing = async () => {
-      const { queue } = await resolveDurableQueue(id);
+      const { project, queue } = await resolveDurableQueue(id);
       const items = queue.items.filter((item) => item.batchId === batchId);
       if (!items.length) return null;
-      if (!matches(items)) fail('DERIVATION_REQUEST_CONFLICT', '同一衍生请求编号已用于不同参数', { status: 409 });
+      if (!matches(items) || items.some((item) => item.projectRootIdentity !== project.rootIdentity)) fail('DERIVATION_REQUEST_CONFLICT', '同一衍生请求编号已用于不同参数', { status: 409 });
       return receipt(id, batchId, preset, items);
     };
     if (requestId) { const replay = await existing(); if (replay) return replay; }
@@ -70,4 +70,17 @@ export function createGalleryProductDerivation({
     }
   };
   return { createDerivation, listDerivationPresets };
+}
+
+// Existing purpose groups remain one known product; immutable receipts keep their original format.
+export async function adaptKnownProductSources(galleryService, projectId, sources, fail) {
+  if (!sources.some((source) => source.groupId && source.derivation && !source.imageOwner)) return sources;
+  const { styles } = await galleryService.listStyles({ projectId });
+  return sources.map((source) => {
+    if (source.imageOwner || !source.groupId || !source.derivation) return source;
+    const style = styles.find((item) => item.images.some((image) => image.imageId === source.imageId));
+    if (!style) fail('DERIVATION_SOURCE_STYLE_UNAVAILABLE', '产物缺少可确认的造型归属', { status: 409 });
+    return { ...source, imageOwner: { version: 1, productId: source.groupId,
+      galleryStyleId: style.galleryStyleId, purpose: source.outputPurpose } };
+  });
 }

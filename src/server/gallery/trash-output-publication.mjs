@@ -48,7 +48,6 @@ export const publishDeletedAssetOutputs = async ({
       }]);
       continue;
     }
-    if ((currentReceipt.outputPurpose ?? 'primary') !== 'primary') continue;
     if (!ownership && (deliveryState.outputIdentityByGroup[groupId]
       || deliveryState.unownedOutputByGroup[groupId] === currentImageId)) continue;
     const publication = await replaceOutputMirrorFromBlob(

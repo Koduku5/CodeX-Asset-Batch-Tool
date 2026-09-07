@@ -178,10 +178,11 @@ const chooseDerivedCurrent = ({
   savedImageId,
   orderedImageIds,
   advancingImageId,
-  restoredHistoryImageIds
+  restoredHistoryImageIds,
+  managedSelection
 }) => {
   const eligible = versions.filter((receipt) => ['root', 'ok'].includes(receipt.lineageStatus));
-  if (versions[0]?.imageOwner) {
+  if (managedSelection || versions.some((item) => item.imageOwner)) {
     return eligible.find((item) => item.imageId === savedImageId)
       ?? [...eligible].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.imageId.localeCompare(b.imageId))[0] ?? null;
   }
@@ -336,12 +337,13 @@ export const buildAndStoreIndex = async (
         savedImageId: saved?.currentByGroup?.[groupId] ?? null,
         orderedImageIds: derivedOrderByImageId,
         advancingImageId: advanceDerivedImageId,
-        restoredHistoryImageIds
+        restoredHistoryImageIds,
+        managedSelection: Boolean(saved?.outputByGroup?.[groupId])
       });
       if (derivedCurrent) {
         currentByGroup[groupId] = derivedCurrent.imageId;
-        if (groupVersions.some((item) => item.imageOwner)) {
-          const outputPath = chooseStableOutputPath(groupVersions, saved?.outputByGroup?.[groupId], derivedCurrent.imageId);
+        if (saved?.outputByGroup?.[groupId] || groupVersions.some((item) => item.imageOwner)) {
+          const outputPath = saved?.outputByGroup?.[groupId] ?? derivedCurrent.source.path;
           outputByGroup[groupId] = outputPath;
           const observed = await observeExpectedPngIdentity(projectRoot, outputPath, derivedCurrent.source);
           const owned = saved?.outputIdentityByGroup?.[groupId];

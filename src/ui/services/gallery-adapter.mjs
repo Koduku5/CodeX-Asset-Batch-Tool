@@ -289,7 +289,9 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     projectId: requestedProjectId,
     imageIds: requestedImageIds,
     presetId: requestedPresetId,
-    requestId: requestedRequestId
+    requestId: requestedRequestId,
+    instruction,
+    parameters
   }) {
     const id = projectId(requestedProjectId);
     if (!Array.isArray(requestedImageIds) || requestedImageIds.length < 1
@@ -300,7 +302,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       requestedId(imageId, `图片编号 ${index + 1}`, 'INVALID_DERIVATION', IMAGE_ID)
     ));
     if (new Set(imageIds).size !== imageIds.length) fail('INVALID_DERIVATION', '角色图片不得重复');
-    const presetId = requestedId(
+    const presetId = requestedPresetId == null ? null : requestedId(
       requestedPresetId,
       '衍生预设编号',
       'INVALID_DERIVATION',
@@ -316,7 +318,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       `/api/projects/${encodeURIComponent(id)}/gallery/derivations`,
       {
         method: 'POST',
-        body: JSON.stringify({ imageIds, presetId, requestId }),
+        body: JSON.stringify({ imageIds, presetId, requestId, ...(instruction === undefined ? {} : { instruction }), ...(parameters === undefined ? {} : { parameters }) }),
         retryNetwork: true
       },
       validateDerivationReceipt,
@@ -328,9 +330,9 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       || receipt.targets.some((target, index) => (
         target.sourceImageId !== imageIds[index]
         || target.imageId !== receipt.imageIds[index]
-        || target.purpose !== receipt.preset.outputPurpose
+        || target.purpose !== (receipt.preset?.outputPurpose ?? 'supplementary')
       ))
-      || receipt.preset.id !== presetId) {
+      || (receipt.preset?.id ?? null) !== presetId) {
       fail('PROJECT_MISMATCH', '三视图任务回执与请求不一致');
     }
     return receipt;

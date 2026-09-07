@@ -24,6 +24,7 @@ export type GalleryOriginKind =
 export type GalleryVersion = {
   readonly imageId: string
   readonly parentImageId: string | null
+  readonly sourceImageId?: string
   readonly createdAt: string
   readonly backend: GalleryBackend
   readonly originKind: GalleryOriginKind
@@ -86,6 +87,7 @@ export type GalleryImageGroupVersion = {
   readonly groupId: string
   readonly assetId: string
   readonly parentImageId: string | null
+  readonly sourceImageId?: string
   readonly createdAt: string
   readonly reviewStatus: GalleryReviewStatus
 }
@@ -104,7 +106,7 @@ export type GalleryImageGroupSummary = {
 }
 
 export type GalleryImageGroupList = {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly projectId: string
   readonly assetId: string
   readonly groups: readonly GalleryImageGroupSummary[]
@@ -114,13 +116,13 @@ export type GalleryImageGroupDetail = Omit<
   GalleryImageGroupSummary,
   "versionCount" | "historyVersionCount"
 > & {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly projectId: string
   readonly historyVersions: readonly GalleryImageGroupVersion[]
 }
 
 export type GalleryImageGroupCurrentVersion = {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly projectId: string
   readonly groupId: string
   readonly purpose: string
@@ -201,6 +203,7 @@ export type GalleryDerivationPreset = {
   readonly sourcePurpose: string
   readonly outputPurpose: string
   readonly description: string
+  readonly instruction?: string
 }
 
 export type GalleryImportTarget = {
@@ -259,12 +262,12 @@ export type GalleryTrashState = {
 }
 
 export type GalleryDerivationReceipt = {
-  readonly version: 2
+  readonly version: 2 | 3
   readonly projectId: string
   readonly batchId: string
   readonly status: "queued"
   readonly imageIds: readonly string[]
-  readonly preset: GalleryDerivationPreset
+  readonly preset: GalleryDerivationPreset | null
   readonly sourceImageIds: readonly string[]
   readonly targets: readonly {
     readonly sourceImageId: string
@@ -494,7 +497,9 @@ export type GalleryAdapterLike = {
   createDerivation(input: {
     projectId: string
     imageIds: string[]
-    presetId: string
+    presetId: string | null
+    instruction?: string
+    parameters?: { aspectRatio: string }
     requestId: string
   }): Promise<GalleryDerivationReceipt>
   setCurrent(input: {

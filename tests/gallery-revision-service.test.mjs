@@ -113,6 +113,8 @@ const makeService = ({
   events = []
 } = {}) => createGalleryRevisionService({
   galleryService: {
+    listStyles: async () => ({ styles: [{ galleryStyleId: `style-${'a'.repeat(32)}`,
+      images: [PARENT_A, PARENT_B].map((imageId) => ({ imageId, groupId: `grp-${'a'.repeat(64)}` })) }] }),
     getRevisionSources: async (request) => {
       events.push(['sources', request]);
       return typeof gallerySources === 'function'
@@ -601,80 +603,30 @@ test('Prompt redraw resolves uploaded batch references without treating them as 
   }]);
 });
 
-test('createDerivation binds every selected character source to one fixed turnaround batch', async () => {
-  let enqueueInput = null;
-  const service = makeService({
-    enqueueBatch: async (input) => {
-      enqueueInput = input;
-      return {
-        batchId: BATCH_ID,
-        items: input.requests.map((request, index) => ({
-          ...request,
-          imageId: [CHILD_A, CHILD_B][index]
-        }))
-      };
-    }
-  });
-
-  assert.deepEqual(service.listDerivationPresets({ projectId: PROJECT_ID }), {
-    version: 1,
-    presets: [{
-      id: 'character-turnaround',
-      version: 2,
-      title: '角色三视图',
-      assetType: 'characters',
-      acceptedSourceAssetTypes: ['characters', 'external'],
-      sourcePurpose: 'primary',
-      outputPurpose: 'turnaround',
-      description: '以选中的角色图为参考图 1，生成同一角色的正面、严格侧面和背面全身设定图。'
-    }]
-  });
-  const result = await service.createDerivation({
-    projectId: PROJECT_ID,
-    imageIds: [PARENT_A, PARENT_B],
-    presetId: 'character-turnaround'
-  });
-
-  assert.equal(result.batchId, BATCH_ID);
-  assert.equal(result.version, 2);
-  assert.deepEqual(result.imageIds, [CHILD_A, CHILD_B]);
-  assert.deepEqual(result.sourceImageIds, [PARENT_A, PARENT_B]);
-  assert.deepEqual(result.targets.map(({ sourceImageId, imageId, purpose }) => ({
-    sourceImageId, imageId, purpose
-  })), [
-    { sourceImageId: PARENT_A, imageId: CHILD_A, purpose: 'turnaround' },
-    { sourceImageId: PARENT_B, imageId: CHILD_B, purpose: 'turnaround' }
-  ]);
-  assert.deepEqual(enqueueInput.requests, [
-    {
-      assetKey: 'characters:CHAR-0001',
-      assetId: 'CHAR-0001',
-      assetName: 'Alpha',
-      assetType: 'characters',
-      parentImageId: PARENT_A,
-      sourcePath: '输出/资产图/角色/CHAR-0001_Alpha.png',
-      sourceSha256: SHA_A,
-      sourceSize: SOURCE_SIZE_A,
-      projectRootIdentity: ROOT_IDENTITY,
-      basePrompt: 'exact parent prompt',
-      revisionInstruction: '内置衍生预设：角色三视图 v2',
-      presetSnapshot: { id: 'character-turnaround', version: 2, title: '角色三视图' }
-    },
-    {
-      assetKey: 'characters:CHAR-0002',
-      assetId: 'CHAR-0002',
-      assetName: 'Beta',
-      assetType: 'characters',
-      parentImageId: PARENT_B,
-      sourcePath: '输出/资产图/角色/CHAR-0002_Beta.png',
-      sourceSha256: SHA_B,
-      sourceSize: SOURCE_SIZE_B,
-      projectRootIdentity: ROOT_IDENTITY,
-      basePrompt: '',
-      revisionInstruction: '内置衍生预设：角色三视图 v2',
-      presetSnapshot: { id: 'character-turnaround', version: 2, title: '角色三视图' }
-    }
-  ]);
+test('createDerivation freezes one selected source with editable preset text and independent identity', async () => {
+  let enqueueInput;
+  const service = makeService({ gallerySources: [sources[0]], enqueueBatch: async (input) => {
+    enqueueInput = input;
+    return { batchId: input.batchId, items: input.requests.map((request) => ({ ...request, imageId: CHILD_A, outputPurpose: request.imageOwner.purpose })) };
+  } });
+  const { presets } = service.listDerivationPresets({ projectId: PROJECT_ID });
+  assert.equal(presets[0].version, 2);
+  assert.match(presets[0].instruction, /正面/u);
+  const result = await service.createDerivation({ projectId: PROJECT_ID, imageIds: [PARENT_A],
+    presetId: 'character-turnaround', instruction: '保留校服，修改背景', parameters: { aspectRatio: '3:2' } });
+  assert.equal(result.version, 3);
+  assert.deepEqual(result.imageIds, [CHILD_A]);
+  assert.deepEqual(result.sourceImageIds, [PARENT_A]);
+  const request = enqueueInput.requests[0];
+  assert.equal(request.parentImageId, null);
+  assert.equal(request.sourceReference.imageId, PARENT_A);
+  assert.equal(request.sourceReference.sha256, SHA_A);
+  assert.equal(request.revisionInstruction, '保留校服，修改背景');
+  assert.equal(request.parameters.aspectRatio, '3:2');
+  assert.equal(request.imageOwner.productId, result.targets[0].groupId);
+  assert.equal(request.assetId, sources[0].assetId);
+  await assert.rejects(service.createDerivation({ projectId: PROJECT_ID, imageIds: [PARENT_A, PARENT_B],
+    presetId: 'character-turnaround' }), { code: 'SINGLE_DERIVATION_REQUIRED' });
 });
 
 test('createDerivation reuses the same request id and rejects crossed parameters', async () => {
@@ -690,7 +642,7 @@ test('createDerivation reuses the same request id and rejects crossed parameters
       enqueueCalls += 1;
       queueItems = input.requests.map((request, index) => ({
         ...request,
-        operation: 'derivation',
+        operation: 'derivation', taskVersion: 5, outputPurpose: request.imageOwner.purpose,
         batchId: input.batchId,
         imageId: `img-${String(index + 5).repeat(64)}`
       }));
@@ -744,20 +696,15 @@ test('character turnaround accepts an unbound external image without inventing a
     imageIds: [PARENT_A],
     presetId: 'character-turnaround'
   });
-  assert.deepEqual(enqueueInput.requests[0], {
-    assetKey: `external:${externalAssetId}`,
-    assetId: externalAssetId,
-    assetName: '用户导入图',
-    assetType: 'external',
-    parentImageId: PARENT_A,
-    sourcePath: `输出/资产图/外部资产/${externalAssetId}.png`,
-    sourceSha256: SHA_A,
-    sourceSize: SOURCE_SIZE_A,
-    projectRootIdentity: ROOT_IDENTITY,
-    basePrompt: '',
-    revisionInstruction: '内置衍生预设：角色三视图 v2',
-    presetSnapshot: { id: 'character-turnaround', version: 2, title: '角色三视图' }
-  });
+  const request = enqueueInput.requests[0];
+  assert.equal(request.assetKey, `external:${externalAssetId}`);
+  assert.equal(request.assetId, externalAssetId);
+  assert.equal(request.parentImageId, null);
+  assert.equal(request.sourceReference.imageId, PARENT_A);
+  assert.equal(request.sourceReference.sha256, SHA_A);
+  assert.equal(request.basePrompt, '');
+  assert.equal(request.imageOwner.purpose, 'turnaround');
+  assert.match(request.revisionInstruction, /源图没有可用的生成提示词/u);
 });
 
 test('revising a derivation preserves its preset and output-purpose grouping', async () => {

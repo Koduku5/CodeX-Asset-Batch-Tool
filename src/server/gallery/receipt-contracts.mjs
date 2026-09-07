@@ -243,7 +243,7 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
   const backend = normalizeBackend(receipt.backend ?? receipt.origin?.backend);
   const originKind = normalizeOriginKind(receipt, backend);
   if (product && (product.sourceReference.imageId === imageIdValue
-    || !['derivation', 'revision'].includes(originKind)
+    || !['derivation', 'revision', 'prompt_redraw'].includes(originKind)
     || (originKind === 'derivation' ? parentImageId !== null : parentImageId !== product.sourceReference.imageId
       || product.imageOwner.productId !== product.sourceReference.productId)
     || (derivation && derivation.outputPurpose !== product.imageOwner.purpose))) {

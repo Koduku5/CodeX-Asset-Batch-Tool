@@ -15,7 +15,7 @@ import {
   settlePromptRedrawPreparation
 } from '../../engine/scripts/lib/image-revision/queue-store.mjs';
 import { createDerivedGroupRevisionOperation } from './gallery-derivation-operations.mjs';
-import { createGalleryProductDerivation } from './gallery-product-derivation.mjs';
+import { createGalleryProductDerivation, adaptKnownProductSources } from './gallery-product-derivation.mjs';
 import { identifyCanonicalProjectRoot } from './gallery/path-safety.mjs';
 import { createProjectPreparationScheduler } from './gallery/preparation-scheduler.mjs';
 import { createPromptPreparationRecovery } from './gallery/preparation-recovery.mjs';
@@ -236,7 +236,7 @@ export function createGalleryRevisionService({
         };
       }
     }
-    const sources = await galleryService.getRevisionSources({
+    let sources = await galleryService.getRevisionSources({
       projectId: id,
       imageIds: selectedImageIds
     });
@@ -286,6 +286,7 @@ export function createGalleryRevisionService({
     ))) {
       fail('INVALID_REVISION_REFERENCES', '历史源图只能用于 SDK 分析，不能作为 Prompt 重绘的补充参考图');
     }
+    sources = await adaptKnownProductSources(galleryService, id, sources, fail);
     // Bindings are reversible; children retain the external family's identity.
     // Permanent season aliases still use the effective formal identity.
     const requests = sources.map((source) => ({
@@ -300,6 +301,13 @@ export function createGalleryRevisionService({
       projectRootIdentity: source.rootIdentity,
       basePrompt: source.prompt ?? '',
       revisionInstruction,
+      ...(source.imageOwner ? {
+        imageOwner: source.imageOwner,
+        sourceReference: { imageId: source.imageId, productId: source.imageOwner.productId,
+          galleryStyleId: source.imageOwner.galleryStyleId, sha256: source.sha256, size: source.size },
+        parameters: { aspectRatio: 'auto' }, operation: 'derivation_revision',
+        presetSnapshot: source.derivation ? { id: source.derivation.presetId, version: source.derivation.presetVersion, title: source.derivation.presetTitle } : null
+      } : {}),
       ...(revisionMode === 'prompt_redraw' ? {
         operation: 'prompt_redraw',
         // These immutable snapshots are an SDK-analysis input.  They are
@@ -314,12 +322,6 @@ export function createGalleryRevisionService({
             size: reference.size
           }))
         }
-      } : source.imageOwner ? {
-        operation: 'derivation_revision', imageOwner: source.imageOwner,
-        sourceReference: { imageId: source.imageId, productId: source.imageOwner.productId,
-          galleryStyleId: source.imageOwner.galleryStyleId, sha256: source.sha256, size: source.size },
-        parameters: { aspectRatio: 'auto' },
-        presetSnapshot: source.derivation ? { id: source.derivation.presetId, version: source.derivation.presetVersion, title: source.derivation.presetTitle } : null
       } : source.derivation ? {
         operation: 'derivation_revision',
         presetSnapshot: {

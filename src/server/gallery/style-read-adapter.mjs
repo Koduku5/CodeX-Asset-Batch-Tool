@@ -70,9 +70,9 @@ export const styleDto = (style, context, receiptsByKey) => {
       outputPurpose: receipt.outputPurpose,
       // Legacy turnaround roots retain their primary-image parent; turnaround
       // repairs retain their turnaround parent. This is not a cross-style link.
-      relationshipVersion: 1,
+      relationshipVersion: receipt.imageOwner ? 2 : 1,
       parentImageId: receipt.parentImageId,
-      sourceReference: null,
+      sourceReference: receipt.sourceReference ?? null,
       derivation: receipt.derivation,
       lineageStatus: receipt.lineageStatus,
       integrityStatus: receipt.integrityStatus,

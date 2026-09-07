@@ -204,7 +204,7 @@ export function createGalleryReadOperations({
     return withCachedIndex(projectId, ({ id, index }) => {
       const groups = imageGroupsForAsset(index, requestedAssetId);
       return {
-        version: 1,
+        version: groups.some((group) => group.versions.some((item) => item.imageOwner)) ? 2 : 1,
         projectId: id,
         assetId: requestedAssetId,
         groups: groups.map((group) => groupSummary(group, index))
@@ -221,7 +221,7 @@ export function createGalleryReadOperations({
         .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)
           || right.imageId.localeCompare(left.imageId));
       return {
-        version: 1,
+        version: group.versions.some((item) => item.imageOwner) ? 2 : 1,
         projectId: id,
         groupId: group.groupId,
         groupType: group.purpose === 'primary' ? 'primary' : 'derived',
@@ -241,7 +241,7 @@ export function createGalleryReadOperations({
     ({ id, index }) => {
       const group = imageGroupById(index, groupId);
       return {
-        version: 1,
+        version: group.versions.some((item) => item.imageOwner) ? 2 : 1,
         projectId: id,
         groupId: group.groupId,
         purpose: group.purpose,

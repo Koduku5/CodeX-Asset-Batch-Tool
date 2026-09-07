@@ -148,6 +148,7 @@ export function GalleryLightbox({
   loadImageDetail,
   onSetCurrent,
   onRevise,
+  onDerive,
   onDelete,
   onImportVersion,
   onBindExternal,
@@ -177,6 +178,7 @@ export function GalleryLightbox({
   loadImageDetail: (imageId: string) => Promise<GalleryImageDetail | null>
   onSetCurrent: (asset: GalleryAsset, imageId: string) => Promise<boolean>
   onRevise: (asset: GalleryAsset, imageId: string) => void
+  onDerive: (asset: GalleryAsset, imageId: string) => void
   onDelete: (asset: GalleryAsset, imageId: string, scope: "branch" | "asset") => void
   onImportVersion: (asset: GalleryAsset) => void
   onBindExternal: (asset: GalleryAsset) => void
@@ -307,7 +309,13 @@ export function GalleryLightbox({
           </div>
           <DialogDescription>
             {activeGroup.versions.length} 个版本 · {formatDateTime(selectedVersion.createdAt)}
-            {activeGroup.sourceImageId && <span className="mt-1 block break-all text-xs">制作来源版本：{activeGroup.sourceImageId}</span>}
+            {(selectedVersion.sourceImageId ?? activeGroup.sourceImageId) && <span className="mt-1 block break-all text-xs">
+              <span>制作来源版本：{selectedVersion.sourceImageId ?? activeGroup.sourceImageId}</span>
+              <Button variant="link" size="sm" disabled={!versions.some((version) => version.imageId === (selectedVersion.sourceImageId ?? activeGroup.sourceImageId))}
+                onClick={() => setSelectedImageId(selectedVersion.sourceImageId ?? activeGroup.sourceImageId)}>
+                查看来源图片
+              </Button>
+            </span>}
           </DialogDescription>
         </DialogHeader>
 
@@ -394,14 +402,17 @@ export function GalleryLightbox({
                 <Button variant="outline" className="w-full" onClick={() => onRevise(asset, selectedVersion.imageId)}>
                   <Sparkles />返修这张
                 </Button>
-                {selectedVersion.outputPurpose === "primary" && (
-                  <Button className="w-full" onClick={() => void onSetCurrent(asset, selectedVersion.imageId)} disabled={selectedVersion.imageId === asset.currentImageId || updatingImageId !== null}>
+                <Button variant="outline" className="w-full" onClick={() => onDerive(asset, selectedVersion.imageId)} disabled={hasIntegrityFailure}>
+                  <ImagePlus />衍生这张
+                </Button>
+                {(
+                  <Button className="w-full" onClick={() => void onSetCurrent(asset, selectedVersion.imageId)} disabled={selectedVersion.imageId === activeGroup.currentVersionId || updatingImageId !== null}>
                     {updatingImageId === selectedVersion.imageId && <LoaderCircle className="animate-spin" />}
-                    {selectedVersion.imageId === asset.currentImageId ? "这是图库当前主图" : "设为当前主图"}
+                    {selectedVersion.imageId === activeGroup.currentVersionId ? "这是当前采用图片" : "采用此版本"}
                   </Button>
                 )}
                 <Button variant="outline" className="w-full text-destructive hover:text-destructive" onClick={() => onDelete(asset, selectedVersion.imageId, "branch")}>
-                  <Trash2 />删除此版本及其衍生
+                  <Trash2 />删除此版本及后续返修
                 </Button>
                 <Button variant="destructive" className="w-full" onClick={() => onDelete(asset, selectedVersion.imageId, "asset")}>
                   <Trash2 />删除该资产全部图片

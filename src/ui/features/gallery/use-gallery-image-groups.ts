@@ -54,7 +54,7 @@ export function useGalleryImageGroups({
     }))
     try {
       const list = await adapter.listImageGroups({ projectId, assetId })
-      const primary = list.groups.find((group) => group.groupType === "primary")
+      const primary = list.groups.find((group) => group.groupType === "primary") ?? list.groups[0]
       if (!primary) throw new Error("视觉资产缺少主图组")
       const groups = await Promise.all(list.groups.map((group) => adapter.getImageGroup({ projectId, groupId: group.groupId })))
       const detail = groups.find((group) => group.groupId === primary.groupId)!

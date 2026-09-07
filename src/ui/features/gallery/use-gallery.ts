@@ -201,41 +201,8 @@ export function useGallery({
       const receipt = await adapter.setCurrent({ projectId, imageId, requestId })
       if (requestContext !== contextVersion.current
         || activeProjectId.current !== requestProjectId) return false
-      const currentImageId = receipt.currentImageId
-      setSelectedImageIds((current) => {
-        const next = new Set(current)
-        next.delete(asset.currentImageId)
-        return next
-      })
-      if (selectionAnchorImageId.current === asset.currentImageId) {
-        selectionAnchorImageId.current = null
-      }
-      const base = knownAssets.current.get(asset.assetId) ?? asset
-      const selected = asset.versions.find((version) => version.imageId === currentImageId)
-      const summaryVersions = [
-        ...(selected ? [selected] : []),
-        ...base.versions.filter((version) => version.imageId !== currentImageId),
-      ].slice(0, 8).map((version) => ({
-        ...version,
-        reviewStatus: version.imageId === currentImageId
-          ? "current" as const
-          : version.reviewStatus === "current" ? "history" as const : version.reviewStatus,
-      }))
-      const updated: GalleryAsset = {
-        ...base,
-        currentImageId,
-        pendingReviewCount: Math.max(
-          0,
-          base.pendingReviewCount - (selected?.reviewStatus === "pending" ? 1 : 0),
-        ),
-        versionGeneration: null,
-        versions: summaryVersions,
-      }
-      knownAssets.current.set(asset.assetId, updated)
-      setState((current) => current ? {
-        ...current,
-        assets: current.assets.map((item) => item.assetId === asset.assetId ? updated : item),
-      } : current)
+      // Reload authoritative group selections: a product adoption does not change the style main image.
+      if (receipt.imageId !== imageId) throw new Error("采用回执与选定版本不一致")
       versionRequests.current.set(
         asset.assetId,
         (versionRequests.current.get(asset.assetId) ?? 0) + 1,

@@ -343,7 +343,7 @@ const normalizeStoredIndex = (raw) => {
         || version.outputPurpose !== receipt.outputPurpose)) return null;
     if (!['root', 'ok'].includes(receipt.lineageStatus)) return null;
     currentByGroup[groupId] = imageId;
-    if (versions.some((item) => item.imageOwner)) {
+    if (raw.outputByGroup[groupId] || versions.some((item) => item.imageOwner)) {
       const outputPath = raw.outputByGroup[groupId];
       if (typeof outputPath !== 'string') return null;
       try { normalizeProjectRelativePath(outputPath); } catch { return null; }

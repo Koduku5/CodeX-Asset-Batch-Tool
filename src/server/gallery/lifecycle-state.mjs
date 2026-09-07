@@ -53,6 +53,7 @@ const normalizeBinding = (value) => {
 };
 
 const normalizeTrashEntry = (value) => {
+  if (value?.version !== undefined && value.version !== 2) fail('GALLERY_TRASH_STATE_INVALID', '回收站版本无效', { status: 409 });
   if (!isObject(value)
     || !GALLERY_DELETION_ID_PATTERN.test(cleanText(value.deletionId))
     || !['branch', 'asset'].includes(value.scope)
@@ -180,6 +181,7 @@ const normalizeTrashEntry = (value) => {
     fail('GALLERY_TRASH_STATE_INVALID', '图库回收站输出写入所有权无效', { status: 409 });
   }
   return Object.freeze({
+    ...(value.version === 2 ? { version: 2 } : {}),
     deletionId: cleanText(value.deletionId),
     scope: value.scope,
     imageIds: Object.freeze([...value.imageIds]),
@@ -291,8 +293,11 @@ export const assertTrashRestoreRelationships = ({ entry, receipts, groupIdForRec
     }
   }
   const primaryGroupIds = new Set(primaryGroups.map(([groupId]) => groupId));
-  if (Object.keys(entry.outputByGroup).length !== primaryGroupIds.size
-    || Object.keys(entry.outputByGroup).some((groupId) => !primaryGroupIds.has(groupId))) {
+  if (entry.version === 2
+    ? [...primaryGroupIds].some((groupId) => !Object.hasOwn(entry.outputByGroup, groupId))
+      || Object.keys(entry.outputByGroup).some((groupId) => !versionsByGroup.has(groupId))
+    : Object.keys(entry.outputByGroup).length !== primaryGroupIds.size
+      || Object.keys(entry.outputByGroup).some((groupId) => !primaryGroupIds.has(groupId))) {
     fail('GALLERY_TRASH_IDENTITY_CONFLICT', '图库回收站稳定输出与主图组不一致', {
       status: 409
     });

@@ -100,6 +100,7 @@ export function GalleryDialog({
     imageId: string
   } | null>(null)
   const [derivationOpen, setDerivationOpen] = React.useState(false)
+  const [derivationTarget, setDerivationTarget] = React.useState<{ asset: GalleryAsset; imageId: string } | null>(null)
   const [importOpen, setImportOpen] = React.useState(false)
   const [importBoundAsset, setImportBoundAsset] = React.useState<GalleryAsset | null>(null)
   const [trashOpen, setTrashOpen] = React.useState(false)
@@ -135,6 +136,7 @@ export function GalleryDialog({
     setRevisionOpen(false)
     setRevisionTarget(null)
     setDerivationOpen(false)
+    setDerivationTarget(null)
     setImportOpen(false)
     setImportBoundAsset(null)
     setTrashOpen(open && initialSurface === "trash")
@@ -375,13 +377,14 @@ export function GalleryDialog({
             ref={derivationTriggerRef}
             open={derivationOpen}
             selectedCount={selectedCharacterCount}
-            onOpen={() => setDerivationVisibility(true)}
+            onOpen={() => { setDerivationTarget(null); setDerivationVisibility(true) }}
           />
           <GalleryDerivationDrawer
             open={derivationOpen}
             onOpenChange={setDerivationVisibility}
             projectId={projectId}
-            assets={selectedAssets}
+            assets={derivationTarget ? [derivationTarget.asset] : selectedAssets}
+            imageIds={derivationTarget ? [derivationTarget.imageId] : undefined}
             adapter={adapter}
             notify={notify}
             onCreated={async () => {
@@ -414,6 +417,11 @@ export function GalleryDialog({
         loadImageDetail={gallery.loadImageDetail}
         onSetCurrent={gallery.setCurrentVersion}
         updatingImageId={gallery.updatingImageId}
+        onDerive={(asset, imageId) => {
+          gallery.setLightboxOpen(false)
+          setDerivationTarget({ asset, imageId })
+          setDerivationVisibility(true)
+        }}
         onRevise={(asset, imageId) => {
           gallery.setLightboxOpen(false)
           setRevisionTarget({ asset, imageId })

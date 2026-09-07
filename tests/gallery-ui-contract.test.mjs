@@ -51,7 +51,7 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(hook, /createGalleryRequestId\(\)/u);
   assert.match(requestIds, /crypto\.getRandomValues\(new Uint8Array\(16\)\)/u);
   assert.match(hook, /await adapter\.setCurrent\(\{ projectId, imageId, requestId \}\)/u);
-  assert.match(hook, /receipt\.currentImageId/u);
+  assert.match(hook, /receipt\.imageId/u);
   assert.match(hook, /requestContext !== contextVersion\.current/u);
   assert.match(hook, /activeProjectId\.current !== requestProjectId/u);
   assert.match(dialog, /adapter\.thumbnailUrl/u);
@@ -93,14 +93,14 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(derivationDrawer, /adapter\.listDerivationPresets/u);
   assert.match(derivationDrawer, /adapter\.createDerivation/u);
   assert.match(derivationDrawer, /<Select value=\{presetId\}/u);
-  assert.match(derivationDrawer, /imageIds: compatibleImageIds/u);
-  assert.match(derivationDrawer, /preset\.acceptedSourceAssetTypes\.includes\(asset\.assetType\)/u);
-  assert.match(derivationDrawer, /top-1\/2 left-0[\s\S]*-translate-y-1\/2/u);
+  assert.match(derivationDrawer, /imageIds: \[source\.imageId\]/u);
+  assert.match(derivationDrawer, /preset\.acceptedSourceAssetTypes\.includes\(source\.assetType\)/u);
+  assert.match(derivationDrawer, /inert=\{!open\}/u);
   assert.match(derivationDrawer, /aria-label="[^"]*衍生生成抽屉"/u);
   assert.doesNotMatch(derivationDrawer, /兼容资产缩略图列表|图库已选|<article key=\{asset\.assetId\}/u);
   assert.doesNotMatch(derivationDrawer, /TURNAROUND_PRESET_ID|character-turnaround/u);
   assert.match(derivationDrawer, /图库衍生生成抽屉/u);
-  assert.match(derivationDrawer, /选择固定预设/u);
+  assert.match(derivationDrawer, /制作要求（预设带入后可编辑）/u);
   assert.match(grid, /asset\.derivationMembers/u);
   assert.match(grid, /member\.outputPurpose === "turnaround"/u);
   assert.match(grid, /turnaround && \(/u);
@@ -145,15 +145,13 @@ test('revision watcher observes server-owned background work without UI dispatch
   assert.match(watcher, /document\.visibilityState === "visible"\) void poll\(\)/u);
   assert.match(launcher, /void revisions\.refresh\(\)[\s\S]{0,80}setOpen\(true\)/u);
   assert.doesNotMatch(dialog, /manual_handoff|重新派发|recoverBatch/u);
-  assert.match(dialog, /batch\.lane === "gallery-revision" \? "返修 lane" : "衍生 lane"/u);
-  assert.match(dialog, /batch\.queuePosition/u);
-  assert.match(dialog, /batch\.capacity\.available/u);
+  assert.match(dialog, /GalleryBatchProgress/u);
   assert.doesNotMatch(dialog, /\.slice\(0, 8\)/u);
   assert.match(revisionDialog, /submitInFlight\.current/u);
   assert.match(revisionDialog, /sourceImageFingerprint/u);
   assert.match(revisionDialog, /requestId: submitRequestId\.current/u);
-  assert.match(derivationDrawer, /compatibleImageFingerprint/u);
-  assert.match(derivationDrawer, /requestId: submitRequestId\.current/u);
+  assert.match(derivationDrawer, /selection\.current/u);
+  assert.match(derivationDrawer, /requestId: requestId\.current/u);
   assert.doesNotMatch(dialog, /<GalleryRevisionBatches/u);
 });
 

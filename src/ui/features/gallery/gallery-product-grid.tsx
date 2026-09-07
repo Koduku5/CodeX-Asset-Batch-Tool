@@ -18,10 +18,10 @@ export const galleryVersionGroups = (versions: readonly GalleryVersion[], detail
       root = byMemberId.get(root.parentImageId)!
     }
     return { id: detail.groupId, label: detail.groupType === "primary" ? "造型主图"
-      : byId.get(detail.currentVersionId)?.derivationTitle ?? (detail.purpose === "turnaround" ? "三视图" : detail.purpose),
-      versions: members.flatMap((member) => byId.has(member.imageId) ? [{ ...byId.get(member.imageId)!, reviewStatus: member.reviewStatus }] : []),
+      : byId.get(detail.currentVersionId)?.derivationTitle ?? (detail.purpose === "turnaround" ? "三视图" : detail.purpose === "supplementary" ? "补充产物" : detail.purpose),
+      versions: members.flatMap((member) => byId.has(member.imageId) ? [{ ...byId.get(member.imageId)!, reviewStatus: member.reviewStatus, sourceImageId: member.sourceImageId }] : []),
       currentVersionId: detail.currentVersionId,
-      sourceImageId: detail.groupType === "primary" ? null : root.parentImageId }
+      sourceImageId: detail.groupType === "primary" ? null : root.sourceImageId ?? root.parentImageId }
   })
 }
 
@@ -30,7 +30,7 @@ export function GalleryProductGrid({ groups, organized, thumbnailUrl, onPick }: 
   onPick: (imageId: string) => void
 }) {
   const cards = (members: readonly VersionGroup[]) => <div className="grid grid-cols-2 items-start gap-3 sm:grid-cols-3">
-    {members.map((group) => <button key={group.id} type="button" onClick={() => onPick(group.currentVersionId)}
+    {members.map((group) => <button key={group.id} data-product-id={group.id} type="button" onClick={() => onPick(group.currentVersionId)}
       className="min-w-0 overflow-hidden rounded-lg border bg-card text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-label={`查看${group.label}`}>
       <img src={thumbnailUrl(group.currentVersionId)} alt={group.label} className="h-40 w-full object-contain" />

@@ -178,7 +178,7 @@ export const createGalleryApiRouteHandler = (context) => {
       }
       const input = exactRequestKeys(
         await readJsonBody(request, MAX_BATCH_BODY_BYTES),
-        ['imageIds', 'presetId', 'requestId'],
+        ['imageIds', 'presetId', 'requestId', 'instruction', 'parameters'],
         '图库衍生请求'
       );
       try {
@@ -188,6 +188,8 @@ export const createGalleryApiRouteHandler = (context) => {
             projectId,
             imageIds: input.imageIds,
             presetId: input.presetId,
+            ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
+            ...(input.parameters === undefined ? {} : { parameters: input.parameters }),
             requestId: requireGalleryRequestId(input.requestId, HttpError)
           })
         });

@@ -6,7 +6,8 @@ export const createGalleryImageGroupValidators = ({
 }) => {
   const validateGroupVersion = (value, label) => {
     if (!exactKeys(value, [
-      'imageId', 'groupId', 'assetId', 'parentImageId', 'createdAt', 'reviewStatus'
+      'imageId', 'groupId', 'assetId', 'parentImageId', 'createdAt', 'reviewStatus',
+      ...(Object.hasOwn(value, 'sourceImageId') ? ['sourceImageId'] : [])
     ])) fail('INVALID_RESPONSE', `${label}字段无效`);
     const createdAt = boundedText(value.createdAt, `${label}.createdAt`, { max: 64 });
     if (!Number.isFinite(Date.parse(createdAt))) fail('INVALID_RESPONSE', `${label}.createdAt无效`);
@@ -17,6 +18,7 @@ export const createGalleryImageGroupValidators = ({
       parentImageId: value.parentImageId === null
         ? null
         : responseId(value.parentImageId, `${label}.parentImageId`, imageIdPattern),
+      ...(value.sourceImageId === undefined ? {} : { sourceImageId: responseId(value.sourceImageId, `${label}.sourceImageId`, imageIdPattern) }),
       createdAt,
       reviewStatus: enumValue(
         value.reviewStatus, new Set(['current', 'pending', 'history']), `${label}.reviewStatus`
@@ -63,21 +65,21 @@ export const createGalleryImageGroupValidators = ({
 
   const validateImageGroupList = (value) => {
     if (!exactKeys(value, ['version', 'projectId', 'assetId', 'groups'])
-      || value.version !== 1 || !Array.isArray(value.groups)) {
+      || ![1, 2].includes(value.version) || !Array.isArray(value.groups)) {
       fail('INVALID_RESPONSE', '图片组列表响应无效');
     }
     const assetId = boundedText(value.assetId, 'assetId', { max: 128 });
     const groups = value.groups.map((group, index) => (
       validateGroupSummary(group, `图片组 ${index + 1}`)
     ));
-    if (groups.filter((group) => group.groupType === 'primary').length !== 1
+    if ((value.version === 1 ? groups.filter((group) => group.groupType === 'primary').length !== 1 : groups.filter((group) => group.groupType === 'primary').length > 1)
       || groups.some((group) => group.assetId !== assetId)
       || new Set(groups.map((group) => group.groupId)).size !== groups.length
-      || new Set(groups.map((group) => group.purpose)).size !== groups.length) {
+      || value.version === 1 && new Set(groups.map((group) => group.purpose)).size !== groups.length) {
       fail('INVALID_RESPONSE', '视觉资产主图组数量或身份无效');
     }
     return Object.freeze({
-      version: 1,
+      version: value.version,
       projectId: projectId(value.projectId),
       assetId,
       groups: Object.freeze(groups)
@@ -90,7 +92,7 @@ export const createGalleryImageGroupValidators = ({
     if (!exactKeys(value, [
       'version', 'projectId', 'groupId', 'groupType', 'purpose', 'assetId',
       'assetName', 'assetType', 'currentVersionId', 'currentVersion', 'historyVersions'
-    ]) || value.version !== 1 || !['primary', 'derived'].includes(groupType)
+    ]) || ![1, 2].includes(value.version) || !['primary', 'derived'].includes(groupType)
       || (groupType === 'primary') !== (purpose === 'primary')
       || !Array.isArray(value.historyVersions)) {
       fail('INVALID_RESPONSE', '图片组详情响应无效');
@@ -110,7 +112,7 @@ export const createGalleryImageGroupValidators = ({
       fail('INVALID_RESPONSE', '图片组详情的当前版本或历史版本无效');
     }
     return Object.freeze({
-      version: 1,
+      version: value.version,
       projectId: projectId(value.projectId),
       groupId,
       groupType,
@@ -128,7 +130,7 @@ export const createGalleryImageGroupValidators = ({
     const purpose = boundedText(value?.purpose, 'purpose', { max: 64 });
     if (!exactKeys(value, [
       'version', 'projectId', 'groupId', 'purpose', 'currentVersionId', 'currentVersion'
-    ]) || value.version !== 1) {
+    ]) || ![1, 2].includes(value.version)) {
       fail('INVALID_RESPONSE', '图片组当前版本响应无效');
     }
     const groupId = responseId(value.groupId, 'groupId', IMAGE_GROUP_ID);
@@ -139,7 +141,7 @@ export const createGalleryImageGroupValidators = ({
       fail('INVALID_RESPONSE', '图片组当前版本指针无效');
     }
     return Object.freeze({
-      version: 1,
+      version: value.version,
       projectId: projectId(value.projectId),
       groupId,
       purpose,

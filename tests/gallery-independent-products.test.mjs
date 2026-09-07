@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
 import { createGalleryRevisionService } from '../src/server/gallery-revision-service.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
@@ -14,8 +14,14 @@ import { fileURLToPath } from 'node:url';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import { makeImageRevisionWorkerReceipt, writeImageRevisionWorkerReceipt } from '../engine/scripts/lib/image-revision/receipt-contracts.mjs';
 import { makeImagegenPromptEvidence, writeImagegenPromptEvidence } from '../engine/scripts/lib/imagegen-prompt-evidence.mjs';
+import { createGalleryImagegenLanePort } from '../src/server/imagegen-production-lane-ports.mjs';
+import { Readable } from 'node:stream';
+import * as http from '../src/server/server-http.mjs';
+import { createGalleryApiRouteHandler } from '../src/server/routes/api/gallery-api-routes.mjs';
+import { GalleryAdapter } from '../src/ui/services/gallery-adapter.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+const revisedPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const put = async (root, relative, bytes) => {
   await mkdir(dirname(join(root, relative)), { recursive: true });
@@ -49,6 +55,7 @@ const fixture = async (t) => {
     assetKey: 'characters:CHAR-001-EP1', assetName: '小明（校服）', assetType: 'characters',
     sourcePath, backend: 'builtin', prompt: '旧图校服说明', promptSource: 'exact', inputFingerprint: hash('source-task') } });
   const revisions = () => createGalleryRevisionService({ galleryService: gallery,
+    preparePromptRedraw: async () => ({ submittedPrompt: '重绘该产物，保留归属', source: 'historical_prompt', diff: '修正背景' }),
     resolveProjectRoot: async () => root, materializeProjectRuntime: async () => {} });
   return { root, gallery, imageId, revisions };
 };
@@ -76,6 +83,40 @@ test('two derivations of the same use freeze separate product identities and edi
   assert.deepEqual(await f.revisions().createDerivation(request), first, 'restart replay reuses the exact task');
   await assert.rejects(f.revisions().createDerivation({ ...request, instruction: '改为白背景' }), { code: 'DERIVATION_REQUEST_CONFLICT' });
   assert.deepEqual(await readFile(join(f.root, `.ka/state/gallery/receipts/${f.imageId}.json`)), original);
+});
+
+test('adopted product deletion and restore keep different PNG delivery bytes consistent and remain operable', async (t) => {
+  const f = await fixture(t);
+  const batch = await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '细节参考', requestId: 'f'.repeat(32) });
+  const first = await complete(f, batch);
+  const repair = await f.revisions().createBatch({ projectId: 'p', imageIds: batch.imageIds, instruction: '改照明', requestId: '1'.repeat(32) });
+  await complete(f, repair, revisedPng);
+  await f.gallery.setCurrent({ projectId: 'p', imageId: repair.imageIds[0], operationId: '2'.repeat(32) });
+  assert.deepEqual(await readFile(first.outputPath), revisedPng);
+  const deleted = await f.gallery.deleteImages({ projectId: 'p', imageId: repair.imageIds[0], scope: 'branch' });
+  assert.deepEqual(await readFile(first.outputPath), png);
+  await f.gallery.restoreTrash({ projectId: 'p', deletionId: deleted.deletionId });
+  await f.gallery.setCurrent({ projectId: 'p', imageId: repair.imageIds[0], operationId: '3'.repeat(32) });
+  assert.deepEqual(await readFile(first.outputPath), revisedPng);
+});
+
+test('Prompt redraw of an independent product retains its owner through preparation and real publication', async (t) => {
+  const f = await fixture(t);
+  const batch = await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '细节参考', requestId: '4'.repeat(32) });
+  await complete(f, batch);
+  const redraw = await f.revisions().createBatch({ projectId: 'p', imageIds: batch.imageIds, mode: 'prompt_redraw', instruction: '重绘背景', requestId: '5'.repeat(32) });
+  let item;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    item = (await readImageRevisionQueue(f.root)).items.find((value) => value.imageId === redraw.imageIds[0]);
+    if (item.preparation?.status === 'ready') break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(item.imageOwner?.productId, batch.targets[0].groupId);
+  const job = await complete(f, redraw, revisedPng);
+  assert.deepEqual(job.referenced_image_paths, [], 'Prompt redraw uses the selected image for SDK analysis, not implicit ImageGen input');
+  const group = await f.gallery.getImageGroup({ projectId: 'p', groupId: batch.targets[0].groupId });
+  assert.equal(group.currentVersionId, batch.imageIds[0]);
+  assert.equal(group.historyVersions[0].imageId, redraw.imageIds[0]);
 });
 
 test('real execution publishes two independent same-purpose products without changing the style main image', async (t) => {
@@ -136,4 +177,66 @@ test('each product keeps candidates and manual choices across consecutive repair
   const restarted = createGalleryService({ resolveProjectRoot: async () => f.root });
   assert.equal((await restarted.getImageGroup({ projectId: 'p', groupId })).currentVersionId, a1);
   assert.deepEqual((await restarted.readImage({ projectId: 'p', imageId: fromUnadopted.imageIds[0] })).bytes, png);
+});
+
+test('public adapter and API accept editable presets and free requirements and read independent product histories', async (t) => {
+  const f = await fixture(t);
+  const handler = createGalleryApiRouteHandler(http);
+  const adapter = new GalleryAdapter({ fetchImpl: async (url, init) => {
+    const request = Object.assign(Readable.from(init.body ? [Buffer.from(init.body)] : []), { method: init.method, url, headers: { 'content-type': 'application/json' } });
+    let status, body;
+    await handler(request, { writeHead: (value) => { status = value; }, end: (value) => { body = value; } }, url.split('?')[0],
+      { galleryService: f.gallery, galleryRevisionService: f.revisions() });
+    return { ok: status >= 200 && status < 300, status, json: async () => JSON.parse(body) };
+  } });
+  const presets = await adapter.listDerivationPresets({ projectId: 'p' });
+  assert.match(presets.presets[0].instruction, /正面/u);
+  for (const [presetId, requestId] of [[null, 'c'], ['character-turnaround', 'd'], ['character-turnaround', 'e']]) {
+    const batch = await adapter.createDerivation({ projectId: 'p', imageIds: [f.imageId], presetId,
+      instruction: '使用选定图片制作参考图，灰色背景。', parameters: { aspectRatio: '1:1' }, requestId: requestId.repeat(32) });
+    await complete(f, batch);
+    const group = await adapter.getImageGroup({ projectId: 'p', groupId: batch.targets[0].groupId });
+    assert.equal(group.currentVersion.sourceImageId, f.imageId);
+  }
+  assert.equal((await adapter.listImageGroups({ projectId: 'p', assetId: 'CHAR-001-EP1' })).groups.length, 4);
+  assert.equal((await adapter.listPage({ projectId: 'p', types: ['characters'] })).assets.length, 1);
+  assert.equal((await adapter.listVersions({ projectId: 'p', assetId: 'CHAR-001-EP1' })).versions.length, 4);
+});
+
+
+test('server-owned production lane claims, retries and publishes independent products with their frozen ownership', async (t) => {
+  const f = await fixture(t);
+  const batch = await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '生产通道细节参考', requestId: '6'.repeat(32) });
+  const item = (await readImageRevisionQueue(f.root)).items[0];
+  const port = createGalleryImagegenLanePort({ lane: 'gallery-derivation',
+    galleryRevisionSupervisor: { listPendingActions: async () => [], beginManagedDispatch: async () => ({ pending: 1 }) },
+    resolveProjectRecord: async () => ({ rootPath: f.root, identity: item.projectRootIdentity, metadata: { projectId: 'p' } }) });
+  const execution = await port.beginExecution({ projectId: 'p', batchId: batch.batchId });
+  const fence = { projectId: 'p', lane: execution.lane, executionId: execution.executionId, slot: 1,
+    claimId: randomUUID(), nonce: randomUUID(), fenceEpoch: 0, runtimeGeneration: 'b'.repeat(32) };
+  const claim = await port.claimNext({ execution, slot: 1, claimFence: fence });
+  assert.equal(claim.queueItemKey, item.imageId);
+  assert.equal((await port.rehydrateClaim({ execution, claimFence: fence })).queueItemKey, item.imageId);
+  await assert.rejects(f.gallery.deleteImages({ projectId: 'p', imageId: f.imageId, scope: 'branch' }), (error) => /IN_USE|ACTIVE/.test(error.code));
+  const sessionId = '019f7d28-1b8c-7de1-a6ed-a317330fe8b9';
+  const callId = 'exec-0d65b63d-8925-47b4-b695-fbf755f502d8';
+  const generatedImageRoot = join(f.root, 'provider/generated_images');
+  const generatedPath = join(generatedImageRoot, sessionId, `${callId}.png`);
+  const sessionRoot = join(f.root, 'provider/sessions');
+  await mkdir(dirname(generatedPath), { recursive: true }); await mkdir(sessionRoot, { recursive: true });
+  await writeFile(generatedPath, revisedPng);
+  await writeFile(join(sessionRoot, `${sessionId}.jsonl`), JSON.stringify({ timestamp: new Date().toISOString(),
+    type: 'event_msg', payload: { type: 'image_generation_end', status: 'completed', call_id: callId,
+      saved_path: generatedPath, revised_prompt: item.effectivePrompt } }) + '\n');
+  const settle = { execution, slot: 1, claimFence: fence, generatedPath, pngSha256: hash(revisedPng),
+    generatedImageRoot, sessionRoots: [sessionRoot], withProjectIntegrityClear: (operation) => operation({ test: true }) };
+  await port.settleCompleted(settle);
+  await port.settleCompleted(settle);
+  const restarted = createGalleryService({ resolveProjectRoot: async () => f.root });
+  await restarted.reconcile({ projectId: 'p' });
+  const group = await restarted.getImageGroup({ projectId: 'p', groupId: item.imageOwner.productId });
+  assert.equal(group.currentVersionId, item.imageId); assert.equal(group.historyVersions.length, 0);
+  assert.equal(group.currentVersion.sourceImageId, f.imageId);
+  assert.deepEqual((await restarted.readImage({ projectId: 'p', imageId: item.imageId })).bytes, revisedPng);
+  assert.deepEqual(await f.revisions().createDerivation({ projectId: 'p', imageIds: [f.imageId], instruction: '生产通道细节参考', requestId: '6'.repeat(32) }), batch);
 });

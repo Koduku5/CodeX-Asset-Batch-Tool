@@ -235,7 +235,7 @@ test('derivation declares its durable target group and accepts any existing sour
     presetId: 'character-turnaround',
     requestId: 'b'.repeat(32)
   });
-  assert.equal(created.version, 2);
+  assert.equal(created.version, 3);
   assert.deepEqual(created.targets, [{
     sourceImageId: primaryImageId,
     imageId: created.imageIds[0],
@@ -267,16 +267,14 @@ test('derivation declares its durable target group and accepts any existing sour
     { code: 'DERIVATION_REQUEST_CONFLICT' }
   );
 
-  const firstDerivedPath = `输出/资产图/返修/角色/${ASSET_ID}/${created.imageIds[0]}.png`;
+  const task = JSON.parse(await readFile(join(fixture.root, '.ka/state/image-revisions/队列.json'), 'utf8')).items.find((item) => item.imageId === created.imageIds[0]);
+  const firstDerivedPath = task.outputPath;
   await writePng(fixture.root, firstDerivedPath, DERIVED_PNG);
   const registered = await fixture.service.registerReceipt({
     projectId: PROJECT_ID,
-    receipt: derivedReceipt({
-      parentImageId: primaryImageId,
-      childImageId: created.imageIds[0],
-      outputPath: firstDerivedPath,
-      createdAt: '2026-08-30T02:01:00.000Z'
-    })
+    receipt: { ...derivedReceipt({ parentImageId: null, childImageId: created.imageIds[0],
+      outputPath: firstDerivedPath, createdAt: '2026-08-30T02:01:00.000Z' }),
+      version: 4, imageOwner: task.imageOwner, sourceReference: task.sourceReference }
   });
   assert.equal(registered.groupId, created.targets[0].groupId);
 
@@ -287,7 +285,7 @@ test('derivation declares its durable target group and accepts any existing sour
     requestId: 'c'.repeat(32)
   });
   assert.equal(fromDerived.targets[0].sourceImageId, created.imageIds[0]);
-  assert.equal(fromDerived.targets[0].groupId, registered.groupId);
+  assert.notEqual(fromDerived.targets[0].groupId, registered.groupId);
 });
 
 test('bound external derivation persists and replays the effective target group identity', async (t) => {
@@ -326,8 +324,9 @@ test('bound external derivation persists and replays the effective target group 
     'utf8'
   ));
 
-  assert.equal(queue.items[0].assetKey, ASSET_KEY);
-  assert.equal(created.targets[0].groupId, makeDerivedImageGroupId(ASSET_KEY, 'turnaround'));
+  assert.equal(queue.items[0].assetKey, `external:external-${importId}`);
+  assert.equal(created.targets[0].groupId, queue.items[0].imageOwner.productId);
+  assert.notEqual(created.targets[0].groupId, makeDerivedImageGroupId(ASSET_KEY, 'turnaround'));
   const replayed = await createGalleryRevisionService({
     galleryService: {
       getRevisionSources: async () => { throw new Error('replay must use durable target identity'); }
@@ -340,12 +339,11 @@ test('bound external derivation persists and replays the effective target group 
   await writePng(fixture.root, outputPath, DERIVED_PNG);
   const registered = await fixture.service.registerReceipt({
     projectId: PROJECT_ID,
-    receipt: derivedReceipt({
-      parentImageId: imported.imageId,
-      childImageId: created.imageIds[0],
-      outputPath,
-      createdAt: '2026-08-30T02:30:00.000Z'
-    })
+    receipt: { ...derivedReceipt({ parentImageId: null, childImageId: created.imageIds[0],
+      outputPath, createdAt: '2026-08-30T02:30:00.000Z' }),
+      version: 4, assetId: queue.items[0].assetId, assetKey: queue.items[0].assetKey,
+      assetType: queue.items[0].assetType, assetName: queue.items[0].assetName,
+      imageOwner: queue.items[0].imageOwner, sourceReference: queue.items[0].sourceReference }
   });
   assert.equal(registered.groupId, created.targets[0].groupId);
   const directChildImageId = imageId('bound-external-direct-child');
@@ -353,13 +351,17 @@ test('bound external derivation persists and replays the effective target group 
   await writePng(fixture.root, directChildPath, DERIVED_PNG);
   await fixture.service.registerReceipt({
     projectId: PROJECT_ID,
-    receipt: derivedReceipt({
+    receipt: { ...derivedReceipt({
       parentImageId: created.imageIds[0],
       childImageId: directChildImageId,
       outputPath: directChildPath,
       createdAt: '2026-08-30T01:30:00.000Z',
       originKind: 'revision'
-    })
+    }), version: 4, assetId: queue.items[0].assetId, assetKey: queue.items[0].assetKey,
+      assetType: queue.items[0].assetType, assetName: queue.items[0].assetName,
+      imageOwner: queue.items[0].imageOwner, sourceReference: { ...queue.items[0].sourceReference,
+        imageId: created.imageIds[0], productId: queue.items[0].imageOwner.productId,
+        sha256: sha256(DERIVED_PNG), size: DERIVED_PNG.length } }
   });
   const restartedGallery = createGalleryService({
     resolveProjectRoot: async () => ({ rootPath: fixture.root }),
@@ -372,7 +374,7 @@ test('bound external derivation persists and replays the effective target group 
   });
   const derived = groups.groups.find((group) => group.purpose === 'turnaround');
   assert.equal(derived?.groupId, created.targets[0].groupId);
-  assert.equal(derived?.currentVersionId, directChildImageId);
+  assert.equal(derived?.currentVersionId, created.imageIds[0]);
 });
 
 test('derived revision advances only its own durable group and rejects a crossed parent group', async (t) => {
@@ -411,7 +413,7 @@ test('derived revision advances only its own durable group and rejects a crossed
       imageId: revisedImageId,
       operationId: 'e'.repeat(32)
     }),
-    { code: 'GALLERY_PURPOSE_NOT_CURRENT' }
+    { code: 'GALLERY_VERSION_NOT_HISTORY' }
   );
 
   const crossedImageId = imageId('crossed-turnaround-revision');
@@ -564,4 +566,28 @@ test('restart recovery never advances a derived group from a crossed-group revis
   ));
   assert.equal(storedIndex.receipts.find((receipt) => receipt.imageId === crossedImageId)
     ?.lineageStatus, 'parent_group_mismatch');
+});
+
+
+test('existing turnaround records remain immutable while new repair writes retain their known product', async (t) => {
+  const f = await makeProject(); t.after(() => rm(f.root, { recursive: true, force: true }));
+  const { childImageId, registered } = await registerFirstDerived(f);
+  const originalPath = join(f.root, '.ka/state/gallery/receipts', `${childImageId}.json`);
+  const original = await readFile(originalPath);
+  const revisedId = imageId('existing-adoption');
+  const outputPath = `输出/资产图/返修/角色/${ASSET_ID}/${revisedId}.png`;
+  await writePng(f.root, outputPath, DERIVED_PNG);
+  await f.service.registerReceipt({ projectId: PROJECT_ID, receipt: derivedReceipt({ parentImageId: childImageId,
+    childImageId: revisedId, outputPath, originKind: 'revision', createdAt: '2026-08-30T02:05:00.000Z' }) });
+  await f.service.setCurrent({ projectId: PROJECT_ID, imageId: childImageId, operationId: 'f'.repeat(32) });
+  assert.equal((await f.service.getImageGroup({ projectId: PROJECT_ID, groupId: registered.groupId })).currentVersionId, childImageId);
+  const service = createGalleryRevisionService({ galleryService: f.service, resolveProjectRoot: async () => f.root, materializeProjectRuntime: async () => {} });
+  const request = { projectId: PROJECT_ID, imageIds: [revisedId], instruction: '从现有历史继续返修', requestId: '1'.repeat(32) };
+  const result = await service.createBatch(request);
+  const queue = JSON.parse(await readFile(join(f.root, '.ka/state/image-revisions/队列.json'), 'utf8'));
+  assert.equal(queue.items[0].taskVersion, 5);
+  assert.equal(queue.items[0].imageOwner.productId, registered.groupId);
+  assert.equal(queue.items[0].sourceReference.imageId, revisedId);
+  assert.deepEqual(await service.createBatch(request), result);
+  assert.deepEqual(await readFile(originalPath), original);
 });
