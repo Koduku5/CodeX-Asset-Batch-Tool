@@ -495,6 +495,12 @@ export type GalleryAdapterLike = {
     target?: { kind: "existing"; galleryStyleId: string; identityInstruction: string } | { kind: "free"; name: string; description: string; identityInstruction: string }
     requestId: string
   }): Promise<GalleryDerivationReceipt>
+  createDerivationBatch(input: {
+    projectId: string; items: readonly import("./gallery-derivation-types").DerivationDemand[]
+    instruction: string; parameters: { aspectRatio: string }; presetId: string | null; requestId: string
+  }): Promise<import("./gallery-derivation-types").DerivationBatch>
+  listDerivationBatches(input: { projectId: string }): Promise<{ version: 1; projectId: string; batches: readonly import("./gallery-derivation-types").DerivationBatch[] }>
+  controlDerivationBatch(input: { projectId: string; batchId: string; action: import("./gallery-derivation-types").DerivationControl }): Promise<import("./gallery-derivation-types").DerivationBatch>
   setCurrent(input: {
     projectId: string
     imageId: string

@@ -3,6 +3,7 @@ import { lstat, readFile } from 'node:fs/promises';
 import { getImageRevisionPaths } from '../../../engine/scripts/lib/image-revision/paths.mjs';
 import { readImageRevisionProgress } from '../../../engine/scripts/lib/image-revision/progress-contracts.mjs';
 import { readImageRevisionQueue } from '../../../engine/scripts/lib/image-revision/queue-store.mjs';
+import { readDerivationBatches } from '../../../engine/scripts/lib/image-revision/derivation-batch-store.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { fail } from './errors.mjs';
@@ -47,8 +48,12 @@ export const createGalleryMutationGuard = ({ assertRootIdentityUnchanged }) => {
       .map((receipt) => receipt.assetKey));
     let queue;
     let progress;
+    let demands;
     try {
       const paths = getImageRevisionPaths(context.projectRoot);
+      // A cancelled demand forbids subsequent claims. Read it before progress
+      // so an admitted claim cannot be hidden by a later cancellation snapshot.
+      demands = await readDerivationBatches(paths);
       [queue, progress] = await Promise.all([
         readImageRevisionQueue(paths),
         readImageRevisionProgress(paths)
@@ -60,13 +65,18 @@ export const createGalleryMutationGuard = ({ assertRootIdentityUnchanged }) => {
       });
     }
     const terminal = new Set(['completed', 'failed']);
+    const cancelled = new Set(demands.batches.filter((batch) => batch.state === 'cancelled').map((batch) => batch.batchId));
     const conflicting = queue.items.find((item) => {
       const state = progress.items[item.imageId];
+      if (cancelled.has(item.batchId) && !['generating', 'claim_pending'].includes(state?.status)) return false;
       if (state && terminal.has(state.status)) return false;
       if (selected.has(item.sourceReference?.imageId ?? item.parentImageId)) return true;
       return item.promptRedraw?.referenceSnapshots?.some((reference) => selected.has(reference.imageId));
     });
-    if (conflicting) {
+    const selectedByDemand = demands.batches.some((batch) => batch.state !== 'cancelled'
+      && batch.items.some((item) => selected.has(item.selectedImageId)
+        && (!item.frozen || !terminal.has(progress.items[item.frozen.imageId]?.status))));
+    if (conflicting || selectedByDemand) {
       fail('GALLERY_IMAGE_IN_USE', '图片正在被返修、Prompt 重绘或衍生批次使用，任务结束后才能变更', {
         status: 409
       });

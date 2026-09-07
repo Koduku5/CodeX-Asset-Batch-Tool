@@ -22,8 +22,9 @@ const put = async (root, relative, bytes) => {
 };
 const run = async (script, args) => JSON.parse((await promisify(execFile)(process.execPath,
   [fileURLToPath(new URL(`../../engine/scripts/pipeline/${script}.mjs`, import.meta.url)), ...args], { windowsHide: true })).stdout);
-const complete = async (f, batch, bytes = png, beforeReconcile = async () => {}) => {
+const complete = async (f, batch, bytes = png, beforeReconcile = async () => {}, afterClaim = async () => {}) => {
   const { job } = await run('get_next_image_revision_job', [f.root, '--batch-id', batch.batchId]);
+  await afterClaim(job);
   const paths = getImageRevisionPaths(f.root);
   await writeFile(job.outputPath, bytes);
   await writeImagegenPromptEvidence({ evidenceRoot: paths.revisionCacheDir, evidencePath: paths.promptEvidencePath,

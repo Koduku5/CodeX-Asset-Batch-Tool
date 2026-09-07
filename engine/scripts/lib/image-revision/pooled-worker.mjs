@@ -1,3 +1,4 @@
+import { withDerivationClaimAdmission } from './derivation-batch-store.mjs';
 import {
   classifyTransientPipelineLockOwner,
   cleanText,
@@ -417,7 +418,13 @@ export const createPooledImageRevisionCoordinatorCapability = () => {
   const capability = Object.freeze({
     async claimNext(options) {
       requireCoordinatorCapability(this);
-      return claimGloballyScheduledImageRevisionWorker(options);
+      try {
+        return await withDerivationClaimAdmission(getImageRevisionPaths(options.root), options.batchId,
+          () => claimGloballyScheduledImageRevisionWorker(options));
+      } catch (error) {
+        if (error?.code === 'DERIVATION_BATCH_STOPPED') return { done: true, stopped: true };
+        throw error;
+      }
     },
     async rehydrateClaim(options) {
       requireCoordinatorCapability(this);

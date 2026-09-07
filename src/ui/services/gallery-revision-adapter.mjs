@@ -2,8 +2,36 @@ import {
   BATCH_ID, count, exactKeys, fail, projectId, requestedId, responseId,
   validatePoolConfig, validateRevisionBatchList, validateRevisionBatchStatus
 } from './gallery-adapter-contracts.mjs';
+import { validateDerivationBatch } from './gallery-derivation-batch-contract.mjs';
 
 export class GalleryRevisionAdapterBase {
+  async listDerivationBatches({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    return this.request(`/api/projects/${encodeURIComponent(id)}/gallery/derivation-batches`, { method: 'GET' }, (value) => {
+      if (value?.version !== 1 || value.projectId !== id || !Array.isArray(value.batches)) fail('INVALID_RESPONSE', '衍生批次列表无效');
+      const batches = value.batches.map(validateDerivationBatch);
+      if (batches.some((batch) => batch.projectId !== id)) fail('PROJECT_MISMATCH', '衍生批次不属于当前项目');
+      return { ...value, batches };
+    }, '读取衍生批次');
+  }
+
+  async createDerivationBatch({ projectId: requestedProjectId, ...input }) {
+    const id = projectId(requestedProjectId);
+    const result = await this.request(`/api/projects/${encodeURIComponent(id)}/gallery/derivation-batches`,
+      { method: 'POST', body: JSON.stringify(input), retryNetwork: true }, validateDerivationBatch, '启动衍生批次');
+    if (result.projectId !== id || result.batchId !== `rev-batch-${input.requestId}` || result.total !== input.items.length) fail('PROJECT_MISMATCH', '衍生批次与请求不一致');
+    return result;
+  }
+
+  async controlDerivationBatch({ projectId: requestedProjectId, batchId, action }) {
+    const id = projectId(requestedProjectId);
+    requestedId(batchId, '衍生批次', 'INVALID_DERIVATION', BATCH_ID);
+    if (!['pause', 'resume', 'cancel', 'retry'].includes(action)) fail('INVALID_DERIVATION', '衍生批次操作无效');
+    const result = await this.request(`/api/projects/${encodeURIComponent(id)}/gallery/derivation-batches/${batchId}/${action}`,
+      { method: 'POST' }, validateDerivationBatch, '更新衍生批次');
+    if (result.projectId !== id || result.batchId !== batchId) fail('PROJECT_MISMATCH', '衍生批次与请求不一致');
+    return result;
+  }
   async getGalleryPoolConfig({ projectId: requestedProjectId }) {
     const id = projectId(requestedProjectId);
     return this.request(`/api/projects/${encodeURIComponent(id)}/gallery/pool-config`, { method: 'GET' }, validatePoolConfig, '读取图库任务并发配置');

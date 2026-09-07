@@ -516,6 +516,7 @@ export const createServerServices = (options = {}) => {
     migrateProjectLayout: assertCurrentProjectLayoutV4
   }) : null;
   const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
+    reconcileDerivationBatches: (request) => galleryRevisionService.reconcileDerivationBatches(request),
     resolveProjectRoot,
     scanProjects: projectIndex.scanResolvedProjects,
     withGalleryAdmission: async (projectId, lane, operation) => {

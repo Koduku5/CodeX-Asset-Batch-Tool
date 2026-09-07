@@ -1,3 +1,4 @@
+import { withDerivationClaimAdmission } from '../../engine/scripts/lib/image-revision/derivation-batch-store.mjs';
 import {
   REVISION_BATCH_ID_PATTERN
 } from '../../engine/scripts/lib/image-revision/constants.mjs';
@@ -70,7 +71,8 @@ export function createGalleryRevisionSupervisor({
   migrateProjectLayout = null,
   recoveryPort = null,
   recoveryAdapter = null,
-  productionCoordinatorEnabled = false
+  productionCoordinatorEnabled = false,
+  reconcileDerivationBatches = async () => {}
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot is required');
   if (typeof scanProjects !== 'function') throw new TypeError('scanProjects is required');
@@ -170,12 +172,13 @@ export function createGalleryRevisionSupervisor({
     }
   };
 
-  const listBatches = async ({ projectId } = {}) => {
+  const listBatches = async ({ projectId, includeDerivationDemands = true } = {}) => {
     const snapshot = await withSnapshot(projectId);
     return Object.freeze({
       version: 2,
       projectId: snapshot.projectId,
-      batches: Object.freeze([...snapshot.statuses].reverse().map(Object.freeze))
+      batches: Object.freeze(snapshot.statuses.filter((status) => includeDerivationDemands
+        || !snapshot.derivationBatchIds.includes(status.batchId)).reverse().map(Object.freeze))
     });
   };
 
@@ -228,6 +231,9 @@ export function createGalleryRevisionSupervisor({
     }
   };
 
+  const beginAdmittedDispatch = async (input) => withDerivationClaimAdmission(
+    await resolveRoot(requireProjectId(input.projectId)), requireBatchId(input.batchId),
+    () => beginDispatchInternal(input));
   const beginDispatch = (input) => {
     if (productionCoordinatorEnabled) {
       fail(
@@ -235,14 +241,14 @@ export function createGalleryRevisionSupervisor({
         '图库 ImageGen 已由 App Server sidecar 接管，旧桌面派发入口不可回退'
       );
     }
-    return beginDispatchInternal(input);
+    return beginAdmittedDispatch(input);
   };
 
   const beginManagedDispatch = (input) => {
     if (!productionCoordinatorEnabled) {
       fail('MANAGED_GALLERY_DISPATCH_DISABLED', 'App Server sidecar 尚未启用');
     }
-    return beginDispatchInternal(input);
+    return beginAdmittedDispatch(input);
   };
 
   const markManualHandoff = async ({ projectId, batchId } = {}) => {
@@ -323,6 +329,9 @@ export function createGalleryRevisionSupervisor({
     for (const project of projects) {
       const projectId = project?.metadata?.projectId;
       if (!projectId || !project.rootPath) continue;
+      // Preparation failures are retained in the demand status. They must not
+      // prevent an unrelated revision batch from reaching its own admission.
+      await reconcileDerivationBatches({ projectId }).catch(() => {});
       const snapshot = await withSnapshot(projectId).catch(() => null);
       if (!snapshot) continue;
       // Elect one oldest dispatchable batch per lane while keeping cold-start relay single-flight.

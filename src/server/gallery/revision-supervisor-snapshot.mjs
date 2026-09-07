@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { readDerivationBatches, derivationExecutionAllowed, assertDerivationQueueMatches } from '../../../engine/scripts/lib/image-revision/derivation-batch-store.mjs';
 
 import {
   acquirePipelineLock,
@@ -139,6 +140,12 @@ export const createRevisionSupervisorSnapshotRunner = ({
         const store = validateSupervisorStore(rawStore);
         const before = canonicalSha256(store);
         const summaries = summarizeRevisionBatches(queue, progress);
+        const demands = await readDerivationBatches(paths);
+        assertDerivationQueueMatches(demands, queue);
+        for (const group of summaries.groups) {
+          const demand = demands.batches.find((batch) => batch.batchId === group.batchId);
+          if (demand) group.queueFingerprint = demand.requestFingerprint;
+        }
         const ownership = managedOwnership(managedSessions, now());
         const laneAllowed = {
           revision: admittedLane === 'gallery-revision' || Boolean(revisionAllowed),
@@ -158,6 +165,7 @@ export const createRevisionSupervisorSnapshotRunner = ({
             const pool = status.kind === 'derivation' ? derivationPool : revisionPool;
             return {
               ...status,
+              ...(!derivationExecutionAllowed(demands, status.batchId) ? { canDispatch: false, canRedispatch: false } : {}),
               concurrency: {
                 configured: pool.configuredConcurrency,
                 effective: pool.effectiveConcurrency
@@ -177,6 +185,7 @@ export const createRevisionSupervisorSnapshotRunner = ({
         return {
           projectId: id,
           statuses,
+          derivationBatchIds: demands.batches.map((batch) => batch.batchId),
           activeControllerLanes: ownership.activeControllerLanes
         };
       } catch (error) {

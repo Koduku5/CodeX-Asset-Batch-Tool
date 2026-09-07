@@ -4,7 +4,6 @@ import {
 import {
   createRevisionBatchId
 } from '../../engine/scripts/lib/image-revision/constants.mjs';
-import { selectImageRevisionJob } from '../../engine/scripts/lib/image-revision/job-selection.mjs';
 import { getImageRevisionPaths } from '../../engine/scripts/lib/image-revision/paths.mjs';
 import { recoverPooledImageRevisionBatch } from '../../engine/scripts/lib/image-revision/pooled-worker.mjs';
 import { readImageRevisionProgress } from '../../engine/scripts/lib/image-revision/progress-contracts.mjs';
@@ -16,12 +15,14 @@ import {
 } from '../../engine/scripts/lib/image-revision/queue-store.mjs';
 import { createDerivedGroupRevisionOperation } from './gallery-derivation-operations.mjs';
 import { createGalleryProductDerivation, adaptKnownProductSources } from './gallery-product-derivation.mjs';
+import { createGalleryDerivationBatchService } from './gallery-derivation-batch-service.mjs';
+import { createImageRevisionQueueItems } from '../../engine/scripts/lib/image-revision/queue-contracts.mjs';
+import { createGalleryRevisionStatus } from './gallery-revision/status.mjs';
 import { identifyCanonicalProjectRoot } from './gallery/path-safety.mjs';
 import { createProjectPreparationScheduler } from './gallery/preparation-scheduler.mjs';
 import { createPromptPreparationRecovery } from './gallery/preparation-recovery.mjs';
 import {
   GalleryRevisionServiceError,
-  batchState,
   fail,
   requireBatchId,
   requireImageIds,
@@ -59,7 +60,8 @@ export function createGalleryRevisionService({
   withCreationAdmission = async (_projectId, operation) => operation(),
   galleryConcurrency = 3,
   getGalleryConcurrency = async () => galleryConcurrency,
-  productionCoordinatorEnabled = false
+  productionCoordinatorEnabled = false,
+  derivationSubmitItem = undefined
 } = {}) {
   if (!galleryService || typeof galleryService.getRevisionSources !== 'function') {
     throw new TypeError('galleryService.getRevisionSources is required');
@@ -420,47 +422,22 @@ export function createGalleryRevisionService({
     const projectId = requireProjectId(request.projectId);
     return withCreationAdmission(projectId, () => derivations.createDerivation(request));
   };
-  const getBatchStatus = async ({ projectId, batchId } = {}) => {
-    const id = requireProjectId(projectId);
-    const batch = requireBatchId(batchId);
-    if (supervisor) {
-      const status = await supervisor.getBatch({ projectId: id, batchId: batch });
-      await preparationRecovery.resume({ projectId: id, statuses: [status] });
-      return status;
+  const derivationBatches = createGalleryDerivationBatchService({
+    galleryService, fail, supervisor, submitItem: derivationSubmitItem,
+    resolveProject: async (projectId) => {
+      requireProjectId(projectId);
+      await materializeProjectRuntime({ projectId });
+      return resolveRoot(projectId);
+    },
+    prepareItem: async (request, identity) => {
+      const prepared = await derivations.prepareDerivation(request, identity);
+      const { items } = await createImageRevisionQueueItems(prepared);
+      return items[0];
     }
-    const project = await resolveRoot(id);
-    const paths = getImageRevisionPaths(project.projectRoot);
-    let queue;
-    let progress;
-    try {
-      [queue, progress] = await Promise.all([readQueue(paths), readProgress(paths)]);
-    } catch (error) {
-      fail('REVISION_QUEUE_UNAVAILABLE', '返修批次状态暂时不可用', {
-        status: 503,
-        cause: error
-      });
-    }
-    const selection = selectImageRevisionJob({ queue, progress, batchId: batch });
-    await schedulePreparingQueueItems({
-      id,
-      project,
-      queue,
-      batchIds: new Set([batch])
-    });
-    return Object.freeze(batchState({ projectId: id, batchId: batch, selection }));
-  };
-
-  const listBatchStatuses = async ({ projectId } = {}) => {
-    if (!supervisor) fail('REVISION_SUPERVISOR_UNAVAILABLE', '返修批次列表暂时不可用', { status: 503 });
-    const id = requireProjectId(projectId);
-    const result = await supervisor.listBatches({ projectId: id });
-    await preparationRecovery.resume({
-      projectId: id,
-      statuses: result.batches,
-      completeSnapshot: true
-    });
-    return result;
-  };
+  });
+  const { getBatchStatus, listBatchStatuses } = createGalleryRevisionStatus({
+    supervisor, resolveRoot, readQueue, readProgress, preparationRecovery, schedulePreparingQueueItems
+  });
 
   const retryPreparation = async ({ projectId, batchId } = {}) => {
     const id = requireProjectId(projectId);
@@ -535,6 +512,10 @@ export function createGalleryRevisionService({
     createBatch,
     createDerivedGroupRevision,
     createDerivation,
+    createDerivationBatch: (request) => withCreationAdmission(requireProjectId(request.projectId), () => derivationBatches.create(request)),
+    listDerivationBatches: derivationBatches.list,
+    controlDerivationBatch: derivationBatches.control,
+    reconcileDerivationBatches: derivationBatches.reconcile,
     listDerivationPresets: derivations.listDerivationPresets,
     getBatchStatus,
     listBatchStatuses,

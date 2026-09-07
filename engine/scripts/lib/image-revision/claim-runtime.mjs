@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { withDerivationClaimAdmission } from './derivation-batch-store.mjs';
 
 import {
   PIPELINE_LOCK_PROTOCOL_VERSION,
@@ -186,7 +187,10 @@ const prepareClaimFiles = async (paths, item) => {
   return { source, output, sourceSnapshot };
 };
 
-export const claimImageRevisionJob = async ({
+export const claimImageRevisionJob = (input) => withDerivationClaimAdmission(input.paths, input.selected.item.batchId,
+  () => claimImageRevisionJobAdmitted(input));
+
+const claimImageRevisionJobAdmitted = async ({
   paths,
   selected,
   maybeFault = () => {},

@@ -201,6 +201,31 @@ export const createGalleryApiRouteHandler = (context) => {
       return;
     }
 
+    const demandControl = resource.match(/^derivation-batches\/(rev-batch-[a-f0-9]{32})\/(pause|resume|cancel|retry)$/u);
+    if (resource === 'derivation-batches' || demandControl) {
+      const service = services.galleryRevisionService;
+      if (!service?.createDerivationBatch) throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '衍生批次服务尚未启用');
+      try {
+        let data;
+        if (demandControl) {
+          requireMethod(request, 'POST');
+          await requireEmptyBody(request);
+          data = await service.controlDerivationBatch({ projectId, batchId: demandControl[1], action: demandControl[2] });
+        } else if (request.method === 'GET') {
+          await requireEmptyBody(request);
+          data = await service.listDerivationBatches({ projectId });
+        } else {
+          requireMethod(request, 'POST');
+          const input = exactRequestKeys(await readJsonBody(request, MAX_BATCH_BODY_BYTES),
+            ['items', 'requestId', 'instruction', 'parameters', 'presetId'], '衍生批次需求');
+          data = await service.createDerivationBatch({ ...input, projectId,
+            requestId: requireGalleryRequestId(input.requestId, HttpError) });
+        }
+        sendJson(response, request.method === 'POST' && !demandControl ? 202 : 200, { ok: true, data });
+      } catch (error) { throw serviceHttpError(error); }
+      return;
+    }
+
     const assetGroupsMatch = resource.match(/^assets\/([^/]{1,128})\/groups$/u);
     if (assetGroupsMatch) {
       requireMethod(request, 'GET');
