@@ -2505,7 +2505,11 @@ test('restart reconciles a durable cancel decision that crashed before clearing 
     }),
     cancelSealedRebuildPresetHandler: async () => { throw injected; }
   });
-  t.after(() => rm(f.root, { recursive: true, force: true }));
+  const supervisors = [f.supervisor];
+  t.after(async () => {
+    await Promise.all(supervisors.map((supervisor) => supervisor.shutdown()));
+    await rm(f.root, { recursive: true, force: true });
+  });
   await f.supervisor.start({
     projectId: 'project-a',
     mode: 'reuse-or-build',
@@ -2550,6 +2554,7 @@ test('restart reconciles a durable cancel decision that crashed before clearing 
   const deadlineAt = terminal.cancellation.deadlineAt;
 
   const restarted = f.createSupervisor();
+  supervisors.push(restarted);
   await restarted.getStatus({ projectId: 'project-a' });
   const reconciled = await eventually(async () => {
     const current = await restarted.getStatus({ projectId: 'project-a' });
@@ -2624,7 +2629,10 @@ test('rebuild freezes config after admission close and cancelling the pending re
       executionId: `execution-${'a'.repeat(32)}`
     })
   });
-  t.after(() => rm(f.root, { recursive: true, force: true }));
+  t.after(async () => {
+    await f.supervisor.shutdown();
+    await rm(f.root, { recursive: true, force: true });
+  });
   const original = await f.supervisor.start({
     projectId: 'project-a',
     mode: 'reuse-or-build',
