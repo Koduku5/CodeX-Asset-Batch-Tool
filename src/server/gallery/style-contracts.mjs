@@ -64,6 +64,7 @@ export const normalizeStyle = (value) => {
       imageId: reference.imageId, sha256: reference.sha256
     },
     createdAt: value.createdAt,
+    ...(value.entityName === undefined ? {} : { entityName: text(value.entityName, 1024) ? value.entityName : invalid() }),
     ...(value.legacyAssetKey === undefined ? {} : { legacyAssetKey: value.legacyAssetKey })
   };
 };

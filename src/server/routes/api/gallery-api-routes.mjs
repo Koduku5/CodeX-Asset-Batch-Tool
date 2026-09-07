@@ -41,6 +41,9 @@ export const createGalleryApiRouteHandler = (context) => {
           galleryStyleId: style.galleryStyleId, entityId: style.entityId, entity: style.entity,
           name: style.name, description: style.description, assetType: style.assetType,
           assetId: style.assetId, currentImageId: style.currentImageId,
+          creationSource: style.creationSource, firstFormalBinding: style.firstFormalBinding,
+          sourceReference: style.sourceReference,
+          currentImageSource: style.images.find((image) => image.imageId === style.currentImageId)?.crossSeasonSource ?? null,
           ...(style.coverImageId === undefined ? {} : { coverImageId: style.coverImageId })
         })) } });
       } catch (error) { throw serviceHttpError(error); }

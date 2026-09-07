@@ -68,7 +68,7 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
     if (!style) fail('GALLERY_STYLE_NOT_FOUND', '图库造型不存在', { status: 404 });
     return style;
   };
-  const registerStyle = async ({ projectId, style } = {}) => withReconciledIndex(projectId, async (snapshot) => {
+  const register = async ({ projectId, style } = {}, shared = false) => withReconciledIndex(projectId, async (snapshot) => {
     const context = { ...snapshot };
     const { styles, receiptsByKey } = await read(context);
     if (style?.legacyAssetKey !== undefined) {
@@ -76,6 +76,9 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
     }
     const galleryStyleId = style?.galleryStyleId ?? `style-${randomUUID().replaceAll('-', '')}`;
     const existing = styles.find((item) => item.galleryStyleId === galleryStyleId);
+    const metadata = await readSafeJson(context.projectRoot, join(context.projectRoot, '.ka/project.json'), { optional: true });
+    const localSeason = metadata?.projectId === context.id && metadata.seriesAssets?.enabled
+      ? metadata.seriesAssets.seasonNumber : null;
     const normalized = normalizeStyle({
       ...style, galleryStyleId,
       description: style?.description ?? '',
@@ -83,10 +86,17 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
       firstFormalBinding: style?.firstFormalBinding ?? null,
       createdAt: existing?.createdAt ?? clock().toISOString()
     });
+    if (!shared && normalized.creationSource.projectId === context.id && localSeason !== null) {
+      normalized.creationSource.seasonNumber = localSeason;
+      normalizeStyle(normalized);
+    }
     if (existing && !isDeepStrictEqual(existing, normalized)) {
       fail('GALLERY_STYLE_CONFLICT', '图库造型身份已登记其他内容', { status: 409 });
     }
-    if (!existing && normalized.sourceReference) {
+    if (shared && normalized.creationSource.projectId === context.id) {
+      fail('INVALID_GALLERY_STYLE', '跨季接入必须保留外季创作来源', { status: 422 });
+    }
+    if (!existing && normalized.sourceReference && !shared) {
       const reference = normalized.sourceReference;
       const source = styles.find((item) => item.galleryStyleId === reference.galleryStyleId);
       const receipt = [...(receiptsByKey.get(source?.legacyAssetKey) ?? []), ...(receiptsByKey.get(source?.galleryStyleId) ?? [])]
@@ -100,5 +110,15 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
     if (!existing) await save(context, [...styles, normalized]);
     return styleDto(normalized, context, receiptsByKey);
   });
-  return { listStyles, getStyle, registerStyle };
+  const attachSharedSource = ({ projectId, galleryStyleId, source }) => withReconciledIndex(projectId, async (snapshot) => {
+    const context = { ...snapshot };
+    const { styles } = await read(context);
+    const style = styles.find((item) => item.galleryStyleId === assertStyleId(galleryStyleId));
+    if (!style || context.importedStyleIds.has(galleryStyleId)) fail('GALLERY_STYLE_CONFLICT', '本季造型不可更新来源', { status: 409 });
+    const updated = normalizeStyle({ ...style, creationSource: source.creationSource,
+      firstFormalBinding: source.firstFormalBinding, sourceReference: source.sourceReference });
+    if (!isDeepStrictEqual(style, updated)) await save(context, styles.map((item) => item === style ? updated : item));
+  });
+  return { listStyles, getStyle, attachSharedSource, registerStyle: (input) => register(input),
+    registerSharedStyle: (input) => register(input, true) };
 };

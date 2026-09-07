@@ -40,8 +40,9 @@ export async function resolveStyleDerivation({ galleryService, projectId, batchI
     style = await galleryService.registerStyle({ projectId, style: {
       galleryStyleId: `style-${canonicalSha256(['style-derivation', projectId, batchId]).slice(0, 32)}`,
       entityId: sourceStyle.entityId, assetType: sourceStyle.assetType,
+      entityName: sourceStyle.entity.name,
       name: target.name, description: target.description,
-      creationSource: { seasonNumber: sourceStyle.creationSource.seasonNumber },
+      creationSource: { seasonNumber: sourceStyle.creationSource.projectId === projectId ? sourceStyle.creationSource.seasonNumber : null },
       sourceReference: { projectId, galleryStyleId: sourceStyle.galleryStyleId,
         imageId: source.imageId, sha256: source.sha256 }
     } });

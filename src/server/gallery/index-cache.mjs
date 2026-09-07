@@ -59,6 +59,7 @@ export const toIndexReceipt = (receipt) => Object.freeze({
   assetType: receipt.assetType,
   parentImageId: receipt.parentImageId,
   ...(receipt.imageOwner ? { imageOwner: receipt.imageOwner, sourceReference: receipt.sourceReference } : {}),
+  ...(receipt.crossSeasonSource ? { crossSeasonSource: receipt.crossSeasonSource } : {}),
   outputPurpose: receipt.outputPurpose ?? 'primary',
   derivation: receipt.derivation ?? null,
   backend: receipt.backend,
@@ -117,7 +118,7 @@ const normalizeIndexReceipt = (value) => {
   }
   const normalized = normalizeReceipt({
     ...value,
-    version: value.imageOwner ? 4 : 3,
+    version: value.crossSeasonSource ? 5 : value.imageOwner ? 4 : 3,
     kind: 'gallery-image-receipt',
     assetKey: value.storageAssetKey,
     assetId: value.storageAssetId,

@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdir, readFile, readdir, lstat, open } from 'node:fs/promises';
+import { mkdir, readFile, readdir, lstat } from 'node:fs/promises';
+import { publishSeriesImage } from './storage/series-image-publication.mjs';
 import { join } from 'node:path';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { withMergePartitionPublication } from './screenplay-pipeline/merge-lock-execution.mjs';
@@ -142,13 +143,7 @@ export class SeriesAssetLibrary {
       await mkdir(directory, { recursive: true });
       const target = join(directory, `${sha256}.png`);
       await assertSafeTargetChain(this.workspaceRoot, target, '系列图片');
-      let handle;
-      try {
-        handle = await open(target, 'wx', 0o600); await handle.writeFile(bytes); await handle.sync();
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-        if (createHash('sha256').update(await readFile(target)).digest('hex') !== sha256) fail('SERIES_IMAGE_INVALID', '历史图片内容校验失败');
-      } finally { await handle?.close(); }
+      await publishSeriesImage(this.workspaceRoot, target, bytes);
       if (!visual.images.some((image) => image.imageId === imageId && image.styleId === styleId)) {
         visual.images.push({ imageId, styleId, sha256 });
       }
@@ -172,6 +167,54 @@ export class SeriesAssetLibrary {
     const bytes = await readFile(path);
     if (createHash('sha256').update(bytes).digest('hex') !== entry.sha256 || !validatePngBytes(bytes)) fail('SERIES_IMAGE_INVALID', '系列图片校验失败');
     return bytes;
+  }
+  async publishGalleryStyle({ seriesId, projectId, style, image = null, bytes = null }) {
+    if (style.creationSource.projectId !== projectId) fail('SERIES_STYLE_AUTHORITY', '只有创作来源可以发布造型');
+    return withSeriesPublication(this.workspaceRoot, seriesId, async () => {
+      const data = await this.read(seriesId);
+      const before = JSON.stringify(data);
+      let visual = data.visuals.find((item) => item.galleryStyle?.creationSource.projectId === projectId
+        && item.galleryStyle.galleryStyleId === style.galleryStyleId);
+      visual ??= data.visuals.find((item) => item.sourceProjectId === projectId
+        && item.sourceAssetId === style.currentFormalBinding?.assetId && !item.retired);
+      if (!visual) {
+        const entityId = data.visuals.find((item) => item.galleryStyle?.creationSource.projectId === projectId
+          && item.galleryStyle.localEntityId === style.entityId)?.entityId ?? style.entityId;
+        if (!data.entities.some((item) => item.entityId === entityId)) data.entities.push({
+          entityId, name: style.entity.name, category: style.assetType, aliases: []
+        });
+        visual = { visualId: `visual-${style.galleryStyleId.slice(6)}`, version: 1, entityId,
+          sourceProjectId: projectId, sourceSeasonNumber: style.creationSource.seasonNumber,
+          sourceAssetId: style.firstFormalBinding?.assetId ?? null, images: [], evidenceIds: [] };
+        data.visuals.push(visual);
+      }
+      visual.galleryStyle = { galleryStyleId: style.galleryStyleId, entityId: visual.entityId,
+        localEntityId: style.entityId, name: style.name, description: style.description, assetType: style.assetType,
+        entityName: style.entity.name, creationSource: style.creationSource, firstFormalBinding: style.firstFormalBinding,
+        sourceReference: style.sourceReference, createdAt: style.createdAt };
+      if (!style.firstFormalBinding) { visual.name = style.name; visual.scriptSetting = style.description; }
+      // Shared availability follows the source's adopted primary, never a candidate or a local copy.
+      if (image && bytes) {
+        if (!Buffer.isBuffer(bytes) || bytes.length > 32 * 1024 * 1024 || !validatePngBytes(bytes)
+          || createHash('sha256').update(bytes).digest('hex') !== image.sha256) fail('SERIES_IMAGE_INVALID', '造型主图校验失败');
+        const directory = join(await this.path(seriesId), 'images');
+        await assertSafeTargetChain(this.workspaceRoot, directory, '系列主图');
+        await mkdir(directory, { recursive: true });
+        const target = join(directory, `${image.sha256}.png`);
+        await assertSafeTargetChain(this.workspaceRoot, target, '系列主图');
+        await publishSeriesImage(this.workspaceRoot, target, bytes);
+        const published = { ...image, imageId: `image-${image.sha256}`, styleId: image.styleId ?? 'anime' };
+        if (!visual.images.some((item) => item.imageId === published.imageId)) visual.images.push(published);
+        visual.currentImage = published;
+        visual.galleryImageId = image.galleryImageId;
+        visual.provisional = false;
+      } else { delete visual.currentImage; delete visual.galleryImageId; }
+      if (JSON.stringify(data) !== before) {
+        data.revision++;
+        await writeJsonFileAtomic(join(await this.path(seriesId), 'library.json'), data);
+      }
+      return visual;
+    });
   }
   async pinImage({ seriesId, projectId, sealId, assetId, imageId, styleId }) {
     return withSeriesPublication(this.workspaceRoot, seriesId, async () => {

@@ -37,6 +37,7 @@ import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialo
 import { GalleryToolRail } from "@/features/gallery/gallery-tool-rail"
 import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
 import { SeriesReuseDialog } from "@/features/series/series-reuse-dialog"
+import { SeriesGalleryDialog } from '@/features/series/series-gallery-dialog'
 import type {
   GalleryAdapterLike,
   GalleryAsset,
@@ -271,6 +272,7 @@ export function GalleryDialog({
                   gallery.setLightboxOpen(false)
                   await gallery.refresh()
                 }} />}
+                {seriesEnabled && projectId && <SeriesGalleryDialog key={projectId} projectId={projectId} busy={projectBusy} onChanged={gallery.refresh} />}
                 <Button variant="outline" size="sm" onClick={() => {
                   setImportBoundAsset(null)
                   setImportOpen(true)
@@ -400,6 +402,7 @@ export function GalleryDialog({
       </Dialog>
 
       <GalleryLightbox
+        style={catalog.styles.find((style) => (style.assetId ?? style.galleryStyleId) === gallery.lightboxAsset?.assetId)}
         open={open && Boolean(gallery.lightboxAsset)}
         onOpenChange={gallery.setLightboxOpen}
         asset={gallery.lightboxAsset}

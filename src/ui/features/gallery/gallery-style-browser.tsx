@@ -4,13 +4,16 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import type { GalleryAssetType, GalleryStyle } from "./gallery-types"
+import { GalleryStyleProvenance } from './gallery-style-provenance'
 
 export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, selectedImageIds,
-  imageUrl, onOpen, onSelect, onDelete }: {
+  imageUrl, onOpen, onSelect, onDelete, renderActions, openEmpty = false }: {
   styles: readonly GalleryStyle[]; organized: boolean; query: string; enabledTypes: ReadonlySet<GalleryAssetType>
   selectedImageIds: ReadonlySet<string>; imageUrl: (id: string) => string
   onOpen: (style: GalleryStyle) => Promise<void>; onSelect: (style: GalleryStyle, checked: boolean) => Promise<void>
   onDelete: (style: GalleryStyle) => Promise<void>
+  renderActions?: (style: GalleryStyle) => React.ReactNode
+  openEmpty?: boolean
 }) {
   const [entityId, setEntityId] = React.useState<string | null>(null)
   const [limit, setLimit] = React.useState(48)
@@ -54,7 +57,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
           <button type="button" className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             aria-label={`打开 ${title}${collected ? " 主体" : " 造型"}`} onClick={() => {
               if (collected) { setEntityId(style.entityId); setLimit(48) }
-              else if (!(style.currentImageId ?? style.coverImageId)) setEmptyStyle(style)
+              else if (!openEmpty && !(style.currentImageId ?? style.coverImageId)) setEmptyStyle(style)
               else void run(() => onOpen(style))
             }}>
             <span className="grid h-40 place-items-center overflow-hidden bg-muted">
@@ -64,7 +67,9 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
             <span className="block truncate px-2 pt-2 text-xs font-semibold" title={title}>{title}</span>
             <span className="block truncate px-2 pb-2 text-[10px] text-muted-foreground">{collected ? `${group.length} 个造型` : style.assetId ?? "自由造型"}</span>
           </button>
+          {!collected && <div className="px-2 pb-2"><GalleryStyleProvenance style={style} /></div>}
           {collected ? <Button variant="ghost" size="sm" className="w-full" onClick={() => { setEntityId(style.entityId); setLimit(48) }}><FolderOpen />查看造型</Button>
+            : renderActions ? <div className="border-t p-2">{renderActions(style)}</div>
             : style.currentImageId && <div className="flex items-center justify-between border-t px-2 py-1">
               <StyleCheckbox checked={selectedImageIds.has(style.currentImageId)} label={`选择 ${title}`}
                 onChange={(checked, shift) => void run(() => selection(style, checked, shift))} />
@@ -77,6 +82,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
     <Dialog open={Boolean(emptyStyle)} onOpenChange={(open) => { if (!open) setEmptyStyle(null) }}>
       <DialogContent><DialogHeader><DialogTitle>{emptyStyle?.entity.name}·{emptyStyle?.name}</DialogTitle><DialogDescription>尚无主图</DialogDescription></DialogHeader>
         <p className="whitespace-pre-wrap break-words text-sm">{emptyStyle?.description || "尚无造型说明"}</p>
+        <GalleryStyleProvenance style={emptyStyle} />
       </DialogContent>
     </Dialog>
   </section>

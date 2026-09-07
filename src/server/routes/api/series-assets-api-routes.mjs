@@ -2,6 +2,20 @@ import { SeriesAssetLibrary } from '../../series-assets.mjs';
 
 export const handleSeriesAssetsApiRoute = async ({ request, response, pathname, services, context, withProjectIdle }) => {
   const { HttpError, requireMethod, readJsonBody, exactRequestKeys, serviceHttpError, sendJson } = context;
+  const galleryMatch = pathname.match(/^\/api\/projects\/([^/]+)\/series-assets\/gallery$/u);
+  if (galleryMatch) {
+    requireMethod(request, 'GET', 'PUT');
+    await services.ensureReady();
+    const gallery = services.seriesProductionService?.gallery;
+    if (!gallery) throw new HttpError(503, 'SERIES_UNAVAILABLE', '系列图库服务未启用');
+    try {
+      const input = request.method === 'PUT' ? exactRequestKeys(await readJsonBody(request),
+        ['action', 'galleryStyleId', 'expectedSourceImageId'], '接入系列造型') : null;
+      const data = input ? await gallery.take(galleryMatch[1], input) : await gallery.list(galleryMatch[1]);
+      sendJson(response, 200, { ok: true, data });
+    } catch (error) { throw serviceHttpError(error); }
+    return true;
+  }
   const seriesProductionMatch = pathname.match(/^\/api\/projects\/([^/]+)\/series-assets\/(production|review)$/u);
   if (seriesProductionMatch) {
     requireMethod(request, 'GET', 'PUT');

@@ -76,6 +76,7 @@ export const readFormalStyleIdentity = async (context, stored) => {
         firstFormalBinding: existing?.firstFormalBinding ?? { projectId: context.id,
           seasonNumber: series?.settings?.seasonNumber ?? null, assetType: asset.category, assetId: asset.assetId },
         createdAt: existing?.createdAt ?? new Date(0).toISOString(),
+        sourceReference: existing?.sourceReference ?? null,
         legacyAssetKey: `${asset.category}:${asset.assetId}` });
       if (bindings.has(galleryStyleId) && bindings.get(galleryStyleId).assetId !== asset.assetId) invalid();
       styles.set(galleryStyleId, style);

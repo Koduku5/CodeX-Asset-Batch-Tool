@@ -12,6 +12,7 @@ import {
   MAX_PROMPT_BYTES,
   MAX_REVISION_INSTRUCTION_BYTES,
   PROMPT_SOURCES,
+  PROJECT_ID_PATTERN,
   SHA256_PATTERN
 } from './constants.mjs';
 import { fail } from './errors.mjs';
@@ -152,14 +153,24 @@ export const makeGalleryBlobPath = (sha256) => {
 };
 
 export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null } = {}) => {
-  if (!isObject(receipt) || (receipt.version !== undefined && ![1, 2, 3, 4].includes(receipt.version))) {
+  if (!isObject(receipt) || (receipt.version !== undefined && ![1, 2, 3, 4, 5].includes(receipt.version))) {
     fail('INVALID_GALLERY_RECEIPT', '图库回执必须使用 v1、v2 或 v3 对象', { status: 422 });
   }
   let product = null;
   if (receipt.version === 4) {
     try { product = { imageOwner: validateImageOwner(receipt.imageOwner), sourceReference: validateProductReference(receipt.sourceReference) }; }
     catch (cause) { fail('INVALID_GALLERY_RECEIPT', 'v4 产物归属及参考无效', { status: 422, cause }); }
-  } else if (receipt.imageOwner || receipt.sourceReference) {
+  } else if (receipt.version === 5) {
+    const source = receipt.crossSeasonSource;
+    try {
+      product = { imageOwner: validateImageOwner(receipt.imageOwner) };
+      if (!isObject(source) || Object.keys(source).sort().join(',') !== 'galleryStyleId,imageId,projectId,sha256'
+        || !PROJECT_ID_PATTERN.test(source.projectId) || !/^style-[a-f0-9]{32}$/u.test(source.galleryStyleId)
+        || !IMAGE_ID_PATTERN.test(source.imageId) || !SHA256_PATTERN.test(source.sha256)
+        || receipt.sourceReference != null || product.imageOwner.purpose !== 'primary') throw new Error();
+      product.crossSeasonSource = Object.freeze({ ...source });
+    } catch (cause) { fail('INVALID_GALLERY_RECEIPT', 'v5 跨季接图来源无效', { status: 422, cause }); }
+  } else if (receipt.imageOwner || receipt.sourceReference || receipt.crossSeasonSource) {
     fail('INVALID_GALLERY_RECEIPT', '旧回执不支持独立产物字段', { status: 422 });
   }
   const asset = assetFrom(receipt);
@@ -246,7 +257,11 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
   }
   const backend = normalizeBackend(receipt.backend ?? receipt.origin?.backend);
   const originKind = normalizeOriginKind(receipt, backend);
-  if (product && (product.sourceReference.imageId === imageIdValue
+  if (receipt.version === 5 && (backend !== 'imported' || originKind !== 'cross_season'
+    || parentImageId !== null || derivation !== null || product.crossSeasonSource.sha256 !== digest)) {
+    fail('INVALID_GALLERY_RECEIPT', '跨季接图必须保留独立主图及来源指纹', { status: 422 });
+  }
+  if (receipt.version === 4 && (product.sourceReference.imageId === imageIdValue
     || !['derivation', 'revision', 'prompt_redraw'].includes(originKind)
     || (originKind === 'derivation' ? parentImageId !== null : parentImageId !== product.sourceReference.imageId
       || product.imageOwner.productId !== product.sourceReference.productId)
@@ -264,7 +279,7 @@ export const normalizeReceipt = (receipt, { snapshot, fallbackCreatedAt = null }
     fail('INVALID_GALLERY_RECEIPT', '外部导入回执缺少来源文件名或 importId', { status: 422 });
   }
   return Object.freeze({
-    version: product ? 4 : GALLERY_VERSION,
+    version: product ? receipt.version : GALLERY_VERSION,
     ...(product ?? {}),
     kind: 'gallery-image-receipt',
     imageId: imageIdValue,

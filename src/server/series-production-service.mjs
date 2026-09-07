@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { publishSeriesImage } from './storage/series-image-publication.mjs';
 import { join } from 'node:path';
 import { SeriesAssetLibrary, withSeriesPublication } from './series-assets.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { assertSafeTargetChain } from './software-workspace/path-safety.mjs';
 import { readCurrentFormalAssets } from './screenplay-pipeline/current-formal-assets.mjs';
 import { runProjectPipelineScript } from './codex-agent/pipeline-bridge.mjs';
+import { createSeriesGalleryService } from './series-gallery-service.mjs';
 const canonical = (value) => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
 const jsonSha256 = (value) => hash(JSON.stringify(canonical(value)));
@@ -27,6 +29,8 @@ export const readSeriesJson = async (root, path) => {
 export function createSeriesProductionService({ workspace, galleryService, galleryRevisionService,
   runDefaults = null, withIdle = (_id, operation) => operation() }) {
   const library = new SeriesAssetLibrary(workspace.workspaceRoot);
+  const gallery = galleryService?.listStyles ? createSeriesGalleryService({ workspace, galleryService,
+    acceptFormal: (projectId, assetId, expectedSourceImageId) => synchronize(projectId, { acceptAssetId: assetId, expectedSourceImageId }) }) : null;
   const running = new Map();
   const save = async (project, value) => {
     const path = seriesProductionPath(project.projectRoot);
@@ -46,7 +50,9 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       const previous = data.seasons.find((s) => s.projectId === project.projectId && s.sealId === usage.sourceFingerprint);
       const assets = [];
       for (const asset of usage.assets) {
-        const entityId = asset.historicalEntityId || stableId('entity', project.projectId, asset.internalEntityId);
+        const localEntityId = `entity-${hash(JSON.stringify([project.projectId, asset.internalEntityId])).slice(0, 32)}`;
+        const entityId = asset.historicalEntityId || data.visuals.find((visual) => visual.sourceProjectId === project.projectId
+          && visual.galleryStyle?.localEntityId === localEntityId)?.entityId || stableId('entity', project.projectId, asset.internalEntityId);
         let entity = data.entities.find((e) => e.entityId === entityId);
         if (!entity) {
           if (asset.historicalEntityId) throw new Error('历史实体不存在，请重新确认');
@@ -93,7 +99,8 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       const season = { projectId: project.projectId, seasonNumber: project.seriesAssets.seasonNumber,
         sealId: usage.sourceFingerprint, assets };
       for (const visual of data.visuals) {
-        if (visual.sourceProjectId === project.projectId && !assets.some((asset) => asset.visualId === visual.visualId)) visual.retired = true;
+        if (visual.sourceProjectId === project.projectId && (!visual.galleryStyle || visual.galleryStyle.firstFormalBinding)
+          && !assets.some((asset) => asset.visualId === visual.visualId)) visual.retired = true;
       }
       data.seasons = data.seasons.filter((s) => s.projectId !== project.projectId || s.sealId !== usage.sourceFingerprint);
       data.seasons.push(season);
@@ -133,10 +140,7 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       sourceAssetId: visual.sourceAssetId, sourceProjectId: visual.sourceProjectId,
       sourceGalleryImageId: image.galleryImageId, contentSha256: hash(bytes), image };
     await save(project, state.document);
-    try { await writeFile(target, bytes, { flag: 'wx' }); }
-    catch (error) {
-      if (error.code !== 'EEXIST' || hash(await readFile(target)) !== hash(bytes)) throw error;
-    }
+    await publishSeriesImage(project.projectRoot, target, bytes);
     await galleryService.registerReceipt({ projectId: project.projectId, receipt: {
       imageId, assetId: asset.assetId, assetName: asset.assetName, assetType: asset.category,
       assetKey: `${asset.category}:${asset.assetId}`, sourcePath: relativePath,
@@ -206,8 +210,9 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       gallery = await galleryService.list({ projectId });
     }
     for (const asset of usage.assets) {
-      const visual = data.visuals.find((v) => v.sourceAssetId === asset.assetId && v.entityId ===
-        (asset.historicalEntityId || stableId('entity', projectId, asset.internalEntityId)));
+      const registered = data.seasons.find((season) => season.projectId === projectId
+        && season.sealId === usage.sourceFingerprint)?.assets.find((item) => item.assetId === asset.assetId);
+      const visual = data.visuals.find((item) => item.visualId === registered?.visualId && item.entityId === registered?.entityId);
       if (!visual) continue;
       let state = document.assets[asset.assetId] ??= { assetId: asset.assetId, assetName: asset.assetName,
         importInstanceId: randomUUID(),
@@ -279,8 +284,12 @@ export function createSeriesProductionService({ workspace, galleryService, galle
         await writeJsonFileAtomic(join(project.projectRoot, 'cache/screenplay/series-usage.json'), usage);
       }
       if (asset.decision === 'reuse' && source && current && !state.temporaryImageId && !state.pendingImport) {
-        state.sourceUpdated = Boolean(image && state.sourceImageId && state.sourceImageId !== image.imageId);
+        state.sourceUpdated = Boolean(image && state.sourceImageId && (state.sourceGalleryImageId
+          ? state.sourceGalleryImageId !== image.galleryImageId : state.sourceImageId !== image.imageId));
         if (options.acceptAssetId === asset.assetId && state.sourceUpdated) {
+          if (options.expectedSourceImageId && image?.galleryImageId !== options.expectedSourceImageId) {
+            throw Object.assign(new Error('来源已再次更新，请刷新后选择'), { code: 'SERIES_SOURCE_CHANGED', status: 409 });
+          }
           const transient = { document, set pendingImport(value) { state.pendingImport = value; } };
           const imported = await ingest(project, asset, source, image, transient, { replace: true });
           if (imported) {
@@ -386,7 +395,11 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       .sort((a, b) => a.seriesAssets.seasonNumber - b.seriesAssets.seasonNumber);
     const results = [];
     for (const project of projects) {
-      try { results.push({ status: 'fulfilled', value: await sync(project.projectId) }); }
+      try {
+        const value = await sync(project.projectId);
+        if (gallery) await withSeriesOperation(project.projectId, () => gallery.sync(project.projectId));
+        results.push({ status: 'fulfilled', value });
+      }
       catch (reason) { results.push({ status: 'rejected', reason }); }
     }
     return results;
@@ -417,5 +430,11 @@ export function createSeriesProductionService({ workspace, galleryService, galle
     }
     return { ...usage, revision: jsonSha256(usage.bootstrap ? usage.assets : usage.decisions) };
   };
-  return { sync, syncAll, prepareGeneration, assertApiGenerationReady, review, read };
+  return { sync, syncAll, prepareGeneration, assertApiGenerationReady, review, read, gallery: gallery && {
+    list: async (projectId) => {
+      if (!(await workspace.getProject(projectId)).seriesAssets?.enabled) return gallery.list(projectId);
+      await syncAll(); return gallery.list(projectId);
+    },
+    take: (projectId, input) => withSeriesOperation(projectId, () => gallery.take(projectId, input))
+  } };
 }

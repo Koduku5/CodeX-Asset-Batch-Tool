@@ -53,14 +53,14 @@ export const styleDto = (style, context, receiptsByKey) => {
       : (receiptsByKey.get(key) ?? []).includes(receipt));
   const first = receipts[0];
   const currentFormalBinding = binding ? { assetId: binding.assetId, assetType: binding.assetType }
-    : first && (key || style.firstFormalBinding) && first.assetType !== 'external' ? {
+    : first && (key || style.firstFormalBinding?.projectId === context.id) && first.assetType !== 'external' ? {
     assetId: first.assetId, assetType: first.assetType
   } : null;
   return {
     ...publicStyle,
-    assetId: currentFormalBinding?.assetId ?? (key || style.firstFormalBinding ? first?.assetId : null) ?? null,
+    assetId: currentFormalBinding?.assetId ?? null,
     entity: context.entities?.get(style.entityId) ?? {
-      entityId: style.entityId, name: style.name, defaultStyleId: null, defaultReason: '来源尚未确认基础形态'
+      entityId: style.entityId, name: style.entityName ?? style.name, defaultStyleId: null, defaultReason: '来源尚未确认基础形态'
     },
     currentFormalBinding,
     currentImageId: receipts.find((receipt) => receipt.outputPurpose === 'primary'
@@ -79,6 +79,7 @@ export const styleDto = (style, context, receiptsByKey) => {
       relationshipVersion: receipt.imageOwner ? 2 : 1,
       parentImageId: receipt.parentImageId,
       sourceReference: receipt.sourceReference ?? null,
+      crossSeasonSource: receipt.crossSeasonSource ?? null,
       derivation: receipt.derivation,
       lineageStatus: receipt.lineageStatus,
       integrityStatus: receipt.integrityStatus,

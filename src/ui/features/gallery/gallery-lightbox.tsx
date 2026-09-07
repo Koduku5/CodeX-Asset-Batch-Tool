@@ -1,5 +1,7 @@
 import * as React from "react"
 import { GalleryReferenceDialog } from "./gallery-reference-dialog"
+import { GalleryStyleProvenance } from './gallery-style-provenance'
+import type { GalleryStyle } from './gallery-style-types'
 import {
   ArrowLeft,
   ChevronLeft,
@@ -128,6 +130,7 @@ function PromptPanel({
 }
 
 export function GalleryLightbox({
+  style,
   open,
   onOpenChange,
   asset,
@@ -158,6 +161,7 @@ export function GalleryLightbox({
   updatingImageId,
   notify,
 }: {
+  style?: GalleryStyle
   open: boolean
   onOpenChange: (open: boolean) => void
   asset: GalleryAsset | null
@@ -246,7 +250,7 @@ export function GalleryLightbox({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>{asset.assetName}</DialogTitle>
+            <DialogTitle>{asset.assetName}</DialogTitle><GalleryStyleProvenance style={style} />
             <DialogDescription>
               {imageGroupLoading ? "正在读取主图组与当前版本…" : imageGroupError || "主图组尚未就绪"}
             </DialogDescription>
@@ -272,7 +276,7 @@ export function GalleryLightbox({
         <DialogContent className="grid max-h-[min(92dvh,48rem)] max-w-[min(94vw,58rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
           <DialogHeader className="border-b px-5 py-4 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle>{asset.assetName}</DialogTitle>
+              <DialogTitle>{asset.assetName}</DialogTitle><GalleryStyleProvenance style={style} />
               <Badge variant="outline" className="font-mono">{asset.assetId.startsWith("style-") ? "自由造型" : asset.assetId}</Badge>
             </div>
             <DialogDescription className="sr-only">选择要查看的图片。</DialogDescription>
@@ -304,7 +308,7 @@ export function GalleryLightbox({
                 <ArrowLeft />造型图片
               </Button>
             )}
-            <DialogTitle>{asset.assetName}</DialogTitle>
+            <DialogTitle>{asset.assetName}</DialogTitle><GalleryStyleProvenance style={style} />
             <Badge variant="outline" className="font-mono">{asset.assetId.startsWith("style-") ? "自由造型" : asset.assetId}</Badge>
             <VersionBadge version={selectedVersion} />
             {hasIntegrityFailure && <Badge variant="destructive">{GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]}</Badge>}
