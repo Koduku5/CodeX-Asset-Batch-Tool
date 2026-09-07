@@ -1,5 +1,6 @@
 import type { MultiSeasonGroup } from '@/features/workbench/multi-season-types'
 import { controlAdapter } from '@/features/workbench/workbench-adapters'
+import { validateSeasonMigrationPreview } from './season-migration-contract.mjs'
 
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const id = (value: unknown) => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value)
@@ -28,7 +29,7 @@ export function validateMultiSeasonNavigation(value: unknown): { groups: MultiSe
 export const multiSeasonRequest = async (suffix = '', method = 'GET', body?: unknown) =>
   controlAdapter.requestJson(`/api/multi-season-projects${suffix}`, {
     method, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  }, method === 'GET' ? validateMultiSeasonNavigation : (value: unknown) => {
+  }, suffix === '/preflight' ? validateSeasonMigrationPreview : method === 'GET' ? validateMultiSeasonNavigation : (value: unknown) => {
     if (!record(value) || typeof value.seriesId !== 'string') throw new Error('多季操作响应无效')
     return value
   }, '多季项目')

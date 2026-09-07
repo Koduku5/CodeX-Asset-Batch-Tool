@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { preflightSeasonMigration, seasonalAssetId, migrationFiles } from '../src/server/season-migration-preflight.mjs';
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { handleMultiSeasonApiRoute } from '../src/server/routes/api/multi-season-api-routes.mjs';
+import { validateSeasonMigrationPreview } from '../src/ui/services/season-migration-contract.mjs';
 
 const put = async (path, value) => { await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, JSON.stringify(value)); };
 async function fixture(t) {
@@ -75,6 +76,7 @@ test('public preview does not acquire a maintenance lease or mutate project file
       exactRequestKeys: (value) => value, serviceHttpError: (error) => error, workspaceHttpError: (error) => error,
       sendJson: (_response, _status, value) => { response = value; } } });
   assert.equal(response.data.assets.length, 2);
+  assert.equal(validateSeasonMigrationPreview(response.data).projectId, f.project.projectId);
   await f.put('.ka/state/gallery/current-publication.json', { version: 1, phase: 'installing' });
   await assert.rejects(preflightSeasonMigration(f.project, 1), { code: 'SEASON_EXECUTION_PENDING' });
 });
