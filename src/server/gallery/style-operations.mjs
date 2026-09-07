@@ -51,8 +51,11 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
   const listStyles = async ({ projectId } = {}) => withReconciledIndex(projectId, async (snapshot) => {
     const context = { ...snapshot };
     const { styles, receiptsByKey } = await read(context);
+    const managedKeys = new Set([...context.importedBindings.values()].map((binding) => `${binding.assetType}:${binding.assetId}`));
     return { version: 1, projectId: context.id,
-      styles: styles.filter((style) => !context.currentFormalIds
+      styles: styles.filter((style) => context.importedBindings.has(style.galleryStyleId)
+        || !(receiptsByKey.get(style.legacyAssetKey) ?? []).some((receipt) => managedKeys.has(receipt.assetKey)))
+        .filter((style) => !context.currentFormalIds
         || context.importedBindings.has(style.galleryStyleId)
         || !style.firstFormalBinding || style.firstFormalBinding.projectId !== context.id
         || context.currentFormalIds.has(context.lifecycle.assetAliases.assets[style.firstFormalBinding.assetId]

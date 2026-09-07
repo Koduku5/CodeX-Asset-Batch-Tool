@@ -46,9 +46,10 @@ export const adaptLegacyStyles = (context, stored) => {
 
 export const styleDto = (style, context, receiptsByKey) => {
   const { legacyAssetKey: key, ...publicStyle } = style;
-  const receipts = receiptsByKey.get(key) ?? [];
-  const first = receipts[0];
   const binding = context.importedBindings?.get(style.galleryStyleId);
+  const receipts = binding ? context.index.receipts.filter((receipt) => receipt.assetKey === `${binding.assetType}:${binding.assetId}`)
+    : receiptsByKey.get(key) ?? [];
+  const first = receipts[0];
   const currentFormalBinding = binding ? { assetId: binding.assetId, assetType: binding.assetType }
     : first && first.assetType !== 'external' ? {
     assetId: first.assetId, assetType: first.assetType

@@ -120,7 +120,7 @@ test('external asset workbook accepts one populated asset sheet and blank option
   assert.deepEqual(result.assets.世界观, undefined);
 });
 
-test('external asset workbook accepts no analysis sheet, minimal headers, ignored columns, and duplicate names', () => {
+test('external asset workbook accepts no analysis sheet, minimal headers and ignored columns', () => {
   const headersBySheet = Object.fromEntries(EXTERNAL_ASSET_SHEET_ORDER.map((name) => [name, requiredAssetHeaders]));
   headersBySheet.角色 = [...requiredAssetHeaders, '任意备注'];
   const result = validateExternalAssetWorkbookMatrices({
@@ -129,8 +129,8 @@ test('external asset workbook accepts no analysis sheet, minimal headers, ignore
       headersBySheet,
       rowsBySheet: {
         角色: [
-          ['CHAR-001-EP1', '林舟', '常服设定', '不会登记'],
-          ['CHAR-002-EP1', '林舟', '雨夜设定', '=NOW()']
+          ['CHAR-001-EP1', '林舟（常服）', '常服设定', '不会登记'],
+          ['CHAR-002-EP1', '林舟（雨衣）', '雨夜设定', '=NOW()']
         ]
       },
       formulasBySheet: {
@@ -140,8 +140,8 @@ test('external asset workbook accepts no analysis sheet, minimal headers, ignore
   });
   assert.equal(result.assetCount, 2);
   assert.deepEqual(result.assets.角色, [
-    { assetId: 'CHAR-001-EP1', assetName: '林舟', productionNotes: '常服设定', rowNumber: 2 },
-    { assetId: 'CHAR-002-EP1', assetName: '林舟', productionNotes: '雨夜设定', rowNumber: 3 }
+    { assetId: 'CHAR-001-EP1', assetName: '林舟（常服）', productionNotes: '常服设定', rowNumber: 2 },
+    { assetId: 'CHAR-002-EP1', assetName: '林舟（雨衣）', productionNotes: '雨夜设定', rowNumber: 3 }
   ]);
 });
 
@@ -366,7 +366,7 @@ test('external asset workbook rejects an all-empty set of asset sheets', () => {
   });
 });
 
-test('external asset registration validates duplicate names but still rejects duplicate IDs', () => {
+test('external asset registration rejects duplicate names and duplicate IDs', () => {
   const registration = {
     version: 1,
     source: 'external-workbook',
@@ -382,6 +382,8 @@ test('external asset registration validates duplicate names but still rejects du
       生物: [], 群演: [], 场景: [], 道具: []
     }
   };
+  assert.equal(validateExternalAssetRegistration(registration), false);
+  registration.assets.角色[1].assetName = '林舟（雨衣）';
   assert.equal(validateExternalAssetRegistration(registration), true);
   assert.equal(validateExternalAssetRegistration({ ...registration, assetCount: 1 }), false);
   assert.equal(validateExternalAssetRegistration({
@@ -404,15 +406,13 @@ test('external asset registration validates duplicate names but still rejects du
   assert.equal(validateExternalAssetRegistration(seasonalRegistration), true);
 });
 
-test('image queue allows duplicate names only for explicitly enabled external sources', async () => {
+test('image queue rejects duplicate names for both internal and external sources', async () => {
   await assert.rejects(
     buildImageQueueItems(duplicateNameQueueFixture()),
     /角色正式资产存在重复资产名称：林舟/u
   );
-  const result = await buildImageQueueItems(duplicateNameQueueFixture({ externalAssetSource: true }));
-  assert.deepEqual(result.items.map((item) => item.key), ['角色:CHAR-001-EP1', '角色:CHAR-002-EP1']);
-  assert.notEqual(result.items[0].outputPath, result.items[1].outputPath);
-  assert.notEqual(result.items[0].prompt, result.items[1].prompt);
+  await assert.rejects(buildImageQueueItems(duplicateNameQueueFixture({ externalAssetSource: true })),
+    /角色正式资产存在重复资产名称：林舟/u);
 });
 
 test('image queue accepts current formal asset IDs without an episode suffix', async () => {
@@ -443,7 +443,7 @@ test('image queue accepts current formal asset IDs without an episode suffix', a
 test('image queue preserves seasonal IDs only for explicitly enabled external sources', async () => {
   const recordsBySheet = new Map([['角色', [
     { assetId: 'CHR-001-S07', assetName: '袁基（常服）', productionNotes: '常服设定', rowNumber: 6 },
-    { assetId: 'CHR-002-S07', assetName: '袁基（常服）', productionNotes: '受伤设定', rowNumber: 7 }
+    { assetId: 'CHR-002-S07', assetName: '袁基（铠甲）', productionNotes: '甲胄设定', rowNumber: 7 }
   ]]]);
   await assert.rejects(
     buildImageQueueItems(duplicateNameQueueFixture({ recordsBySheet })),
@@ -463,11 +463,16 @@ test('image queue preserves seasonal IDs only for explicitly enabled external so
 
 test('rebuild batches use a new versioned output epoch while incremental batches keep canonical paths', async () => {
   const confirmedAt = '2026-08-25T10:00:00.000Z';
+  const recordsBySheet = new Map([['角色', [
+    { assetId: 'CHAR-001-EP1', assetName: '林舟（常服）', productionNotes: '常服设定', rowNumber: 2 }
+  ]]]);
   const incremental = await buildImageQueueItems(duplicateNameQueueFixture({
+    recordsBySheet,
     externalAssetSource: true,
     selectedBuiltinBatch: { completionPolicy: 'incremental', confirmedAt }
   }));
   const rebuild = await buildImageQueueItems(duplicateNameQueueFixture({
+    recordsBySheet,
     externalAssetSource: true,
     selectedBuiltinBatch: { completionPolicy: 'rebuild', confirmedAt }
   }));

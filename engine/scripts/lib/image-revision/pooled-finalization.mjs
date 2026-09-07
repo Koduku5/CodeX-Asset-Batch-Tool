@@ -18,6 +18,7 @@ import {
 } from "./file-contracts.mjs";
 import {
   resolveRevisionOutputPath,
+  revisionOutputRootFor,
   resolveRevisionSourcePath,
 } from "./paths.mjs";
 import {
@@ -46,7 +47,7 @@ export const preparePooledRevisionArtifacts = async ({
   const sourcePublication = await prepareRevisionSourcePublication(paths, item, source);
   const output = resolveRevisionOutputPath(paths, item.outputPath);
   const outputPublication = await prepareStagedImagegenOutputInstall({
-    outputRoot: paths.revisionOutputRoot,
+    outputRoot: revisionOutputRootFor(paths, output),
     outputPath: output.absolute,
     stagedPath: staged.path,
     expected: staged.snapshot,
@@ -119,7 +120,7 @@ export const commitPooledRevisionArtifacts = async ({
   const output = resolveRevisionOutputPath(paths, item.outputPath);
   const stored = prepared === null
     ? await installStagedImagegenOutput({
-        outputRoot: paths.revisionOutputRoot,
+        outputRoot: revisionOutputRootFor(paths, output),
         outputPath: output.absolute,
         stagedPath: staged.path,
         expected: staged.snapshot,

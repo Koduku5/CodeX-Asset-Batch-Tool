@@ -9,6 +9,7 @@ import {
   screenplayStoragePaths,
 } from "../project-storage-layout.mjs";
 import { IMAGE_REVISION_ASSET_FOLDERS, SHA256_PATTERN } from "./constants.mjs";
+import { isGalleryIdentityFolder } from "../gallery-output-layout.mjs";
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/u;
 
@@ -174,8 +175,12 @@ export const resolveGalleryBlobPath = (paths, sha256) => {
   return resolved;
 };
 
-export const makeRevisionOutputRelativePath = ({ assetId, assetType, imageId }) =>
-  path.posix.join(
+export const makeRevisionOutputRelativePath = ({ assetId, assetType, imageId, deliveryFolder }) => {
+  if (deliveryFolder !== undefined) {
+    if (!isGalleryIdentityFolder(deliveryFolder)) throw new Error("图库交付目录身份无效");
+    return path.posix.join("输出", "资产图", IMAGE_REVISION_ASSET_FOLDERS[assetType], deliveryFolder, `${assetId}_${imageId}.png`);
+  }
+  return path.posix.join(
     "输出",
     "资产图",
     "返修",
@@ -183,16 +188,29 @@ export const makeRevisionOutputRelativePath = ({ assetId, assetType, imageId }) 
     assetId,
     `${imageId}.png`,
   );
+};
 
 export const resolveRevisionOutputPath = (paths, relativePath) => {
   const resolved = resolveProjectRelativePath(paths, relativePath, "返修输出路径");
+  const parts = resolved.relative.split('/');
+  const groupedDelivery = parts.length === 6 && parts[0] === '输出' && parts[1] === '资产图'
+    && Object.values(IMAGE_REVISION_ASSET_FOLDERS).includes(parts[2])
+    && isGalleryIdentityFolder(`${parts[3]}/${parts[4]}`)
+    && /^[^/]+_img-[a-f0-9]{64}\.png$/u.test(parts[5]);
   if (
-    !isPathWithinOrSame(resolved.absolute, paths.revisionOutputRoot) ||
-    resolved.absolute === paths.revisionOutputRoot
+    !groupedDelivery && (!isPathWithinOrSame(resolved.absolute, paths.revisionOutputRoot) ||
+    resolved.absolute === paths.revisionOutputRoot)
   ) {
-    throw new Error(`返修输出必须位于 输出/资产图/返修：${resolved.relative}`);
+    throw new Error(`返修输出必须位于受控图库交付目录或 输出/资产图/返修：${resolved.relative}`);
   }
   return resolved;
+};
+
+export const revisionOutputRootFor = (paths, output) => {
+  const resolved = resolveRevisionOutputPath(paths, output.relative);
+  if (resolved.absolute !== output.absolute) throw new Error('返修输出路径与项目相对路径不一致');
+  return isPathWithinOrSame(resolved.absolute, paths.revisionOutputRoot)
+    ? paths.revisionOutputRoot : paths.imageOutputRoot;
 };
 
 export const workerReceiptRelativePath = (paths) =>

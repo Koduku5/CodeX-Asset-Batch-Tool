@@ -31,6 +31,7 @@ export const readWorkbookIdentity = async ({ projectRoot, document }) => {
     break;
   }
   const cells = new Map();
+  const outputIdentities = new Map();
   if (value) {
     const rows = imported ? value.rows : value.assets;
     if (!Array.isArray(rows) || imported && (!Array.isArray(value.entities) || !Array.isArray(value.styles))) throw new Error('主体与基础形态来源结构无效');
@@ -51,9 +52,16 @@ export const readWorkbookIdentity = async ({ projectRoot, document }) => {
         cells.set(row.assetId, [row.entityName, formLabel(row.assetName, row.entityName),
           row.decision === 'pending' ? '' : row.isDefault ? '是' : '否', row.internalEntityId, row.reason ?? '沿用提取归并结果']);
       }
+      const subject = cells.get(row.assetId)?.[0];
+      const form = imported ? cells.get(row.assetId)?.[1] : formLabel(asset.assetName ?? row.assetName, subject);
+      const entityId = imported ? row.entityId : row.historicalEntityId || row.internalEntityId;
+      const styleId = imported ? row.galleryStyleId : row.visualId || row.internalAssetId;
+      if (subject && form && entityId && styleId && (!imported || row.status === 'confirmed')) {
+        outputIdentities.set(row.assetId, { subject, form, entityId, styleId });
+      }
     }
   }
-  const result = { cells, snapshots };
+  const result = { cells, snapshots, outputIdentities };
   await assertWorkbookIdentityUnchanged(result);
   return result;
 };

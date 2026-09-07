@@ -450,9 +450,24 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
   if (assetCount === 0) errors.push(error('工作簿', 0, '资产数据', '至少需要填写一条资产记录'));
   if (assetCount > MAX_ASSETS) errors.push(error('工作簿', 0, '资产数据', `资产总数不能超过 ${MAX_ASSETS}`));
   if (errors.length) throw new ExternalAssetWorkbookValidationError(errors);
+  const identityRows = extractExplicitIdentityRows(sheets, assets, FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT);
+  const assetNames = new Set();
+  const forms = new Set();
+  const recordsById = new Map(Object.values(assets).flat().map((asset) => [asset.assetId, asset]));
+  for (const row of identityRows) {
+    const record = recordsById.get(row.assetId);
+    const nameKey = JSON.stringify([row.category, record.assetName]);
+    const formKey = row.subjectName && row.formName ? JSON.stringify([row.category, row.subjectName, row.formName]) : null;
+    if (assetNames.has(nameKey) || formKey && forms.has(formKey)) {
+      errors.push(error(row.sheetName, row.rowNumber, '资产名称', '同一主体存在重复造型，请合并重复行后重新导入'));
+    }
+    assetNames.add(nameKey);
+    if (formKey) forms.add(formKey);
+  }
+  if (errors.length) throw new ExternalAssetWorkbookValidationError(errors);
   return Object.freeze({
     assetCount,
-    identityRows: extractExplicitIdentityRows(sheets, assets, FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT),
+    identityRows,
     assets: Object.freeze(Object.fromEntries(EXTERNAL_ASSET_SHEET_ORDER.map((name) => [name, Object.freeze([...assets[name]])])))
   });
 };
@@ -514,6 +529,7 @@ export const validateExternalAssetRegistration = (value, { sheetOrder = EXTERNAL
   for (const sheetName of sheetOrder) {
     const records = value.assets[sheetName];
     if (!Array.isArray(records)) return false;
+    const names = new Set();
     for (const record of records) {
       const requiredKeys = ['assetId', 'assetName', 'productionNotes', 'rowNumber'];
       const allowedKeys = new Set([...requiredKeys, 'appearanceCount', 'scriptSetting', 'importance']);
@@ -530,13 +546,14 @@ export const validateExternalAssetRegistration = (value, { sheetOrder = EXTERNAL
         || (Object.hasOwn(record, 'appearanceCount')
           && (!Number.isInteger(record.appearanceCount) || record.appearanceCount < 0))
         || !Number.isInteger(record.rowNumber) || record.rowNumber < 2
-        || ids.has(record.assetId)
+        || ids.has(record.assetId) || names.has(cleanText(record.assetName))
       ) return false;
       if (Object.hasOwn(record, 'importance')) {
         try { validateImportance(record.importance); } catch { return false; }
         if (record.importance.source !== 'external' || record.importance.assessmentId !== null) return false;
       }
       ids.add(record.assetId);
+      names.add(cleanText(record.assetName));
       count += 1;
     }
   }

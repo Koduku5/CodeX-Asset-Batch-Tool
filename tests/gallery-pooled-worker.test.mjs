@@ -123,7 +123,8 @@ const deferred = () => {
 };
 
 const makeGalleryPublicationFixture = async (suffix, {
-  lane = 'gallery-revision'
+  lane = 'gallery-revision',
+  confirmedStyle = false
 } = {}) => {
   const root = await mkdtemp(path.join(os.tmpdir(), `ka-gallery-gated-${suffix}-`));
   const paths = getImageRevisionPaths(root);
@@ -137,6 +138,13 @@ const makeGalleryPublicationFixture = async (suffix, {
   const source = resolveRevisionSourcePath(paths, sourcePath);
   const snapshot = await readRevisionSourceSnapshot(paths, source);
   const projectRootIdentity = await readProjectRootIdentity(paths);
+  if (confirmedStyle) {
+    await mkdir(path.join(root, 'cache/screenplay'), { recursive: true });
+    await writeFile(path.join(root, 'cache/screenplay/asset-identity-usage.json'), JSON.stringify({
+      version: 1, assets: [{ assetId, category: assetType, internalEntityId: 'subject-a', internalAssetId: 'style-a',
+        entityName: '主体', assetName: '主体（造型）', isDefault: true, decision: 'new', reason: '已确认' }]
+    }));
+  }
   const batchId = `rev-batch-${suffix.repeat(32)}`;
   await enqueueImageRevisionBatch({
     skillRoot: root,
@@ -144,7 +152,7 @@ const makeGalleryPublicationFixture = async (suffix, {
     requests: [{
       assetKey: `${assetType}:${assetId}`,
       assetId,
-      assetName: `项目阻断道具 ${suffix}`,
+      assetName: confirmedStyle ? '主体（造型）' : `项目阻断道具 ${suffix}`,
       assetType,
       parentImageId: `img-${suffix.repeat(64)}`,
       sourcePath,
@@ -237,6 +245,23 @@ const blockGalleryProject = (gate, fixture) => gate.blockProject({
     createdAt: '2026-08-29T00:00:00.000Z',
     availableActions: ['recheck_quarantined_result', 'discard_quarantined_result']
   }
+});
+
+for (const [index, lane] of ['gallery-revision', 'gallery-derivation'].entries()) test(`confirmed style ${lane} enqueues, claims and publishes in its identity delivery folder`, async (t) => {
+  const fixture = await makeGalleryPublicationFixture(index ? '7' : '8', { lane, confirmedStyle: true });
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  assert.match(fixture.outputAbsolute.replaceAll('\\', '/'), /主体--[a-f0-9]{16}\/造型--[a-f0-9]{16}\/.*_img-/u);
+  await galleryCoordinatorCapability.settleCompleted({
+    root: fixture.root, executionId: fixture.executionId, batchId: fixture.batchId, slot: 1,
+    concurrency: 3, claimFence: fixture.claimFence, generatedPath: fixture.generatedPath,
+    generatedImageRoot: fixture.generatedImageRoot, sessionRoots: fixture.sessionRoots
+  });
+  const state = (await readImageRevisionProgress(fixture.paths)).items[fixture.imageId];
+  assert.equal(state.status, 'completed');
+  assert.deepEqual(await readFile(fixture.outputAbsolute), PNG);
+  const receipt = JSON.parse(await readFile(path.join(fixture.root, state.galleryReceiptPath), 'utf8'));
+  assert.equal(receipt.outputPath, state.outputPath);
+  assert.equal(receipt.imageId, fixture.imageId);
 });
 
 const galleryFormalPublicationPaths = (fixture) => {

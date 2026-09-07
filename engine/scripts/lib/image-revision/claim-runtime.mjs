@@ -33,6 +33,7 @@ import {
 } from "./receipt-contracts.mjs";
 import {
   resolveRevisionOutputPath,
+  revisionOutputRootFor,
   resolveRevisionSourcePath,
   workerReceiptRelativePath,
   promptEvidenceRelativePath,
@@ -73,7 +74,7 @@ const assertLockMatchesItem = (lock, item) => {
 };
 
 const classifyOutput = async (paths, output) => {
-  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute);
+  await assertSafeOutputPath(revisionOutputRootFor(paths, output), output.absolute);
   let stat;
   try {
     stat = await fs.lstat(output.absolute);

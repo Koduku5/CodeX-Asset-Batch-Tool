@@ -9,6 +9,7 @@ import {
 import { activeTrashedImageIds, writeBindingState } from './lifecycle-state.mjs';
 import { makeAssetKey, makeImportedImageId, normalizeReceipt } from './receipt-contracts.mjs';
 import { assertProjectId, findReceipt, normalizeClock } from './service-contracts.mjs';
+import { readGalleryOutputLayout } from '../../../engine/scripts/lib/gallery-output-layout.mjs';
 
 const assertExternalAssetNotTrashed = (context, rawReceipts, assetKey) => {
   const trashedImageIds = activeTrashedImageIds(context.lifecycle.trash);
@@ -103,11 +104,17 @@ export const createGalleryExternalAssetOperations = ({
         });
         context.purgeTombstones.assertMutable(importedImageId);
 
+        const outputLayout = target ? await readGalleryOutputLayout(context.projectRoot, [{
+          assetId: target.assetId, category: target.assetType, assetName: target.assetName
+        }]) : null;
+        const folder = outputLayout?.folders.get(target.assetId);
         const targetRelative = [
           ...IMAGE_OUTPUT_RELATIVE_ROOT,
-          TYPE_DIRECTORIES.external,
-          `${externalAssetId}.png`
+          TYPE_DIRECTORIES[folder ? target.assetType : 'external'],
+          ...(folder ? [folder] : []),
+          `${folder ? `${target.assetId}_` : ''}${externalAssetId}.png`
         ].join('/');
+        await outputLayout?.assertUnchanged();
         const published = await publishImportedOutput(
           context,
           normalizedSourcePath,

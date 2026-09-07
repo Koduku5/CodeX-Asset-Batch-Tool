@@ -25,6 +25,7 @@ import {
   validateImageDerivationPresetSnapshot,
 } from "./derivation-presets.mjs";
 import { readProjectRootIdentity, readRevisionSourceSnapshot } from "./file-contracts.mjs";
+import { readGalleryOutputLayout } from "../gallery-output-layout.mjs";
 import {
   getImageRevisionPaths,
   makeRevisionOutputRelativePath,
@@ -143,8 +144,9 @@ export const buildPromptRedrawPrompt = ({ basePrompt, revisionInstruction }) => 
   return prompt;
 };
 
+const withDeliveryFolder = (item, keys) => Object.hasOwn(item, 'deliveryFolder') ? [...keys, 'deliveryFolder'] : keys;
 const fingerprintPayload = (item, keys = IMAGE_REVISION_ITEM_KEYS) => Object.fromEntries(
-  keys
+  withDeliveryFolder(item, keys)
     .filter((key) => key !== "inputFingerprint")
     .map((key) => [key, item[key]]),
 );
@@ -169,9 +171,10 @@ export const makeImageRevisionInputFingerprint = (item) =>
   });
 
 export const validateImageRevisionQueueItem = (value) => {
-  const isDerivation = hasExactKeys(value, IMAGE_DERIVATION_ITEM_KEYS);
-  const isPromptRedraw = hasExactKeys(value, IMAGE_PROMPT_REDRAW_ITEM_KEYS);
-  const hasRootIdentity = isPromptRedraw || isDerivation || hasExactKeys(value, IMAGE_REVISION_ITEM_KEYS);
+  if (!isObject(value)) throw new Error("图片返修队列项字段无效");
+  const isDerivation = hasExactKeys(value, withDeliveryFolder(value, IMAGE_DERIVATION_ITEM_KEYS));
+  const isPromptRedraw = hasExactKeys(value, withDeliveryFolder(value, IMAGE_PROMPT_REDRAW_ITEM_KEYS));
+  const hasRootIdentity = isPromptRedraw || isDerivation || hasExactKeys(value, withDeliveryFolder(value, IMAGE_REVISION_ITEM_KEYS));
   if (!hasRootIdentity && !hasExactKeys(value, LEGACY_IMAGE_REVISION_ITEM_KEYS)) {
     throw new Error("图片返修队列项字段无效");
   }
@@ -328,6 +331,9 @@ export const createImageRevisionQueueItems = async ({
   }
   if (!isIsoDateTime(now)) throw new Error("返修创建时间无效");
   const paths = getImageRevisionPaths(skillRoot);
+  const outputLayout = await readGalleryOutputLayout(skillRoot, requests.map((request) => ({
+    assetId: request?.assetId, category: request?.assetType, assetName: request?.assetName
+  })));
   const items = [];
   for (const request of requests) {
     if (!isObject(request)) throw new Error("返修请求必须是对象");
@@ -338,6 +344,7 @@ export const createImageRevisionQueueItems = async ({
       assetType: boundedString(request.assetType, "返修资产类型", 32),
     };
     assertRevisionAssetIdentity(identity);
+    const deliveryFolder = outputLayout.folders.get(identity.assetId);
     const imageId = cleanText(request.imageId) || createImageId();
     const parentImageId = cleanText(request.parentImageId);
     const source = resolveRevisionSourcePath(paths, request.sourcePath);
@@ -378,6 +385,7 @@ export const createImageRevisionQueueItems = async ({
       batchId,
       imageId,
       ...identity,
+      ...(deliveryFolder ? { deliveryFolder } : {}),
       parentImageId,
       sourcePath: source.relative,
       sourceSha256: sourceSnapshot.sha256,
@@ -390,7 +398,7 @@ export const createImageRevisionQueueItems = async ({
         : derivation?.operation === "derivation"
         ? buildImageDerivationPrompt({ basePrompt, presetSnapshot: derivation.presetSnapshot })
         : buildEffectiveRevisionPrompt({ basePrompt, revisionInstruction }),
-      outputPath: makeRevisionOutputRelativePath({ ...identity, imageId }),
+      outputPath: makeRevisionOutputRelativePath({ ...identity, imageId, deliveryFolder }),
       createdAt: now,
       ...(isPromptRedraw ? {
         operation: "prompt_redraw",
@@ -410,5 +418,6 @@ export const createImageRevisionQueueItems = async ({
   if (new Set(items.map((item) => item.imageId)).size !== items.length) {
     throw new Error("返修批次存在重复 imageId");
   }
+  await outputLayout.assertUnchanged();
   return { batchId, items };
 };

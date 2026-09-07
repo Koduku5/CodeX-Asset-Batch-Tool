@@ -267,7 +267,7 @@ test('actual Excel round trip preserves conflicting source identities instead of
   assert.ok(after.pending.every((row) => row.reasons.some((reason) => reason.includes('来源身份'))));
 });
 
-test('exact explicit names are category isolated, duplicate forms and missing columns stay pending', async (t) => {
+test('exact explicit names are category isolated and duplicate forms reject import without replacing current data', async (t) => {
   const f = await fixture(t);
   f.matrices.sheets[4].rows = [['资产ID', '道具名称', '视觉描述', '造型'], ['PROP-001', '林舟', '雕像', '常服']];
   f.matrices.sheets[0].rows.push(['CHAR-003', '林 舟', '常服', '另一个明确主体']);
@@ -276,10 +276,22 @@ test('exact explicit names are category isolated, duplicate forms and missing co
   assert.equal(view.groups.length, 3);
   assert.equal(new Set(view.groups.map((group) => group.entityId)).size, 3);
   f.matrices.sheets[0].rows.push(['CHAR-004', '林舟', '常服', '重复造型']);
+  await assert.rejects(f.upload(), { code: 'EXTERNAL_ASSET_WORKBOOK_INVALID' });
+  assert.deepEqual(await f.service.getIdentity({ projectId: 'p' }), view);
+  f.matrices.sheets[0].rows.pop();
   f.matrices.sheets[4].rows[0].pop(); f.matrices.sheets[4].rows[1].pop();
   await f.upload(); view = await f.service.getIdentity({ projectId: 'p' });
-  assert.equal(view.pending.length, 3);
+  assert.equal(view.pending.length, 1);
   assert.ok(view.pending.every((row) => row.entityId === null && row.galleryStyleId === null));
+});
+
+test('three-column import rejects the same subject and form even with different IDs and bracket styles', () => {
+  const sheets = ['角色', '生物', '群演', '场景', '道具'].map((name) => ({ name,
+    rows: [['资产ID', '资产名称', '制作说明'], ...(name === '角色' ? [
+      ['CHAR-001', '小明（校服）', '制作说明 A'], ['CHAR-002', '小明(校服)', '制作说明 B']
+    ] : [])] }));
+  assert.throws(() => validateExternalAssetWorkbookMatrices({ sheets }), (error) =>
+    error.code === 'EXTERNAL_ASSET_WORKBOOK_INVALID' && error.errors.some((item) => item.reason.includes('重复造型')));
 });
 
 test('Gallery reads the same imported stable styles before and after image registration without duplicating its catalog', async (t) => {

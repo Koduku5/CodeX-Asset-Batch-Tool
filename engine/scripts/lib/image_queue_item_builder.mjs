@@ -14,6 +14,7 @@ import {
 } from "./pipeline_runtime.mjs";
 import { composeApiPrompt } from "./image_queue_prompt_builder.mjs";
 import { compileFinalBuiltinPrompt } from "./image-job/final-request.mjs";
+import { readGalleryOutputLayout } from "./gallery-output-layout.mjs";
 
 const IMAGE_QUEUE_SCOPE_KEYS = Object.freeze([
   "version",
@@ -204,6 +205,9 @@ export async function buildImageQueueItems({
   selectedBuiltinBatch,
   skillRoot,
 }) {
+    const types = { 角色: 'characters', 生物: 'creatures', 群演: 'extras', 场景: 'scenes', 道具: 'props' };
+    const outputLayout = await readGalleryOutputLayout(skillRoot, [...recordsBySheet].flatMap(([sheet, records]) =>
+      records.map((asset) => ({ ...asset, category: types[sheet] }))));
     const scopedKeys = scopeItemKeys === null ? null : new Set(scopeItemKeys);
     const classificationFailures = conditionMatching?.classificationFailures ?? [];
     const classificationFailureByKey = new Map(
@@ -227,7 +231,7 @@ export async function buildImageQueueItems({
       }
   
       let assetOrder = 0;
-      const assetNames = externalAssetSource ? null : new Set();
+      const assetNames = new Set();
       for (let recordIndex = 0; recordIndex < records.length; recordIndex += 1) {
         const record = records[recordIndex];
         const assetId = cleanText(record?.assetId);
@@ -249,9 +253,18 @@ export async function buildImageQueueItems({
         const outputFileName = `${assetId}_${safeFilePart(assetName)}.png`;
         const references = [];
         const referenceSnapshots = [];
-        let targetOutputFolder = outputFolder;
+        const identityFolder = outputLayout.folders.get(assetId);
+        const assetOutputFolder = identityFolder ? path.join(outputFolder, identityFolder) : outputFolder;
+        let targetOutputFolder = assetOutputFolder;
         if (referenceRedrawMode) {
-          const sourcePath = path.join(outputFolder, outputFileName);
+          let sourcePath = path.join(assetOutputFolder, outputFileName);
+          if (identityFolder) {
+            const exists = await fs.lstat(sourcePath).then(() => true).catch((error) => {
+              if (error.code === 'ENOENT') return false;
+              throw error;
+            });
+            if (!exists) sourcePath = path.join(outputFolder, outputFileName);
+          }
           const relativeSourcePath = path.relative(skillRoot, sourcePath).split(path.sep).join("/");
           let sourceBytes;
           let sourceStat;
@@ -281,6 +294,7 @@ export async function buildImageQueueItems({
             sha256: sha256(sourceBytes),
           });
           targetOutputFolder = resolveRedrawOutputFolder(route.outputFolder);
+          if (identityFolder) targetOutputFolder = path.join(targetOutputFolder, identityFolder);
         }
 
         // A rebuild is a new generation epoch, not a resume of the canonical
@@ -457,5 +471,6 @@ export async function buildImageQueueItems({
       }
     }
   
+  await outputLayout.assertUnchanged();
   return { counts, items, skippedMissingSources, skippedPending };
 }

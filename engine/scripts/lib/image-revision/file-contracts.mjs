@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { revisionOutputRootFor } from "./paths.mjs";
 
 import {
   assertSafeOutputPath,
@@ -98,12 +99,13 @@ export const assertPreparedRevisionSourceUnchanged = async (paths, item, prepare
 };
 
 export const ensureRevisionOutputParent = async (paths, output) => {
-  await assertSafeOutputPath(paths.imageOutputRoot, paths.revisionOutputRoot);
-  await fs.mkdir(paths.revisionOutputRoot, { recursive: true });
-  await assertSafeOutputPath(paths.imageOutputRoot, paths.revisionOutputRoot);
-  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute);
+  const outputRoot = revisionOutputRootFor(paths, output);
+  await assertSafeOutputPath(paths.skillRoot, outputRoot);
+  await fs.mkdir(outputRoot, { recursive: true });
+  await assertSafeOutputPath(paths.skillRoot, outputRoot);
+  await assertSafeOutputPath(outputRoot, output.absolute);
   await fs.mkdir(path.dirname(output.absolute), { recursive: true });
-  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute);
+  await assertSafeOutputPath(outputRoot, output.absolute);
   const parentStat = await fs.lstat(path.dirname(output.absolute));
   if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
     throw new Error(`返修输出父级不是安全文件夹：${path.dirname(output.absolute)}`);
@@ -111,7 +113,7 @@ export const ensureRevisionOutputParent = async (paths, output) => {
 };
 
 export const assertRevisionOutputAbsent = async (paths, output) => {
-  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute);
+  await assertSafeOutputPath(revisionOutputRootFor(paths, output), output.absolute);
   try {
     const stat = await fs.lstat(output.absolute);
     if (stat.isSymbolicLink()) throw new Error(`返修输出不能是符号链接：${output.relative}`);
@@ -123,7 +125,7 @@ export const assertRevisionOutputAbsent = async (paths, output) => {
 };
 
 export const readRevisionOutputSnapshot = async (paths, output) => {
-  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute, {
+  await assertSafeOutputPath(revisionOutputRootFor(paths, output), output.absolute, {
     targetMayBeMissing: false,
   });
   const info = await readValidatedPngInfo(output.absolute);
@@ -132,7 +134,7 @@ export const readRevisionOutputSnapshot = async (paths, output) => {
 };
 
 export const removeInvalidRevisionOutput = async (paths, output) => {
-  await assertSafeOutputPath(paths.revisionOutputRoot, output.absolute);
+  await assertSafeOutputPath(revisionOutputRootFor(paths, output), output.absolute);
   let before;
   try {
     before = await fs.lstat(output.absolute);
