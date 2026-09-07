@@ -14,6 +14,9 @@ export async function readSeasonAdoptedImages(root) {
     return JSON.parse(await fs.readFile(target, 'utf8'));
   };
   const migration = await read('.ka/state/series/migration.json');
+  const usage = await read('cache/screenplay/series-usage.json');
+  const derivations = new Set((usage?.settings?.enabled ? usage.assets : [])?.filter((asset) =>
+    asset.decision !== 'reuse' && asset.referenceVisualId).map((asset) => asset.assetId) ?? []);
   const images = new Map();
   if (migration && !migration.complete) throw new Error('项目转换尚未完成，请先恢复转换');
   if (migration?.version === 2 && migration.complete) {
@@ -43,7 +46,7 @@ export async function readSeasonAdoptedImages(root) {
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
   }
-  return { images, assertUnchanged: async () => {
+  return { images, derivations, assertUnchanged: async () => {
     for (const before of snapshots) {
       const after = await readStableFileSnapshot(before.target);
       if (before.exists !== after.exists || before.sha256 !== after.sha256) throw new Error('图库采用状态在准备队列期间变化，请重试');

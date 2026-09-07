@@ -162,7 +162,7 @@ export async function loadImageJobQueueContext({
       || Object.keys(queue.emptyDelivery).sort().join('|') !== 'assetCount|reason|version'
       || queue.emptyDelivery.version !== 1
       || !(queue.emptyDelivery.reason === 'no_validated_assets' && queue.emptyDelivery.assetCount === 0
-        || queue.emptyDelivery.reason === 'all_assets_adopted' && Number.isSafeInteger(queue.emptyDelivery.assetCount) && queue.emptyDelivery.assetCount > 0)
+        || ['all_assets_adopted', 'independent_derivation_required'].includes(queue.emptyDelivery.reason) && Number.isSafeInteger(queue.emptyDelivery.assetCount) && queue.emptyDelivery.assetCount > 0)
     ) {
       throw new Error('空出图队列缺少明确的 emptyDelivery 回执，请重新建立出图队列');
     }

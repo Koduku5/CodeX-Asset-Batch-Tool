@@ -55,7 +55,7 @@ test('series sync uses current internal production fields without requiring an E
   const old = { ...asset, assetName: '早期名称', productionNotes: '早期青色常服', scriptSetting: '早期描述' };
   const usagePath = join(project.projectRoot, 'cache/screenplay/series-usage.json');
   await writeJson(usagePath, { version: 1, settings: project.seriesAssets, sourceFingerprint: 'a'.repeat(64),
-    assets: [{ ...old, internalEntityId: 'person', internalAssetId: 'form', isDefault: true,
+    assets: [{ ...old, internalEntityId: 'person', entityName: '林舟', internalAssetId: 'form', isDefault: true,
       decision: 'new', historicalEntityId: '', visualId: '', referenceVisualId: '' }], pending: [] });
   const cumulativePath = join(project.projectRoot, 'cache/screenplay/累计记录/角色记录.json');
   await writeJson(cumulativePath, [{ ...old, entityId: 'person', keyEvidence: ['原文证据'] }]);

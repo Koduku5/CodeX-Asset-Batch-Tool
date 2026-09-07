@@ -8,6 +8,7 @@ import { assertSafeTargetChain } from './software-workspace/path-safety.mjs';
 import { readCurrentFormalAssets } from './screenplay-pipeline/current-formal-assets.mjs';
 import { runProjectPipelineScript } from './codex-agent/pipeline-bridge.mjs';
 import { createSeriesGalleryService } from './series-gallery-service.mjs';
+import { readGalleryOutputLayout } from '../../engine/scripts/lib/gallery-output-layout.mjs';
 const canonical = (value) => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
 const jsonSha256 = (value) => hash(JSON.stringify(canonical(value)));
@@ -26,7 +27,7 @@ export const readSeriesJson = async (root, path) => {
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 };
 
-export function createSeriesProductionService({ workspace, galleryService, galleryRevisionService,
+export function createSeriesProductionService({ workspace, galleryService,
   runDefaults = null, withIdle = (_id, operation) => operation() }) {
   const library = new SeriesAssetLibrary(workspace.workspaceRoot);
   const gallery = galleryService?.listStyles ? createSeriesGalleryService({ workspace, galleryService,
@@ -112,7 +113,7 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       return { data, season };
     });
 
-  const ingest = async (project, asset, visual, image, state, { replace = false, temporary = false } = {}) => {
+  const ingest = async (project, asset, visual, image, state, { replace = false } = {}) => {
     let bytes;
     try { bytes = await library.readImage(project.seriesAssets.seriesId, image.imageId); }
     catch (error) {
@@ -129,18 +130,21 @@ export function createSeriesProductionService({ workspace, galleryService, galle
     // were adopted before. A durable pending intent retains its exact identity.
     if (replace && !pendingImport) identity.push(randomUUID());
     const imageId = pendingImport?.imageId ?? stableId('img', ...identity);
-    const directory = join(project.projectRoot, '输出', '资产图', names[asset.category]);
+    const layout = await readGalleryOutputLayout(project.projectRoot, [asset]);
+    const folder = layout.folders.get(asset.assetId);
+    const directory = join(project.projectRoot, '输出', '资产图', names[asset.category], folder ?? '');
     await assertSafeTargetChain(project.projectRoot, directory, '跨季图片');
     await mkdir(directory, { recursive: true });
     // First import owns the standard delivery name; updates are versioned and setCurrent publishes the mirror.
-    const relativePath = ['输出', '资产图', names[asset.category],
+    const relativePath = ['输出', '资产图', names[asset.category], ...(folder ? [folder] : []),
       `${asset.assetId}_${safeName(asset.assetName)}${replace ? `_${imageId.slice(-12)}` : ''}.png`].join('/');
     const target = join(project.projectRoot, relativePath);
     await assertSafeTargetChain(project.projectRoot, target, '跨季主图');
-    state.pendingImport = { imageId, sourceImageId: image.imageId, temporary, relativePath, replace,
+    state.pendingImport = { imageId, sourceImageId: image.imageId, relativePath, replace,
       sourceAssetId: visual.sourceAssetId, sourceProjectId: visual.sourceProjectId,
       sourceGalleryImageId: image.galleryImageId, contentSha256: hash(bytes), image };
     await save(project, state.document);
+    await layout.assertUnchanged();
     await publishSeriesImage(project.projectRoot, target, bytes);
     await galleryService.registerReceipt({ projectId: project.projectId, receipt: {
       imageId, assetId: asset.assetId, assetName: asset.assetName, assetType: asset.category,
@@ -156,8 +160,7 @@ export function createSeriesProductionService({ workspace, galleryService, galle
     }
     return { imageId, sourceImageId: image.imageId, sourceAssetId: visual.sourceAssetId,
       sourceGalleryImageId: image.galleryImageId, contentSha256: hash(bytes),
-      sourceProjectId: visual.sourceProjectId, status: temporary ? 'needs_revision' : 'reused',
-      temporaryImageId: temporary ? imageId : null, pendingImport: null };
+      sourceProjectId: visual.sourceProjectId, status: 'reused', pendingImport: null };
   };
 
   const synchronize = async (projectId, options = {}) => {
@@ -210,7 +213,7 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       await save(project, document);
       gallery = await galleryService.list({ projectId });
     }
-    const localStyles = galleryService.listStyles && usage.assets.some((asset) => asset.creationSource)
+    let localStyles = galleryService.listStyles
       ? (await galleryService.listStyles({ projectId })).styles : [];
     for (const asset of usage.assets) {
       const registered = data.seasons.find((season) => season.projectId === projectId
@@ -222,17 +225,25 @@ export function createSeriesProductionService({ workspace, galleryService, galle
         category: asset.category, status: 'unpictured', decision: asset.decision,
         referenceVisualId: asset.referenceVisualId || null };
       state.assetName = asset.assetName;
+      if (state.temporaryImageId || state.pendingImport?.temporary) {
+        state.legacyReferenceImageId = state.temporaryImageId ?? state.pendingImport.imageId;
+        if (state.imageId === state.legacyReferenceImageId) delete state.imageId;
+        delete state.temporaryImageId;
+        if (state.pendingImport?.temporary) state.pendingImport = null;
+        delete state.revisionBatchId;
+      }
       if (state.pendingImport?.image) {
         const intent = state.pendingImport;
         const transient = { document, set pendingImport(value) { state.pendingImport = value; } };
         Object.assign(state, await ingest(project, asset, intent, intent.image, transient,
-          { replace: Boolean(intent.replace), temporary: Boolean(intent.temporary) }));
+          { replace: Boolean(intent.replace) }));
         gallery = await galleryService.list({ projectId });
+        if (galleryService.listStyles) localStyles = (await galleryService.listStyles({ projectId })).styles;
       }
       const boundStyle = localStyles.find((style) => style.currentFormalBinding?.assetId === asset.assetId);
-      const displayed = boundStyle?.currentImageId ? { currentImageId: boundStyle.currentImageId, versions: boundStyle.images }
+      const displayed = boundStyle ? { currentImageId: boundStyle.currentImageId, versions: boundStyle.images }
         : gallery.assets.find((a) => a.assetId === asset.assetId);
-      const current = displayed?.currentImageId;
+      const current = displayed?.currentImageId === state.legacyReferenceImageId ? null : displayed?.currentImageId;
       const currentVersion = displayed?.versions?.find((v) => v.imageId === current);
       if (currentVersion?.crossSeasonSource && !state.sourceImageId) {
         state.sourceImageId = `image-${currentVersion.crossSeasonSource.sha256}`;
@@ -240,8 +251,8 @@ export function createSeriesProductionService({ workspace, galleryService, galle
         state.status = 'reused';
       }
       const localMissing = Boolean(current ? currentVersion && currentVersion.integrityStatus !== 'available'
-        : state.imageId || state.temporaryImageId);
-      state.hasGalleryEntry = Boolean(displayed);
+        : state.imageId);
+      state.hasGalleryEntry = Boolean(displayed?.versions?.length);
       state.missingImage = localMissing ? 'local' : null;
       if (visual.sourceProjectId === projectId && Boolean(visual.currentImageMissing) !== localMissing) {
         await withSeriesPublication(workspace.workspaceRoot, data.seriesId, async () => {
@@ -256,17 +267,11 @@ export function createSeriesProductionService({ workspace, galleryService, galle
       if (localMissing) continue;
       if (state.pendingImport && current === state.pendingImport.imageId) {
         Object.assign(state, { ...state.pendingImport,
-          status: state.pendingImport.temporary ? 'needs_revision' : 'reused',
-          temporaryImageId: state.pendingImport.temporary ? current : null, pendingImport: null });
+          status: 'reused', pendingImport: null });
       }
-      if (current && current !== state.temporaryImageId && !state.pendingImport) {
+      if (current && current !== state.legacyReferenceImageId && !state.pendingImport) {
         state.imageId = current;
         if (state.status !== 'reused') state.status = 'final';
-        if (state.temporaryImageId) {
-          state.baseImageId = state.temporaryImageId;
-          state.temporaryImageId = null;
-          state.sourceUpdated = false;
-        }
         if (visual.sourceProjectId === projectId && visual.galleryImageId !== current) {
           const { bytes } = await galleryService.readImage({ projectId, imageId: current });
           const season = data.seasons.find((s) => s.projectId === projectId && s.sealId === usage.sourceFingerprint);
@@ -293,7 +298,7 @@ export function createSeriesProductionService({ workspace, galleryService, galle
         asset.productionNotes = source.productionNotes;
         await writeJsonFileAtomic(join(project.projectRoot, 'cache/screenplay/series-usage.json'), usage);
       }
-      if (asset.decision === 'reuse' && source && current && !state.temporaryImageId && !state.pendingImport) {
+      if (asset.decision === 'reuse' && source && current && !state.pendingImport) {
         state.sourceUpdated = Boolean(image && state.sourceImageId && (state.sourceGalleryImageId
           ? state.sourceGalleryImageId !== image.galleryImageId : state.sourceImageId !== image.imageId));
         if (options.acceptAssetId === asset.assetId && state.sourceUpdated) {
@@ -308,28 +313,23 @@ export function createSeriesProductionService({ workspace, galleryService, galle
           }
         }
       } else if (source && !current) {
-        if (!image) {
-          state.status = 'waiting_source';
-          state.sourceAssetId = source.sourceAssetId;
-          state.missingImage = 'source';
+        state.sourceAssetId = source.sourceAssetId;
+        state.referenceImageId = image?.galleryImageId ?? null;
+        if (asset.decision !== 'reuse') {
+          const available = image && await library.readImage(project.seriesAssets.seriesId, image.imageId)
+            .then(() => true, (error) => { if (['ENOENT', 'SERIES_IMAGE_INVALID'].includes(error.code)) return false; throw error; });
+          state.status = available ? 'awaiting_derivation' : 'waiting_source';
+          state.missingImage = available ? null : 'source';
+        } else if (!image) {
+          state.status = 'waiting_source'; state.missingImage = 'source';
         } else {
-          // Store intent in the durable per-asset object before registering its immutable receipt.
           const transient = { document, set pendingImport(value) { state.pendingImport = value; } };
-          const imported = await ingest(project, asset, source, image, transient,
-            { temporary: asset.decision !== 'reuse' });
+          const imported = await ingest(project, asset, source, image, transient);
           if (imported) Object.assign(state, imported, { hasGalleryEntry: true });
-          else Object.assign(state, { status: 'waiting_source', sourceAssetId: source.sourceAssetId, missingImage: 'source' });
+          else Object.assign(state, { status: 'waiting_source', missingImage: 'source' });
         }
       }
-      if (state.temporaryImageId && current === state.temporaryImageId) {
-        const versions = await galleryService.listVersions({ projectId, assetId: asset.assetId });
-        if (versions.versions?.some((version) => version.reviewStatus === 'pending' || version.status === 'pending')) state.status = 'awaiting_adoption';
-        else if (state.status === 'final') state.status = 'needs_revision';
-        if (state.revisionBatchId && state.status !== 'awaiting_adoption' && galleryRevisionService) {
-          const batch = await galleryRevisionService.getBatchStatus({ projectId, batchId: state.revisionBatchId });
-          if (batch.failed > 0 && !batch.pending && !['active', 'running'].includes(batch.status)) state.status = 'revision_failed';
-        }
-      }
+
     }
     await save(project, document);
     return { assets: Object.values(document.assets), pending: usage.pending ?? [] };
@@ -350,47 +350,16 @@ export function createSeriesProductionService({ workspace, galleryService, galle
     if (!(await workspace.getProject(projectId)).seriesAssets?.enabled) return { assets: [], pending: [] };
     return withSeriesOperation(projectId, () => synchronize(projectId, options));
   };
+  // Ordinary production only synchronizes reuse. Target-style derivation is
+  // started explicitly through the independent gallery derivation batch.
   const prepareGeneration = async (projectId) => {
-    const project = await workspace.getProject(projectId);
-    if (!project.seriesAssets?.enabled) return;
-    return withSeriesOperation(projectId, async () => {
-      await synchronize(projectId);
-      const document = await readSeriesJson(project.projectRoot, seriesProductionPath(project.projectRoot));
-      if (!document) return;
-      const formal = await readSeriesFormal(project.projectRoot);
-      for (const state of Object.values(document.assets)) {
-        if (state.missingImage || !['needs_revision', 'revision_failed'].includes(state.status)) continue;
-        if (state.status === 'revision_failed' && state.revisionBatchId) {
-          const batch = await galleryRevisionService.getBatchStatus({ projectId, batchId: state.revisionBatchId });
-          // Terminal failures remain visible for review and must not block unrelated assets.
-          if (!batch.canRedispatch) continue;
-          await galleryRevisionService.redispatchBatch({ projectId, batchId: state.revisionBatchId });
-          state.status = 'revising';
-          await save(project, document);
-          continue;
-        }
-        const asset = formal.find((a) => a.assetId === state.assetId);
-        if (!asset?.productionNotes) throw new Error(`造型返修缺少已定设定：${state.assetId}`);
-        const requestId = hash(`series-revision:${projectId}:${state.assetId}:${state.temporaryImageId}:${asset.productionNotes}`).slice(0, 32);
-        const batch = await galleryRevisionService.createBatch({ projectId, imageIds: [state.temporaryImageId],
-          instruction: `保持参考图中同一对象的身份特征与画风，按以下已确认的新造型设定返修：\n${asset.productionNotes}`,
-          mode: 'image_edit', requestId });
-        state.status = 'revising'; state.revisionBatchId = batch.batchId;
-        await save(project, document);
-      }
-    });
+    if (!(await workspace.getProject(projectId)).seriesAssets?.enabled) return;
+    return withSeriesOperation(projectId, () => synchronize(projectId));
   };
-  // Called within the API batch execution lease; this check must not acquire another lease.
   const assertApiGenerationReady = async (projectId) => {
     const project = await workspace.getProject(projectId);
-    if (!project.seriesAssets?.enabled) return;
-    const usage = await readSeriesJson(project.projectRoot, join(project.projectRoot, 'cache/screenplay/series-usage.json'));
-    const document = await readSeriesJson(project.projectRoot, seriesProductionPath(project.projectRoot));
-    const pending = usage?.assets?.find((asset) => asset.decision !== 'reuse' && asset.referenceVisualId
-      && document?.assets?.[asset.assetId]?.status !== 'final');
-    if (pending) throw Object.assign(new Error(`跨季新造型“${pending.assetName}”需要参考图返修，请切换到内置出图。`), {
-      code: 'SERIES_REVISION_REQUIRES_BUILTIN', status: 409
-    });
+    const migration = await readSeriesJson(project.projectRoot, join(project.projectRoot, '.ka/state/series/migration.json'));
+    if (migration && !migration.complete) throw Object.assign(new Error('请先恢复项目转换'), { code: 'SEASON_MIGRATION_PENDING', status: 409 });
   };
   const syncAll = async () => {
     const discovered = await workspace.listProjects();

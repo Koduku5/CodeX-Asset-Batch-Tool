@@ -184,7 +184,7 @@ def sync_canvas(
 
 def run_batch(config: BatchWorkflowConfig) -> None:
     queue = load_queue()
-    if queue.get("emptyDelivery", {}).get("reason") in ("no_validated_assets", "all_assets_adopted"):
+    if queue.get("emptyDelivery", {}).get("reason") in ("no_validated_assets", "all_assets_adopted", "independent_derivation_required"):
         freshness_errors = queue_freshness_errors(queue)
         if freshness_errors:
             raise SystemExit(

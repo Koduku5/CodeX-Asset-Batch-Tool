@@ -49,7 +49,7 @@ test('reselecting a trashed source gets an independent id that survives interrup
   } });
   const assets = ['A', 'B'].map((name, index) => ({ assetId: `CHAR-00${index + 1}-EP1-S01`,
     assetName: name, category: 'characters', scriptSetting: name, productionNotes: '已定稿',
-    internalEntityId: 'person', internalAssetId: name, isDefault: index === 0,
+    internalEntityId: 'person', entityName: '小明', internalAssetId: name, isDefault: index === 0,
     decision: 'new', historicalEntityId: '', visualId: '', referenceVisualId: '' }));
   const usage = (project, rows) => writeJson(join(project.projectRoot, 'cache/screenplay/series-usage.json'), {
     version: 1, settings: project.seriesAssets, sourceFingerprint: hash(project.projectId), pending: [], assets: rows
@@ -368,7 +368,7 @@ test('S01 primary is automatically used in S02/S03 without history; source chang
   assert.equal((await gallery.list({ projectId: 'season-4' })).assets.length, 0);
 });
 
-test('new visual uses temporary main, one image_edit task and becomes reusable only after adoption', async (t) => {
+test('new visual waits for independent derivation without temporary main or ordinary revision task', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'season-new-visual-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const library = new SeriesAssetLibrary(root);
@@ -406,7 +406,18 @@ test('new visual uses temporary main, one image_edit task and becomes reusable o
   await service.sync('s1');
   await writeUsage(2, { ...base, assetId: newId, assetName: '小明（礼服）', productionNotes: '保持面貌，换黑色礼服' },
     { decision: 'new', historicalEntityId: entityId, visualId: '', referenceVisualId: sourceVisual });
-  await assert.rejects(service.assertApiGenerationReady('s2'), { code: 'SERIES_REVISION_REQUIRES_BUILTIN', status: 409 });
+  await service.assertApiGenerationReady('s2');
+  const queueInput = { skillRoot: projects[1].projectRoot, externalAssetSource: true,
+    config: { sheetOrder: ['角色'], routes: { 角色: { outputFolder: '角色' } } },
+    recordsBySheet: new Map([['角色', [{ ...base, assetId: newId }]]]),
+    promptTemplates: { 角色: '' }, routeFingerprints: new Map([['角色', hash('route')]]), safeFilePart: (name) => name,
+    resolveOutputFolder: (folder) => join(projects[1].projectRoot, '输出/资产图', folder) };
+  for (const completionPolicy of ['missing', 'rebuild']) {
+    const queue = await buildImageQueueItems({ ...queueInput,
+      selectedBuiltinBatch: { enabledSheets: [], completionPolicy, confirmedAt: '2026-09-07T00:00:00.000Z' } });
+    assert.equal(queue.items.length, 0, 'ordinary generation cannot dispatch a target-style derivation');
+    assert.deepEqual(queue.skippedDerivations, [{ assetId: newId }]);
+  }
   const sharedPath = join(await library.path(series.seriesId), 'images', `${hash(PNG)}.png`);
   await rm(sharedPath);
   await service.prepareGeneration('s2');
@@ -415,30 +426,19 @@ test('new visual uses temporary main, one image_edit task and becomes reusable o
   assert.equal((await realGallery.list({ projectId: 's2' })).assets.length, 0);
   await writeFile(sharedPath, PNG);
   let state = (await service.sync('s2')).assets[0];
-  assert.equal(state.status, 'needs_revision');
+  assert.equal(state.status, 'awaiting_derivation');
   assert.equal((await library.read(series.seriesId)).visuals.find((v) => v.visualId === newVisual).currentImage, undefined);
   await service.prepareGeneration('s2');
   await service.prepareGeneration('s2');
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].mode, 'image_edit');
-  assert.match(calls[0].instruction, /黑色礼服/);
-  batchStatus = { status: 'failed', pending: 0, failed: 1, reason: 'terminal_failed', canRedispatch: false };
-  await service.prepareGeneration('s2');
+  assert.equal(calls.length, 0);
   assert.equal(redispatches, 0);
-  assert.equal((await service.read('s2')).assets[0].status, 'revision_failed');
-  batchStatus = { status: 'failed', pending: 0, failed: 1, canRedispatch: true };
-  await service.prepareGeneration('s2');
-  assert.equal(redispatches, 1);
-  assert.equal((await service.read('s2')).assets[0].status, 'revising');
+  assert.equal((await realGallery.list({ projectId: 's2' })).assets.length, 0);
   const resultId = `img-${hash('costume-result')}`;
   const resultPath = `输出/资产图/角色/${newId}_小明_返修.png`;
+  await mkdir(join(projects[1].projectRoot, '输出/资产图/角色'), { recursive: true });
   await writeFile(join(projects[1].projectRoot, resultPath), PNG2);
   await realGallery.registerReceipt({ projectId: 's2', receipt: { ...base, assetId: newId, assetType: 'characters',
-    imageId: resultId, sourcePath: resultPath, backend: 'builtin', status: 'pending', parentImageId: state.temporaryImageId } });
-  state = (await service.sync('s2')).assets[0];
-  assert.equal(state.status, 'awaiting_adoption');
-  assert.equal((await library.read(series.seriesId)).visuals.find((v) => v.visualId === newVisual).provisional, true);
-  await realGallery.setCurrent({ projectId: 's2', imageId: resultId, operationId: hash('costume-adopt').slice(0, 32) });
+    imageId: resultId, sourcePath: resultPath, backend: 'builtin', status: 'current' } });
   assert.equal((await service.sync('s2')).assets[0].status, 'final');
   await service.assertApiGenerationReady('s2');
   assert.equal((await library.read(series.seriesId)).visuals.find((v) => v.visualId === newVisual).provisional, false);

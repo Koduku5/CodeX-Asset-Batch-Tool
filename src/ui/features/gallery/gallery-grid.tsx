@@ -136,8 +136,9 @@ function GalleryCard({
       </button>
 
       {asset.series && <p className="border-t bg-muted px-2 py-1 text-xs" role="status">
-        {({ needs_revision: "换装返修 · 临时主图", revising: "换装返修中", awaiting_adoption: "换装完成 · 待采用",
-          reused: "已复用", waiting_source: "等待前季主图", final: "已定稿", revision_failed: "造型返修失败" } as Record<string, string>)[asset.series.status] ?? "待出图"}
+        {({ needs_revision: "旧参考资料", revising: "旧返修记录", awaiting_adoption: "旧候选图片",
+          reused: "已复用", waiting_source: "等待参考图片", awaiting_derivation: "待独立衍生", final: "已定稿",
+          revision_failed: "旧返修失败记录" } as Record<string, string>)[asset.series.status] ?? "待出图"}
         {asset.series.sourceUpdated && " · 来源主图已更新"}
       </p>}
       <div className="flex h-9 min-w-0 items-center gap-2 border-t px-2">

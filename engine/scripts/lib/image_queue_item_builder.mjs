@@ -221,6 +221,7 @@ export async function buildImageQueueItems({
       : "";
     const adoption = await readSeasonAdoptedImages(skillRoot);
     const skippedAdopted = [];
+    const skippedDerivations = [];
     const items = [];
     const counts = {};
     const skippedPending = [];
@@ -254,6 +255,9 @@ export async function buildImageQueueItems({
           throw new Error(`${sheetName}正式资产存在重复资产名称：${assetName}`);
         }
         assetNames?.add(assetName);
+        if (!referenceRedrawMode && adoption.derivations.has(assetId)) {
+          skippedDerivations.push({ assetId }); continue;
+        }
         if (frozenKeys && builtinSheetIsEnabled(selectedBuiltinBatch, { sheetName }) && !frozenKeys.has(`${sheetName}:${assetId}`)) continue;
         if (!frozenKeys && !referenceRedrawMode && !rebuildEpoch && adoption.images.has(assetId)) {
           skippedAdopted.push({ assetId, imageId: adoption.images.get(assetId) });
@@ -483,5 +487,5 @@ export async function buildImageQueueItems({
   
   await outputLayout.assertUnchanged();
   await adoption.assertUnchanged();
-  return { counts, items, skippedMissingSources, skippedPending, skippedAdopted };
+  return { counts, items, skippedMissingSources, skippedPending, skippedAdopted, skippedDerivations };
 }

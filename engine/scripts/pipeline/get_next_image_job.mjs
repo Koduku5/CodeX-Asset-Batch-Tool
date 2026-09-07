@@ -199,7 +199,7 @@ const main = async () => {
     resolveImageOutput,
   });
 
-  if (queue.items.length === 0 && ['no_validated_assets', 'all_assets_adopted'].includes(queue.emptyDelivery?.reason)) {
+  if (queue.items.length === 0 && ['no_validated_assets', 'all_assets_adopted', 'independent_derivation_required'].includes(queue.emptyDelivery?.reason)) {
     await completeImageGenerationExecutionSession(cacheDir, executionSession);
     console.log(JSON.stringify({
       done: true,

@@ -12,8 +12,8 @@ type Review = { bootstrap?: boolean; revision: string; assets: Form[]; decisions
     visuals: { visualId: string; entityId: string; name: string; sourceAssetId: string | null;
       sourceSeasonNumber?: number; galleryStyle?: { firstFormalBinding: { seasonNumber: number } | null } }[] } } }
 type Production = { assetId: string; assetName: string; status: string; sourceAssetId?: string; sourceUpdated?: boolean; missingImage?: 'source' | 'local' | null }
-const labels: Record<string, string> = { waiting_source: '等待前季主图', reused: '已复用', needs_revision: '换装返修 · 临时主图',
-  revising: '造型返修中', awaiting_adoption: '返修完成 · 等待设为主图', final: '已定稿', unpictured: '待出图', revision_failed: '返修失败' }
+const labels: Record<string, string> = { waiting_source: '等待参考图片', reused: '已复用', awaiting_derivation: '参考已就绪 · 请从图库启动衍生',
+  final: '已定稿', unpictured: '待出图' }
 const selectClass = 'h-9 w-full rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
 
 export function SeriesProductionPanel({ projectId, disabled, onChanged }: {
@@ -56,7 +56,7 @@ export function SeriesProductionPanel({ projectId, disabled, onChanged }: {
   const forms = review?.bootstrap ? review.assets : review?.review?.forms ?? []
   const entities = [...new Set(forms.map((f) => f.internalEntityId))]
   return <section className="space-y-3">
-    <p className="text-sm text-muted-foreground">复用保留来源编号和定稿主图。新造型的临时图需完成返修并设为主图后才可供后续季使用。</p>
+    <p className="text-sm text-muted-foreground">原样复用保留来源编号和主图。新造型从图库单独启动衍生，首张成功结果自动成为该造型主图，随后可供后续季复用。</p>
     <p className="text-xs text-muted-foreground">修改复用归属后需重新制表。受影响的旧图库条目会保留在回收站，旧表格会归档；仅修改默认形态不会影响现有成图。</p>
     <Button variant="outline" onClick={() => void load()} disabled={busy || disabled}>刷新跨季资产与审核</Button>
     {review && !review.bootstrap && <Button variant="outline" disabled={busy || disabled}
@@ -106,7 +106,7 @@ function EntityReview({ review, forms, disabled, save }: { review: Review; forms
           <option value="new">新造型</option><option value="reuse" disabled={!entity}>复用历史造型</option><option value="pending">待确认</option>
         </select>
         {entity && decisions[form.internalAssetId].decision !== 'pending' && <select className={selectClass}
-          aria-label={`${form.assetName}的${decisions[form.internalAssetId].decision === 'reuse' ? '复用造型' : '返修底图'}`}
+          aria-label={`${form.assetName}的${decisions[form.internalAssetId].decision === 'reuse' ? '复用造型' : '参考造型'}`}
           value={decisions[form.internalAssetId].visualId || decisions[form.internalAssetId].referenceVisualId}
           onChange={(e) => update(form.internalAssetId, decisions[form.internalAssetId].decision === 'reuse'
             ? { visualId: e.target.value } : { referenceVisualId: e.target.value })}>

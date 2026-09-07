@@ -568,6 +568,7 @@ try {
     skippedMissingSources,
     skippedPending,
     skippedAdopted,
+    skippedDerivations,
   } = await buildImageQueueItems({
     apiPromptMode,
     builtinDefinition,
@@ -703,8 +704,8 @@ try {
   if (!referenceRedrawMode && items.length === 0) {
     queue.emptyDelivery = {
       version: 1,
-      reason: skippedAdopted.length ? 'all_assets_adopted' : 'no_validated_assets',
-      assetCount: skippedAdopted.length,
+      reason: skippedDerivations.length ? 'independent_derivation_required' : skippedAdopted.length ? 'all_assets_adopted' : 'no_validated_assets',
+      assetCount: skippedAdopted.length + skippedDerivations.length,
     };
   }
   if (conditionMatching) {
