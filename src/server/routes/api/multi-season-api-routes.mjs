@@ -18,8 +18,7 @@ export const handleMultiSeasonApiRoute = async ({ request, response, pathname, s
     if (pathname === '/api/multi-season-projects/preflight') {
       requireMethod(request, 'POST');
       const input = exactRequestKeys(await readJsonBody(request), ['projectId', 'seasonNumber'], '转换预检');
-      data = await services.taskRunner.withProjectIdle(input.projectId, async () =>
-        preflightSeasonMigration(await services.softwareWorkspace.getProject(input.projectId), input.seasonNumber));
+      data = await preflightSeasonMigration(await services.softwareWorkspace.getProject(input.projectId), input.seasonNumber);
       sendJson(response, 200, { ok: true, data });
       return true;
     } else if (pathname === '/api/multi-season-projects') {

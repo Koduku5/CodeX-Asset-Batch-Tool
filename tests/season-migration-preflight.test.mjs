@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { preflightSeasonMigration, seasonalAssetId, migrationFiles } from '../src/server/season-migration-preflight.mjs';
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
+import { handleMultiSeasonApiRoute } from '../src/server/routes/api/multi-season-api-routes.mjs';
 
 const put = async (path, value) => { await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, JSON.stringify(value)); };
 async function fixture(t) {
@@ -62,4 +63,18 @@ test('path collision and missing identity fail without partial migration', async
   await assert.rejects(preflightSeasonMigration(f.project, 1), { code: 'SEASON_PATH_CONFLICT' });
   await f.put('cache/screenplay/asset-identity-usage.json', { version: 1, assets: [] });
   await assert.rejects(preflightSeasonMigration(f.project, 1), { code: 'SEASON_IDENTITY_UNCONFIRMED' });
+});
+
+test('public preview does not acquire a maintenance lease or mutate project files', async (t) => {
+  const f = await fixture(t);
+  let response;
+  await handleMultiSeasonApiRoute({ request: { method: 'POST' }, response: {}, pathname: '/api/multi-season-projects/preflight',
+    services: { ensureReady: async () => {}, softwareWorkspace: { workspaceRoot: f.project.projectRoot, getProject: async () => f.project },
+      taskRunner: { withProjectIdle: () => assert.fail('preview must not create its own execution lease') } },
+    context: { requireMethod: () => {}, readJsonBody: async () => ({ projectId: f.project.projectId, seasonNumber: 1 }),
+      exactRequestKeys: (value) => value, serviceHttpError: (error) => error, workspaceHttpError: (error) => error,
+      sendJson: (_response, _status, value) => { response = value; } } });
+  assert.equal(response.data.assets.length, 2);
+  await f.put('.ka/state/gallery/current-publication.json', { version: 1, phase: 'installing' });
+  await assert.rejects(preflightSeasonMigration(f.project, 1), { code: 'SEASON_EXECUTION_PENDING' });
 });

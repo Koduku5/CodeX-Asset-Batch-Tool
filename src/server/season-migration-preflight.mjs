@@ -46,6 +46,9 @@ async function batchAdmission(project, storage, snapshots) {
   for (const field of ['pipelineLock', 'executionLock', 'operationLock', 'transactionJournal', 'workbookDeliveryTransaction']) {
     if ((await read(storage[field]))) throw migrationError('SEASON_EXECUTION_PENDING', '活动执行、锁或事务尚未收尾，请先结束任务并完成恢复');
   }
+  for (const name of ['current-publication.json', 'lifecycle-publication.v1.json']) {
+    if (await read(join(root, '.ka/state/gallery', name))) throw migrationError('SEASON_EXECUTION_PENDING', '图库主图或删除恢复操作尚未完成收尾');
+  }
   const run = await read(join(projectOwnerPath(root, 'promptStudio'), 'builtin-generation-run.v1.json'));
   if (run && !['completed', 'cancelled'].includes(run.phase)) throw migrationError('SEASON_BATCH_UNFINISHED', '内置批次尚未完成或取消；暂停、空闲不代表结束');
   if (run?.phase === 'cancelled' && run.cancellation?.state !== 'completed') throw migrationError('SEASON_EXECUTION_PENDING', '取消操作尚未完成收尾');
@@ -78,8 +81,9 @@ export async function preflightSeasonMigration(project, seasonNumber) {
     ...screenplayStoragePaths(join(root, 'cache/screenplay')) };
   const snapshots = [];
   await batchAdmission(project, storage, snapshots);
-  const formal = (await readIdentityJson(root, storage.formalAssets)).value ?? { assets: [] };
-  snapshots.push(await migrationSnapshot(root, storage.formalAssets));
+  const formalSource = await readIdentityJson(root, storage.formalAssets);
+  const formal = formalSource.value ?? { assets: [] };
+  snapshots.push({ path: relative(root, storage.formalAssets).replaceAll('\\', '/'), exists: formalSource.exists, sha256: formalSource.sha256 });
   const identity = await readWorkbookIdentity({ projectRoot: root, document: formal });
   snapshots.push(...identity.snapshots.map((item) => ({ path: relative(root, item.target).replaceAll('\\', '/'), exists: item.exists, sha256: item.sha256 ?? null })));
   const assets = formal.assets.map((asset) => {
@@ -93,6 +97,10 @@ export async function preflightSeasonMigration(project, seasonNumber) {
   snapshots.push(await migrationSnapshot(root, join(root, '.ka/state/gallery/styles.json')));
   const receipts = [];
   const current = (await readIdentityJson(root, join(root, '.ka/state/gallery/current.json'))).value;
+  const productionPath = join(root, '.ka/state/series/production.json');
+  const production = (await readIdentityJson(root, productionPath)).value;
+  snapshots.push(await migrationSnapshot(root, productionPath));
+  const references = new Set(Object.values(production?.assets ?? {}).map((asset) => asset.temporaryImageId).filter(Boolean));
   const adopted = new Set([...Object.values(current?.currentByAsset ?? {}), ...Object.values(current?.currentByGroup ?? {})]);
   for (const path of await migrationFiles(root, join(root, '.ka/state/gallery/receipts'))) {
     if (!path.endsWith('.json')) continue;
@@ -118,7 +126,8 @@ export async function preflightSeasonMigration(project, seasonNumber) {
     if (target.exists || images.some((item) => item.to.toLocaleLowerCase() === to.toLocaleLowerCase())) throw migrationError('SEASON_PATH_CONFLICT', `目标图片路径冲突：${to}`);
     snapshots.push(target);
     images.push({ from: snapshot.path, to, sha256: snapshot.sha256, imageId: receipt?.imageId ?? null,
-      role: adopted.has(receipt?.imageId) ? 'adopted' : receipt?.initialStatus === 'candidate' || receipt?.status === 'candidate' ? 'candidate' : 'history' });
+      role: references.has(receipt?.imageId) ? 'reference' : adopted.has(receipt?.imageId) ? 'adopted'
+        : receipt?.storedStatus === 'pending' ? 'candidate' : 'history' });
   }
   const projectionPaths = new Set([storage.formalAssets, storage.externalAssetIdentity, storage.externalAssetRegistration,
     storage.occurrenceFacts, join(root, 'cache/screenplay/asset-identity-usage.json'), join(root, 'cache/screenplay/series-usage.json'),
@@ -135,8 +144,13 @@ export async function preflightSeasonMigration(project, seasonNumber) {
   for (const entry of await readdir(root, { withFileTypes: true })) if (entry.isFile() && entry.name.endsWith('.xlsx')) workbooks.push(join(root, entry.name));
   for (const path of [...projectionPaths, ...archivePaths, ...workbooks]) snapshots.push(await migrationSnapshot(root, path));
   const relativePaths = (paths) => [...paths].map((path) => relative(root, path).replaceAll('\\', '/')).sort();
+  const frozen = [...new Map(snapshots.toReversed().map((item) => [item.path, item])).values()].sort((a, b) => a.path.localeCompare(b.path));
+  for (const before of frozen) {
+    const after = await migrationSnapshot(root, join(root, before.path));
+    if (before.exists !== after.exists || before.sha256 !== after.sha256) throw migrationError('SEASON_PLAN_CHANGED', '预检期间资料发生变化，请重新查看转换计划');
+  }
   const plan = { version: 2, projectId: project.projectId, seasonNumber, assets, images,
     projectionPaths: relativePaths(projectionPaths), archivePaths: relativePaths(archivePaths), workbooks: relativePaths(workbooks),
-    snapshots: [...new Map(snapshots.map((item) => [item.path, item])).values()].sort((a, b) => a.path.localeCompare(b.path)) };
+    snapshots: frozen };
   return { ...plan, planHash: migrationHash(JSON.stringify(plan)) };
 }

@@ -13,11 +13,11 @@ export function SeasonMigrationPreview({ projectId, seasonNumber, disabled, onPl
   const [error, setError] = React.useState('')
   const [busy, setBusy] = React.useState(false)
   const generation = React.useRef(0)
-  React.useEffect(() => { generation.current++; setPlan(null); setError(''); onPlan(null)
+  React.useEffect(() => { generation.current++; setBusy(false); setPlan(null); setError(''); onPlan(null)
     return () => { generation.current++ }
   }, [projectId, seasonNumber])
   const inspect = async () => {
-    const revision = generation.current
+    const revision = ++generation.current
     setBusy(true); setError(''); setPlan(null); onPlan(null)
     try {
       const result = await multiSeasonRequest('/preflight', 'POST', { projectId, seasonNumber })
