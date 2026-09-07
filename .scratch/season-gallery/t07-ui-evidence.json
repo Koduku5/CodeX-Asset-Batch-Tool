@@ -1,0 +1,2513 @@
+{
+  "records": [
+    {
+      "kind": "derive",
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-e2089e29be2683939ae789af732133ae",
+        "status": "queued",
+        "imageIds": [
+          "img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "imageId": "img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b",
+            "groupId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+            "purpose": "primary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "presetId": null,
+        "requestId": "e2089e29be2683939ae789af732133ae",
+        "target": {
+          "kind": "free",
+          "name": "礼服",
+          "description": "礼服，银色衣领与深色面料",
+          "identityInstruction": "保持小明的脸型、发型与比例"
+        },
+        "instruction": "改为礼服，明确替换旧服装",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "item": {
+        "taskVersion": 5,
+        "batchId": "rev-batch-e2089e29be2683939ae789af732133ae",
+        "imageId": "img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b",
+        "assetKey": "characters:style-a02480458a5f03e2e70b48da1f5de504",
+        "assetId": "style-a02480458a5f03e2e70b48da1f5de504",
+        "assetName": "小明·礼服",
+        "assetType": "characters",
+        "deliveryFolder": "小明--f95dd02f6b309139/礼服--a40482cf6af03edd",
+        "parentImageId": null,
+        "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+        "sourceSize": 68,
+        "projectRootIdentity": "3237073384:3659174698446088:1788761724765144100",
+        "basePrompt": "旧图校服说明",
+        "revisionInstruction": "改为礼服，明确替换旧服装",
+        "targetSnapshot": {
+          "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+          "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+          "name": "礼服",
+          "description": "礼服，银色衣领与深色面料",
+          "assetType": "characters",
+          "formalAssetId": null,
+          "identityInstruction": "保持小明的脸型、发型与比例",
+          "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+        },
+        "operation": "derivation",
+        "outputPurpose": "primary",
+        "presetSnapshot": null,
+        "imageOwner": {
+          "version": 1,
+          "productId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+          "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+          "purpose": "primary"
+        },
+        "sourceReference": {
+          "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+          "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+          "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+          "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+          "size": 68
+        },
+        "parameters": {
+          "aspectRatio": "auto"
+        },
+        "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/礼服--a40482cf6af03edd/style-a02480458a5f03e2e70b48da1f5de504_img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b.png",
+        "createdAt": "2026-09-07T06:15:28.096Z",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：礼服，银色衣领与深色面料\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+        "inputFingerprint": "0efdedd76710d04d22c89c48f21a8eb07bd6b17ada5955b75b4ab60cbe118f95"
+      }
+    },
+    {
+      "kind": "repair",
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-fcd8cd6806b5ae330389ba47450064ef",
+        "status": "queued",
+        "imageIds": [
+          "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16"
+        ],
+        "concurrency": 3
+      }
+    },
+    {
+      "kind": "derive",
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-afe2dcdb09ce822b52681f24c1a482a4",
+        "status": "queued",
+        "imageIds": [
+          "img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16",
+            "imageId": "img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40",
+            "groupId": "grp-0af3f594cd35053a54ac640bfc625fd4b29ca1195b22c08ca53c695e26ae518c",
+            "purpose": "primary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16"
+        ],
+        "presetId": null,
+        "requestId": "afe2dcdb09ce822b52681f24c1a482a4",
+        "target": {
+          "kind": "free",
+          "name": "战损礼服",
+          "description": "战损礼服，银色衣领与深色面料",
+          "identityInstruction": "保持小明的脸型、发型与比例"
+        },
+        "instruction": "改为战损礼服，明确替换旧服装",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "item": {
+        "taskVersion": 5,
+        "batchId": "rev-batch-afe2dcdb09ce822b52681f24c1a482a4",
+        "imageId": "img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40",
+        "assetKey": "characters:style-13785be66261507a0a4158fee98586e5",
+        "assetId": "style-13785be66261507a0a4158fee98586e5",
+        "assetName": "小明·战损礼服",
+        "assetType": "characters",
+        "deliveryFolder": "小明--f95dd02f6b309139/战损礼服--ac7985cd0c50e24d",
+        "parentImageId": null,
+        "sourcePath": ".ka/state/gallery/blobs/b1/b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640.png",
+        "sourceSha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+        "sourceSize": 69,
+        "projectRootIdentity": "3237073384:3659174698446088:1788761724765144100",
+        "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "revisionInstruction": "改为战损礼服，明确替换旧服装",
+        "targetSnapshot": {
+          "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+          "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+          "name": "战损礼服",
+          "description": "战损礼服，银色衣领与深色面料",
+          "assetType": "characters",
+          "formalAssetId": null,
+          "identityInstruction": "保持小明的脸型、发型与比例",
+          "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+        },
+        "operation": "derivation",
+        "outputPurpose": "primary",
+        "presetSnapshot": null,
+        "imageOwner": {
+          "version": 1,
+          "productId": "grp-0af3f594cd35053a54ac640bfc625fd4b29ca1195b22c08ca53c695e26ae518c",
+          "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+          "purpose": "primary"
+        },
+        "sourceReference": {
+          "imageId": "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16",
+          "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+          "productId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+          "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+          "size": 69
+        },
+        "parameters": {
+          "aspectRatio": "auto"
+        },
+        "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/战损礼服--ac7985cd0c50e24d/style-13785be66261507a0a4158fee98586e5_img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40.png",
+        "createdAt": "2026-09-07T06:15:39.012Z",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：战损礼服，银色衣领与深色面料\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+        "inputFingerprint": "3941f9dff2553fb1ba30c78863cdaae6485d21135c9f419590dd70fe87e82f02"
+      }
+    },
+    {
+      "kind": "repair",
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-ec78a3f2647715404d7941da0851eaaf",
+        "status": "queued",
+        "imageIds": [
+          "img-620f6db030391d25f92aa6f05b100b35df43077244a47490dc75b267280523d6"
+        ],
+        "concurrency": 3
+      }
+    },
+    {
+      "external": false,
+      "mode": "free",
+      "final": {
+        "root": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-7ebbDA",
+        "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+        "queue": {
+          "version": 1,
+          "kind": "image-revision-queue",
+          "updatedAt": "2026-09-07T06:15:41.262Z",
+          "items": [
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-e2089e29be2683939ae789af732133ae",
+              "imageId": "img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b",
+              "assetKey": "characters:style-a02480458a5f03e2e70b48da1f5de504",
+              "assetId": "style-a02480458a5f03e2e70b48da1f5de504",
+              "assetName": "小明·礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--f95dd02f6b309139/礼服--a40482cf6af03edd",
+              "parentImageId": null,
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:3659174698446088:1788761724765144100",
+              "basePrompt": "旧图校服说明",
+              "revisionInstruction": "改为礼服，明确替换旧服装",
+              "targetSnapshot": {
+                "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+                "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+                "name": "礼服",
+                "description": "礼服，银色衣领与深色面料",
+                "assetType": "characters",
+                "formalAssetId": null,
+                "identityInstruction": "保持小明的脸型、发型与比例",
+                "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+              },
+              "operation": "derivation",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+                "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+                "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/礼服--a40482cf6af03edd/style-a02480458a5f03e2e70b48da1f5de504_img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b.png",
+              "createdAt": "2026-09-07T06:15:28.096Z",
+              "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：礼服，银色衣领与深色面料\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "0efdedd76710d04d22c89c48f21a8eb07bd6b17ada5955b75b4ab60cbe118f95"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-fcd8cd6806b5ae330389ba47450064ef",
+              "imageId": "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16",
+              "assetKey": "characters:style-a02480458a5f03e2e70b48da1f5de504",
+              "assetId": "style-a02480458a5f03e2e70b48da1f5de504",
+              "assetName": "小明·礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--f95dd02f6b309139/礼服--a40482cf6af03edd",
+              "parentImageId": "img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b",
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:3659174698446088:1788761724765144100",
+              "basePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：礼服，银色衣领与深色面料\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "修改银色衣领，保留礼服设计",
+              "operation": "derivation_revision",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+                "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b",
+                "productId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+                "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/礼服--a40482cf6af03edd/style-a02480458a5f03e2e70b48da1f5de504_img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16.png",
+              "createdAt": "2026-09-07T06:15:29.970Z",
+              "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "b1118e8fbdafeea483871cff1cabcdd40206b8f6e8b6713a97752673d0310659"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-afe2dcdb09ce822b52681f24c1a482a4",
+              "imageId": "img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40",
+              "assetKey": "characters:style-13785be66261507a0a4158fee98586e5",
+              "assetId": "style-13785be66261507a0a4158fee98586e5",
+              "assetName": "小明·战损礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--f95dd02f6b309139/战损礼服--ac7985cd0c50e24d",
+              "parentImageId": null,
+              "sourcePath": ".ka/state/gallery/blobs/b1/b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640.png",
+              "sourceSha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+              "sourceSize": 69,
+              "projectRootIdentity": "3237073384:3659174698446088:1788761724765144100",
+              "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "改为战损礼服，明确替换旧服装",
+              "targetSnapshot": {
+                "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+                "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+                "name": "战损礼服",
+                "description": "战损礼服，银色衣领与深色面料",
+                "assetType": "characters",
+                "formalAssetId": null,
+                "identityInstruction": "保持小明的脸型、发型与比例",
+                "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+              },
+              "operation": "derivation",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-0af3f594cd35053a54ac640bfc625fd4b29ca1195b22c08ca53c695e26ae518c",
+                "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16",
+                "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+                "productId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+                "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+                "size": 69
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/战损礼服--ac7985cd0c50e24d/style-13785be66261507a0a4158fee98586e5_img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40.png",
+              "createdAt": "2026-09-07T06:15:39.012Z",
+              "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：战损礼服，银色衣领与深色面料\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "3941f9dff2553fb1ba30c78863cdaae6485d21135c9f419590dd70fe87e82f02"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-ec78a3f2647715404d7941da0851eaaf",
+              "imageId": "img-620f6db030391d25f92aa6f05b100b35df43077244a47490dc75b267280523d6",
+              "assetKey": "characters:style-13785be66261507a0a4158fee98586e5",
+              "assetId": "style-13785be66261507a0a4158fee98586e5",
+              "assetName": "小明·战损礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--f95dd02f6b309139/战损礼服--ac7985cd0c50e24d",
+              "parentImageId": "img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40",
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:3659174698446088:1788761724765144100",
+              "basePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：战损礼服，银色衣领与深色面料\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "修改银色衣领，保留礼服设计",
+              "operation": "derivation_revision",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-0af3f594cd35053a54ac640bfc625fd4b29ca1195b22c08ca53c695e26ae518c",
+                "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40",
+                "productId": "grp-0af3f594cd35053a54ac640bfc625fd4b29ca1195b22c08ca53c695e26ae518c",
+                "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/战损礼服--ac7985cd0c50e24d/style-13785be66261507a0a4158fee98586e5_img-620f6db030391d25f92aa6f05b100b35df43077244a47490dc75b267280523d6.png",
+              "createdAt": "2026-09-07T06:15:41.217Z",
+              "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "51897c5e04dd3f264298343fd923f0725eb4ecf689bfff415879dfb620938829"
+            }
+          ]
+        },
+        "styles": [
+          {
+            "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+            "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+            "name": "礼服",
+            "description": "礼服，银色衣领与深色面料",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504"
+            },
+            "firstFormalBinding": null,
+            "sourceReference": {
+              "projectId": "p",
+              "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+              "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+              "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"
+            },
+            "createdAt": "2026-09-07T06:15:28.087Z",
+            "assetId": null,
+            "entity": {
+              "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+              "name": "小明",
+              "defaultStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+              "defaultReason": "校服是默认形态"
+            },
+            "currentFormalBinding": null,
+            "currentImageId": "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16",
+            "coverImageId": "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16",
+            "images": [
+              {
+                "imageId": "img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b",
+                "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+                "groupId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": null,
+                "sourceReference": {
+                  "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                  "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+                  "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": false
+              },
+              {
+                "imageId": "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16",
+                "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+                "groupId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": "img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b",
+                "sourceReference": {
+                  "imageId": "img-f6ea87b948f6c2b3b94b0d2042f4c802901c6e0f5ab7710a82203ef355b8d40b",
+                  "productId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+                  "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "ok",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+            "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+            "name": "战损礼服",
+            "description": "战损礼服，银色衣领与深色面料",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-13785be66261507a0a4158fee98586e5"
+            },
+            "firstFormalBinding": null,
+            "sourceReference": {
+              "projectId": "p",
+              "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+              "imageId": "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16",
+              "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640"
+            },
+            "createdAt": "2026-09-07T06:15:39.002Z",
+            "assetId": null,
+            "entity": {
+              "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+              "name": "小明",
+              "defaultStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+              "defaultReason": "校服是默认形态"
+            },
+            "currentFormalBinding": null,
+            "currentImageId": "img-620f6db030391d25f92aa6f05b100b35df43077244a47490dc75b267280523d6",
+            "coverImageId": "img-620f6db030391d25f92aa6f05b100b35df43077244a47490dc75b267280523d6",
+            "images": [
+              {
+                "imageId": "img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40",
+                "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+                "groupId": "grp-0af3f594cd35053a54ac640bfc625fd4b29ca1195b22c08ca53c695e26ae518c",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": null,
+                "sourceReference": {
+                  "imageId": "img-f7d76d3acfd1b75ee3577416a33c56738de6495d0636e1e4564b79b864b7bb16",
+                  "galleryStyleId": "style-a02480458a5f03e2e70b48da1f5de504",
+                  "productId": "grp-e97c23b7271474e3f25bcb87327dd4f2deabebe101846691f77f14763e15e7c2",
+                  "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+                  "size": 69
+                },
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": false
+              },
+              {
+                "imageId": "img-620f6db030391d25f92aa6f05b100b35df43077244a47490dc75b267280523d6",
+                "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+                "groupId": "grp-0af3f594cd35053a54ac640bfc625fd4b29ca1195b22c08ca53c695e26ae518c",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": "img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40",
+                "sourceReference": {
+                  "imageId": "img-4ec005de05b344a027c5fd57768feaea61e5cddb144f577bc709e9b4304b8f40",
+                  "productId": "grp-0af3f594cd35053a54ac640bfc625fd4b29ca1195b22c08ca53c695e26ae518c",
+                  "galleryStyleId": "style-13785be66261507a0a4158fee98586e5",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "ok",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+            "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+            "name": "校服",
+            "description": "人工确认的校服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-001-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "1970-01-01T00:00:00.000Z",
+            "assetId": "CHAR-001-EP1",
+            "entity": {
+              "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+              "name": "小明",
+              "defaultStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+              "defaultReason": "校服是默认形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-001-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "images": [
+              {
+                "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+                "groupId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                "outputPurpose": "primary",
+                "relationshipVersion": 1,
+                "parentImageId": null,
+                "sourceReference": null,
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+            "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+            "name": "礼服",
+            "description": "人工确认的礼服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-002-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "1970-01-01T00:00:00.000Z",
+            "assetId": "CHAR-002-EP1",
+            "entity": {
+              "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+              "name": "小明",
+              "defaultStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+              "defaultReason": "校服是默认形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-002-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": null,
+            "images": []
+          },
+          {
+            "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+            "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+            "name": "战损礼服",
+            "description": "人工确认的战损礼服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-003-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "1970-01-01T00:00:00.000Z",
+            "assetId": "CHAR-003-EP1",
+            "entity": {
+              "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+              "name": "小明",
+              "defaultStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+              "defaultReason": "校服是默认形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-003-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": null,
+            "images": []
+          }
+        ]
+      }
+    },
+    {
+      "kind": "derive",
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-edec8f67bdf58123341a794cfe5d86fd",
+        "status": "queued",
+        "imageIds": [
+          "img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "imageId": "img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d",
+            "groupId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+            "purpose": "primary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "presetId": null,
+        "requestId": "edec8f67bdf58123341a794cfe5d86fd",
+        "target": {
+          "kind": "existing",
+          "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+          "identityInstruction": "保持小明的脸型、发型与比例"
+        },
+        "instruction": "改为礼服，明确替换旧服装",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "item": {
+        "taskVersion": 5,
+        "batchId": "rev-batch-edec8f67bdf58123341a794cfe5d86fd",
+        "imageId": "img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d",
+        "assetKey": "characters:CHAR-002-EP1",
+        "assetId": "CHAR-002-EP1",
+        "assetName": "小明·礼服",
+        "assetType": "characters",
+        "deliveryFolder": "小明--f95dd02f6b309139/礼服--be37424bdb2353f0",
+        "parentImageId": null,
+        "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+        "sourceSize": 68,
+        "projectRootIdentity": "3237073384:47006321111887171:1788761747622011800",
+        "basePrompt": "旧图校服说明",
+        "revisionInstruction": "改为礼服，明确替换旧服装",
+        "targetSnapshot": {
+          "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+          "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+          "name": "礼服",
+          "description": "人工确认的礼服外观",
+          "assetType": "characters",
+          "formalAssetId": "CHAR-002-EP1",
+          "identityInstruction": "保持小明的脸型、发型与比例",
+          "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+        },
+        "operation": "derivation",
+        "outputPurpose": "primary",
+        "presetSnapshot": null,
+        "imageOwner": {
+          "version": 1,
+          "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+          "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+          "purpose": "primary"
+        },
+        "sourceReference": {
+          "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+          "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+          "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+          "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+          "size": 68
+        },
+        "parameters": {
+          "aspectRatio": "auto"
+        },
+        "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/礼服--be37424bdb2353f0/CHAR-002-EP1_img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d.png",
+        "createdAt": "2026-09-07T06:15:50.236Z",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的礼服外观\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+        "inputFingerprint": "05c2b889c3ef095c3bb01ab45417e3694fd818af4e9e9bce07765eddcb30d92b"
+      }
+    },
+    {
+      "kind": "repair",
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-615623636157b94724ddc4033d7e20ee",
+        "status": "queued",
+        "imageIds": [
+          "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40"
+        ],
+        "concurrency": 3
+      }
+    },
+    {
+      "kind": "derive",
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-ee8fc925370aa7dafae6a2e1c7df2ea8",
+        "status": "queued",
+        "imageIds": [
+          "img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40",
+            "imageId": "img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2",
+            "groupId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+            "purpose": "primary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40"
+        ],
+        "presetId": null,
+        "requestId": "ee8fc925370aa7dafae6a2e1c7df2ea8",
+        "target": {
+          "kind": "existing",
+          "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+          "identityInstruction": "保持小明的脸型、发型与比例"
+        },
+        "instruction": "改为战损礼服，明确替换旧服装",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "item": {
+        "taskVersion": 5,
+        "batchId": "rev-batch-ee8fc925370aa7dafae6a2e1c7df2ea8",
+        "imageId": "img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2",
+        "assetKey": "characters:CHAR-003-EP1",
+        "assetId": "CHAR-003-EP1",
+        "assetName": "小明·战损礼服",
+        "assetType": "characters",
+        "deliveryFolder": "小明--f95dd02f6b309139/战损礼服--812faba64cd94700",
+        "parentImageId": null,
+        "sourcePath": ".ka/state/gallery/blobs/b1/b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640.png",
+        "sourceSha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+        "sourceSize": 69,
+        "projectRootIdentity": "3237073384:47006321111887171:1788761747622011800",
+        "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "revisionInstruction": "改为战损礼服，明确替换旧服装",
+        "targetSnapshot": {
+          "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+          "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+          "name": "战损礼服",
+          "description": "人工确认的战损礼服外观",
+          "assetType": "characters",
+          "formalAssetId": "CHAR-003-EP1",
+          "identityInstruction": "保持小明的脸型、发型与比例",
+          "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+        },
+        "operation": "derivation",
+        "outputPurpose": "primary",
+        "presetSnapshot": null,
+        "imageOwner": {
+          "version": 1,
+          "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+          "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+          "purpose": "primary"
+        },
+        "sourceReference": {
+          "imageId": "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40",
+          "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+          "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+          "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+          "size": 69
+        },
+        "parameters": {
+          "aspectRatio": "auto"
+        },
+        "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/战损礼服--812faba64cd94700/CHAR-003-EP1_img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2.png",
+        "createdAt": "2026-09-07T06:16:02.731Z",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的战损礼服外观\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+        "inputFingerprint": "6f3603179e25a44bb9058e9c80c4cc7b299fa1285d944b0f119ebc1418c80378"
+      }
+    },
+    {
+      "kind": "repair",
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-95e6ec220531d849f6ccd4c02693136f",
+        "status": "queued",
+        "imageIds": [
+          "img-15d5fcba09b73185af0b93d12eab5f1b3b2279e9e8483342df35b7f3dd1da4a5"
+        ],
+        "concurrency": 3
+      }
+    },
+    {
+      "external": false,
+      "mode": "existing",
+      "final": {
+        "root": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-5L4B8B",
+        "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+        "queue": {
+          "version": 1,
+          "kind": "image-revision-queue",
+          "updatedAt": "2026-09-07T06:16:04.777Z",
+          "items": [
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-edec8f67bdf58123341a794cfe5d86fd",
+              "imageId": "img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d",
+              "assetKey": "characters:CHAR-002-EP1",
+              "assetId": "CHAR-002-EP1",
+              "assetName": "小明·礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--f95dd02f6b309139/礼服--be37424bdb2353f0",
+              "parentImageId": null,
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:47006321111887171:1788761747622011800",
+              "basePrompt": "旧图校服说明",
+              "revisionInstruction": "改为礼服，明确替换旧服装",
+              "targetSnapshot": {
+                "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+                "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+                "name": "礼服",
+                "description": "人工确认的礼服外观",
+                "assetType": "characters",
+                "formalAssetId": "CHAR-002-EP1",
+                "identityInstruction": "保持小明的脸型、发型与比例",
+                "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+              },
+              "operation": "derivation",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+                "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/礼服--be37424bdb2353f0/CHAR-002-EP1_img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d.png",
+              "createdAt": "2026-09-07T06:15:50.236Z",
+              "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的礼服外观\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "05c2b889c3ef095c3bb01ab45417e3694fd818af4e9e9bce07765eddcb30d92b"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-615623636157b94724ddc4033d7e20ee",
+              "imageId": "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40",
+              "assetKey": "characters:CHAR-002-EP1",
+              "assetId": "CHAR-002-EP1",
+              "assetName": "小明·礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--f95dd02f6b309139/礼服--be37424bdb2353f0",
+              "parentImageId": "img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d",
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:47006321111887171:1788761747622011800",
+              "basePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的礼服外观\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "修改银色衣领，保留礼服设计",
+              "operation": "derivation_revision",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d",
+                "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/礼服--be37424bdb2353f0/CHAR-002-EP1_img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40.png",
+              "createdAt": "2026-09-07T06:15:52.063Z",
+              "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "d6b918bfe65f41e743db26b1676445033f3ae1e7a08553e40257c540c517e8b8"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-ee8fc925370aa7dafae6a2e1c7df2ea8",
+              "imageId": "img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2",
+              "assetKey": "characters:CHAR-003-EP1",
+              "assetId": "CHAR-003-EP1",
+              "assetName": "小明·战损礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--f95dd02f6b309139/战损礼服--812faba64cd94700",
+              "parentImageId": null,
+              "sourcePath": ".ka/state/gallery/blobs/b1/b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640.png",
+              "sourceSha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+              "sourceSize": 69,
+              "projectRootIdentity": "3237073384:47006321111887171:1788761747622011800",
+              "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "改为战损礼服，明确替换旧服装",
+              "targetSnapshot": {
+                "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+                "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+                "name": "战损礼服",
+                "description": "人工确认的战损礼服外观",
+                "assetType": "characters",
+                "formalAssetId": "CHAR-003-EP1",
+                "identityInstruction": "保持小明的脸型、发型与比例",
+                "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+              },
+              "operation": "derivation",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40",
+                "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+                "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+                "size": 69
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/战损礼服--812faba64cd94700/CHAR-003-EP1_img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2.png",
+              "createdAt": "2026-09-07T06:16:02.731Z",
+              "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的战损礼服外观\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "6f3603179e25a44bb9058e9c80c4cc7b299fa1285d944b0f119ebc1418c80378"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-95e6ec220531d849f6ccd4c02693136f",
+              "imageId": "img-15d5fcba09b73185af0b93d12eab5f1b3b2279e9e8483342df35b7f3dd1da4a5",
+              "assetKey": "characters:CHAR-003-EP1",
+              "assetId": "CHAR-003-EP1",
+              "assetName": "小明·战损礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--f95dd02f6b309139/战损礼服--812faba64cd94700",
+              "parentImageId": "img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2",
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:47006321111887171:1788761747622011800",
+              "basePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的战损礼服外观\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "修改银色衣领，保留礼服设计",
+              "operation": "derivation_revision",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2",
+                "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--f95dd02f6b309139/战损礼服--812faba64cd94700/CHAR-003-EP1_img-15d5fcba09b73185af0b93d12eab5f1b3b2279e9e8483342df35b7f3dd1da4a5.png",
+              "createdAt": "2026-09-07T06:16:04.731Z",
+              "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "837a4aa52126304837e87b8fda75af15dfa11fd4319ae2724890c7f3b68685ce"
+            }
+          ]
+        },
+        "styles": [
+          {
+            "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+            "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+            "name": "校服",
+            "description": "人工确认的校服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-001-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "1970-01-01T00:00:00.000Z",
+            "assetId": "CHAR-001-EP1",
+            "entity": {
+              "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+              "name": "小明",
+              "defaultStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+              "defaultReason": "校服是默认形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-001-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "images": [
+              {
+                "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+                "groupId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                "outputPurpose": "primary",
+                "relationshipVersion": 1,
+                "parentImageId": null,
+                "sourceReference": null,
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+            "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+            "name": "礼服",
+            "description": "人工确认的礼服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-002-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "1970-01-01T00:00:00.000Z",
+            "assetId": "CHAR-002-EP1",
+            "entity": {
+              "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+              "name": "小明",
+              "defaultStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+              "defaultReason": "校服是默认形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-002-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40",
+            "coverImageId": "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40",
+            "images": [
+              {
+                "imageId": "img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d",
+                "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+                "groupId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": null,
+                "sourceReference": {
+                  "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                  "galleryStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+                  "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": false
+              },
+              {
+                "imageId": "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40",
+                "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+                "groupId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": "img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d",
+                "sourceReference": {
+                  "imageId": "img-a07630f786ba67b096ebf70553fa02bc223acffe5cda61115eab4f6fce17754d",
+                  "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                  "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "ok",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+            "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+            "name": "战损礼服",
+            "description": "人工确认的战损礼服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-003-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "1970-01-01T00:00:00.000Z",
+            "assetId": "CHAR-003-EP1",
+            "entity": {
+              "entityId": "entity-40a247b1d9b945e18d9f022ef0452368",
+              "name": "小明",
+              "defaultStyleId": "style-68cfec6056869db089e955ef88b07e8e",
+              "defaultReason": "校服是默认形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-003-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": "img-15d5fcba09b73185af0b93d12eab5f1b3b2279e9e8483342df35b7f3dd1da4a5",
+            "coverImageId": "img-15d5fcba09b73185af0b93d12eab5f1b3b2279e9e8483342df35b7f3dd1da4a5",
+            "images": [
+              {
+                "imageId": "img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2",
+                "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+                "groupId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": null,
+                "sourceReference": {
+                  "imageId": "img-556e68d998076125ab127900f69416224b7b2891f9fce6905bfe7be7decd7e40",
+                  "galleryStyleId": "style-c32e0589439e714e04c5d3c874b2c839",
+                  "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                  "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+                  "size": 69
+                },
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": false
+              },
+              {
+                "imageId": "img-15d5fcba09b73185af0b93d12eab5f1b3b2279e9e8483342df35b7f3dd1da4a5",
+                "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+                "groupId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": "img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2",
+                "sourceReference": {
+                  "imageId": "img-b8ad5129a65c7c80b336624b14a7a68c7795d3fdd3307eb5ff28df5354bb48c2",
+                  "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                  "galleryStyleId": "style-e895774ba85f8a3ffa633122b3bc5682",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "ok",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "derive",
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-916b7f307a086cadc150dee0988c58ca",
+        "status": "queued",
+        "imageIds": [
+          "img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "imageId": "img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1",
+            "groupId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+            "purpose": "primary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "presetId": null,
+        "requestId": "916b7f307a086cadc150dee0988c58ca",
+        "target": {
+          "kind": "free",
+          "name": "礼服",
+          "description": "礼服，银色衣领与深色面料",
+          "identityInstruction": "保持小明的脸型、发型与比例"
+        },
+        "instruction": "改为礼服，明确替换旧服装",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "item": {
+        "taskVersion": 5,
+        "batchId": "rev-batch-916b7f307a086cadc150dee0988c58ca",
+        "imageId": "img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1",
+        "assetKey": "characters:style-de495aaf78cdd79e7c2cc6a499606d37",
+        "assetId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+        "assetName": "小明·礼服",
+        "assetType": "characters",
+        "deliveryFolder": "小明--4f163aa2bc1446d2/礼服--ee1e24f1818cf7dc",
+        "parentImageId": null,
+        "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+        "sourceSize": 68,
+        "projectRootIdentity": "3237073384:12103423999765927:1788761771321056900",
+        "basePrompt": "旧图校服说明",
+        "revisionInstruction": "改为礼服，明确替换旧服装",
+        "targetSnapshot": {
+          "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+          "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+          "name": "礼服",
+          "description": "礼服，银色衣领与深色面料",
+          "assetType": "characters",
+          "formalAssetId": null,
+          "identityInstruction": "保持小明的脸型、发型与比例",
+          "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+        },
+        "operation": "derivation",
+        "outputPurpose": "primary",
+        "presetSnapshot": null,
+        "imageOwner": {
+          "version": 1,
+          "productId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+          "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+          "purpose": "primary"
+        },
+        "sourceReference": {
+          "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+          "galleryStyleId": "style-0ce19b52e7a7441d84a014fce2e3bbdb",
+          "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+          "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+          "size": 68
+        },
+        "parameters": {
+          "aspectRatio": "auto"
+        },
+        "outputPath": "输出/资产图/角色/小明--4f163aa2bc1446d2/礼服--ee1e24f1818cf7dc/style-de495aaf78cdd79e7c2cc6a499606d37_img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1.png",
+        "createdAt": "2026-09-07T06:16:13.248Z",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：礼服，银色衣领与深色面料\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+        "inputFingerprint": "ada00bd9eccfb5ae08aaa6139d448f75a8efdb23d15936b02c411054175cb032"
+      }
+    },
+    {
+      "kind": "repair",
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-c56f1b95036a9476d780e59de3e6fd1b",
+        "status": "queued",
+        "imageIds": [
+          "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5"
+        ],
+        "concurrency": 3
+      }
+    },
+    {
+      "kind": "derive",
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-77322422d3e2cf9df41b27edecf3d51f",
+        "status": "queued",
+        "imageIds": [
+          "img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5",
+            "imageId": "img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf",
+            "groupId": "grp-6a931879a5f6a85de27b5c4c2da66fd55692f83d4cccb4a8d14ddf5219fadb0b",
+            "purpose": "primary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5"
+        ],
+        "presetId": null,
+        "requestId": "77322422d3e2cf9df41b27edecf3d51f",
+        "target": {
+          "kind": "free",
+          "name": "战损礼服",
+          "description": "战损礼服，银色衣领与深色面料",
+          "identityInstruction": "保持小明的脸型、发型与比例"
+        },
+        "instruction": "改为战损礼服，明确替换旧服装",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "item": {
+        "taskVersion": 5,
+        "batchId": "rev-batch-77322422d3e2cf9df41b27edecf3d51f",
+        "imageId": "img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf",
+        "assetKey": "characters:style-9014b627ce414667105e92a74e048ca8",
+        "assetId": "style-9014b627ce414667105e92a74e048ca8",
+        "assetName": "小明·战损礼服",
+        "assetType": "characters",
+        "deliveryFolder": "小明--4f163aa2bc1446d2/战损礼服--43ff0c5764280be2",
+        "parentImageId": null,
+        "sourcePath": ".ka/state/gallery/blobs/b1/b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640.png",
+        "sourceSha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+        "sourceSize": 69,
+        "projectRootIdentity": "3237073384:12103423999765927:1788761771321056900",
+        "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "revisionInstruction": "改为战损礼服，明确替换旧服装",
+        "targetSnapshot": {
+          "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+          "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+          "name": "战损礼服",
+          "description": "战损礼服，银色衣领与深色面料",
+          "assetType": "characters",
+          "formalAssetId": null,
+          "identityInstruction": "保持小明的脸型、发型与比例",
+          "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+        },
+        "operation": "derivation",
+        "outputPurpose": "primary",
+        "presetSnapshot": null,
+        "imageOwner": {
+          "version": 1,
+          "productId": "grp-6a931879a5f6a85de27b5c4c2da66fd55692f83d4cccb4a8d14ddf5219fadb0b",
+          "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+          "purpose": "primary"
+        },
+        "sourceReference": {
+          "imageId": "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5",
+          "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+          "productId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+          "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+          "size": 69
+        },
+        "parameters": {
+          "aspectRatio": "auto"
+        },
+        "outputPath": "输出/资产图/角色/小明--4f163aa2bc1446d2/战损礼服--43ff0c5764280be2/style-9014b627ce414667105e92a74e048ca8_img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf.png",
+        "createdAt": "2026-09-07T06:16:23.375Z",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：战损礼服，银色衣领与深色面料\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+        "inputFingerprint": "114d10901c563c50bb26a067632dc32875c693cfd39ee72b5aac2a2ffaa0c974"
+      }
+    },
+    {
+      "kind": "repair",
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-d0f699af7c1c4002ed80d55dd96ff072",
+        "status": "queued",
+        "imageIds": [
+          "img-159ba7cdd40d268bf170f5d2d8374bb6b2b5d3c0554e76aed6cc5b877b0c45a6"
+        ],
+        "concurrency": 3
+      }
+    },
+    {
+      "external": true,
+      "mode": "free",
+      "final": {
+        "root": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-H2lP5m",
+        "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+        "queue": {
+          "version": 1,
+          "kind": "image-revision-queue",
+          "updatedAt": "2026-09-07T06:16:25.464Z",
+          "items": [
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-916b7f307a086cadc150dee0988c58ca",
+              "imageId": "img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1",
+              "assetKey": "characters:style-de495aaf78cdd79e7c2cc6a499606d37",
+              "assetId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+              "assetName": "小明·礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--4f163aa2bc1446d2/礼服--ee1e24f1818cf7dc",
+              "parentImageId": null,
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:12103423999765927:1788761771321056900",
+              "basePrompt": "旧图校服说明",
+              "revisionInstruction": "改为礼服，明确替换旧服装",
+              "targetSnapshot": {
+                "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+                "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+                "name": "礼服",
+                "description": "礼服，银色衣领与深色面料",
+                "assetType": "characters",
+                "formalAssetId": null,
+                "identityInstruction": "保持小明的脸型、发型与比例",
+                "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+              },
+              "operation": "derivation",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+                "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                "galleryStyleId": "style-0ce19b52e7a7441d84a014fce2e3bbdb",
+                "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--4f163aa2bc1446d2/礼服--ee1e24f1818cf7dc/style-de495aaf78cdd79e7c2cc6a499606d37_img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1.png",
+              "createdAt": "2026-09-07T06:16:13.248Z",
+              "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：礼服，银色衣领与深色面料\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "ada00bd9eccfb5ae08aaa6139d448f75a8efdb23d15936b02c411054175cb032"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-c56f1b95036a9476d780e59de3e6fd1b",
+              "imageId": "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5",
+              "assetKey": "characters:style-de495aaf78cdd79e7c2cc6a499606d37",
+              "assetId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+              "assetName": "小明·礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--4f163aa2bc1446d2/礼服--ee1e24f1818cf7dc",
+              "parentImageId": "img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1",
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:12103423999765927:1788761771321056900",
+              "basePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：礼服，银色衣领与深色面料\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "修改银色衣领，保留礼服设计",
+              "operation": "derivation_revision",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+                "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1",
+                "productId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+                "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--4f163aa2bc1446d2/礼服--ee1e24f1818cf7dc/style-de495aaf78cdd79e7c2cc6a499606d37_img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5.png",
+              "createdAt": "2026-09-07T06:16:15.007Z",
+              "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "4c91956d6e0992d4b26cd92a01553e23e716c92dbad08f9d612c46cac3e3cf2c"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-77322422d3e2cf9df41b27edecf3d51f",
+              "imageId": "img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf",
+              "assetKey": "characters:style-9014b627ce414667105e92a74e048ca8",
+              "assetId": "style-9014b627ce414667105e92a74e048ca8",
+              "assetName": "小明·战损礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--4f163aa2bc1446d2/战损礼服--43ff0c5764280be2",
+              "parentImageId": null,
+              "sourcePath": ".ka/state/gallery/blobs/b1/b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640.png",
+              "sourceSha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+              "sourceSize": 69,
+              "projectRootIdentity": "3237073384:12103423999765927:1788761771321056900",
+              "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "改为战损礼服，明确替换旧服装",
+              "targetSnapshot": {
+                "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+                "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+                "name": "战损礼服",
+                "description": "战损礼服，银色衣领与深色面料",
+                "assetType": "characters",
+                "formalAssetId": null,
+                "identityInstruction": "保持小明的脸型、发型与比例",
+                "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+              },
+              "operation": "derivation",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-6a931879a5f6a85de27b5c4c2da66fd55692f83d4cccb4a8d14ddf5219fadb0b",
+                "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5",
+                "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+                "productId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+                "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+                "size": 69
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--4f163aa2bc1446d2/战损礼服--43ff0c5764280be2/style-9014b627ce414667105e92a74e048ca8_img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf.png",
+              "createdAt": "2026-09-07T06:16:23.375Z",
+              "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：战损礼服，银色衣领与深色面料\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "114d10901c563c50bb26a067632dc32875c693cfd39ee72b5aac2a2ffaa0c974"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-d0f699af7c1c4002ed80d55dd96ff072",
+              "imageId": "img-159ba7cdd40d268bf170f5d2d8374bb6b2b5d3c0554e76aed6cc5b877b0c45a6",
+              "assetKey": "characters:style-9014b627ce414667105e92a74e048ca8",
+              "assetId": "style-9014b627ce414667105e92a74e048ca8",
+              "assetName": "小明·战损礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--4f163aa2bc1446d2/战损礼服--43ff0c5764280be2",
+              "parentImageId": "img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf",
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:12103423999765927:1788761771321056900",
+              "basePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：战损礼服，银色衣领与深色面料\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "修改银色衣领，保留礼服设计",
+              "operation": "derivation_revision",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-6a931879a5f6a85de27b5c4c2da66fd55692f83d4cccb4a8d14ddf5219fadb0b",
+                "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf",
+                "productId": "grp-6a931879a5f6a85de27b5c4c2da66fd55692f83d4cccb4a8d14ddf5219fadb0b",
+                "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--4f163aa2bc1446d2/战损礼服--43ff0c5764280be2/style-9014b627ce414667105e92a74e048ca8_img-159ba7cdd40d268bf170f5d2d8374bb6b2b5d3c0554e76aed6cc5b877b0c45a6.png",
+              "createdAt": "2026-09-07T06:16:25.420Z",
+              "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "35a2a73b91d4bfc1f6b49feccbb00a6a0b5e21f19ae806b1f97626f0cad6ef82"
+            }
+          ]
+        },
+        "styles": [
+          {
+            "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+            "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+            "name": "礼服",
+            "description": "礼服，银色衣领与深色面料",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37"
+            },
+            "firstFormalBinding": null,
+            "sourceReference": {
+              "projectId": "p",
+              "galleryStyleId": "style-0ce19b52e7a7441d84a014fce2e3bbdb",
+              "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+              "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460"
+            },
+            "createdAt": "2026-09-07T06:16:13.238Z",
+            "assetId": null,
+            "entity": {
+              "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+              "name": "小明",
+              "defaultStyleId": null,
+              "defaultReason": "来源尚未确认基础形态"
+            },
+            "currentFormalBinding": null,
+            "currentImageId": "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5",
+            "coverImageId": "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5",
+            "images": [
+              {
+                "imageId": "img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1",
+                "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+                "groupId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": null,
+                "sourceReference": {
+                  "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                  "galleryStyleId": "style-0ce19b52e7a7441d84a014fce2e3bbdb",
+                  "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": false
+              },
+              {
+                "imageId": "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5",
+                "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+                "groupId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": "img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1",
+                "sourceReference": {
+                  "imageId": "img-f2964eb271ae2a0cddbf3809cc39019004ac0f46d507533c47e6a260bbf15bb1",
+                  "productId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+                  "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "ok",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+            "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+            "name": "战损礼服",
+            "description": "战损礼服，银色衣领与深色面料",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8"
+            },
+            "firstFormalBinding": null,
+            "sourceReference": {
+              "projectId": "p",
+              "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+              "imageId": "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5",
+              "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640"
+            },
+            "createdAt": "2026-09-07T06:16:23.364Z",
+            "assetId": null,
+            "entity": {
+              "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+              "name": "小明",
+              "defaultStyleId": null,
+              "defaultReason": "来源尚未确认基础形态"
+            },
+            "currentFormalBinding": null,
+            "currentImageId": "img-159ba7cdd40d268bf170f5d2d8374bb6b2b5d3c0554e76aed6cc5b877b0c45a6",
+            "coverImageId": "img-159ba7cdd40d268bf170f5d2d8374bb6b2b5d3c0554e76aed6cc5b877b0c45a6",
+            "images": [
+              {
+                "imageId": "img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf",
+                "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+                "groupId": "grp-6a931879a5f6a85de27b5c4c2da66fd55692f83d4cccb4a8d14ddf5219fadb0b",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": null,
+                "sourceReference": {
+                  "imageId": "img-5c087bdd956ed75dbfce386c698356b0c2c2035226eeda88be75fabce23044d5",
+                  "galleryStyleId": "style-de495aaf78cdd79e7c2cc6a499606d37",
+                  "productId": "grp-2ea6733028a97ae0bd32ef09058795ed231cf4bd5895f42ef8760fad3e3067dd",
+                  "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+                  "size": 69
+                },
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": false
+              },
+              {
+                "imageId": "img-159ba7cdd40d268bf170f5d2d8374bb6b2b5d3c0554e76aed6cc5b877b0c45a6",
+                "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+                "groupId": "grp-6a931879a5f6a85de27b5c4c2da66fd55692f83d4cccb4a8d14ddf5219fadb0b",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": "img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf",
+                "sourceReference": {
+                  "imageId": "img-320647e8bf7f167f2d1a19faa17d294971251c470c5c5729203558a7a9d383cf",
+                  "productId": "grp-6a931879a5f6a85de27b5c4c2da66fd55692f83d4cccb4a8d14ddf5219fadb0b",
+                  "galleryStyleId": "style-9014b627ce414667105e92a74e048ca8",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "ok",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-0ce19b52e7a7441d84a014fce2e3bbdb",
+            "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+            "name": "校服",
+            "description": "人工确认的校服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-0ce19b52e7a7441d84a014fce2e3bbdb"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-001-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "2026-09-07T06:16:11.337Z",
+            "assetId": "CHAR-001-EP1",
+            "entity": {
+              "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+              "name": "小明",
+              "defaultStyleId": null,
+              "defaultReason": "来源尚未确认基础形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-001-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "images": [
+              {
+                "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                "galleryStyleId": "style-0ce19b52e7a7441d84a014fce2e3bbdb",
+                "groupId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                "outputPurpose": "primary",
+                "relationshipVersion": 1,
+                "parentImageId": null,
+                "sourceReference": null,
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-479e18f5774f40c78a413b205037de46",
+            "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+            "name": "礼服",
+            "description": "人工确认的礼服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-479e18f5774f40c78a413b205037de46"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-002-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "2026-09-07T06:16:11.337Z",
+            "assetId": "CHAR-002-EP1",
+            "entity": {
+              "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+              "name": "小明",
+              "defaultStyleId": null,
+              "defaultReason": "来源尚未确认基础形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-002-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": null,
+            "images": []
+          },
+          {
+            "galleryStyleId": "style-f3b79633247a4c36922afb3dc9abfa07",
+            "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+            "name": "战损礼服",
+            "description": "人工确认的战损礼服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-f3b79633247a4c36922afb3dc9abfa07"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-003-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "2026-09-07T06:16:11.337Z",
+            "assetId": "CHAR-003-EP1",
+            "entity": {
+              "entityId": "entity-98823bfeb0a64399ba5f41b2c04848a9",
+              "name": "小明",
+              "defaultStyleId": null,
+              "defaultReason": "来源尚未确认基础形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-003-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": null,
+            "images": []
+          }
+        ]
+      }
+    },
+    {
+      "kind": "derive",
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-920ef60984ff83ff4addda13b1428d2e",
+        "status": "queued",
+        "imageIds": [
+          "img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "imageId": "img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419",
+            "groupId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+            "purpose": "primary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d"
+        ],
+        "presetId": null,
+        "requestId": "920ef60984ff83ff4addda13b1428d2e",
+        "target": {
+          "kind": "existing",
+          "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+          "identityInstruction": "保持小明的脸型、发型与比例"
+        },
+        "instruction": "改为礼服，明确替换旧服装",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "item": {
+        "taskVersion": 5,
+        "batchId": "rev-batch-920ef60984ff83ff4addda13b1428d2e",
+        "imageId": "img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419",
+        "assetKey": "characters:CHAR-002-EP1",
+        "assetId": "CHAR-002-EP1",
+        "assetName": "小明·礼服",
+        "assetType": "characters",
+        "deliveryFolder": "小明--0203f2ae99f83e2c/礼服--547a0642c7b1262e",
+        "parentImageId": null,
+        "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+        "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+        "sourceSize": 68,
+        "projectRootIdentity": "3237073384:22799473114770924:1788761792108852000",
+        "basePrompt": "旧图校服说明",
+        "revisionInstruction": "改为礼服，明确替换旧服装",
+        "targetSnapshot": {
+          "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+          "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+          "name": "礼服",
+          "description": "人工确认的礼服外观",
+          "assetType": "characters",
+          "formalAssetId": "CHAR-002-EP1",
+          "identityInstruction": "保持小明的脸型、发型与比例",
+          "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+        },
+        "operation": "derivation",
+        "outputPurpose": "primary",
+        "presetSnapshot": null,
+        "imageOwner": {
+          "version": 1,
+          "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+          "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+          "purpose": "primary"
+        },
+        "sourceReference": {
+          "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+          "galleryStyleId": "style-5423d43cf570429ca7c9adb694b04b8f",
+          "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+          "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+          "size": 68
+        },
+        "parameters": {
+          "aspectRatio": "auto"
+        },
+        "outputPath": "输出/资产图/角色/小明--0203f2ae99f83e2c/礼服--547a0642c7b1262e/CHAR-002-EP1_img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419.png",
+        "createdAt": "2026-09-07T06:16:34.647Z",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的礼服外观\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+        "inputFingerprint": "fec9271d13e0184f02211dd2f0bd53d2a533037231e44da4285336d59c647a07"
+      }
+    },
+    {
+      "kind": "repair",
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-26edafa1604c13840fd5e1c42c8ed273",
+        "status": "queued",
+        "imageIds": [
+          "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29"
+        ],
+        "concurrency": 3
+      }
+    },
+    {
+      "kind": "derive",
+      "batch": {
+        "version": 3,
+        "projectId": "p",
+        "batchId": "rev-batch-3bc0e1e07554e6c7df4b3e991e6cd8ad",
+        "status": "queued",
+        "imageIds": [
+          "img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494"
+        ],
+        "preset": null,
+        "sourceImageIds": [
+          "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29"
+        ],
+        "targets": [
+          {
+            "sourceImageId": "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29",
+            "imageId": "img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494",
+            "groupId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+            "purpose": "primary"
+          }
+        ]
+      },
+      "submitted": {
+        "imageIds": [
+          "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29"
+        ],
+        "presetId": null,
+        "requestId": "3bc0e1e07554e6c7df4b3e991e6cd8ad",
+        "target": {
+          "kind": "existing",
+          "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+          "identityInstruction": "保持小明的脸型、发型与比例"
+        },
+        "instruction": "改为战损礼服，明确替换旧服装",
+        "parameters": {
+          "aspectRatio": "auto"
+        }
+      },
+      "item": {
+        "taskVersion": 5,
+        "batchId": "rev-batch-3bc0e1e07554e6c7df4b3e991e6cd8ad",
+        "imageId": "img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494",
+        "assetKey": "characters:CHAR-003-EP1",
+        "assetId": "CHAR-003-EP1",
+        "assetName": "小明·战损礼服",
+        "assetType": "characters",
+        "deliveryFolder": "小明--0203f2ae99f83e2c/战损礼服--113d968d7175b82a",
+        "parentImageId": null,
+        "sourcePath": ".ka/state/gallery/blobs/b1/b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640.png",
+        "sourceSha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+        "sourceSize": 69,
+        "projectRootIdentity": "3237073384:22799473114770924:1788761792108852000",
+        "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+        "revisionInstruction": "改为战损礼服，明确替换旧服装",
+        "targetSnapshot": {
+          "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+          "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+          "name": "战损礼服",
+          "description": "人工确认的战损礼服外观",
+          "assetType": "characters",
+          "formalAssetId": "CHAR-003-EP1",
+          "identityInstruction": "保持小明的脸型、发型与比例",
+          "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+        },
+        "operation": "derivation",
+        "outputPurpose": "primary",
+        "presetSnapshot": null,
+        "imageOwner": {
+          "version": 1,
+          "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+          "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+          "purpose": "primary"
+        },
+        "sourceReference": {
+          "imageId": "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29",
+          "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+          "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+          "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+          "size": 69
+        },
+        "parameters": {
+          "aspectRatio": "auto"
+        },
+        "outputPath": "输出/资产图/角色/小明--0203f2ae99f83e2c/战损礼服--113d968d7175b82a/CHAR-003-EP1_img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494.png",
+        "createdAt": "2026-09-07T06:16:44.474Z",
+        "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的战损礼服外观\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+        "inputFingerprint": "31c210bf686eeb0d03c31c074e646dd1f070f1ada38d3eb6546cafb593257df4"
+      }
+    },
+    {
+      "kind": "repair",
+      "batch": {
+        "version": 1,
+        "projectId": "p",
+        "batchId": "rev-batch-cb8d66e67ba2b141f35b1bf47845c9b6",
+        "status": "queued",
+        "imageIds": [
+          "img-fd3bf8a148a46c2e76d264021a7dca534d16fe88c852e4ceb40cf07bf119f83e"
+        ],
+        "concurrency": 3
+      }
+    },
+    {
+      "external": true,
+      "mode": "existing",
+      "final": {
+        "root": "C:\\Users\\LIUZHU~1\\AppData\\Local\\Temp\\gallery-products-YwHMSH",
+        "sourceImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+        "queue": {
+          "version": 1,
+          "kind": "image-revision-queue",
+          "updatedAt": "2026-09-07T06:16:46.462Z",
+          "items": [
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-920ef60984ff83ff4addda13b1428d2e",
+              "imageId": "img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419",
+              "assetKey": "characters:CHAR-002-EP1",
+              "assetId": "CHAR-002-EP1",
+              "assetName": "小明·礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--0203f2ae99f83e2c/礼服--547a0642c7b1262e",
+              "parentImageId": null,
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:22799473114770924:1788761792108852000",
+              "basePrompt": "旧图校服说明",
+              "revisionInstruction": "改为礼服，明确替换旧服装",
+              "targetSnapshot": {
+                "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+                "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+                "name": "礼服",
+                "description": "人工确认的礼服外观",
+                "assetType": "characters",
+                "formalAssetId": "CHAR-002-EP1",
+                "identityInstruction": "保持小明的脸型、发型与比例",
+                "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+              },
+              "operation": "derivation",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                "galleryStyleId": "style-5423d43cf570429ca7c9adb694b04b8f",
+                "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--0203f2ae99f83e2c/礼服--547a0642c7b1262e/CHAR-002-EP1_img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419.png",
+              "createdAt": "2026-09-07T06:16:34.647Z",
+              "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的礼服外观\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "fec9271d13e0184f02211dd2f0bd53d2a533037231e44da4285336d59c647a07"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-26edafa1604c13840fd5e1c42c8ed273",
+              "imageId": "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29",
+              "assetKey": "characters:CHAR-002-EP1",
+              "assetId": "CHAR-002-EP1",
+              "assetName": "小明·礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--0203f2ae99f83e2c/礼服--547a0642c7b1262e",
+              "parentImageId": "img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419",
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:22799473114770924:1788761792108852000",
+              "basePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的礼服外观\n本次目标变化：改为礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "修改银色衣领，保留礼服设计",
+              "operation": "derivation_revision",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419",
+                "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--0203f2ae99f83e2c/礼服--547a0642c7b1262e/CHAR-002-EP1_img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29.png",
+              "createdAt": "2026-09-07T06:16:36.333Z",
+              "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "299cf4bc5032550f186f5ba7fbc206a1195f7f8be7311568bf7daf9920886ab6"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-3bc0e1e07554e6c7df4b3e991e6cd8ad",
+              "imageId": "img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494",
+              "assetKey": "characters:CHAR-003-EP1",
+              "assetId": "CHAR-003-EP1",
+              "assetName": "小明·战损礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--0203f2ae99f83e2c/战损礼服--113d968d7175b82a",
+              "parentImageId": null,
+              "sourcePath": ".ka/state/gallery/blobs/b1/b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640.png",
+              "sourceSha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+              "sourceSize": 69,
+              "projectRootIdentity": "3237073384:22799473114770924:1788761792108852000",
+              "basePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "改为战损礼服，明确替换旧服装",
+              "targetSnapshot": {
+                "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+                "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+                "name": "战损礼服",
+                "description": "人工确认的战损礼服外观",
+                "assetType": "characters",
+                "formalAssetId": "CHAR-003-EP1",
+                "identityInstruction": "保持小明的脸型、发型与比例",
+                "categorySpecification": "人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。"
+              },
+              "operation": "derivation",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29",
+                "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+                "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+                "size": 69
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--0203f2ae99f83e2c/战损礼服--113d968d7175b82a/CHAR-003-EP1_img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494.png",
+              "createdAt": "2026-09-07T06:16:44.474Z",
+              "effectivePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的战损礼服外观\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "31c210bf686eeb0d03c31c074e646dd1f070f1ada38d3eb6546cafb593257df4"
+            },
+            {
+              "taskVersion": 5,
+              "batchId": "rev-batch-cb8d66e67ba2b141f35b1bf47845c9b6",
+              "imageId": "img-fd3bf8a148a46c2e76d264021a7dca534d16fe88c852e4ceb40cf07bf119f83e",
+              "assetKey": "characters:CHAR-003-EP1",
+              "assetId": "CHAR-003-EP1",
+              "assetName": "小明·战损礼服",
+              "assetType": "characters",
+              "deliveryFolder": "小明--0203f2ae99f83e2c/战损礼服--113d968d7175b82a",
+              "parentImageId": "img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494",
+              "sourcePath": ".ka/state/gallery/blobs/43/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+              "sourceSha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+              "sourceSize": 68,
+              "projectRootIdentity": "3237073384:22799473114770924:1788761792108852000",
+              "basePrompt": "根据唯一提供的选定参考图片，制作目标造型的独立主图。\n目标造型：战损礼服\n身份延续要求：保持小明的脸型、发型与比例\n目标生产设定：人工确认的战损礼服外观\n本次目标变化：改为战损礼服，明确替换旧服装\n本次目标变化优先；只延续未要求改变的身份特征，不延续参考图中被替换的服装、材质或环境状态。\n人物造型主图：完整展示服装、面部和发型，保持人物身份与身体比例。\n画幅按类别规格与目标要求确定。\n输出一张完整 PNG。",
+              "revisionInstruction": "修改银色衣领，保留礼服设计",
+              "operation": "derivation_revision",
+              "outputPurpose": "primary",
+              "presetSnapshot": null,
+              "imageOwner": {
+                "version": 1,
+                "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+                "purpose": "primary"
+              },
+              "sourceReference": {
+                "imageId": "img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494",
+                "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+                "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                "size": 68
+              },
+              "parameters": {
+                "aspectRatio": "auto"
+              },
+              "outputPath": "输出/资产图/角色/小明--0203f2ae99f83e2c/战损礼服--113d968d7175b82a/CHAR-003-EP1_img-fd3bf8a148a46c2e76d264021a7dca534d16fe88c852e4ceb40cf07bf119f83e.png",
+              "createdAt": "2026-09-07T06:16:46.421Z",
+              "effectivePrompt": "在唯一提供的选定图片版本上返修。\n以参考图中的主体身份和视觉特征为依据。\n本次制作要求：\n修改银色衣领，保留礼服设计\n未点名修改的画面内容保持不变。\n画幅根据制作要求确定。\n输出一张完整 PNG。",
+              "inputFingerprint": "5e049cd27ba7e4327f63a8013024a777ebf4861e409dc7779ab5630e6d361762"
+            }
+          ]
+        },
+        "styles": [
+          {
+            "galleryStyleId": "style-5423d43cf570429ca7c9adb694b04b8f",
+            "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+            "name": "校服",
+            "description": "人工确认的校服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-5423d43cf570429ca7c9adb694b04b8f"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-001-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "2026-09-07T06:16:32.121Z",
+            "assetId": "CHAR-001-EP1",
+            "entity": {
+              "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+              "name": "小明",
+              "defaultStyleId": null,
+              "defaultReason": "来源尚未确认基础形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-001-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+            "images": [
+              {
+                "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                "galleryStyleId": "style-5423d43cf570429ca7c9adb694b04b8f",
+                "groupId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                "outputPurpose": "primary",
+                "relationshipVersion": 1,
+                "parentImageId": null,
+                "sourceReference": null,
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+            "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+            "name": "礼服",
+            "description": "人工确认的礼服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-002-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "2026-09-07T06:16:32.121Z",
+            "assetId": "CHAR-002-EP1",
+            "entity": {
+              "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+              "name": "小明",
+              "defaultStyleId": null,
+              "defaultReason": "来源尚未确认基础形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-002-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29",
+            "coverImageId": "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29",
+            "images": [
+              {
+                "imageId": "img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419",
+                "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+                "groupId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": null,
+                "sourceReference": {
+                  "imageId": "img-41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+                  "galleryStyleId": "style-5423d43cf570429ca7c9adb694b04b8f",
+                  "productId": "grp-a67639916ec7bb4ca48fbc04190d9d909d04f1a220a57c87007792fca0950b04",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": false
+              },
+              {
+                "imageId": "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29",
+                "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+                "groupId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": "img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419",
+                "sourceReference": {
+                  "imageId": "img-07576fb5c7774ca7b9e2eefc1b6b9743ff32c7e289cfcdccd9a3d2833b8bb419",
+                  "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                  "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "ok",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          },
+          {
+            "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+            "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+            "name": "战损礼服",
+            "description": "人工确认的战损礼服外观",
+            "assetType": "characters",
+            "creationSource": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361"
+            },
+            "firstFormalBinding": {
+              "projectId": "p",
+              "seasonNumber": null,
+              "assetType": "characters",
+              "assetId": "CHAR-003-EP1"
+            },
+            "sourceReference": null,
+            "createdAt": "2026-09-07T06:16:32.121Z",
+            "assetId": "CHAR-003-EP1",
+            "entity": {
+              "entityId": "entity-7d4489acc77247e48b2fad7bb9d00b16",
+              "name": "小明",
+              "defaultStyleId": null,
+              "defaultReason": "来源尚未确认基础形态"
+            },
+            "currentFormalBinding": {
+              "assetId": "CHAR-003-EP1",
+              "assetType": "characters"
+            },
+            "currentImageId": "img-fd3bf8a148a46c2e76d264021a7dca534d16fe88c852e4ceb40cf07bf119f83e",
+            "coverImageId": "img-fd3bf8a148a46c2e76d264021a7dca534d16fe88c852e4ceb40cf07bf119f83e",
+            "images": [
+              {
+                "imageId": "img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494",
+                "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+                "groupId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": null,
+                "sourceReference": {
+                  "imageId": "img-6dde278d2d8649c09984edb638b5bcae4fda931cbdda0b997efb709e29434d29",
+                  "galleryStyleId": "style-d2339becd91b42c1a91a363e48f68d16",
+                  "productId": "grp-316350ffc6b4bad3f2d16de4f9bbc12764684a6e5fa76ad63f210486f36fae51",
+                  "sha256": "b1ff9c8ea3a780bad09b346c423d2d0e46815926879b18e841d928376a946640",
+                  "size": 69
+                },
+                "derivation": null,
+                "lineageStatus": "root",
+                "integrityStatus": "available",
+                "isCurrent": false
+              },
+              {
+                "imageId": "img-fd3bf8a148a46c2e76d264021a7dca534d16fe88c852e4ceb40cf07bf119f83e",
+                "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+                "groupId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                "outputPurpose": "primary",
+                "relationshipVersion": 2,
+                "parentImageId": "img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494",
+                "sourceReference": {
+                  "imageId": "img-038d15c1a2f1454c6f41f356f199e20edbef2b8b9b69395fd0ac18e959f90494",
+                  "productId": "grp-076e7245049c387e40e5c1e594e2eb596732fce73d3c166ea229e329f566060c",
+                  "galleryStyleId": "style-0cb8c6a26c3047f0bb6a2107d2c8b361",
+                  "sha256": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+                  "size": 68
+                },
+                "derivation": null,
+                "lineageStatus": "ok",
+                "integrityStatus": "available",
+                "isCurrent": true
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "errors": []
+}
