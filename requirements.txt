@@ -1,3 +1,4 @@
 -r engine/asset_evidence_compiler/requirements.txt
 python-docx==1.2.0
 Pillow==12.3.0
+packaging==26.3
