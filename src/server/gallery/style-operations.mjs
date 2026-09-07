@@ -6,6 +6,7 @@ import { writeJsonAtomic } from './persistence.mjs';
 import { assertStyleId, normalizeStyle } from './style-contracts.mjs';
 import { fail } from './errors.mjs';
 import { adaptLegacyStyles, styleDto } from './style-read-adapter.mjs';
+import { readImportedIdentity } from '../asset-identity-storage.mjs';
 
 const catalogPath = (root) => join(root, '.ka/state/gallery/styles.json');
 const readCatalog = async (root) => {
@@ -22,15 +23,27 @@ const readCatalog = async (root) => {
 };
 export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootIdentityUnchanged, clock }) => {
   const save = (context, styles) => writeJsonAtomic(context.projectRoot, catalogPath(context.projectRoot), {
-    version: 1, styles
+    version: 1, styles: styles.filter((style) => !context.importedStyleIds?.has(style.galleryStyleId))
   }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
   const read = async (context) => {
     const stored = await readCatalog(context.projectRoot);
-    const adapted = adaptLegacyStyles(context, stored);
-    if (adapted.styles.length !== stored.length) await save(context, adapted.styles);
+    const imported = (await readImportedIdentity({ projectRoot: context.projectRoot, projectId: context.id }))?.value;
+    context.importedBindings = new Map((imported?.rows ?? []).filter((row) => row.status === 'confirmed')
+      .map((row) => [row.galleryStyleId, { assetId: row.assetId, assetType: row.assetType }]));
+    context.importedStyleIds = new Set((imported?.styles ?? []).map((style) => style.galleryStyleId));
+    if (stored.some((style) => context.importedStyleIds.has(style.galleryStyleId))) {
+      fail('GALLERY_STYLE_CONFLICT', '导入造型身份与已有图库登记冲突', { status: 409 });
+    }
+    const projected = (imported?.styles ?? []).map((style) => {
+      const binding = context.importedBindings.get(style.galleryStyleId);
+      return { ...style, ...(binding ? { legacyAssetKey: `${binding.assetType}:${binding.assetId}` } : {}) };
+    });
+    const adapted = adaptLegacyStyles(context, [...stored, ...projected]);
+    if (adapted.styles.length !== stored.length + projected.length) await save(context, adapted.styles);
     return adapted;
   };
-  const listStyles = async ({ projectId } = {}) => withReconciledIndex(projectId, async (context) => {
+  const listStyles = async ({ projectId } = {}) => withReconciledIndex(projectId, async (snapshot) => {
+    const context = { ...snapshot };
     const { styles, receiptsByKey } = await read(context);
     return { version: 1, projectId: context.id,
       styles: styles.map((style) => styleDto(style, context, receiptsByKey)) };
@@ -42,7 +55,8 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
     if (!style) fail('GALLERY_STYLE_NOT_FOUND', '图库造型不存在', { status: 404 });
     return style;
   };
-  const registerStyle = async ({ projectId, style } = {}) => withReconciledIndex(projectId, async (context) => {
+  const registerStyle = async ({ projectId, style } = {}) => withReconciledIndex(projectId, async (snapshot) => {
+    const context = { ...snapshot };
     const { styles, receiptsByKey } = await read(context);
     if (style?.legacyAssetKey !== undefined) {
       fail('INVALID_GALLERY_STYLE', '旧图库身份只能通过集中读取适配登记', { status: 422 });

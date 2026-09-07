@@ -18,6 +18,7 @@ import {
 } from '../pipeline_runtime.mjs';
 import { currentScreenplayStoragePaths } from '../project-storage-layout.mjs';
 import { IMPORTANCE_HEADERS, importanceWorkbookCells } from '../asset-importance.mjs';
+import { IDENTITY_HEADERS, IDENTITY_COLUMN_WIDTHS, readWorkbookIdentity, assertWorkbookIdentityUnchanged } from './identity-columns.mjs';
 import {
   commitPreparedWorkbookDelivery,
   prepareWorkbookDelivery,
@@ -98,7 +99,7 @@ const assertReadyFormalAssets = (document) => {
   }
 };
 
-const outputHeadersFor = () => [...CORE_HEADERS];
+const outputHeadersFor = (withIdentity = false) => [...CORE_HEADERS, ...(withIdentity ? IDENTITY_HEADERS : [])];
 const assetRow = (asset) => [
   asset.assetId,
   asset.assetName,
@@ -107,7 +108,7 @@ const assetRow = (asset) => [
   ...importanceWorkbookCells(asset.importance)
 ];
 
-const validateExistingWorkbook = async ({ FileBlob, SpreadsheetFile, workbookPath, specs }) => {
+const validateExistingWorkbook = async ({ FileBlob, SpreadsheetFile, workbookPath, specs, withIdentity }) => {
   const workbook = await SpreadsheetFile.importXlsx(await FileBlob.load(workbookPath));
   const actualSheetNames = workbook.worksheets.items.map(({ name }) => name);
   if (JSON.stringify(actualSheetNames) !== JSON.stringify(DELIVERY_SHEET_NAMES)) {
@@ -119,10 +120,11 @@ const validateExistingWorkbook = async ({ FileBlob, SpreadsheetFile, workbookPat
     throw new Error('现有最终 Excel 的 剧本解析 表头异常，已停止覆盖以保护人工数据');
   }
   for (const spec of specs) {
-    const headers = outputHeadersFor(spec);
+    const headers = outputHeadersFor(withIdentity);
     const rows = workbook.worksheets.getItem(spec.sheetName).getUsedRange(true)?.values ?? [];
     const actualHeaders = (rows[0] ?? []).map((value) => cleanText(String(value ?? '')));
-    if (JSON.stringify(actualHeaders) !== JSON.stringify(headers)) {
+    if (JSON.stringify(actualHeaders) !== JSON.stringify(headers)
+      && !(withIdentity && JSON.stringify(actualHeaders) === JSON.stringify(CORE_HEADERS))) {
       throw new Error(`现有最终 Excel 的 ${spec.sheetName} 表头异常，已停止覆盖以保护人工数据`);
     }
     const expectedColumnCount = actualHeaders.length;
@@ -186,7 +188,7 @@ const formatSheet = ({ sheet, headers, rows, tableName, columnWidths }) => {
   table.showFilterButton = true;
 };
 
-const createWorkbook = async ({ document, world }) => {
+const createWorkbook = async ({ document, world, identity }) => {
   const { Workbook, SpreadsheetFile } = await loadArtifactTool();
   const workbook = Workbook.create();
   const analysis = workbook.worksheets.add('剧本解析');
@@ -203,8 +205,10 @@ const createWorkbook = async ({ document, world }) => {
   };
   const bySheet = formalAssetsDocumentBySheet(document);
   for (const spec of SHEET_SPECS) {
-    const headers = outputHeadersFor(spec);
-    const rows = bySheet.get(spec.sheetName).map((asset, rowIndex) => assetRow(asset)
+    const withIdentity = identity.cells.size > 0;
+    const headers = outputHeadersFor(withIdentity);
+    const rows = bySheet.get(spec.sheetName).map((asset, rowIndex) => [...assetRow(asset),
+      ...(withIdentity ? identity.cells.get(asset.assetId) ?? IDENTITY_HEADERS.map(() => '') : [])]
       .map((value, columnIndex) => assertExcelCellValue(
       value,
       `${spec.sheetName}!${columnName(columnIndex)}${rowIndex + 2}`
@@ -215,7 +219,7 @@ const createWorkbook = async ({ document, world }) => {
       headers,
       rows,
       tableName: spec.tableName,
-      columnWidths: CORE_COLUMN_WIDTHS
+      columnWidths: [...CORE_COLUMN_WIDTHS, ...(withIdentity ? IDENTITY_COLUMN_WIDTHS : [])]
     });
   }
   return Object.freeze({ workbook, SpreadsheetFile });
@@ -343,9 +347,10 @@ export const buildCurrentFormalWorkbook = async ({
       throw new Error('已完成剧本 run 的正式资产或世界观发生变化，禁止修复最终 Excel');
     }
     assertReadyFormalAssets(formal.document);
+    const identity = await readWorkbookIdentity({ projectRoot: root, document: formal.document });
     const artifactTool = await loadArtifactTool();
     if (existingWorkbookSnapshot.exists) {
-      await validateExistingWorkbook({ ...artifactTool, workbookPath, specs: SHEET_SPECS });
+      await validateExistingWorkbook({ ...artifactTool, workbookPath, specs: SHEET_SPECS, withIdentity: identity.cells.size > 0 });
     }
     if (existingWorkbookSnapshot.exists) {
       const afterRead = await readStableFileSnapshot(workbookPath);
@@ -354,7 +359,7 @@ export const buildCurrentFormalWorkbook = async ({
       }
     }
     const { workbook, SpreadsheetFile } = await createWorkbook({
-      document: formal.document, world
+      document: formal.document, world, identity
     });
     await fs.mkdir(outputRoot, { recursive: true });
     await assertSafeOutputPath(root, outputRoot, { targetMayBeMissing: false });
@@ -376,6 +381,7 @@ export const buildCurrentFormalWorkbook = async ({
     if (formalAfter.sha256 !== formal.sha256 || worldAfter.sha256 !== world.sha256) {
       throw new Error('正式资产或世界观在最终 Excel 生成期间发生变化，已停止交付');
     }
+    await assertWorkbookIdentityUnchanged(identity);
     if (!snapshotsMatch(existingWorkbookSnapshot, outputAfter)) {
       throw new Error('现有最终 Excel 在生成期间发生变化，已停止覆盖');
     }
@@ -400,6 +406,7 @@ export const buildCurrentFormalWorkbook = async ({
       workbookSha256: tempSnapshot.sha256
     });
     await commit(async () => {
+      await assertWorkbookIdentityUnchanged(identity);
       const prepared = await prepareWorkbookDelivery({
         journalPath: storage.workbookDeliveryTransaction,
         tempWorkbookPath: tempPath,

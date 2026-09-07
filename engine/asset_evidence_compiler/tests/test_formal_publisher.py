@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
 from engine.asset_evidence_compiler.cache_layout import (
@@ -142,6 +143,41 @@ class FormalPublisherTest(unittest.TestCase):
                 (project / "cache" / "screenplay" / "单集正式结果").resolve(),
             )
             store.close()
+
+    def test_ordinary_default_evidence_tracks_reviewed_entity_and_form_boundaries(self) -> None:
+        for kind, choice in [("identity", "same"), ("visual", "same_form"), ("production", "independent")]:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary, ExitStack() as cleanup:
+                root = Path(temporary)
+                project, compilation = self._project(root)
+                store = self._seed_store(root / "store")
+                cleanup.callback(store.close)
+                decision = {"internalAssetId": "ASSET-HASH", "internalEntityId": "ENT-HASH",
+                    "entityName": "沈砚", "historicalEntityId": "", "decision": "new", "visualId": "",
+                    "referenceVisualId": "", "isDefault": True, "reason": "灰斗篷是剧情中的日常形态"}
+                upstream = {"snapshot": {"enabled": False}, "mappings": {"ASSET-HASH": decision}}
+                case = {"reviewCaseId": "review-default", "kind": kind,
+                    "participants": [{"objectId": "ENT-HASH", "name": "沈先生"}]}
+                bundle = build_formal_publication(store, compilation, entity_run_id="entity-run",
+                    form_run_id="form-run", production_run_id="production-run",
+                    review_cases=[case], review_decisions={"review-default": choice}, series_decisions=upstream)
+                usage = bundle.identity_usage["assets"][0]
+                self.assertEqual(usage["assetId"], bundle.cumulative["characters"][0]["assetId"])
+                if kind == "production":
+                    self.assertTrue(usage["isDefault"])
+                    self.assertEqual(usage["reason"], decision["reason"])
+                else:
+                    self.assertFalse(usage["isDefault"])
+                    self.assertEqual(usage["decision"], "pending")
+                    self.assertIn("基础形态", usage["reason"])
+                    if kind == "identity":
+                        self.assertNotEqual(usage["internalEntityId"], "ENT-HASH")
+                        self.assertEqual(usage["entityName"], "沈先生")
+                    else:
+                        self.assertNotEqual(usage["internalAssetId"], "ASSET-HASH")
+                self.assertTrue(upstream["mappings"]["ASSET-HASH"]["isDefault"])
+                paths = write_formal_publication(project, bundle)
+                saved = json.loads((paths.root / "asset-identity-usage.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["assets"], bundle.identity_usage["assets"])
 
     def test_review_component_withholds_assets_until_a_controlled_option_is_applied(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

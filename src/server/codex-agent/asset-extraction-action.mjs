@@ -476,13 +476,11 @@ export async function runAssetExtractionAction({
 
     const metadata = await readFile(join(projectRoot, '.ka', 'project.json'), 'utf8')
       .then(JSON.parse).catch((error) => { if (error.code === 'ENOENT') return {}; throw error; });
-    if (metadata.seriesAssets?.enabled) {
-      emitProgress('正在判断跨季身份、默认形态及复用造型');
-      await serializeMutation(() => callEngine('advance', 'series'));
-      await runPendingItems('series', await callEngine('inputs', 'series'), '跨季资产判断');
-      await barrier('series');
-      await serializeMutation(() => callEngine('materialize', 'series'));
-    }
+    emitProgress(metadata.seriesAssets?.enabled ? '正在判断基础形态与跨季复用' : '正在结合剧情确认各实体的基础形态');
+    await serializeMutation(() => callEngine('advance', 'series'));
+    await runPendingItems('series', await callEngine('inputs', 'series'), '基础形态判断');
+    await barrier('series');
+    await serializeMutation(() => callEngine('materialize', 'series'));
 
     emitProgress('实体、形态和制作分区完成；正在生成组件级待确认并发布兼容累计 JSON');
     await verifySkills(softwareSkills);

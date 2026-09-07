@@ -765,6 +765,20 @@ class ProjectPipelineTest(unittest.TestCase):
             )
             materialize_stage(project, "production")
             self.assertTrue(materialize_stage(project, "production")["resumed"])
+            defaults = advance_stage(project, "series")["items"]
+            self.assertGreaterEqual(len(defaults), 1, "ordinary projects also need semantic default-form judgment")
+            with self.assertRaisesRegex(ValueError, "[Dd]efault"):
+                publish_project(project)
+            for item in read_stage_inputs(project, "series")["items"]:
+                payload = self._stage_business_payload(project, "series", item["itemId"])
+                self.assertEqual(payload["historicalEntities"], [])
+                receipt = {"entityId": item["itemId"], "historicalEntityId": "", "forms": [
+                    {"internalAssetId": form["internalAssetId"], "decision": "new", "visualId": "",
+                     "referenceVisualId": "", "isDefault": index == 0,
+                     "reason": "这是该实体的日常基础形象，非按次数排序。"}
+                    for index, form in enumerate(payload["forms"])]}
+                commit_stage_item(project, "series", item["itemId"], {"inputSha256": item["inputSha256"], "receipt": receipt})
+            materialize_stage(project, "series")
             formal_root = project / "cache" / "screenplay"
             public_before = {
                 str(path.relative_to(formal_root)): path.read_bytes()
@@ -777,6 +791,9 @@ class ProjectPipelineTest(unittest.TestCase):
             shadow_paths = asset_engine_paths(project)
             self.assertFalse(shadow_paths.active_run.exists())
             self.assertTrue((shadow_paths.publication / "bundle.json").is_file())
+            identity = json.loads((shadow_paths.publication / "asset-identity-usage.json").read_text(encoding="utf-8"))
+            self.assertTrue(identity["assets"][0]["isDefault"])
+            self.assertFalse((shadow_paths.publication / "series-usage.json").exists())
             self.assertTrue(
                 (shadow_paths.publication / "累计记录" / "角色记录.json").is_file()
             )

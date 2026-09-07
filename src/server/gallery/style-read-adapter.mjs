@@ -50,7 +50,7 @@ export const styleDto = (style, context, receiptsByKey) => {
   const first = receipts[0];
   const currentFormalBinding = first && first.assetType !== 'external' ? {
     assetId: first.assetId, assetType: first.assetType
-  } : null;
+  } : context.importedBindings?.get(style.galleryStyleId) ?? null;
   return {
     ...publicStyle,
     currentFormalBinding,

@@ -52,6 +52,7 @@ const makeFixture = async (context) => {
     presetPath: storage.builtinPromptPreset,
     routingPath: storage.promptBranchMatches,
     registrationPath: storage.externalAssetRegistration,
+    identityPath: storage.externalAssetIdentity,
     formalAssetsPath: storage.formalAssets,
     queuePath: storage.imageQueue
   };
@@ -189,7 +190,8 @@ test('external asset registration only replaces current formal assets and its ro
   assert.equal(observed[0].values.size, 0);
   assert.deepEqual(observed[0].operations.map(({ action, target }) => ({ action, target })), [
     { action: 'write-json', target: fixture.formalAssetsPath },
-    { action: 'write-json', target: fixture.registrationPath }
+    { action: 'write-json', target: fixture.registrationPath },
+    { action: 'write-json', target: fixture.identityPath }
   ]);
   assert.deepEqual(await readJson(fixture.presetPath), { value: 'before-preset' });
   assert.deepEqual(await readJson(fixture.routingPath), { value: 'before-routing' });
@@ -318,7 +320,7 @@ test('registration recovers a pending transaction before reading formal state', 
     transactionalCommit: async (cacheRoot, kind, values, options) => {
       assert.equal(recovered, true);
       if (kind === 'external_asset_registration') {
-        assert.equal(options.operations.length, 2);
+        assert.equal(options.operations.length, 3);
       }
       return transactionalCommitJson(cacheRoot, kind, values, options);
     }

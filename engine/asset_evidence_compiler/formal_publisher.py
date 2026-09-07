@@ -53,6 +53,7 @@ class FormalPublicationBundle:
     pending_records: list[dict[str, Any]]
     narrative_catalog: dict[str, Any] | None = None
     series_usage: dict[str, Any] | None = None
+    identity_usage: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -664,6 +665,8 @@ def build_formal_publication(
     materialization and are never used as Observation inputs or checkpoints.
     """
 
+    from .series_stage import default_publication, reconcile_review
+
     known_episodes = {episode.episode for episode in compilation.document.episodes}
     block_episodes = {
         str(block_id): int(episode)
@@ -706,11 +709,11 @@ def build_formal_publication(
     ]
     rows = [row for row in all_rows if row not in affected_rows]
     cumulative, by_internal_asset, public_entity_ids = _assign_public_ids(rows)
+    if series_decisions and review_decisions:
+        series_decisions = reconcile_review(series_decisions, rows)
     series_usage = None
-    if series_decisions:
-        from .series_stage import apply_publication, reconcile_review
-        if review_decisions:
-            series_decisions = reconcile_review(series_decisions, rows)
+    if series_decisions and series_decisions["snapshot"].get("enabled"):
+        from .series_stage import apply_publication
         series_usage = apply_publication(rows, cumulative, by_internal_asset, series_decisions, previous_history)
         pending_ids = {m["internalAssetId"] for m in series_usage["pending"]}
         by_internal_asset = {key: value for key, value in by_internal_asset.items() if key not in pending_ids}
@@ -800,6 +803,9 @@ def build_formal_publication(
         pending_records=_pending_records(unresolved_cases, block_episodes, affected_rows),
         narrative_catalog=publication_catalog(store, production_run_id.removesuffix(":production"), by_internal_asset, compilation.document.source_sha256),
         series_usage=series_usage,
+        identity_usage=(default_publication(
+            rows, by_internal_asset, series_decisions
+        ) if series_decisions and not series_decisions["snapshot"].get("enabled") else None),
     )
 
 
@@ -861,6 +867,9 @@ def write_formal_publication(
         _atomic_write_json(paths.root / "narrative" / "current.json", bundle.narrative_catalog)
     if bundle.series_usage:
         _atomic_write_json(paths.root / "series-usage.json", {**bundle.series_usage,
+                           "sourceFingerprint": bundle.source_sha256})
+    if bundle.identity_usage:
+        _atomic_write_json(paths.root / "asset-identity-usage.json", {**bundle.identity_usage,
                            "sourceFingerprint": bundle.source_sha256})
     return paths
 

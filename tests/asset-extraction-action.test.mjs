@@ -78,7 +78,7 @@ test('new extraction action runs all stages and serializes local commits', async
   let activeCommits = 0;
   let maximumActiveCommits = 0;
   const referencesByPrompt = [];
-  const listByStage = { observation, exclusion: [], identity: [], visual: [], narrative: [], narrative_context: [], production };
+  const listByStage = { observation, exclusion: [], identity: [], visual: [], narrative: [], narrative_context: [], production, series: [] };
   const runAssetEngine = async ({
     command, stage, itemId, payload, skillsRoot, assetEngineVersion
   }) => {
@@ -155,7 +155,7 @@ test('new extraction action runs all stages and serializes local commits', async
   assert.equal(result.completed, true);
   assert.equal(result.processedCount, 2);
   assert.equal(maximumActiveCommits, 1);
-  assert.deepEqual(materialized, ['identity', 'visual', 'narrative', 'production']);
+  assert.deepEqual(materialized, ['identity', 'visual', 'narrative', 'production', 'series']);
   assert.deepEqual(committed.map(({ stage, itemId }) => `${stage}:${itemId}`).sort(), [
     'observation:EP001-P001',
     'observation:EP002-P001'
@@ -688,7 +688,8 @@ test('v4-shadow action sends a shadow publish payload, records Wire V3, and shut
     'barrier:visual',
     'barrier:narrative',
     'barrier:narrative_context',
-    'barrier:production'
+    'barrier:production',
+    'barrier:series'
   ]);
   assert.equal(calls.at(-1), 'shutdown:');
 });

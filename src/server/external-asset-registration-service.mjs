@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 
 import {
   recoverPendingTransaction,
+  withRecoveredPipelineTransactionSnapshot,
   transactionalCommitJson
 } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import {
@@ -16,6 +17,8 @@ import {
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { assertGalleryEmptyForExternalAssetImport } from './external-asset-gallery-admission.mjs';
+import { readIdentityJson, createAssetIdentityOperations } from './asset-identity-storage.mjs';
+import { buildImportedIdentity, validateIdentityLedger } from './asset-identity-ledger.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const MAX_EXTERNAL_ASSET_STATE_BYTES = 128 * 1024 * 1024;
@@ -260,7 +263,7 @@ export const createExternalAssetRegistrationService = ({
         transactionFailure('recovery', error);
       }
       await assertGalleryEmpty({ projectRoot, fail });
-      const [previousFormalAssets, previousRegistration] = await Promise.all([
+      const [previousFormalAssets, previousRegistration, previousIdentity] = await withRecoveredPipelineTransactionSnapshot(cacheRoot, () => Promise.all([
         readExistingFormalAssets(projectRoot, storage.formalAssets),
         readProjectJsonSnapshot({
           projectRoot,
@@ -271,8 +274,12 @@ export const createExternalAssetRegistrationService = ({
             tooLarge: { code: 'EXTERNAL_ASSET_ROUTE_INVALID', message: '外部资产路线文件过大' },
             invalid: { code: 'EXTERNAL_ASSET_ROUTE_INVALID', message: '外部资产路线文件无效' }
           }
-        })
-      ]);
+        }),
+        readIdentityJson(projectRoot, storage.externalAssetIdentity)
+      ]));
+      if (previousIdentity.exists) validateIdentityLedger(previousIdentity.value, {
+        projectId: id, formal: previousFormalAssets.value, registration: previousRegistration.value
+      });
       if (previousFormalAssets.exists && !previousRegistration.exists) {
         fail(
           'EXTERNAL_ASSET_ROUTE_MISMATCH',
@@ -297,6 +304,8 @@ export const createExternalAssetRegistrationService = ({
         });
       }
       const storedRegistration = storedRegistrationFor(registration);
+      const identity = buildImportedIdentity({ projectId: id, registration, formal: formalAssets, previous: previousIdentity.value });
+      validateIdentityLedger(identity, { projectId: id, formal: formalAssets, registration: storedRegistration });
       try {
         await transactionalCommit(cacheRoot, 'external_asset_registration', new Map(), {
           operations: [
@@ -313,6 +322,10 @@ export const createExternalAssetRegistrationService = ({
               value: storedRegistration,
               expectedBeforeExists: previousRegistration.exists,
               expectedBeforeSha256: previousRegistration.sha256
+            },
+            {
+              action: 'write-json', target: storage.externalAssetIdentity, value: identity,
+              expectedBeforeExists: previousIdentity.exists, expectedBeforeSha256: previousIdentity.sha256
             }
           ]
         });
@@ -328,5 +341,7 @@ export const createExternalAssetRegistrationService = ({
     }
   };
 
-  return Object.freeze({ registerWorkbook });
+  return Object.freeze({ registerWorkbook, ...createAssetIdentityOperations({
+    resolveRoot: async (projectId) => canonicalProjectRoot(await resolveProjectRoot(assertProjectId(projectId)))
+  }) });
 };

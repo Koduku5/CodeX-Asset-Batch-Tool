@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 import { loadArtifactTool } from '../load_artifact_tool.mjs';
+import { extractExplicitIdentityRows } from './explicit-identity-rows.mjs';
 import { cleanText, isObject, matchesAssetId } from '../pipeline_runtime.mjs';
 import { emptyImportance, IMPORTANCE_HEADERS, IMPORTANCE_LABELS, validateImportance } from '../asset-importance.mjs';
 
@@ -451,6 +452,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
   if (errors.length) throw new ExternalAssetWorkbookValidationError(errors);
   return Object.freeze({
     assetCount,
+    identityRows: extractExplicitIdentityRows(sheets, assets, FINAL_EXTERNAL_ASSET_WORKBOOK_LAYOUT),
     assets: Object.freeze(Object.fromEntries(EXTERNAL_ASSET_SHEET_ORDER.map((name) => [name, Object.freeze([...assets[name]])])))
   });
 };
@@ -491,6 +493,7 @@ export const parseExternalAssetWorkbook = async ({ filePath, filename, registere
     sha256,
     registeredAt,
     assets: parsed.assets,
+    identityRows: parsed.identityRows,
     assetCount: parsed.assetCount
   });
 };

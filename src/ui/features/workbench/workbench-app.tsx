@@ -16,6 +16,7 @@ import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-sta
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
 import { WorkbenchAssetDashboard } from "@/features/workbench/workbench-asset-dashboard"
 import { AssetImportanceProvider, AssetImportanceLauncher } from "@/features/workbench/asset-importance-panel"
+import { AssetIdentityLauncher } from "@/features/asset-identity/asset-identity-panel"
 import { WorkbenchCommandInspector } from "@/features/workbench/workbench-command-inspector"
 import { WorkbenchCommandSidebar } from "@/features/workbench/workbench-command-sidebar"
 import { WorkbenchDestinationSurfaces } from "@/features/workbench/workbench-destination-surfaces"
@@ -296,6 +297,7 @@ export default function App() {
               />
 
               <AssetImportanceLauncher />
+              <AssetIdentityLauncher projectId={activeProjectId} />
               <WorkbenchAssetDashboard
                 assetCompletion={assetCompletion.value}
                 assetStatus={assetCompletionStatus}

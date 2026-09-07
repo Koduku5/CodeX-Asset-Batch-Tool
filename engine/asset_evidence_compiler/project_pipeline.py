@@ -1106,13 +1106,11 @@ def advance_stage(
             if snapshot is None:
                 snapshot = series.freeze(project_root)
                 _checkpoint(store, run_id, "series-snapshot", snapshot)
-            descriptors = []
-            if snapshot.get("enabled"):
-                from .formal_publisher import _publication_rows
-                descriptors = series.prepare(store, run_id, snapshot, _publication_rows(
-                    store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
-                    form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
-                    production_run_id=f"{run_id}:{PRODUCTION_RUN_SUFFIX}"))
+            from .formal_publisher import _publication_rows
+            descriptors = series.prepare(store, run_id, snapshot, _publication_rows(
+                store, entity_run_id=f"{run_id}:{ENTITY_RUN_SUFFIX}",
+                form_run_id=f"{run_id}:{FORM_RUN_SUFFIX}",
+                production_run_id=f"{run_id}:{PRODUCTION_RUN_SUFFIX}"))
             _checkpoint(store, run_id, "series-prepared", {"items": len(descriptors)})
         elif stage == "production":
             if not _has_checkpoint(store, run_id, "visual-materialized"):
@@ -1209,7 +1207,7 @@ def materialize_stage(
             result = narrative.materialize(store, run_id)
         elif stage == "series":
             snapshot = _checkpoint_payload(store, run_id, "series-snapshot")
-            result = series.materialize(store, run_id, snapshot) if snapshot.get("enabled") else {}
+            result = series.materialize(store, run_id, snapshot)
         elif stage == "production":
             batches = {
                 str(item["payload"]["businessPayload"]["batchId"]):
@@ -1292,8 +1290,8 @@ def publish_project(
             raise ValueError("Production has not been materialized")
         migration = _safe_json_file(project / ".ka/state/series/migration.json") or {}
         migrated_publication = migration.get("complete") and store.meta().get("published_run_id") == run_id
-        if series.settings_for(project) and not migrated_publication and not _has_checkpoint(store, run_id, "series-materialized"):
-            raise ValueError("Cross-season decisions have not been materialized")
+        if not migrated_publication and not _has_checkpoint(store, run_id, "series-materialized"):
+            raise ValueError("Default-form and applicable cross-season decisions have not been materialized")
         if not shadow:
             existing_publisher = store.meta().get("published_run_id")
             artifacts = _downstream_artifacts(project)
