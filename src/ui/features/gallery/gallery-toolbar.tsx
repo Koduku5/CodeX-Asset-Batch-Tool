@@ -37,10 +37,9 @@ export function GalleryToolbar({
     : "all"
 
   return (
-    <div className={cn("flex shrink-0 flex-col gap-3 px-5 pt-3 pb-2 transition-[margin] sm:px-6", derivationOpen && "md:mr-[28rem]")}>
-      <div className="grid min-w-0 grid-cols-1 items-start gap-2 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
-        <div className="hidden lg:block" aria-hidden="true" />
-        <div className="flex min-w-0 justify-center lg:col-start-2">
+    <div className={cn("flex shrink-0 flex-col gap-3 border-b px-4 py-4 transition-[margin] sm:px-5", derivationOpen && "md:mr-[28rem]")}>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <div className="min-w-0 max-w-full flex-1 basis-96">
           <SegmentedFilter
             ariaLabel="按资产类型筛选"
             options={GALLERY_TYPE_OPTIONS}
@@ -48,7 +47,7 @@ export function GalleryToolbar({
             onValueChange={(next) => next === "all" ? showAllTypes() : showOnlyType(next)}
           />
         </div>
-        {actions && <div className="flex justify-end lg:col-start-3 lg:row-start-1">{actions}</div>}
+        {actions && <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">{actions}</div>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
         <label className="mr-auto flex cursor-pointer items-center gap-2 text-sm"><Switch checked={organized} onCheckedChange={setOrganized} aria-label="收纳" />收纳</label>

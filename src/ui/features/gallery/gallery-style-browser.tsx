@@ -7,12 +7,13 @@ import type { GalleryAssetType, GalleryStyle } from "./gallery-types"
 import { GalleryStyleProvenance } from './gallery-style-provenance'
 
 export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, selectedImageIds,
-  imageUrl, onOpen, onSelect, onDelete, renderActions, openEmpty = false }: {
+  imageUrl, onOpen, onSelect, onDelete, renderActions, renderContext, openEmpty = false }: {
   styles: readonly GalleryStyle[]; organized: boolean; query: string; enabledTypes: ReadonlySet<GalleryAssetType>
   selectedImageIds: ReadonlySet<string>; imageUrl: (id: string) => string
   onOpen: (style: GalleryStyle) => Promise<void>; onSelect: (style: GalleryStyle, checked: boolean) => Promise<void>
   onDelete: (style: GalleryStyle) => Promise<void>
   renderActions?: (style: GalleryStyle) => React.ReactNode
+  renderContext?: (style: GalleryStyle) => React.ReactNode
   openEmpty?: boolean
 }) {
   const [entityId, setEntityId] = React.useState<string | null>(null)
@@ -74,6 +75,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
                 onChange={(checked, shift) => void run(() => selection(style, checked, shift))} />
               <Button variant="ghost" size="icon-sm" aria-label={`删除 ${title} 的全部图库图片`} onClick={() => void run(() => onDelete(style))}><Trash2 /></Button>
             </div>}
+          {!collected && renderContext?.(style)}
         </article>
       })}
     </div>

@@ -135,6 +135,9 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
     const data = await library.read(project.seriesAssets.seriesId);
     const local = (await galleryService.listStyles({ projectId })).styles;
     const production = await readSafeJson(project.projectRoot, join(project.projectRoot, '.ka/state/series/production.json'), { optional: true });
+    const seriesProjects = (await workspace.listProjects()).filter((member) => member.seriesAssets?.enabled
+      && member.seriesAssets.seriesId === project.seriesAssets.seriesId);
+    const intakes = await Promise.all(seriesProjects.map(async (member) => ({ project: member, state: await read(member) })));
     return { version: 1, projectId, styles: data.visuals.filter((visual) => visual.galleryStyle).map((visual) => {
       const style = visual.galleryStyle;
       const entry = state.entries[keyFor(style)];
@@ -143,7 +146,18 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
         ?? local.find((item) => item.creationSource.projectId === style.creationSource.projectId
           && item.creationSource.galleryStyleId === style.galleryStyleId);
       const formalState = production?.assets?.[localStyle?.currentFormalBinding?.assetId];
+      const used = new Map();
+      if (style.creationSource.seasonNumber) used.set(style.creationSource.projectId, {
+        projectId: style.creationSource.projectId, seasonNumber: style.creationSource.seasonNumber,
+      });
+      for (const season of data.seasons) if (season.assets.some((asset) => asset.visualId === visual.visualId)) {
+        used.set(season.projectId, { projectId: season.projectId, seasonNumber: season.seasonNumber });
+      }
+      for (const intake of intakes) if (intake.state.entries[keyFor(style)]) {
+        used.set(intake.project.projectId, { projectId: intake.project.projectId, seasonNumber: intake.project.seriesAssets.seasonNumber });
+      }
       return { ...style, localStyleId: localStyle?.galleryStyleId ?? null, localImageId: localStyle?.currentImageId ?? null,
+        usedSeasons: [...used.values()].sort((a, b) => a.seasonNumber - b.seasonNumber),
         currentImageId: visual.currentImage?.galleryImageId ?? null, sharedImageId: visual.currentImage?.imageId ?? null,
         sourceUpdated: Boolean(formalState?.sourceUpdated || entry && visual.currentImage && entry.adoptedSourceImageId !== visual.currentImage.galleryImageId
           && (entry.adoptedSourceImageId || localStyle?.currentImageId)),

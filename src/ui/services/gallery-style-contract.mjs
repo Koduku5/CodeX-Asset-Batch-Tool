@@ -39,6 +39,8 @@ export const validateSeriesStyleCatalog = (value) => {
       || typeof style.sourceUpdated !== 'boolean' || !(style.localStyleId === null || styleId(style.localStyleId))
       || !(style.localImageId === null || IMAGE_ID.test(style.localImageId))
       || !(style.sharedImageId === null || /^image-[a-f0-9]{64}$/u.test(style.sharedImageId))) fail('INVALID_RESPONSE', '系列接图状态无效');
+    if (style.usedSeasons !== undefined && (!Array.isArray(style.usedSeasons) || style.usedSeasons.some((entry) =>
+      !entry || (projectId(entry.projectId), !Number.isSafeInteger(entry.seasonNumber) || entry.seasonNumber < 1)))) fail('INVALID_RESPONSE', '系列使用季无效');
     return { ...style, assetId: style.firstFormalBinding?.assetId ?? null,
       entity: { entityId: style.entityId, name: style.entityName, defaultStyleId: null, defaultReason: '查看历季造型' } };
   });
