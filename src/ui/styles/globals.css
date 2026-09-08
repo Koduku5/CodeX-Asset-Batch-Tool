@@ -1184,6 +1184,23 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 #prompt-studio-drawer :is(.prompt-template-inner, details) {
   background: #303030;
 }
+#prompt-studio-drawer .prompt-template-panel textarea {
+  background: #141414;
+  color: #e8e8e6;
+}
+#prompt-studio-drawer .prompt-template-panel [role="radiogroup"] {
+  border-color: #404040;
+  background: #141414;
+}
+#prompt-studio-drawer .prompt-template-panel [role="radiogroup"] > span[aria-hidden="true"] {
+  background: #333333;
+}
+#prompt-studio-drawer .prompt-template-panel [role="radio"] {
+  color: #aaa;
+}
+#prompt-studio-drawer .prompt-template-panel [role="radio"]:is([aria-checked="true"], :hover) {
+  color: #f5f5f5;
+}
 
 /* Prompt Studio and Gallery share the same neutral pill controls as the monitor. */
 .studio-control-theme [data-slot="button"]:not([data-variant="link"]) {
