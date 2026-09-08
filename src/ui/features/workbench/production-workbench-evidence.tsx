@@ -2,15 +2,15 @@ import { Badge } from "@/components/ui/badge"
 import { categories, levels, type Evidence, type ProductionWorkbenchAsset } from "./production-workbench-types"
 
 export function EvidenceList({ title, items, empty }: { title: string; items: Evidence[]; empty: string }) {
-  return <section className="space-y-3" aria-label={title}>
-    <h3 className="font-semibold">{title} <span className="text-sm font-normal text-muted-foreground">{items.length} 条</span></h3>
-    {!items.length ? <p className="text-sm text-muted-foreground">{empty}</p> : <div className="max-h-[28rem] space-y-3 overflow-y-auto pr-1">
+  return <details className="group rounded-lg border" aria-label={title}>
+    <summary className="cursor-pointer rounded-lg px-3 py-3 font-semibold focus-visible:outline-2 focus-visible:outline-ring">{title} <span className="ml-2 text-sm font-normal text-muted-foreground">{items.length} 条</span></summary>
+    {!items.length ? <p className="px-3 pb-3 text-sm text-muted-foreground">{empty}</p> : <div className="max-h-[min(28rem,50dvh)] space-y-3 overflow-y-auto border-t p-3">
       {items.map((item, index) => <blockquote key={`${index}:${item.location ?? item.episodeIndex}`} className="rounded-lg border bg-muted/30 p-3">
         <p className="mb-2 text-xs text-muted-foreground">{item.location || [item.episodeIndex && `第 ${item.episodeIndex} 集`, item.sceneIndex && `第 ${item.sceneIndex} 场`].filter(Boolean).join(" · ") || "已保存原文"}</p>
         <p className="whitespace-pre-wrap break-words text-sm leading-7">{item.text}</p>
       </blockquote>)}
     </div>}
-  </section>
+  </details>
 }
 
 export function AssetDetails({ asset }: { asset: ProductionWorkbenchAsset }) {
@@ -34,4 +34,3 @@ export function AssetDetails({ asset }: { asset: ProductionWorkbenchAsset }) {
     <section className="space-y-2"><h3 className="font-semibold">制作说明</h3><p className="whitespace-pre-wrap break-words rounded-lg border p-3 text-sm leading-7">{asset.productionNotes || "尚未生成制作说明。"}</p></section>
   </article>
 }
-
