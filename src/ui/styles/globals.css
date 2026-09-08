@@ -1252,7 +1252,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   --command-text: #e6e7ef;
   --command-muted: #b6b8ca;
   color-scheme: dark;
-  background: #4b4b60;
+  background: #30303f;
   border-color: #62627a;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -1264,7 +1264,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   outline: 1px solid #7aa6ff;
 }
 #prompt-studio-drawer .prompt-template-fields [data-prompt-field-dragging="true"] {
-  background: #5b5b73;
+  background: #414153;
   --tw-ring-color: #3266dc80;
 }
 #prompt-studio-drawer .prompt-template-panel textarea {
