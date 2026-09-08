@@ -1584,6 +1584,19 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   width: 100%;
   min-width: 0;
 }
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface [data-slot="select-trigger"],
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface .prompt-paper [data-slot="select-trigger"] {
+  color-scheme: light;
+  background: #efedf6;
+  border-color: #c1bdd4;
+  color: #252534;
+  --muted-foreground: #62617b;
+}
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface [data-slot="select-trigger"]:is(:hover, [data-state="open"]),
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface .prompt-paper [data-slot="select-trigger"]:is(:hover, [data-state="open"]) {
+  background: #fff;
+  border-color: #a9bffc;
+}
 .prompt-route-editor {
   container: route-editor / inline-size;
 }
