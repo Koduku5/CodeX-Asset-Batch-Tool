@@ -1247,30 +1247,30 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 #prompt-studio-drawer .prompt-template-fields > .prompt-template-inner {
   position: relative;
   z-index: 1;
-  --command-line: #a7b7dc;
+  --command-line: #62627a;
   --command-line-strong: #688de0;
-  --command-text: #181c29;
-  --command-muted: #52617d;
-  color-scheme: light;
-  background: var(--prompt-editor-surface);
-  border-color: rgb(162 189 255 / 80%);
+  --command-text: #e6e7ef;
+  --command-muted: #b6b8ca;
+  color-scheme: dark;
+  background: #4b4b60;
+  border-color: #62627a;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
-  color: #181c29;
+  color: #e6e7ef;
 }
 #prompt-studio-drawer .prompt-template-fields > .prompt-template-inner:focus-within {
   border-color: #7aa6ff;
   outline: 1px solid #7aa6ff;
 }
 #prompt-studio-drawer .prompt-template-fields [data-prompt-field-dragging="true"] {
-  background: #d9d6eb;
+  background: #5b5b73;
   --tw-ring-color: #3266dc80;
 }
 #prompt-studio-drawer .prompt-template-panel textarea {
-  color-scheme: light;
+  color-scheme: dark;
   background: transparent;
-  color: #181c29;
+  color: #e6e7ef;
 }
 #prompt-studio-drawer .prompt-template-panel textarea:focus-visible {
   background: transparent;
@@ -1300,10 +1300,10 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   border-color: #fff;
 }
 #prompt-studio-drawer .prompt-template-fields label {
-  color: #52617d;
+  color: #b6b8ca;
 }
 #prompt-studio-drawer .prompt-template-fields label > span:first-child {
-  color: #1746b5;
+  color: #a9bffc;
   font-weight: 700;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radiogroup"] {
