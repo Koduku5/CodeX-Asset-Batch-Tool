@@ -21,6 +21,18 @@ node .scratch/ui-interaction/verification06/check-real.mjs C:/Users/liuzhuonan/.
 
 实际批次冻结／取消再建和外部表路线由本票后端与 source 专项检查覆盖，此文件不重复声明为浏览器已执行。
 
+## 发布后监听状态
+
+在 `check-real.mjs` 完成后的同一 4239 服务运行：
+
+```powershell
+node .scratch/ui-interaction/verification06/check-monitor.mjs C:/Users/liuzhuonan/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs
+```
+
+`monitor.html` 使用正式 ScreenplayPipelinePanel／controller／actions、工作台与真实 supervisor.getStatus。已验证：经校验的发布显示“已锁定并导出”，不提示旧人工审核，不允许取消历史调用；监听继续进入现有工作台，不触发旧 `/excel`、`/recover`、`/finish`、`/continue` 或 `/schedule` 写入。再次编辑并锁定后，发布回调显式刷新监听状态。证据为 `monitor-result.json` 与 `real-monitor-published-1052.png`，pageerror 为零。
+
+`tests/production-publication-status.test.mjs` 另证明 status 只读验证 formal／Excel／world／scope 四份实际文件，任一不匹配不报告完成；修改后未重新锁定投影 idle；原 Agent run 记录发布前后保持深比较一致。
+
 ## 模拟 DTO 和响应中断
 
 `serve.mjs` 提供模拟发布 DTO 和确定性失败，使用正式 React 工作台、hook 和 HTTP adapter。这一组不声称生成了真实 Excel。

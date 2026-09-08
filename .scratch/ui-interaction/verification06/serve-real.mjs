@@ -52,6 +52,7 @@ const plugin = { name: 'lock-real-fixture', configureServer(server) { server.mid
       return send({ rows: workbook.worksheets.getItem('角色').getUsedRange(true).values.slice(1), world: workbook.worksheets.getItem('剧本解析').getRange('B3').values[0][0], sha256: createHash('sha256').update(await readFile(result.workbookPath)).digest('hex') });
     }
     if (!pathname.startsWith('/api/')) return next();
+    if (pathname.endsWith('/screenplay-pipeline') && request.method === 'GET') return send({ ok: true, data: { ...await f.supervisor.getStatus({ projectId: f.project.projectId }), projectId: name } });
     const context = { ...http, readJsonBody: async (request) => { const body = await http.readJsonBody(request); requests.push({ projectId: name, pathname, body }); return body; } };
     const workspace = { ...f.workspace, getProject: (id) => f.workspace.getProject(id === name ? f.project.projectId : id) };
     if (await handleProductionWorkbenchApiRoute({ request, response, pathname, context, services: { ensureReady: async () => {}, softwareWorkspace: workspace, screenplayPipelineSupervisor: f.supervisor, screenplayPipelineDeliveryService: {} } })) return;
