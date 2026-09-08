@@ -8,7 +8,7 @@ import {
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { episodeCandidateCategoryIsValid } from './episode-candidate-store.mjs';
-import { EPISODE_CANDIDATE_CATEGORIES } from './episode-candidate-schema.mjs';
+import { episodeExtractionTasks } from './episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 
 const stateRoot = (projectRoot) => join(
@@ -41,8 +41,9 @@ const validFailure = (value) => value && typeof value === 'object' && !Array.isA
   && ['retry_new_thread', 'retry_exhausted', 'reconcile_exact_turn'].includes(value.action);
 
 const validateState = (value, document, expectedEpisodeIndex) => {
+  const tasks = episodeExtractionTasks(value?.protocolVersion === 2 ? 8 : 7);
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || value.protocolVersion !== 1
+    || ![1, 2].includes(value.protocolVersion)
     || value.episodeIndex !== expectedEpisodeIndex
     || !document.episodes.some(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex)
     || !episodeOperationIdIsValid(value.operationId)
@@ -50,7 +51,7 @@ const validateState = (value, document, expectedEpisodeIndex) => {
     || !STATUSES.has(value.status)
     || !MERGE_READINESS.has(value.mergeReadiness)
     || !Array.isArray(value.categories)
-    || value.categories.length !== EPISODE_CANDIDATE_CATEGORIES.length
+    || value.categories.length !== tasks.length
     || !Array.isArray(value.checkpoints)
     || !Array.isArray(value.candidates)
     || (value.disposition !== null && (
@@ -69,7 +70,7 @@ const validateState = (value, document, expectedEpisodeIndex) => {
   }
   for (let offset = 0; offset < value.categories.length; offset += 1) {
     const category = value.categories[offset];
-    if (!category || category.category !== EPISODE_CANDIDATE_CATEGORIES[offset]
+    if (!category || category.category !== tasks[offset]
       || !CATEGORY_STATUSES.has(category.status)
       || !Array.isArray(category.attempts)
       || category.attempts.length > 4
@@ -121,15 +122,15 @@ const validateState = (value, document, expectedEpisodeIndex) => {
   return structuredClone(value);
 };
 
-export const createEpisodeExtractionState = ({ document, episodeIndex, operationId }) => ({
-  protocolVersion: 1,
+export const createEpisodeExtractionState = ({ document, episodeIndex, operationId, schemaVersion = 7 }) => ({
+  protocolVersion: schemaVersion >= 8 ? 2 : 1,
   status: 'running',
   operationId,
   episodeIndex,
   sourceFingerprint: document.sourceFingerprint,
   mergeReadiness: 'not_ready',
   disposition: null,
-  categories: EPISODE_CANDIDATE_CATEGORIES.map((category) => ({
+  categories: episodeExtractionTasks(schemaVersion).map((category) => ({
     category,
     status: 'pending',
     attempts: [],

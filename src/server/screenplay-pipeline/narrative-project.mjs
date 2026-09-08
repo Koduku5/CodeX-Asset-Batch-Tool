@@ -9,6 +9,7 @@ import { transactionalCommitJson } from '../../../engine/scripts/lib/pipeline-ru
 import { projectOwnerPath } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { emptyImportance, validateImportance } from '../../../engine/scripts/lib/asset-importance.mjs';
 import { assessNarrativeEntity, NARRATIVE_RULE_VERSION } from './narrative-assessment.mjs';
+import { narrativeParticipantCandidates } from './episode-narrative.mjs';
 
 export const narrativeRoot = (projectRoot) => join(dirname(screenplayPipelinePaths(projectRoot).formalAssets), 'narrative');
 export const narrativeBinding = (candidateIds) => jsonSha256([...candidateIds].sort());
@@ -83,12 +84,21 @@ export function buildNarrativeInput(document, candidateResults, operations) {
       if (!event.eventId || eventIds.has(event.eventId)) fail('NARRATIVE_EVENT_INVALID', '剧情事件 ID 缺失或重复');
       eventIds.add(event.eventId);
       const participants = event.participants.map((participant) => {
+        if (typeof participant.name === 'string') {
+          const matches = narrativeParticipantCandidates(participant, event, candidates);
+          return { name: participant.name, role: participant.role, entityId: null,
+            possibleEntityIds: [...new Set(matches.map((candidate) => owner.get(candidate.candidateId)?.identityCandidateId).filter(Boolean))],
+            evidenceIds: participant.evidence.map((quote) => addEvidence(quote, event.episodeIndex)) };
+        }
         const owners = localToEntities.get(participant.localId);
         return { ...participant, entityId: owners?.size === 1 ? [...owners][0] : null };
       });
       const entityIds = [...new Set(participants.map((participant) => participant.entityId).filter(Boolean))];
+      const possibleEntityIds = [...new Set(participants.flatMap((participant) => participant.possibleEntityIds ?? []))];
       return { eventId: event.eventId, summary: event.summary, episodeIndex: event.episodeIndex, entityIds, participants,
-        evidenceIds: event.evidence.map((quote) => addEvidence(quote, event.episodeIndex)) };
+        ...(possibleEntityIds.length ? { possibleEntityIds } : {}),
+        evidenceIds: [...new Set([...event.evidence.map((quote) => addEvidence(quote, event.episodeIndex)),
+          ...participants.flatMap((participant) => participant.evidenceIds ?? [])])] };
     })));
   const forms = operations.map((op) => ({
     formId: narrativeBinding(op.candidateIds), entityId: op.identityCandidateId, candidateIds: op.candidateIds,
@@ -97,7 +107,8 @@ export function buildNarrativeInput(document, candidateResults, operations) {
         && localToEntities.get(candidate.entity?.localId)?.size > 1),
     name: candidates.find((candidate) => candidate.candidateId === op.referenceCandidateId)?.proposedName ?? '',
     evidenceIds: [...new Set(candidates.filter((candidate) => op.candidateIds.includes(candidate.candidateId))
-      .flatMap((candidate) => candidate.occurrenceFacts.map((quote) => addEvidence(quote, candidate.episodeIndex))))]
+      .flatMap((candidate) => [...candidate.occurrenceFacts, ...(candidate.keyEvidence ?? [])]
+        .map((quote) => addEvidence(quote, candidate.episodeIndex))))]
   }));
   const sceneDirectory = document.episodes.flatMap((episode) => episode.scenes.map((scene) => ({
     sceneId: `${episode.episodeIndex}:${scene.sceneIndex}`, episodeIndex: episode.episodeIndex,

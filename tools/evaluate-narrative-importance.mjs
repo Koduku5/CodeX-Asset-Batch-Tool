@@ -9,6 +9,10 @@ import { episodeCandidateOutputSchema, episodeCandidateContext, jsonSha256 } fro
 import { runParallelAssetMatching } from '../src/server/screenplay-pipeline/parallel-asset-matching.mjs';
 import { runProjectNarrative } from '../src/server/screenplay-pipeline/narrative-project.mjs';
 import { NARRATIVE_RULE_VERSION } from '../src/server/screenplay-pipeline/narrative-assessment.mjs';
+import { canonicalEpisodeNarrative } from '../src/server/screenplay-pipeline/episode-narrative.mjs';
+import { readScreenplayAgentPrompt } from '../src/server/screenplay-pipeline/agent-prompt-resource.mjs';
+import { fileURLToPath } from 'node:url';
+import { writeJsonFileAtomic } from '../src/server/storage/atomic-json-file.mjs';
 
 if (!process.argv.includes('--live')) throw new Error('真实模型验收需要显式 --live，使用当前 Codex 登录。');
 const root = resolve(process.env.NARRATIVE_EVAL_ROOT ?? `.local/narrative-live-${Date.now()}`);
@@ -21,6 +25,9 @@ const codex = new Codex({ ...(process.env.CODEX_EXEC_PATH ? { codexPathOverride:
 const calls = await readFile(join(root, 'model-calls.json'), 'utf8').then(JSON.parse).catch((error) => {
   if (error.code === 'ENOENT') return []; throw error;
 });
+let saveCalls = Promise.resolve();
+let callNumber = calls.length;
+const split = process.argv.includes('--split');
 // A presentation-label correction does not invalidate a model receipt bound to
 // the same original text, byte spans, evidence IDs, semantic inputs and rules.
 const semanticCallHash = (input) => jsonSha256({ ...input, ...(Array.isArray(input.evidence) ? {
@@ -34,7 +41,7 @@ async function runTurn(input) {
     skipGitRepoCheck: true, approvalPolicy: 'never', webSearchMode: 'disabled', modelReasoningEffort: 'medium',
     ...(process.env.NARRATIVE_EVAL_MODEL ? { model: process.env.NARRATIVE_EVAL_MODEL } : {}) });
   const startedAt = new Date().toISOString();
-  console.log(`模型调用 ${calls.length + 1}：${payload.category ?? payload.entityId ?? '归并'}`);
+  console.log(`模型调用 ${++callNumber}：${payload.category ?? payload.entityId ?? '归并'}`);
   const result = await thread.run(`${prompt}\n本任务只输出 JSON，不使用任何工具。\n资料：\n${JSON.stringify(payload)}`,
     { outputSchema, signal: AbortSignal.timeout(Number(process.env.NARRATIVE_EVAL_TIMEOUT_MS ?? 300000)) });
   if (result.items.some((item) => ['command_execution', 'mcp_tool_call', 'web_search', 'file_change'].includes(item.type))) {
@@ -44,11 +51,30 @@ async function runTurn(input) {
   const valid = new Ajv2020({ strict: false }).compile(outputSchema);
   if (!valid(output)) throw new Error(JSON.stringify(valid.errors));
   calls.push({ threadId: thread.id, startedAt, finishedAt: new Date().toISOString(), usage: result.usage, input, output });
-  await writeFile(join(root, 'model-calls.json'), JSON.stringify(calls, null, 2));
+  saveCalls = saveCalls.then(() => writeJsonFileAtomic(join(root, 'model-calls.json'), calls));
+  await saveCalls;
   return output;
 }
 const candidateResults = [];
 for (const episode of document.episodes) {
+  if (split) {
+    const categories = ['props', 'narrative'];
+    const outputs = await Promise.all(categories.map(async (category) => {
+      const prompt = await readScreenplayAgentPrompt({
+        sharedAssetsRoot: fileURLToPath(new URL('../engine/assets', import.meta.url)), task: 'candidate', category });
+      return runTurn({ category, episodeIndex: episode.episodeIndex, sourceFingerprint: document.sourceFingerprint,
+        episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
+        outputSchema: episodeCandidateOutputSchema({ episodeIndex: episode.episodeIndex, category,
+          sourceFingerprint: document.sourceFingerprint, version: 8 }),
+        prompt: prompt + (category === 'props'
+          ? '\n本次只提取资产，不提取剧情事件，不评估全季重要性。保留明确可见、有独立指称或实际行动作用的普通候选，避免过早排除。occurrenceFacts 保留每次实际出场，evidence 另存关键依据。' : '') });
+    }));
+    candidateResults.push({ episodeIndex: episode.episodeIndex,
+      candidates: canonicalCandidates({ output: outputs[0], category: 'props', episode, document }),
+      checkpoints: [{ category: 'props' }, { category: 'narrative',
+        narrativeEvents: canonicalEpisodeNarrative({ output: outputs[1], episode, document }) }] });
+    continue;
+  }
   const category = 'props';
   const output = await runTurn({ category, episodeIndex: episode.episodeIndex, sourceFingerprint: document.sourceFingerprint,
     episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
@@ -59,6 +85,18 @@ for (const episode of document.episodes) {
     checkpoints: [{ narrativeEvents: canonicalNarrativeEvents({ output, category, episode, document }) }] });
 }
 await writeFile(join(root, 'candidates.json'), JSON.stringify(candidateResults, null, 2));
+if (process.argv.includes('--extract-only')) {
+  const summary = { scope: split ? 'split-props-and-narrative-extraction-only' : 'legacy-props-extraction-only',
+    root, modelCallCount: calls.length, episodes: candidateResults.map((result) => ({
+      episodeIndex: result.episodeIndex,
+      assets: result.candidates.map((candidate) => ({ name: candidate.proposedName,
+        occurrences: candidate.occurrenceFacts.length, keyEvidence: candidate.keyEvidence?.length ?? null })),
+      narrativeEvents: result.checkpoints.flatMap((checkpoint) => checkpoint.narrativeEvents ?? []).length
+    })) };
+  await writeJsonFileAtomic(join(root, 'extraction-results.json'), summary);
+  console.log(JSON.stringify(summary, null, 2));
+  process.exit(0);
+}
 const invocation = { sourceFingerprint: document.sourceFingerprint, inputFingerprint: jsonSha256(candidateResults),
   rules: { fingerprint: jsonSha256('narrative-acceptance') }, episodeCandidateResults: candidateResults };
 const matching = await runParallelAssetMatching({ invocation, document, control: {}, runTurn });
@@ -70,7 +108,8 @@ const rows = Object.values(catalog.assets).map((asset) => ({ name: candidates.fi
   ...asset.importance, evidence: catalog.evidence.filter((quote) => asset.evidenceIds.includes(quote.evidenceId)) }));
 const selected = (name) => rows.filter((row) => row.name?.includes(name) && (name !== '铜牌' || !row.name.includes('盒')));
 const allRated = (name, level) => selected(name).length > 0 && selected(name).every((row) => row.level === level && row.status === 'assessed');
-const unnamedConsequences = new Set(catalog.events.filter((event) => event.participants.length === 0
+const unnamedConsequences = new Set(catalog.events.filter((event) => event.entityIds.length === 0
+  && (event.possibleEntityIds ?? []).length === 0
   && event.episodeIndex === 2).map((event) => event.eventId));
 const checks = {
   oneEpisodeClimaxKey: allRated('铁钥匙', 'core') && selected('铁钥匙').every((row) => row.appearanceEpisodeCount === 1),

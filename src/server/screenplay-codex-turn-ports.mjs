@@ -349,7 +349,7 @@ export const createScreenplayCodexTurnPorts = ({
   });
 
   // Kept as a compatibility boundary for focused tests and injected adapters. Production
-  // episode extraction enters through runEpisodeSession so all five children consume one slot.
+  // episode extraction enters through runEpisodeSession; asset and narrative children share one slot.
   const runCategoryTurn = (invocation) => runAgentLimited(() => runCategoryChildTurn(invocation));
 
   const runMergeTurn = (invocation, control = {}) => runAgentLimited(async () => {

@@ -2,6 +2,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 
 import { fail } from './contracts.mjs';
 import { locateKeyEvidence } from './key-evidence.mjs';
+import { canonicalEpisodeNarrative } from './episode-narrative.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
   episodeCandidateContext,
@@ -51,7 +52,8 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
       evidence: entity.evidence.map(locate)
     };
     return entity.visualForms.map((visual) => ({
-      ...visual, entity: identity, occurrenceFacts: visual.evidence
+      ...visual, entity: identity, occurrenceFacts: visual.occurrenceFacts ?? visual.evidence,
+      ...(visual.occurrenceFacts ? { keyEvidence: visual.evidence.map(locate) } : {})
     }));
   }) : output.candidates;
   const episodeText = episodeCandidateContext({
@@ -66,7 +68,8 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
       fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID', '剧本设定必须逐字来自所选剧集原文');
     }
     const key = output.entities ? index : `${proposedName}\0${scriptSetting}`;
-    const group = grouped.get(key) ?? { proposedName, scriptSetting, entity: candidate.entity, occurrenceFacts: new Map() };
+    const group = grouped.get(key) ?? { proposedName, scriptSetting, entity: candidate.entity,
+      ...(candidate.keyEvidence ? { keyEvidence: candidate.keyEvidence } : {}), occurrenceFacts: new Map() };
     for (const rawFact of candidate.occurrenceFacts) {
       const fact = output.entities ? locateKeyEvidence({ quote: rawFact, episode, document })
         : canonicalOccurrenceFact(rawFact, episode, document.normalizedText);
@@ -98,6 +101,7 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
     scriptSetting: candidate.scriptSetting,
     sourceFingerprint: document.sourceFingerprint,
     sourceOrder: offset + 1,
+    ...(candidate.keyEvidence ? { keyEvidence: candidate.keyEvidence } : {}),
     occurrenceFacts: candidate.occurrenceFacts
   }));
 };
@@ -225,8 +229,10 @@ export const runEpisodeCategoryTurn = async ({
     if (!validate(response.output)) {
       fail('EPISODE_AGENT_OUTPUT_INVALID', `单集 ${category} Agent 输出不符合严格 schema`);
     }
-    candidates = canonicalCandidates({ output: response.output, category, episode, document });
-    if (schemaVersion >= 6) {
+    candidates = category === 'narrative' ? [] : canonicalCandidates({ output: response.output, category, episode, document });
+    if (category === 'narrative') {
+      narrativeEvents = canonicalEpisodeNarrative({ output: response.output, episode, document });
+    } else if (schemaVersion >= 6 && schemaVersion < 8) {
       narrativeEvents = canonicalNarrativeEvents({ output: response.output, category, episode, document });
     }
   } catch (error) {

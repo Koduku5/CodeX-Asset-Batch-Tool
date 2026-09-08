@@ -143,9 +143,9 @@ test('new project public pipeline extracts nested candidates, merges and publish
       const name = secondSeason && input.episodeIndex === 1 ? '小红' : '小明';
       const quote = { sceneIndex: input.episode.scenes[0].sceneIndex, text: `${name}身穿白衣。` };
       return { ...identity, toolCalls: [], output: { episodeIndex: input.episodeIndex, category: input.category,
-        sourceFingerprint: input.sourceFingerprint, narrativeEvents: [], entities: input.category === 'characters' && (!secondSeason || [1, 30].includes(input.episodeIndex)) ? [{
-          name, aliases: [], evidence: [quote], visualForms: [{ proposedName: `${name}白衣`, scriptSetting: quote.text, evidence: [quote] }]
-        }] : [] } };
+        sourceFingerprint: input.sourceFingerprint, ...(input.category === 'narrative' ? { narrativeEvents: [] } : { entities: input.category === 'characters' && (!secondSeason || [1, 30].includes(input.episodeIndex)) ? [{
+          name, aliases: [], evidence: [quote], visualForms: [{ proposedName: `${name}白衣`, scriptSetting: quote.text, evidence: [quote], occurrenceFacts: [quote] }]
+        }] : [] }) } };
     }, runMergeTurn: async (input) => ({ operations: operationsFor(input).operations.map((op) => {
       const member = input.candidates.find((item) => item.candidateId === op.identityCandidateId);
       const entity = input.historicalEntities?.find((item) => item.name === member.entity.name);

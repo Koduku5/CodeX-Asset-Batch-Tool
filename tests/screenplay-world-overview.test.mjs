@@ -59,8 +59,7 @@ const emptyCategoryTurn = async (invocation) => {
       episodeIndex: invocation.episodeIndex,
       category: invocation.category,
       sourceFingerprint: invocation.sourceFingerprint,
-      entities: [],
-      narrativeEvents: []
+      ...(invocation.category === 'narrative' ? { narrativeEvents: [] } : { entities: [] })
     },
     toolCalls: []
   };
@@ -203,7 +202,7 @@ test('world overview stays behind the formal identity seal and binds the complet
           episodeIndex: invocation.episodeIndex,
           category: invocation.category,
           sourceFingerprint: invocation.sourceFingerprint,
-          entities: invocation.episodeIndex === 1 && invocation.category === 'characters'
+          ...(invocation.category === 'narrative' ? { narrativeEvents: [] } : { entities: invocation.episodeIndex === 1 && invocation.category === 'characters'
             ? [{
                 name: '林舟',
                 aliases: [],
@@ -211,11 +210,11 @@ test('world overview stays behind the formal identity seal and binds the complet
                 visualForms: [{
                   proposedName: '林舟',
                   scriptSetting: '深色外套',
-                  evidence: [{ sceneIndex: 1, text: evidenceText }]
+                  evidence: [{ sceneIndex: 1, text: evidenceText }],
+                  occurrenceFacts: [{ sceneIndex: 1, text: evidenceText }]
                 }]
               }]
-            : [],
-          narrativeEvents: []
+            : [] })
         },
         toolCalls: []
       };
@@ -347,7 +346,7 @@ test('merge never retries an exact turn whose terminal outcome is unknown', asyn
       if (invocation.episodeIndex === 1 && invocation.category === 'characters') {
         const evidence = [{ sceneIndex: 1, text: '林舟' }];
         result.output.entities = [{ name: '林舟', aliases: [], evidence,
-          visualForms: [{ proposedName: '林舟', scriptSetting: '深色外套', evidence }] }];
+          visualForms: [{ proposedName: '林舟', scriptSetting: '深色外套', evidence, occurrenceFacts: evidence }] }];
       }
       return result;
     },

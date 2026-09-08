@@ -16,5 +16,6 @@ export const installScreenplayAgentPromptFixtures = async (engineRoot) => {
   )));
   await writeFile(join(analysisRoot, '归并.md'), 'merge test prompt\n', 'utf8');
   await writeFile(join(analysisRoot, '实体视觉归并.md'), 'entity visual merge test prompt\n', 'utf8');
+  await writeFile(join(analysisRoot, '剧情事件.md'), 'independent narrative test prompt\n', 'utf8');
   await writeFile(join(analysisRoot, '世界观.md'), SCREENPLAY_WORLD_PROMPT_FIXTURE, 'utf8');
 };
