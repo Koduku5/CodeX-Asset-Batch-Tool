@@ -348,12 +348,13 @@ export function GalleryDialog({
                 imageUrl={thumbnailUrl}
                 selectedImageIds={gallery.selectedImageIds}
                 onOpen={async (style) => {
-                  await gallery.ensureAsset(style.assetId ?? style.galleryStyleId)
-                  gallery.openLightbox(style.assetId ?? style.galleryStyleId)
+                  const imageAssetId = style.assetId ?? style.imageAssetId ?? style.galleryStyleId
+                  await gallery.ensureAsset(imageAssetId)
+                  gallery.openLightbox(imageAssetId)
                 }}
                 onSelect={async (style, checked) => {
                   if (!style.currentImageId) return
-                  await gallery.ensureAsset(style.assetId ?? style.galleryStyleId)
+                  await gallery.ensureAsset(style.assetId ?? style.imageAssetId ?? style.galleryStyleId)
                   gallery.toggleSelection(style.currentImageId, checked)
                 }}
 
@@ -390,7 +391,7 @@ export function GalleryDialog({
       </Dialog>
 
       <GalleryLightbox
-        style={catalog.styles.find((style) => (style.assetId ?? style.galleryStyleId) === gallery.lightboxAsset?.assetId)}
+        style={catalog.styles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === gallery.lightboxAsset?.assetId)}
         open={open && Boolean(gallery.lightboxAsset)}
         onOpenChange={gallery.setLightboxOpen}
         asset={gallery.lightboxAsset}

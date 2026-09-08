@@ -69,7 +69,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
                 : <span className="grid justify-items-center gap-2 p-3 text-center text-xs text-muted-foreground"><ImageOff />{collected && !style.entity.defaultStyleId ? style.entity.defaultReason : "尚无主图"}</span>}
             </span>
             <span className="block truncate px-2 pt-2 text-xs font-semibold" title={title}>{title}</span>
-            <span className="block truncate px-2 pb-2 text-[10px] text-muted-foreground">{collected ? `${group.length} 个造型` : style.assetId ?? "自由造型"}</span>
+            <span className="block truncate px-2 pb-2 text-[10px] text-muted-foreground">{collected ? `${group.length} 个造型` : style.assetId ?? (style.assetType === "external" ? "外部导入" : "未绑定资产")}</span>
           </button>
           {!collected && (renderActions ? <div className="border-t p-2">{renderActions(style)}</div>
             : style.currentImageId && <div className="flex items-center justify-between border-t px-2 py-1">
