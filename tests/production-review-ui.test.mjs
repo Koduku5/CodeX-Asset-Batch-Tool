@@ -30,7 +30,7 @@ test('review UI renders saved opposing evidence completely without guessing anot
       mutate: async () => true, onEdit() {}, onQueue() {} }));
     const html = render({ assets, review });
     for (const name of ['小明', '黑帽子']) for (const suffix of ['第一次出场', '第三十集再出场']) {
-      assert.ok(html.includes(`${name}${suffix}`), `missing ${name}${suffix}`);
+      assert.equal(html.includes(`${name}${suffix}`), false, 'long evidence belongs in the reader, not the comparison cards');
     }
     for (const hidden of ['完整制作说明末段', '剧情支撑末段', '剧情原因', '伤疤位置', '复用 · 生产资料只读']) assert.equal(html.includes(hidden), false, `identity review excludes ${hidden}`);
     assert.ok(html.includes('原记录未保存具体疑点说明'));

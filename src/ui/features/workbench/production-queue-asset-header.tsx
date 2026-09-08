@@ -1,13 +1,12 @@
 import * as React from "react"
-import { Check, Pencil, Trash2, X } from "lucide-react"
+import { Check, Pencil, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { categories, type ProductionWorkbenchAsset, type ReviewMutation } from "./production-workbench-types"
-import type { ReviewEditorAction } from "./production-review-actions"
 
-export function ProductionQueueAssetHeader({ asset, canEdit, busy, mutate, onRelation, onDelete }: {
-  asset: ProductionWorkbenchAsset; canEdit: boolean; busy: boolean; mutate: ReviewMutation; onRelation: (action?: ReviewEditorAction) => void; onDelete: () => void
+export function ProductionQueueAssetHeader({ asset, canEdit, busy, mutate }: {
+  asset: ProductionWorkbenchAsset; canEdit: boolean; busy: boolean; mutate: ReviewMutation
 }) {
   const [editing, setEditing] = React.useState(false)
   const [name, setName] = React.useState(asset.assetName)
@@ -39,14 +38,8 @@ export function ProductionQueueAssetHeader({ asset, canEdit, busy, mutate, onRel
         setPending(true)
         try { await mutate({ type: "change_category", draftAssetId: asset.draftAssetId, category }) } finally { setPending(false) }
       }}>{Object.entries(categories).filter(([key]) => key !== "external").map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select> : <Badge variant="secondary">{categories[asset.category] ?? "未分类"}</Badge>}
-      {editable && <Button type="button" variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive" disabled={blocked} aria-label={`删除资产：${asset.assetName}`} onClick={onDelete}><Trash2 className="size-4" />删除</Button>}
     </div>
     {asset.isReuse && <Badge variant="outline">复用 · 生产资料只读</Badge>}
-    {editable && <div className="flex flex-wrap gap-x-4 gap-y-2 border-b pb-3 text-sm">
-      <button type="button" className="rounded text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" disabled={blocked} onClick={() => onRelation("detach")}>从当前实体剥离</button>
-      {!asset.isReuse && (asset.candidateIds?.length ?? 0) > 1 && <button type="button" className="rounded text-muted-foreground hover:text-foreground" disabled={blocked} onClick={() => onRelation("split")}>拆分候选造型</button>}
-      {!asset.isReuse && asset.identity?.entityId && <button type="button" className="rounded text-muted-foreground hover:text-foreground" disabled={blocked} onClick={() => onRelation("reference")}>制作参考</button>}
-    </div>}
     {localError && <p role="alert" className="text-sm text-destructive">{localError}</p>}
 
   </header>
