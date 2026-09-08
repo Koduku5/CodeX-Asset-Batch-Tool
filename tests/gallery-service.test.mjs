@@ -156,7 +156,7 @@ const makeProject = async ({ dependencies } = {}) => {
 };
 
 const expectCode = async (promise, code) => assert.rejects(promise, (error) => {
-  assert.equal(error instanceof GalleryServiceError, true);
+  assert.ok(error instanceof GalleryServiceError, error?.stack ?? String(error));
   assert.equal(error.code, code);
   return true;
 });
@@ -2355,14 +2355,21 @@ test('current candidate creation never follows a swapped output directory juncti
   let outputDirectory = null;
   let escapedDirectory = null;
   let candidateContainerName = null;
+  let setupError = null;
   const fixture = await makeProject({
     dependencies: {
       currentVersionFault: async (stage, payload) => {
         if (stage !== 'after_current_candidate_container_create' || escapedDirectory) return;
         candidateContainerName = basename(payload.containerPath);
-        escapedDirectory = join(outside, 'escaped-output');
-        await rename(outputDirectory, escapedDirectory);
-        await symlink(escapedDirectory, outputDirectory, 'junction');
+        const nextEscapedDirectory = join(outside, 'escaped-output');
+        try {
+          await rename(outputDirectory, nextEscapedDirectory);
+          await symlink(nextEscapedDirectory, outputDirectory, 'junction');
+        } catch (error) {
+          setupError = error;
+          throw error;
+        }
+        escapedDirectory = nextEscapedDirectory;
       }
     }
   });
@@ -2382,7 +2389,10 @@ test('current candidate creation never follows a swapped output directory juncti
   await assert.rejects(fixture.service.setCurrent({
     projectId: 'project-a', imageId: revisedId,
     operationId: operationId('current-candidate-junction-swap')
-  }));
+  }), () => {
+    assert.ifError(setupError);
+    return true;
+  });
 
   assert.ok(escapedDirectory);
   assert.ok(candidateContainerName);
@@ -3340,6 +3350,7 @@ test('current rollback never restores a backup through a swapped output director
   let outputDirectory = null;
   let escapedDirectory = null;
   let swapped = false;
+  let setupError = null;
   const fixture = await makeProject({
     dependencies: {
       currentVersionFault: async (stage) => {
@@ -3347,10 +3358,15 @@ test('current rollback never restores a backup through a swapped output director
           throw new Error('trigger rollback before junction restore');
         }
         if (stage !== 'before_current_output_backup_restore_move' || swapped) return;
-        swapped = true;
         escapedDirectory = join(outside, 'escaped-output');
-        await rename(outputDirectory, escapedDirectory);
-        await symlink(escapedDirectory, outputDirectory, 'junction');
+        try {
+          await rename(outputDirectory, escapedDirectory);
+          await symlink(escapedDirectory, outputDirectory, 'junction');
+        } catch (error) {
+          setupError = error;
+          throw error;
+        }
+        swapped = true;
       }
     }
   });
@@ -3370,7 +3386,10 @@ test('current rollback never restores a backup through a swapped output director
   await assert.rejects(fixture.service.setCurrent({
     projectId: 'project-a', imageId: revisedId,
     operationId: operationId('current-restore-junction-swap')
-  }));
+  }), () => {
+    assert.ifError(setupError);
+    return true;
+  });
 
   assert.equal(swapped, true);
   const escapedEntries = await readdir(escapedDirectory);
@@ -3437,14 +3456,20 @@ test('current detach never follows a swapped output directory junction outside t
   let outputDirectory = null;
   let escapedDirectory = null;
   let swapped = false;
+  let setupError = null;
   const fixture = await makeProject({
     dependencies: {
       currentVersionFault: async (stage) => {
         if (stage !== 'before_current_output_backup_move' || swapped) return;
-        swapped = true;
         escapedDirectory = join(outside, 'escaped-output');
-        await rename(outputDirectory, escapedDirectory);
-        await symlink(escapedDirectory, outputDirectory, 'junction');
+        try {
+          await rename(outputDirectory, escapedDirectory);
+          await symlink(escapedDirectory, outputDirectory, 'junction');
+        } catch (error) {
+          setupError = error;
+          throw error;
+        }
+        swapped = true;
       }
     }
   });
@@ -3474,7 +3499,10 @@ test('current detach never follows a swapped output directory junction outside t
   await assert.rejects(fixture.service.setCurrent({
     projectId: 'project-a', imageId: revisedId,
     operationId: operationId('current-detach-junction-swap')
-  }));
+  }), () => {
+    assert.ifError(setupError);
+    return true;
+  });
   assert.equal(swapped, true);
   assert.deepEqual(
     await readFile(join(escapedDirectory, fixture.characterPath.split('/').at(-1))),
@@ -4066,14 +4094,20 @@ test('current cleanup never acquires an owned file through a swapped output dire
   let outputDirectory = null;
   let escapedDirectory = null;
   let swapped = false;
+  let setupError = null;
   const fixture = await makeProject({
     dependencies: {
       currentVersionFault: async (stage, payload) => {
         if (stage !== 'before_current_cleanup_move' || payload.kind !== 'backup' || swapped) return;
-        swapped = true;
         escapedDirectory = join(outside, 'escaped-output');
-        await rename(outputDirectory, escapedDirectory);
-        await symlink(escapedDirectory, outputDirectory, 'junction');
+        try {
+          await rename(outputDirectory, escapedDirectory);
+          await symlink(escapedDirectory, outputDirectory, 'junction');
+        } catch (error) {
+          setupError = error;
+          throw error;
+        }
+        swapped = true;
       }
     }
   });
@@ -4093,7 +4127,10 @@ test('current cleanup never acquires an owned file through a swapped output dire
   await assert.rejects(fixture.service.setCurrent({
     projectId: 'project-a', imageId: revisedId,
     operationId: operationId('current-cleanup-acquire-junction-swap')
-  }));
+  }), () => {
+    assert.ifError(setupError);
+    return true;
+  });
 
   assert.equal(swapped, true);
   const escapedEntries = await readdir(escapedDirectory);
@@ -4227,16 +4264,22 @@ test('current cleanup never deletes a private file through a swapped output dire
   let escapedDirectory = null;
   let discardPath = null;
   let swapped = false;
+  let setupError = null;
   const fixture = await makeProject({
     dependencies: {
       currentVersionFault: async (stage, payload) => {
         if (stage !== 'before_current_cleanup_exact_delete'
           || payload.kind !== 'backup' || swapped) return;
-        swapped = true;
         discardPath = payload.discardPath;
         escapedDirectory = join(outside, 'escaped-output');
-        await rename(outputDirectory, escapedDirectory);
-        await symlink(escapedDirectory, outputDirectory, 'junction');
+        try {
+          await rename(outputDirectory, escapedDirectory);
+          await symlink(escapedDirectory, outputDirectory, 'junction');
+        } catch (error) {
+          setupError = error;
+          throw error;
+        }
+        swapped = true;
       }
     }
   });
@@ -4256,7 +4299,10 @@ test('current cleanup never deletes a private file through a swapped output dire
   await assert.rejects(fixture.service.setCurrent({
     projectId: 'project-a', imageId: revisedId,
     operationId: operationId('current-cleanup-delete-junction-swap')
-  }));
+  }), () => {
+    assert.ifError(setupError);
+    return true;
+  });
 
   assert.equal(swapped, true);
   assert.ok(discardPath);
@@ -4439,15 +4485,21 @@ test('current journal deletion never follows a swapped gallery-state junction', 
   const outside = await mkdtemp(join(tmpdir(), 'ka-current-journal-delete-outside-'));
   let escapedDirectory = null;
   let swapped = false;
+  let setupError = null;
   const fixture = await makeProject({
     dependencies: {
       currentVersionFault: async (stage, payload) => {
         if (stage !== 'before_current_publication_journal_exact_delete' || swapped) return;
-        swapped = true;
         const galleryStateDirectory = dirname(payload.journalPath);
         escapedDirectory = join(outside, 'escaped-gallery-state');
-        await rename(galleryStateDirectory, escapedDirectory);
-        await symlink(escapedDirectory, galleryStateDirectory, 'junction');
+        try {
+          await rename(galleryStateDirectory, escapedDirectory);
+          await symlink(escapedDirectory, galleryStateDirectory, 'junction');
+        } catch (error) {
+          setupError = error;
+          throw error;
+        }
+        swapped = true;
       }
     }
   });
@@ -4464,10 +4516,15 @@ test('current journal deletion never follows a swapped gallery-state junction', 
     createdAt: '2026-08-09T04:41:58.000Z'
   });
 
-  await expectCode(fixture.service.setCurrent({
+  await assert.rejects(fixture.service.setCurrent({
     projectId: 'project-a', imageId: revisedId,
     operationId: operationId('current-journal-directory-junction-swap')
-  }), 'GALLERY_CURRENT_RECOVERY_REQUIRED');
+  }), (error) => {
+    assert.ifError(setupError);
+    assert.ok(error instanceof GalleryServiceError, error?.stack ?? String(error));
+    assert.equal(error.code, 'GALLERY_CURRENT_RECOVERY_REQUIRED');
+    return true;
+  });
 
   assert.equal(swapped, true);
   assert.ok(escapedDirectory);
