@@ -24,6 +24,8 @@ node .scratch/ui-interaction/verification-queue-edit/check-final.mjs C:/Users/li
 
 定向 `npm run typecheck` 与 `node --test tests/production-review-ui.test.mjs tests/production-content-ui.test.mjs` 通过。新增卡片权限/长文 DOM 契约 `tests/production-queue-card-ui.test.mjs` 通过。
 
-最终阅读窗采用 `a218a18` 的按侧全高固定窗，重新运行 `check-reader.mjs`（与上面相同 Playwright 参数）通过。普通点击只查看、Shift 选择保持；首次阅读只打开对应侧，对侧原卡位置不变且阅读入口实际可点击，再点它才打开另一窗。原卡保留挂载及几何位置、覆盖侧 inert 防穿透，不新增 dialog 或模态遮罩。关闭任一窗恢复该侧资料，另一窗不受影响；选择及未保存制作说明保留，阅读过程没有写请求。随后真实 PUT 只保存对应 assetKey，右侧说明不变。
+阅读窗现限定在完整队列的右侧工作区，重新运行 `check-reader.mjs`（与上面相同 Playwright 参数）通过。普通点击只查看、Shift 选择保持；首次阅读只打开对应侧，对侧原卡位置不变且阅读入口实际可点击，再点它才打开另一窗。原卡保留挂载及几何位置、覆盖侧 inert 防穿透，不新增 dialog 或模态遮罩。关闭任一窗恢复该侧资料，另一窗不受影响；选择及未保存制作说明保留，阅读过程没有写请求。随后真实 PUT 只保存对应 assetKey，右侧说明不变。
 
-1291×920 下阅读窗高约 920、宽约半窗；完整队列单卡阅读默认在右侧，左侧列表经过实际点击验证仍可操作。600 宽度下阅读窗全宽全高，无横向溢出。`reader-one-side-1291.png`、`reader-1291.png`、`reader-600.png` 与 `reader-result.json` 保存最新证据。早期全屏模态或原卡内限高的中间阅读方案已被替代。
+`check-workspace.mjs` 实测 1291、1052、600：搜索与类别在紧凑左栏；世界观在右侧顶部；单项阅读占满右侧资料区域，两项各占一半，均严格不越过 `data-evidence-workspace` 边界。左侧搜索可实际点击，底部关系按钮可实际打开关系窗口，顶栏与世界观不被盖住。普通点击第三项只看第三项，保留之前两项关系选择；当前查看与选择态的 computed 背景及边框颜色确实不同。无水平溢出或浏览器错误。
+
+`workspace-*.png`、`workspace-result.json` 保存完整布局证据；`reader-*.png` 与 `reader-result.json` 保存工作区内阅读、输入保留与精确保存证据。此前完整队列半窗口 fixed 方案已被本次工作区方案替代；待核对页面的独立阅读布局不在本次改动范围。
