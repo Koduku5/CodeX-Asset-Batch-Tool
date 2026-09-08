@@ -8,7 +8,7 @@ import { MAX_IMAGE_REVISION_ATTEMPTS } from '../../engine/scripts/lib/image-revi
 import { getImageRevisionPaths } from '../../engine/scripts/lib/image-revision/paths.mjs';
 
 export function createGalleryDerivationBatchService({ resolveProject, galleryService, prepareItem,
-  submitItem = submitFrozenDerivationItem, supervisor = null, fail }) {
+  submitItem = submitFrozenDerivationItem, supervisor = null, fail, apiRunner = null }) {
   const assertRoot = (batch, project) => {
     if (batch.projectRootIdentity !== project.rootIdentity) fail('DERIVATION_PROJECT_CHANGED', '衍生批次的项目身份已变化', { status: 409 });
   };
@@ -48,7 +48,8 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
             }
             item.frozen = await prepareItem({ projectId, imageIds: [item.selectedImageId],
               instruction: batch.request.instruction, parameters: batch.request.parameters,
-              presetId: batch.request.presetId, target: demand.target },
+              presetId: batch.request.presetId, presetSnapshot: batch.request.presetSnapshot,
+              executionSnapshot: batch.request.executionSnapshot, target: demand.target },
             { batchId: batch.batchId, identityKey: `${batch.batchId}:${item.itemId}` });
             await save();
             return true;
@@ -71,6 +72,7 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
         }
       }
     }
+    apiRunner?.reconcile({ projectId });
   };
 
   const create = async (input) => {
@@ -90,12 +92,22 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
       const { styles } = await galleryService.listStyles({ projectId: input.projectId });
       const labels = validateDemandCatalog(request, styles, fail);
       const now = new Date().toISOString();
-      store.batches.push({ batchId, projectRootIdentity: project.rootIdentity, requestFingerprint,
+      const batch = { batchId, projectRootIdentity: project.rootIdentity, requestFingerprint,
         request, state: 'running', createdAt: now, updatedAt: now,
         items: request.items.map((item, index) => ({
           itemId: canonicalSha256(['derivation-demand', batchId, index]).slice(0, 32),
           ...labels[index], selectedImageId: item.source.imageId ?? null, frozen: null, error: ''
-        })) });
+        })) };
+      // Freeze every new saved-preset request before publishing the batch, so
+      // recovery never re-resolves a changed preset or a changed main image.
+      if (request.presetSnapshot) {
+        for (const item of batch.items) item.frozen = await prepareItem({ projectId: input.projectId,
+          imageIds: [item.selectedImageId], presetId: request.presetId, presetSnapshot: request.presetSnapshot,
+          executionSnapshot: request.executionSnapshot,
+          instruction: request.instruction, parameters: request.parameters },
+        { batchId, identityKey: `${batchId}:${item.itemId}` });
+      }
+      store.batches.push(batch);
       await save();
     });
     await reconcile({ projectId: input.projectId });
@@ -124,7 +136,7 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
         return { sourceLabel: item.sourceLabel, targetLabel: item.targetLabel, status,
           sourceImageId: item.selectedImageId, imageId: item.frozen?.imageId ?? null,
           targetStyleId: item.frozen?.imageOwner.galleryStyleId ?? null,
-          message: item.error || (status === 'waiting_reference' ? `等待 ${item.sourceLabel} 的有效参考图片`
+          message: item.error || (state?.backend === 'api' ? state.error : '') || (status === 'waiting_reference' ? `等待 ${item.sourceLabel} 的有效参考图片`
             : execution?.message ?? '') };
       });
       const counts = Object.fromEntries(['waiting_reference', 'queued', 'active', 'completed', 'failed', 'cancelled'].map((status) => [status, items.filter((item) => item.status === status).length]));
@@ -140,7 +152,10 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
         canCancel: batch.state !== 'cancelled' && counts.completed !== items.length,
         execution: execution ? { runtimeStatus: execution.runtimeStatus, message: execution.message,
           canRedispatch: execution.canRedispatch, recovery: execution.recovery } : null,
-        canRetry: batch.state !== 'cancelled' && (batch.items.some((item) => item.error) || execution?.canRedispatch === true) };
+        canRetry: batch.state !== 'cancelled' && (batch.items.some((item) => item.error)
+          || batch.request.executionSnapshot?.backend === 'api' && batch.items.some((item) =>
+            progress.items[item.frozen?.imageId]?.status === 'failed' && progress.items[item.frozen.imageId].attempts < MAX_IMAGE_REVISION_ATTEMPTS)
+          || execution?.canRedispatch === true) };
     }) };
   };
   const get = async ({ projectId, batchId }) => {
@@ -165,6 +180,7 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
       const status = (await supervisor.listBatches({ projectId })).batches.find((entry) => entry.batchId === batchId);
       if (status?.canRedispatch) await supervisor.requestRedispatch({ projectId, batchId });
     }
+    if (action === 'retry') await apiRunner?.retry({ projectId, batchId });
     if (['resume', 'retry'].includes(action)) await reconcile({ projectId });
     return get({ projectId, batchId });
   };

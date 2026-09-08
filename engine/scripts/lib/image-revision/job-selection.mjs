@@ -14,6 +14,7 @@ export const selectImageRevisionJob = ({ queue, progress, batchId = "" }) => {
     const item = itemById.get(imageId);
     if (!item) throw new Error(`图片返修进度引用了队列外任务：${imageId}`);
     assertProgressMatchesQueueItem(state, item);
+    if (item.executionSnapshot?.backend === 'api') continue;
     if (ACTIVE_REVISION_STATUSES.includes(state.status)) active.push({ item, state });
   }
   const scoped = batchId
@@ -27,6 +28,7 @@ export const selectImageRevisionJob = ({ queue, progress, batchId = "" }) => {
   let preparing = 0;
   let preparationFailed = 0;
   for (const item of scoped) {
+    if (item.executionSnapshot?.backend === 'api') continue;
     const state = progress.items[item.imageId];
     assertProgressMatchesQueueItem(state, item);
     if (state?.status === "completed") {

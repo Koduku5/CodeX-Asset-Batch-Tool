@@ -16,6 +16,7 @@ import {
 import { createDerivedGroupRevisionOperation } from './gallery-derivation-operations.mjs';
 import { createGalleryProductDerivation, adaptKnownProductSources } from './gallery-product-derivation.mjs';
 import { createGalleryDerivationBatchService } from './gallery-derivation-batch-service.mjs';
+import { createSavedPresetExecution } from './gallery-saved-preset-execution.mjs';
 import { createImageRevisionQueueItems } from '../../engine/scripts/lib/image-revision/queue-contracts.mjs';
 import { createGalleryRevisionStatus } from './gallery-revision/status.mjs';
 import { identifyCanonicalProjectRoot } from './gallery/path-safety.mjs';
@@ -61,7 +62,10 @@ export function createGalleryRevisionService({
   galleryConcurrency = 3,
   getGalleryConcurrency = async () => galleryConcurrency,
   productionCoordinatorEnabled = false,
-  derivationSubmitItem = undefined
+  derivationSubmitItem = undefined,
+  readPresetState = async () => null,
+  freezeExecution = async () => ({ backend: 'builtin' }),
+  apiRunner = null
 } = {}) {
   if (!galleryService || typeof galleryService.getRevisionSources !== 'function') {
     throw new TypeError('galleryService.getRevisionSources is required');
@@ -308,7 +312,7 @@ export function createGalleryRevisionService({
         sourceReference: { imageId: source.imageId, productId: source.imageOwner.productId,
           galleryStyleId: source.imageOwner.galleryStyleId, sha256: source.sha256, size: source.size },
         parameters: { aspectRatio: 'auto' }, operation: 'derivation_revision',
-        presetSnapshot: source.derivation ? { id: source.derivation.presetId, version: source.derivation.presetVersion, title: source.derivation.presetTitle } : null
+        presetSnapshot: source.derivation?.savedPreset ?? (source.derivation ? { id: source.derivation.presetId, version: source.derivation.presetVersion, title: source.derivation.presetTitle } : null)
       } : {}),
       ...(revisionMode === 'prompt_redraw' ? {
         operation: 'prompt_redraw',
@@ -326,7 +330,7 @@ export function createGalleryRevisionService({
         }
       } : source.derivation ? {
         operation: 'derivation_revision',
-        presetSnapshot: {
+        presetSnapshot: source.derivation.savedPreset ?? {
           id: source.derivation.presetId,
           version: source.derivation.presetVersion,
           title: source.derivation.presetTitle
@@ -420,9 +424,19 @@ export function createGalleryRevisionService({
   });
   const createDerivation = (request = {}) => {
     const projectId = requireProjectId(request.projectId);
-    return withCreationAdmission(projectId, () => derivations.createDerivation(request));
+    return withCreationAdmission(projectId, async () => {
+      const batch = await savedPresets.create({ ...request, items: requireImageIds(request.imageIds).map((imageId) => ({ source: { imageId } })) });
+      const project = await resolveRoot(projectId);
+      const queue = await readQueue(getImageRevisionPaths(project.projectRoot));
+      const items = queue.items.filter((item) => item.batchId === batch.batchId);
+      return { version: 3, projectId, batchId: batch.batchId, status: 'queued', preset: null,
+        imageIds: items.map((item) => item.imageId), sourceImageIds: items.map((item) => item.sourceReference.imageId),
+        targets: items.map((item) => ({ sourceImageId: item.sourceReference.imageId, imageId: item.imageId,
+          groupId: item.imageOwner.productId, purpose: item.outputPurpose })) };
+    });
   };
   const derivationBatches = createGalleryDerivationBatchService({
+    apiRunner,
     galleryService, fail, supervisor, submitItem: derivationSubmitItem,
     resolveProject: async (projectId) => {
       requireProjectId(projectId);
@@ -430,11 +444,13 @@ export function createGalleryRevisionService({
       return resolveRoot(projectId);
     },
     prepareItem: async (request, identity) => {
+      if (request.target) fail('LEGACY_DERIVATION_TARGET_RETIRED', '这项旧目标造型需求尚未冻结，已停止创建；请在出图队列工作台确认正式造型后，从监听配置出图', { status: 409 });
       const prepared = await derivations.prepareDerivation(request, identity);
       const { items } = await createImageRevisionQueueItems(prepared);
       return items[0];
     }
   });
+  const savedPresets = createSavedPresetExecution({ readPresetState, resolveProject: resolveRoot, batches: derivationBatches, fail, freezeExecution });
   const { getBatchStatus, listBatchStatuses } = createGalleryRevisionStatus({
     supervisor, resolveRoot, readQueue, readProgress, preparationRecovery, schedulePreparingQueueItems
   });
@@ -512,11 +528,11 @@ export function createGalleryRevisionService({
     createBatch,
     createDerivedGroupRevision,
     createDerivation,
-    createDerivationBatch: (request) => withCreationAdmission(requireProjectId(request.projectId), () => derivationBatches.create(request)),
+    createDerivationBatch: (request) => withCreationAdmission(requireProjectId(request.projectId), () => savedPresets.create(request)),
     listDerivationBatches: derivationBatches.list,
     controlDerivationBatch: derivationBatches.control,
     reconcileDerivationBatches: derivationBatches.reconcile,
-    listDerivationPresets: derivations.listDerivationPresets,
+    listDerivationPresets: savedPresets.list,
     getBatchStatus,
     listBatchStatuses,
     retryPreparation,

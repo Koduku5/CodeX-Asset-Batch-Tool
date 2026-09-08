@@ -194,6 +194,7 @@ const workerResult = ({ paths, item, state }) => {
 const selectedItem = ({ queue, progress, batchId }) => {
   for (const item of queue.items) {
     if (item.batchId !== batchId) continue;
+    if (item.executionSnapshot?.backend === 'api') continue;
     const state = progress.items[item.imageId];
     assertProgressMatchesQueueItem(state, item);
     if (state?.status === "completed" || isActive(state)) continue;

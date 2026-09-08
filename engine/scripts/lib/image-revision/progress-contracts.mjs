@@ -15,6 +15,7 @@ import {
 import { WORKER_RECEIPT_NONCE_PATTERN } from "./receipt-contracts.mjs";
 import { IMAGEGEN_PROMPT_EVIDENCE_VERSION } from "../imagegen-prompt-evidence.mjs";
 import { ensureImageRevisionCache, toPosixRelativePath } from "./paths.mjs";
+import { validateApiRevisionProgress } from './api-progress-contract.mjs';
 
 export const IMAGE_REVISION_PROGRESS_KIND = "image-revision-progress";
 export const ACTIVE_REVISION_STATUSES = Object.freeze(["claim_pending", "generating"]);
@@ -49,6 +50,7 @@ const validateCommonState = (state, imageId) => {
 
 export const validateImageRevisionProgressState = (state, imageId) => {
   validateCommonState(state, imageId);
+  if (state.backend === 'api') return validateApiRevisionProgress(state);
   if (state.status === "claim_pending") {
     if (!cleanText(state.claimToken) || !(state.previousState === null || isObject(state.previousState))) {
       throw new Error(`图片返修 claim_pending 状态无效：${imageId}`);
@@ -157,6 +159,9 @@ export const assertProgressMatchesQueueItem = (state, item) => {
     state.inputFingerprint !== item.inputFingerprint ||
     state.sourceSha256 !== item.sourceSha256 ||
     state.outputPath !== item.outputPath
+    || ((state.backend === 'api' || item.executionSnapshot?.backend === 'api')
+      && (state.backend !== 'api' || item.executionSnapshot?.backend !== 'api'
+        || state.configurationId !== item.executionSnapshot.configurationId))
   ) {
     throw new Error(`返修队列项已变化，禁止覆盖旧进度：${item.imageId}`);
   }
