@@ -324,7 +324,8 @@ const assertReviewIsMutable = async (projectRoot, document) => {
   }
   const content = await readProductionContent(projectRoot);
   if (content?.authority === `screenplay:${document.sourceFingerprint}`
-    && (content.job?.status === 'running' || content.job?.outcomeUnknown)) {
+    && (content.job?.status === 'running' || content.job?.outcomeUnknown
+      || ['publishing', 'failed'].includes(content.lock?.state))) {
     fail('PRODUCTION_CONTENT_BUSY', '制作内容正在生成或等待原任务核对，结束后可继续修改资产关系');
   }
 };

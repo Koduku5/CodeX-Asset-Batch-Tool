@@ -56,6 +56,11 @@ test('final lock publishes actual reviewed Excel, formal IDs and evidence once; 
   const occurrence = JSON.parse(await readFile(f.storage.occurrenceFacts, 'utf8'));
   assert.ok(JSON.stringify(occurrence).includes(formal.document.assets[0].assetId));
   assert.equal(before.find((a) => a.isReuse).productionNotes, data.assets.find((a) => a.isReuse).productionNotes);
+  const library = await f.library.read(f.project.seriesAssets.seriesId);
+  for (const asset of formal.document.assets) {
+    const visual = library.visuals.find((v) => v.sourceProjectId === projectId && v.sourceAssetId === asset.assetId);
+    if (visual) assert.equal(visual.productionNotes, asset.productionNotes, 'new visuals publish the reviewed prose for later seasons');
+  }
   assert.equal((await f.makeOperations().lock(request)).production.lock.result.workbookSha256, data.production.lock.result.workbookSha256);
   assert.equal(f.calls.world, 0, 'final lock never invokes an Agent or starts image generation');
 
@@ -83,7 +88,14 @@ test('failed render and response loss preserve a recoverable operation; new cons
   assert.equal(data.production.lock.state, 'failed');
   assert.equal(data.production.lock.canLock, true);
   assert.equal(data.production.world.canEdit, false);
+  assert.equal(data.production.lock.retryExpectedRevision, request.expectedRevision);
   await assert.rejects(assertProductionPublicationReady(f.project.projectRoot), { code: 'PRODUCTION_PUBLICATION_PENDING' });
+  const rollback = f.makeOperations({ transactionOptions: { onEvent: (point, { index }) => {
+    if (point === 'target-applied' && index === 2) throw new Error('simulated Excel commit interruption');
+  } } });
+  await assert.rejects(rollback.lock(request), /Excel commit interruption/);
+  assert.equal(await readCurrentFormalAssets(f.project.projectRoot), null, 'failed cross-folder byte transaction restores the original catalog');
+  await assert.rejects(readFile(join(f.project.projectRoot, '输出', '剧本资产制表.xlsx')), { code: 'ENOENT' });
   stage = 'after_publication_commit';
   await assert.rejects(operations.lock(request), /simulated/);
   const committed = await readCurrentFormalAssets(f.project.projectRoot);

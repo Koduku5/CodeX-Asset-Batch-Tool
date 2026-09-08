@@ -2,7 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, readFile, copyFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { constants } from 'node:fs';
-import { createCurrentFormalAssetsDocument } from '../../engine/scripts/lib/formal-assets-contract.mjs';
+import { createCurrentFormalAssetsDocument, readCurrentFormalAssetsFile } from '../../engine/scripts/lib/formal-assets-contract.mjs';
 import { currentScreenplayStoragePaths, projectOwnerPath } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { transactionalCommitJson, recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { assertSafeOutputPath, readStableFileSnapshot } from '../../engine/scripts/lib/pipeline_runtime.mjs';
@@ -14,6 +14,9 @@ import { inspectScreenplayPipelineState } from './screenplay-pipeline/state-stor
 import { preflightSeriesSeal, publishSeriesSeal, withSeriesSeal } from './screenplay-pipeline/series-run.mjs';
 import { productionDigest, productionError, productionRoot } from './production-workbench-storage.mjs';
 import { withWorldOverviewPublication } from './screenplay-pipeline/merge-lock-execution.mjs';
+import { SeriesAssetLibrary, normalizeSeriesSettings, withSeriesPublication } from './series-assets.mjs';
+import { readReviewedSeriesProductionUsage, validateReviewedSeriesProduction } from './series-production-reviewed-usage.mjs';
+import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 const bytes = (value) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 const sha = (value) => createHash('sha256').update(value).digest('hex');
@@ -43,14 +46,38 @@ export function projectProductionLock(data, state, { running, needsRecovery, unr
   return { state: pending ? lockState : saved?.state === 'published' && unchanged ? 'published' : 'idle',
     canLock: pending ? lockState === 'failed' : !reason, blockedReason: reason,
     error: pending ? saved.error ?? (lockState === 'failed' ? '发布服务已中断，请重试原操作。' : null) : null, operationId: saved?.operationId ?? null,
+    retryExpectedRevision: pending ? saved.snapshot.production.revision : null,
     result: saved?.state === 'published' ? saved.result : null };
+}
+
+export async function synchronizeReviewedPublication({ workspace, project, snapshot }) {
+  if (snapshot.sourceKind === 'external' || !normalizeSeriesSettings(project.seriesAssets).enabled) return;
+  const usage = await readReviewedSeriesProductionUsage(project);
+  if (!usage) return;
+  const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
+  const formal = await readCurrentFormalAssetsFile(storage.formalAssets, { optional: false });
+  usage.assets = usage.assets.map((asset) => {
+    const current = formal.document.assets.find((row) => row.assetId === asset.assetId && row.category === asset.category);
+    if (!current) throw productionError('PRODUCTION_PUBLICATION_BINDING_INVALID', '系列资料与本次正式清单不一致');
+    return { ...asset, assetName: current.assetName, scriptSetting: current.scriptSetting, productionNotes: current.productionNotes };
+  });
+  const library = new SeriesAssetLibrary(workspace.workspaceRoot);
+  await withSeriesPublication(workspace.workspaceRoot, project.seriesAssets.seriesId, async () => {
+    const current = await library.read(project.seriesAssets.seriesId);
+    const before = JSON.stringify(current);
+    validateReviewedSeriesProduction(current, project, usage);
+    if (JSON.stringify(current) !== before) {
+      current.revision++;
+      await writeJsonFileAtomic(join(await library.path(current.seriesId), 'library.json'), current);
+    }
+  });
 }
 
 // Caller holds the identity-review owner throughout the intent and commit. The
 // existing journal is rooted at the project for this cross-folder publication;
 // its path checks still forbid links and paths outside that exact project.
 export async function publishReviewedProduction({ project, workspace, snapshot, operationId,
-  renderWorkbook = renderReviewedWorkbook, maybeFault = async () => {} }) {
+  renderWorkbook = renderReviewedWorkbook, maybeFault = async () => {}, transactionOptions = {} }) {
   const root = project.projectRoot;
   const storage = currentScreenplayStoragePaths(projectOwnerPath(root, 'screenplay'));
   await recoverPendingTransaction(root);
@@ -136,7 +163,7 @@ export async function publishReviewedProduction({ project, workspace, snapshot, 
   }
   await maybeFault('before_publication_commit');
   await withWorldOverviewPublication(storage.worldOverviewLock, () => transactionalCommitJson(root,
-    'reviewed_production_publication', new Map(), { operations:
+    'reviewed_production_publication', new Map(), { ...transactionOptions, operations:
       [formalBytes, worldBytes, workbookBytes, bytes(scope), bytes(publicationReceipt)].map((value, index) => ({
         action: 'write-bytes', target: targets[index], value,
         expectedBeforeExists: before[index].exists, expectedBeforeSha256: before[index].sha256 ?? null
