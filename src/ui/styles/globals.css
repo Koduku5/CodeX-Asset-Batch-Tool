@@ -1173,6 +1173,18 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .command-failure p span { overflow-wrap: anywhere; }
 .command-failure button { color: var(--command-muted); }
 
+/* Prompt Studio surfaces only; project sidebar and monitor retain their colors. */
+#prompt-studio-drawer {
+  --card: #303030;
+  background: #000;
+}
+#prompt-studio-drawer :is(.command-panel, [aria-label="路由分支边栏"]) {
+  background: #303030;
+}
+#prompt-studio-drawer :is(.prompt-template-inner, details) {
+  background: #383838;
+}
+
 /* Prompt Studio and Gallery share the same neutral pill controls as the monitor. */
 .studio-control-theme [data-slot="button"]:not([data-variant="link"]) {
   border-radius: 999px;
