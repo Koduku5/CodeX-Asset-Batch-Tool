@@ -10,7 +10,7 @@ export function uiDemoPlugin(projectRoot) {
     name: 'ka-isolated-ui-demo', apply: 'serve',
     transformIndexHtml(html, context) {
       if (context.path.startsWith('/__demo')) return html;
-      return html.replace('<div id="root"></div>', '<a href="/__demo/" style="display:block;text-align:center;background:#11141b;color:#cbd5e1;font:12px/24px system-ui;text-decoration:none">交互演示 · 隔离样例</a><div id="root"></div>');
+      return html.replace('<div id="root"></div>', '<style>.command-root{height:calc(100dvh - 24px)!important;min-height:0!important}</style><a href="/__demo/" style="display:block;height:24px;box-sizing:border-box;text-align:center;background:#11141b;color:#cbd5e1;font:12px/24px system-ui;text-decoration:none">交互演示 · 隔离样例</a><div id="root"></div>');
     },
     configureServer(server) {
       server.middlewares.use(async (request, response, next) => {

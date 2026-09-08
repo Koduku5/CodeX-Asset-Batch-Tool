@@ -16,3 +16,7 @@
 - Vite middleware 模式转换最新演示入口成功；验证未监听服务端口。
 - `KA_PYTHON_RUNTIME=<既有项目venv> node .scratch/ui-demo/check.mjs` 通过，真实 fixture 路由证明四项完整队列含黑帽/小明、三项图库资产、五版本/三待审、明确提示词与无提示词导入、未知项目拒绝及生成动作不调用模型。测试自建临时树经过身份检查清理。日志 `.local/ui-demo-check.log`。
 - 实际 4173 页面浏览验收由根代理统一服务后补充；这里不把模块转换等同于浏览验收。
+
+补充：在进程环境中删除 `KA_PYTHON_RUNTIME` 后重新运行同一真实 fixture 检查，仍通过上述全部断言（`.local/ui-demo-no-python-env.log`）。样例初始化、图库与审核读取无需预置该变量；这不等于证明用户机器没有 Python，也未宣称 Excel 发布无需相应运行时。
+
+开发入口固定占 24px，注入的开发样式同步扣减 `.command-root` 高度。演示 main 使用固定视口高度的 flex 布局，header 与通知不收缩，图库容器占剩余高度并设 min-height:0；避免标题与 workspace 图库高度叠加产生外层溢出。上述改动后 typecheck 再次通过。
