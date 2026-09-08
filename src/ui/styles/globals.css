@@ -1216,32 +1216,32 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   background: #303030;
 }
 #prompt-studio-drawer[data-active-tab="templates"] {
-  background: #e4e8ef;
+  background:
+    radial-gradient(ellipse 65% 45% at 60% 0%, rgb(82 39 255 / 16%), transparent 75%),
+    radial-gradient(ellipse 35% 32% at 100% 100%, rgb(255 159 252 / 6%), transparent 75%),
+    var(--command-shell-bg);
 }
 #prompt-studio-drawer .prompt-template-panel {
-  --background: #fff;
-  --foreground: #1e293b;
-  --card-foreground: #1e293b;
-  --muted: #e4e9f0;
-  --muted-foreground: #657185;
-  --accent: #e4eaf4;
-  --command-text: #1e293b;
-  --command-muted: #657185;
-  --command-line: #d9dfe9;
-  --command-line-strong: #b9c4d3;
-  --command-panel-soft: #eef1f6;
-  --command-panel-muted: #e3e9f2;
-  --command-panel-strong: #fff;
-  background: #f2f4f8;
-  box-shadow: 0 4px 20px rgb(30 41 59 / 5%);
+  --background: #141414;
+  --foreground: var(--command-text);
+  --card-foreground: var(--command-text);
+  --muted: #303030;
+  --muted-foreground: #a3a3a8;
+  --accent: #333333;
+  background:
+    linear-gradient(145deg, rgb(82 39 255 / 5%), transparent 36%),
+    #141414;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
 }
 #prompt-studio-drawer .prompt-template-panel details {
-  background: #e7ebf1;
-}
-#prompt-studio-drawer .prompt-template-panel [data-slot="badge"] {
-  color: #48566a;
+  background: #303030;
 }
 #prompt-studio-drawer .prompt-template-fields > .prompt-template-inner {
+  --command-line: #d9dfe9;
+  --command-line-strong: #b9c4d3;
+  --command-text: #111;
+  --command-muted: #657185;
+  color-scheme: light;
   background: #fff;
   color: #111;
 }
