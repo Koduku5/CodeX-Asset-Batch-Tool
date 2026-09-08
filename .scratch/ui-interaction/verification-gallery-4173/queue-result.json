@@ -1,0 +1,165 @@
+{
+  "passed": true,
+  "geometry": [
+    {
+      "width": 1130,
+      "height": 890,
+      "overflow": false,
+      "dialog": {
+        "x": 0,
+        "y": 0,
+        "width": 1130,
+        "height": 890,
+        "right": 1130,
+        "bottom": 890
+      },
+      "workspace": {
+        "x": 248,
+        "y": 114,
+        "width": 882,
+        "height": 674,
+        "right": 1130,
+        "bottom": 788
+      },
+      "reader": {
+        "x": 248,
+        "y": 114,
+        "width": 882,
+        "height": 674,
+        "right": 1130,
+        "bottom": 788
+      },
+      "selection": {
+        "x": 248,
+        "y": 788,
+        "width": 882,
+        "height": 49,
+        "right": 1130,
+        "bottom": 837
+      }
+    },
+    {
+      "width": 1052,
+      "height": 890,
+      "overflow": false,
+      "dialog": {
+        "x": 0,
+        "y": 0,
+        "width": 1052,
+        "height": 890,
+        "right": 1052,
+        "bottom": 890
+      },
+      "workspace": {
+        "x": 248,
+        "y": 114,
+        "width": 804,
+        "height": 674,
+        "right": 1052,
+        "bottom": 788
+      },
+      "reader": {
+        "x": 248,
+        "y": 114,
+        "width": 804,
+        "height": 674,
+        "right": 1052,
+        "bottom": 788
+      },
+      "selection": {
+        "x": 248,
+        "y": 788,
+        "width": 804,
+        "height": 49,
+        "right": 1052,
+        "bottom": 837
+      }
+    },
+    {
+      "width": 600,
+      "height": 890,
+      "overflow": false,
+      "dialog": {
+        "x": 0,
+        "y": 0,
+        "width": 600,
+        "height": 890,
+        "right": 600,
+        "bottom": 890
+      },
+      "workspace": {
+        "x": 0,
+        "y": 366,
+        "width": 600,
+        "height": 422,
+        "right": 600,
+        "bottom": 788
+      },
+      "reader": {
+        "x": 0,
+        "y": 366,
+        "width": 600,
+        "height": 422,
+        "right": 600,
+        "bottom": 788
+      },
+      "selection": {
+        "x": 0,
+        "y": 788,
+        "width": 600,
+        "height": 49,
+        "right": 600,
+        "bottom": 837
+      }
+    }
+  ],
+  "requests": [
+    {
+      "url": "http://127.0.0.1:4173/__demo/api/projects/review-fixture/production-workbench",
+      "method": "GET"
+    },
+    {
+      "url": "http://127.0.0.1:4173/__demo/api/projects/review-fixture/production-workbench",
+      "method": "GET"
+    },
+    {
+      "url": "http://127.0.0.1:4173/api/codex-agent/status",
+      "method": "GET"
+    },
+    {
+      "url": "http://127.0.0.1:4173/api/codex-agent/runtime-config",
+      "method": "GET"
+    },
+    {
+      "url": "http://127.0.0.1:4173/api/multi-season-projects",
+      "method": "GET"
+    },
+    {
+      "url": "http://127.0.0.1:4173/api/codex-agent/status",
+      "method": "GET"
+    },
+    {
+      "url": "http://127.0.0.1:4173/api/codex-agent/runtime-config",
+      "method": "GET"
+    },
+    {
+      "url": "http://127.0.0.1:4173/api/multi-season-projects",
+      "method": "GET"
+    },
+    {
+      "url": "http://127.0.0.1:4173/api/projects",
+      "method": "GET"
+    },
+    {
+      "url": "http://127.0.0.1:4173/api/projects",
+      "method": "GET"
+    }
+  ],
+  "failures": [],
+  "errors": [],
+  "unscoped": {
+    "url": "http://127.0.0.1:4173/api/projects",
+    "status": 200,
+    "fetchText": "(input, init = undefined) => {\n  if (typeof nativeFetch !== 'function') throw new TypeError('fetch is unavailable');\n  const token = configuredToken();\n  if (!token || !isSameOriginApiRequest(input)) return nativeFetch(input, init);\n  const requestHeaders = typeof Request === 'function' && input instanceof Request\n    ? input.headers\n    : undefined;\n  const headers = new Headers(init?.headers ?? requestHeaders);\n  headers.set(CAPABILITY_HEADER, token);\n  return nativeFetch(input, { ...init, headers });\n}"
+  }
+}
