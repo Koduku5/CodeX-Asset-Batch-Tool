@@ -42,21 +42,9 @@ const pageFor = (page, key = `角色:CHAR-${String(page).padStart(3, '0')}`, ext
   outputSchema: PAGE_SCHEMA
 });
 
-const pageResult = (page) => ({
-  completed: true,
-  action: 'classify-prompt-branches',
-  summary: `完成 ${page.items[0].key}`,
-  assignments: [{
-    key: page.items[0].key,
-    selectedConditionModuleIds: [],
-    placeholderValues: []
-  }]
-});
+const pageResult = () => ({ selectedConditionModuleIds: [], placeholderValues: {} });
 
 const referenceResult = () => ({
-  completed: true,
-  action: 'analyze-prompt-references',
-  summary: '参考图分析完成',
   observations: ['主体居中，使用柔和侧光。']
 });
 

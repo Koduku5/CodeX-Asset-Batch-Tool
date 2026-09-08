@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from copy import deepcopy
 from typing import Any
 
 RULE_VERSION = 3
@@ -59,6 +60,36 @@ general=实际承担常规人物互动、行动、使用功能或场景内展开
 各视觉形态分别判断；focus 仅写原文支持的稳定可见部位与连续性要求，无依据留空。
 links 引用两端事件与双方原文，时间相邻不是因果。材料不足可在 requestedSceneIds 请求 sceneDirectory 场景；补读后仍不确定返回 needs_review。
 本页只能提供本页支持的判断，宿主将汇集全部分页；不要假称已阅读其他页。只返回 schema JSON。"""
+
+
+def receipt_schema(payload):
+    """Constrain model-selected references to this page's actual inputs."""
+    schema = deepcopy(RECEIPT_SCHEMA)
+    def refs(values):
+        values = sorted(set(values))
+        return {"type": "string", "enum": values} if values else TEXT.copy()
+    def reference_array(values):
+        values = sorted(set(values))
+        node = _array(refs(values))
+        if not values:
+            node["maxItems"] = 0
+        return node
+    forms = [form["formId"] for form in payload["forms"]]
+    assessments = schema["properties"]["assessments"]
+    assessments["minItems"] = assessments["maxItems"] = len(forms)
+    assessments["items"]["properties"]["formId"] = refs(forms)
+    evidence = [item["evidenceId"] for item in payload["evidence"]]
+    assessments["items"]["properties"]["evidenceIds"] = reference_array(evidence)
+    events = [item["eventId"] for item in [*payload["directEvents"], *payload["events"]]]
+    links = schema["properties"]["links"]
+    if not events:
+        links["maxItems"] = 0
+    for key in ("fromEventId", "toEventId"):
+        links["items"]["properties"][key] = refs(events)
+    links["items"]["properties"]["evidenceIds"] = reference_array(evidence)
+    schema["properties"]["requestedSceneIds"] = reference_array(
+        item["sceneId"] for item in payload["sceneDirectory"])
+    return schema
 
 
 def initialize(store):
@@ -162,7 +193,7 @@ def prepare_items(store, run_id, entity_run_id, form_run_id):
                            "evidence": [row for row in evidence if row["evidenceId"] in refs]}
                 item_id = f"NARRATIVE-{_hash(entity_id)[:16]}-D{direct_index:04d}-P{page_index:04d}"
                 descriptors.append(put_stage_item(store, run_id=run_id, stage="narrative", item_id=item_id,
-                    prompt=PROMPT + "\n输入：\n" + _dump(payload), payload=payload, needs_agent=bool(events), output_schema=RECEIPT_SCHEMA))
+                    prompt=PROMPT + "\n输入：\n" + _dump(payload), payload=payload, needs_agent=bool(events), output_schema=receipt_schema(payload)))
     return descriptors
 
 
@@ -221,7 +252,7 @@ def prepare_context_items(store, run_id):
                  if row[2] in wanted]
         payload["evidence"] = list({row["evidenceId"]: row for row in [*payload["evidence"], *extra]}.values())
         descriptors.append(put_stage_item(store, run_id=run_id, stage="narrative_context", item_id=item["itemId"],
-            prompt=PROMPT + "\n这是补读后的最终评估。仍不确定标 needs_review，不再请求场景。\n输入：\n" + _dump(payload), payload=payload, output_schema=RECEIPT_SCHEMA))
+            prompt=PROMPT + "\n这是补读后的最终评估。仍不确定标 needs_review，不再请求场景。\n输入：\n" + _dump(payload), payload=payload, output_schema=receipt_schema(payload)))
     return descriptors
 
 
@@ -255,7 +286,7 @@ def prepare_retry_items(store, run_id):
         payload.update(retryOf=original["itemId"], retryOrdinal=ordinal)
         descriptors.append(put_stage_item(store, run_id=run_id, stage="narrative_context",
             item_id=f"{original['itemId']}-RETRY-{ordinal:04d}", payload=payload,
-            prompt=PROMPT + "\n这是失败页重试；资料不足则待复核。\n输入：\n" + _dump(payload), output_schema=RECEIPT_SCHEMA))
+            prompt=PROMPT + "\n这是失败页重试；资料不足则待复核。\n输入：\n" + _dump(payload), output_schema=receipt_schema(payload)))
     return descriptors
 
 

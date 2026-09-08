@@ -1,3 +1,4 @@
+import { bindAgentOutput } from './agent-output-contract.mjs';
 import {
   createStartedTurnIdentityResolver
 } from './screenplay-pipeline/started-turn-identity.mjs';
@@ -164,6 +165,10 @@ export const createScreenplayCodexTurnPorts = ({
     prompt, taskData, outputSchema, model = null, projectId = null, recordIdentity = null
   }) => {
     assertStrictOutputSchema(outputSchema);
+    const outputContract = bindAgentOutput(outputSchema, {
+      constantFields: ['episodeIndex', 'category', 'sourceFingerprint'],
+      nestedConstantFields: ['inputFingerprint', 'rulesFingerprint']
+    });
     const activeTurn = {
       controller: new AbortController(),
       threadId: null,
@@ -240,7 +245,7 @@ export const createScreenplayCodexTurnPorts = ({
     assertNotCancelled();
     activeTurn.dispatchAttempted = true;
     const streamed = await awaitTurnStep(thread.runStreamed(canonicalPrompt(prompt, taskData), {
-      outputSchema: jsonClone(outputSchema),
+      outputSchema: jsonClone(outputContract.schema),
       signal: activeTurn.controller.signal
     }));
     if (!streamed?.events || typeof streamed.events[Symbol.asyncIterator] !== 'function') {
@@ -299,7 +304,7 @@ export const createScreenplayCodexTurnPorts = ({
     }
     let output;
     try {
-      output = parseOutput(finalMessage);
+      output = outputContract.restore(parseOutput(finalMessage));
     } catch (error) {
       error.outcomeUnknown = false;
       Object.assign(error, {

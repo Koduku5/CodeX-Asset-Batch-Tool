@@ -28,9 +28,9 @@ exclusion-audit 还应读取 Observation 高召回规则，核对被排除项是
 
 ## 执行顺序
 
-1. 先按编译合同读取每个 Block 的场、类型、说话人、位置、时间，以及 Clause/Event/Argument 和本地 Assertion；结构字段不得重新猜测，advisory 语义允许依据原文纠正。
+1. 先按编译合同读取每个 Block 的场、类型、说话人、位置、时间，以及 Clause/Event/Argument 和本地 Assertion；依据原文判断和纠正 advisory 语义。
 2. 接受调用方已预建的 subject seed，再召回动作正文中实际可见或清晰媒介呈现的主体、物件、服装、容器和固定设施，并补充必要的身份/世界事实。
-3. 为每个局部 subject 输出最少但充分的名称、appearance、事实、关系、变化和证据序号。不要重复本地可从 Packet 恢复的 scene、完整 block ID、顺序或事实复述句。
+3. 为每个局部 subject 输出最少但充分的名称、appearance、事实、关系、变化和证据序号。本地负责恢复 scene、完整 block ID、顺序和事实原文。
 4. 对明确数量且可区分的群体同时保留群体体系和成员实例，并用 `member_of` 连接；不可区分群众只保留体系。
 5. 逐块确认没有静默遗漏。无法可靠处理的块交给 schema 允许的 unresolved 表达，不得用空 subject、虚构实例或无证据结论填充。
 6. 在 `n` 记录改变行动、目标、信息或关系的剧情事件，包括铺垫、揭露、转折、结果和情感关键点；参与 subject 写明作用，evidence 使用本包 Block 序号和逐字原文。没有新增主体或未再次提及道具的后果也记录，允许 participants 为空。一个事件可引用多个 Block，普通动作无需逐条扩写。
@@ -43,6 +43,6 @@ exclusion-audit 还应读取 Observation 高召回规则，核对被排除项是
 - 每个 observation 必须至少有一项输入证据；事实、关系和变化引用的 subject key 必须真实存在。
 - 同一可见对象不得同时写成 exclusion。排除只用于审计纯提及、纯声音、条件性未发生或无法恢复具体本体的误召回风险。
 - `changeEvent` 只是视觉变化证据，不直接决定是否拆形态；姿势、光照、普通手持、临时污损和轻微状态不得伪装成稳定新形态。
-- 只输出 schema 定义的字段；Appearance 与视觉 Cue 只引用当前 Packet 的 Event 序号，其余证据仍用 Block 序号；不输出完整 ID、Prompt、解释性散文或制作建议。
+- Appearance 与视觉 Cue 使用当前 Packet 的 Event 序号，其余证据使用 Block 序号。
 
 提交前复核：证据序号均在范围内；无重复/空引用；所有 subject 引用可解析；所有实际可见本体均已召回；所有非视觉主体均没有 appearance。

@@ -437,10 +437,21 @@ def stage_input_descriptors(
             "status": item["status"],
         }
         if item["status"] == "PENDING":
+            payload = item["payload"]
+            business = payload["businessPayload"]
+            bindings = {}
+            # Bind the answer to the dispatched item, never to an ID echoed by a model.
+            if payload["stage"] == "observation":
+                bindings = {"p": business["packet_id"]}
+            elif payload["stage"] == "identity":
+                bindings = {"decisionId": business["decisionId"]}
+            elif payload["stage"] == "series":
+                bindings = {"entityId": business["entityId"]}
             descriptor.update({
                 "prompt": item["payload"]["prompt"],
                 "outputSchema": item["payload"]["outputSchema"],
                 "sdkOutputSchema": item["payload"]["sdkOutputSchema"],
+                "outputBindings": bindings,
             })
             if item["payload"]["stage"] in ("narrative", "narrative_context"):
                 from .narrative_importance import failed_receipt, MAX_INPUT_BYTES

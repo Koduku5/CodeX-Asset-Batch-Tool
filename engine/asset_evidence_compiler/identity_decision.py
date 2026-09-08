@@ -185,8 +185,7 @@ def build_identity_decision_prompt(item: dict[str, Any]) -> str:
 2. direct/clear_media 与 voice_only/mentioned 都可参与身份链，但后两者不能独立生成资产。
 3. 只能引用 evidenceCatalog 中真实存在且直接支持结论的 blockId；不得编造。
 4. 如证据不足，必须返回 INSUFFICIENT 和 EVIDENCE_INSUFFICIENT。
-5. decisionId 必须原样回传。
-6. sourceCategory 是单场初步分类，character 与单人 extra 可以是同一个人；群体与其中的具体成员是不同实体。结合揭露和否定原文判断，不按类别、岗位名或重要性代替身份证据。
+5. sourceCategory 是单场初步分类，character 与单人 extra 可以是同一个人；群体与其中的具体成员是不同实体。结合揭露和否定原文判断，不按类别、岗位名或重要性代替身份证据。
 
 IdentityDecisionItem：
 {payload}

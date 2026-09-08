@@ -493,7 +493,7 @@ const standardEvents = async function* (
     item: {
       id: 'message-1',
       type: 'agent_message',
-      text: JSON.stringify({
+      text: JSON.stringify(action === 'build-world-overview' ? { worldOverview } : {
         completed,
         action,
         summary: completed ? '正式状态已落盘' : '正式校验未通过',
@@ -663,7 +663,7 @@ test('visual specifications use one atomic commit per asset', async (context) =>
           assert.match(prompt, new RegExp(`references/${request.asset.category}\\.md`, 'u'));
           assert.doesNotMatch(prompt, /按资产类别完成以下范围/u);
           assert.equal(prompt.includes(request === requests[0] ? requests[1].asset.assetId : requests[0].asset.assetId), false);
-          assert.equal(outputSchema.properties.assetId.enum[0], request.asset.assetId);
+          assert.deepEqual(Object.keys(outputSchema.properties), ['productionNotes', 'inferenceBasis']);
           const events = async function* () {
             yield { type: 'thread.started' };
             yield { type: 'turn.started' };
@@ -688,12 +688,6 @@ test('visual specifications use one atomic commit per asset', async (context) =>
               item: {
                 type: 'agent_message',
                 text: JSON.stringify({
-                  completed: true,
-                  action: 'complete-asset-visual-specs',
-                  summary: '当前资产视觉规格已完成',
-                  processedCount: 1,
-                  assetId: request.asset.assetId,
-                  requestToken: request.requestToken,
                   productionNotes: `完整视觉规格-${request.asset.assetId}`,
                   inferenceBasis: `推演依据-${request.asset.assetId}`
                 })
@@ -830,8 +824,7 @@ test('world overview returns private structured content for fixed finalization',
     }
   );
   assert.equal(outputSchema.required.includes('worldOverview'), true);
-  assert.deepEqual(outputSchema.properties.completed, { type: 'boolean', enum: [true] });
-  assert.deepEqual(outputSchema.properties.processedCount, { type: 'integer', enum: [1] });
+  assert.deepEqual(Object.keys(outputSchema.properties), ['worldOverview']);
   assert.deepEqual(committed, { genre: '都市情感', content: '统一的完整世界观总览正文' });
   assert.equal(Object.hasOwn(result, 'worldOverview'), false);
 });
@@ -916,10 +909,6 @@ test('world overview pagination is owned by the fixed worker and carries only th
                   item: {
                     type: 'agent_message',
                     text: JSON.stringify({
-                      completed: true,
-                      action: 'build-world-overview',
-                      summary: `page ${turn}`,
-                      processedCount: 1,
                       worldOverview: { genre: '悬疑', content: `draft-${turn}` }
                     })
                   }

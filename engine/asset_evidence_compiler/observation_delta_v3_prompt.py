@@ -35,7 +35,7 @@ def build_observation_delta_v3_prompt(
     }
     return f"""使用 $ka-episode-asset-analysis 的 Observation 模式处理此独立场景包。完整读取 compiler-observation-contract、observation-category-ontology 与 observation-mode；不得读取或套用制作资格门槛。
 
-返回 schema 要求的紧凑 wire v3。`z/cm/df/dr` 是编译器只读结构；不得重复、删除或改写。`cl/ev/ar/sa` 是 Block 内 Clause/Event/Argument/Assertion 辅助视图：`cl=[clause序号,block序号,semantic起止,source起止]`，`ev=[event序号,clause序号,tag码]`，`ar=[候选key,event序号,source起止,role]`，`sa=[event序号,subject或null,producer,authority,predicate,value,stance]`。它们用于精确定位，不是开放语义最终真值；必须结合原始 `script` 判断。
+`z/cm/df/dr` 提供编译器确定的主体、场次及原文结构。`cl/ev/ar/sa` 是 Block 内 Clause/Event/Argument/Assertion 辅助视图：`cl=[clause序号,block序号,semantic起止,source起止]`，`ev=[event序号,clause序号,tag码]`，`ar=[候选key,event序号,source起止,role]`，`sa=[event序号,subject或null,producer,authority,predicate,value,stance]`。它们用于精确定位，不是开放语义最终真值；必须结合原始 `script` 判断。
 
 - `h` 只增强现有 seed；`o` 只创建 `new_` 主体；`y/f/r/e/x/u` 遵守当前 Wire V3 语义。
 - `h.p[*].e` 与 `o.p[*].e` 必须引用同一 Scene 的 Event 序号；视觉 cue 使用 `q.e`，不得再给 appearance/cue 填 Block 序号。Alias、Fact、Relation、Change、Exclusion 与 Coverage 仍使用 Block 序号。
