@@ -32,7 +32,7 @@ async function readExternal(project, formal) {
     const entity = row?.status === 'confirmed' ? imported.value.entities.find((item) => item.entityId === row.entityId) : null;
     return { ...baseAsset(asset, index), candidateIds: [], candidates: [], identity: null, entityId: entity?.entityId ?? stableEntity(project.projectId, asset.assetId),
       entityName: entity?.subjectName ?? asset.assetName, isReuse: false,
-      occurrences: [], scriptEvidence: [], importanceEvidence: [], importance: asset.importance ?? emptyImportance(),
+      aliases: [], occurrences: [], scriptEvidence: [], importanceEvidence: [], importance: asset.importance ?? emptyImportance(),
       evidenceUnavailableReason: '外部资产表未提供可核验的剧本证据，不关联此前分析的同名或同编号条目。' };
   });
 }

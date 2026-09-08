@@ -129,7 +129,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
           <div data-evidence-workspace className="relative flex min-h-0 flex-1 overflow-hidden">
             <div ref={detailPane} className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
               <div className={showPair ? "grid items-start gap-4 md:grid-cols-2" : "grid gap-4"} aria-label="完整队列资料卡">
-                {(showPair ? pairAssets : current ? [current] : []).map((asset, sideIndex) => <ProductionEvidenceSide key={asset.key} scope="workspace" paired={showPair} placement={showPair && sideIndex === 0 ? "left" : "right"} includeProduction side={{ ...asset, identityEvidence: asset.scriptEvidence, productionNotes: contentDrafts.drafts[`asset:${asset.key}`]?.text ?? asset.productionNotes }}>{(onRead) =>
+                {(showPair ? pairAssets : current ? [current] : []).map((asset) => <ProductionEvidenceSide key={asset.key} scope="workspace" includeProduction side={{ ...asset, identityEvidence: asset.scriptEvidence, identityEvidenceUnavailableReason: asset.evidenceUnavailableReason, productionNotes: contentDrafts.drafts[`asset:${asset.key}`]?.text ?? asset.productionNotes }}>{(onRead) =>
                   <ProductionQueueAssetCard asset={asset} canEdit={!!review?.canEdit} busy={controlsDisabled} mutate={mutate} productionNotes={assetEditor(asset)} onRead={onRead} />
                 }</ProductionEvidenceSide>)}
               </div>

@@ -7,6 +7,7 @@ export type ProductionWorkbenchAsset = {
   assetName: string; category: string; sourceOrder: number; isReuse: boolean
   scriptSetting: string; productionNotes: string; occurrences: Evidence[]; scriptEvidence: Evidence[]
   importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason: string | null
+  aliases?: { name: string; evidence: Evidence[] }[]
   candidateIds?: string[]; candidates?: ReviewCandidate[]; identity?: ProductionIdentity | null
   referenceVisualId?: string | null; referenceVisualVersion?: number; referenceUnresolved?: boolean
 }

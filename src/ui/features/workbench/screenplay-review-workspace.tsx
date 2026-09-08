@@ -144,9 +144,8 @@ function ReviewAssetCard({
             </Button>
             <Button
               size="sm"
-              variant="ghost"
+              variant="destructive"
               disabled={disabled}
-              className="text-destructive hover:text-destructive"
               onClick={() => void onCommand({ type: "delete", draftAssetId })}
             >
               <Trash2 />删除

@@ -32,7 +32,7 @@ export function RecordPreview({ title, category, record, empty, sharedValues = [
         <div className="flex min-w-0 items-center justify-between gap-2">
           <CardTitle className={cn(
             "truncate text-sm",
-            tone === "pending" && "text-primary",
+            tone === "pending" && "pending-record-heading",
             tone === "conflict" && "text-muted-foreground",
           )}>{title}</CardTitle>
           {category && <Badge variant="outline" className={tone === "conflict" ? "text-muted-foreground" : undefined}>{CATEGORY_LABELS[category] ?? category}</Badge>}

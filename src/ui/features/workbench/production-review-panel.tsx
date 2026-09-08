@@ -74,7 +74,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     <div className={`grid items-start gap-4 lg:gap-5 ${genuineComparison ? "md:grid-cols-2" : "grid-cols-1"}`} aria-label="疑点双方资料对照">
       {current.sides.map((side, sideIndex) => {
         const isSubject = Boolean(anchor && side.draftAssetId === anchor.draftAssetId)
-        return <ProductionEvidenceSide key={`${current.caseId}:${side.key}`} side={side} placement={sideIndex === 0 ? "left" : "right"}>{(onRead) => <section className={`studio-glass-panel min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
+        return <ProductionEvidenceSide key={`${current.caseId}:${side.key}`} side={side} placement={sideIndex === 0 ? "left" : "right"}>{(onRead) => <section className={`production-comparison-card studio-glass-panel min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
           <div className={`h-0.5 ${isSubject ? "bg-primary/70" : "bg-transparent"}`} />
           <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} onRead={onRead} />
         </section>}</ProductionEvidenceSide>

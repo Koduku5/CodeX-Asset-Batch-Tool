@@ -1965,7 +1965,8 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   color: #f2f3fa;
   border-color: #85859c;
 }
-.studio-workspace-theme :is([data-slot="select-trigger"], select):hover {
+.studio-workspace-theme :is([data-slot="select-trigger"], select):hover,
+.studio-workspace-theme [data-slot="select-trigger"][data-state="open"] {
   background: #70708a;
   border-color: #a0a0b8;
 }
@@ -2032,12 +2033,14 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .production-queue-layout { gap: 12px; }
 .production-queue-layout > aside,
 .production-queue-main { border: 1px solid rgb(255 255 255 / 13%); border-radius: 18px; }
-.production-review-workspace .production-asset-card { background: #414153; border-color: #62627a; }
+.production-evidence-link { background: var(--card); border-color: var(--border); color: #c0cff7; }
+.production-evidence-link:hover:not(:disabled) { background: var(--accent); color: var(--accent-foreground); }
+.production-evidence-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
 .production-review-workspace > [aria-label="制作内容阶段"] { padding: 12px 18px; border: 1px solid #56566d; border-radius: 16px; background: #414153; }
 .production-review-layout { gap: 12px; }
 .production-review-layout > aside { border: 1px solid rgb(255 255 255 / 13%); border-radius: 18px; }
 .production-review-layout > div { border: 1px solid rgb(255 255 255 / 13%); border-radius: 18px; background: rgb(20 20 26 / 68%); }
-.production-review-layout [aria-label="疑点双方资料对照"] > section { background: #414153; border-color: #62627a; }
+.studio-workspace-theme .production-comparison-card { background: #414153; border-color: #62627a; }
 .evidence-reading-pane > header { background: #414153; }
 .evidence-reading-pane > .studio-work-surface { margin: 0; border: 0; border-radius: 0; padding: 24px; }
 @media (min-width: 1100px) {
@@ -2051,11 +2054,11 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .studio-workspace-theme :is(.screenplay-review-merge, .screenplay-delivery-card) { background: #4b4b60; border-color: #707088; box-shadow: none; padding: 16px; }
 .studio-workspace-theme .screenplay-review-card details { background: #30303f; padding: 12px; }
 .studio-workspace-theme .screenplay-review-card details > div > div { background: #383848; }
-.pending-review-workspace > header,
-.pending-review-workspace > footer { background: #414153; }
+.pending-review-workspace > :is([data-slot="dialog-header"], [data-slot="dialog-footer"]) { background: #414153; }
 .pending-review-workspace aside { background: rgb(20 20 26 / 68%); }
 .pending-review-workspace [aria-labelledby="pending-record-review-heading"] > div { background: #414153; border-color: #62627a; }
 .pending-review-workspace [data-slot="card"] { background: #414153; border-color: #62627a; }
+.pending-review-workspace .pending-record-heading { color: #c0cff7; }
 .pending-review-workspace [data-slot="card"] [data-slot="card-content"] > .rounded-lg { background: #30303f; }
 .pending-review-workspace [aria-label="待确认资产列表"] [aria-current="true"] { background: #4b4b60; border-color: #85859c; }
 .pending-review-workspace fieldset [data-slot="button"] { border-radius: 12px; }

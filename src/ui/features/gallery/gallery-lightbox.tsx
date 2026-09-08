@@ -238,10 +238,9 @@ export function GalleryLightbox({
   const hasIntegrityFailure = selectedVersion.integrityStatus !== "available"
   const hasLineageFailure = !["root", "ok"].includes(selectedVersion.lineageStatus)
   const copySelectedPrompt = async () => {
+    if (!detail?.promptAvailable) return
     try {
-      const snapshot = detail ?? await loadImageDetail(selectedVersion.imageId)
-      if (!snapshot?.promptAvailable) { notify("该版本未记录生成提示词", "warning"); return }
-      await navigator.clipboard.writeText(snapshot.prompt)
+      await navigator.clipboard.writeText(detail.prompt)
       notify("该版本的完整提示词已复制")
     } catch { notify("提示词复制失败", "error") }
   }
@@ -293,7 +292,7 @@ export function GalleryLightbox({
               <DialogTitle className="min-w-0 break-words text-base">{asset.assetName}</DialogTitle>
               {!asset.assetId.startsWith("style-") && <span className="break-all font-mono text-xs text-muted-foreground">{asset.assetId}</span>}
             </div>
-            <Button variant="outline" size="sm" className="ml-auto mr-8 shrink-0" onClick={() => void copySelectedPrompt()} disabled={detailLoading || !(detail?.promptAvailable ?? selectedVersion.promptAvailable)} title={(detail?.promptAvailable ?? selectedVersion.promptAvailable) ? "复制当前版本的完整生成提示词" : "该版本未记录生成提示词"}><ClipboardCopy />{detailLoading ? "读取提示词…" : "复制提示词"}</Button>
+            <Button variant="outline" size="sm" className="ml-auto mr-8 shrink-0" onClick={() => detail?.promptAvailable ? void copySelectedPrompt() : void loadImageDetail(selectedVersion.imageId)} disabled={detailLoading || (detail ? !detail.promptAvailable : !detailError && !selectedVersion.promptAvailable)} title={detailError || (detail ? detail.promptAvailable ? "复制当前版本的完整生成提示词" : "该版本未记录生成提示词" : "先读取当前版本的生成提示词")}>{detail?.promptAvailable ? <ClipboardCopy /> : <RefreshCw />}{detailLoading ? "读取提示词…" : detailError ? "重试读取提示词" : detail?.promptAvailable ? "复制提示词" : detail ? "未记录提示词" : "读取提示词"}</Button>
           </div>
           <DialogDescription className="sr-only">查看图片、切换历史版本或返修当前选中的图片。</DialogDescription>
         </DialogHeader>

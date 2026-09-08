@@ -80,6 +80,7 @@ export function PendingAssetDialog({
   const [loading, setLoading] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState("")
+  const requestVersion = React.useRef(0)
 
   const items = Array.isArray(state?.items) ? state.items : []
   const current = items.find((item: JsonRecord) => item.pendingId === selectedId)
@@ -135,31 +136,39 @@ export function PendingAssetDialog({
     setFinalRecord(hasEditableRecord ? editableRecord(item?.finalAsset) : null)
   }, [])
 
+  // Invalidate reads and writes before a new project/session can be painted.
+  React.useLayoutEffect(() => {
+    requestVersion.current++
+    setState(null)
+    setSelectedId(null)
+    setLoading(false)
+    setSubmitting(false)
+    resetEditor(null, null)
+    return () => { requestVersion.current++ }
+  }, [open, projectId, resetEditor])
+
   const load = React.useCallback(async () => {
-    if (!projectId) return
+    if (!open || !projectId) return
+    const request = ++requestVersion.current
     setLoading(true)
     setError("")
     try {
       const next = await adapter.getState({ projectId })
+      if (request !== requestVersion.current) return
       setState(next)
       const nextItem = next.items.find((item: JsonRecord) => item.status === "pending") ?? next.items[0] ?? null
       setSelectedId(nextItem?.pendingId ?? null)
       resetEditor(nextItem, next)
     } catch (loadError) {
-      setError(safeMessage(loadError, "待确认资产读取失败"))
+      if (request === requestVersion.current) setError(safeMessage(loadError, "待确认资产读取失败"))
     } finally {
-      setLoading(false)
+      if (request === requestVersion.current) setLoading(false)
     }
-  }, [projectId, resetEditor])
+  }, [open, projectId, resetEditor])
 
   React.useEffect(() => {
     if (open) void load()
-    else {
-      setState(null)
-      setSelectedId(null)
-      resetEditor(null, null)
-    }
-  }, [load, open, resetEditor])
+  }, [load, open])
 
   const selectItem = (item: JsonRecord) => {
     setSelectedId(item.pendingId)
@@ -219,12 +228,13 @@ export function PendingAssetDialog({
   }
 
   const submit = async () => {
-    if (!projectId || !current || !state) return
+    if (!open || !projectId || !current || !state || loading || submitting) return
     const validationError = validate()
     if (validationError) {
       setError(validationError)
       return
     }
+    const request = ++requestVersion.current
     setSubmitting(true)
     setError("")
     try {
@@ -238,7 +248,9 @@ export function PendingAssetDialog({
           expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
           expectedDecisionRevision: state.decisionRevision,
         })
+        if (request !== requestVersion.current) return
         const next = await adapter.getState({ projectId })
+        if (request !== requestVersion.current) return
         setState(next)
         const nextItem = next.items.find((item: JsonRecord) => item.status === "pending")
           ?? next.items.find((item: JsonRecord) => item.pendingId === current.pendingId)
@@ -271,7 +283,9 @@ export function PendingAssetDialog({
         ...targetReference,
         ...(requiresFinalRecord ? { finalAsset: finalRecord } : {}),
       })
+      if (request !== requestVersion.current) return
       const next = await adapter.getState({ projectId })
+      if (request !== requestVersion.current) return
       setState(next)
       const nextItem = next.items.find((item: JsonRecord) => item.status === "pending")
         ?? next.items.find((item: JsonRecord) => item.pendingId === current.pendingId)
@@ -284,14 +298,15 @@ export function PendingAssetDialog({
         : `本项决定已暂存，还剩 ${receipt.remaining ?? next.pendingCount} 项待确认。`)
       await onCommitted()
     } catch (submitError) {
-      setError(safeMessage(submitError, "人工确认提交失败"))
+      if (request === requestVersion.current) setError(safeMessage(submitError, "人工确认提交失败"))
     } finally {
-      setSubmitting(false)
+      if (request === requestVersion.current) setSubmitting(false)
     }
   }
 
   const undo = async () => {
-    if (!projectId || !current || !state || current.status !== "resolved") return
+    if (!open || !projectId || !current || !state || current.status !== "resolved" || loading || submitting) return
+    const request = ++requestVersion.current
     setSubmitting(true)
     setError("")
     try {
@@ -305,7 +320,9 @@ export function PendingAssetDialog({
         expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
         expectedDecisionRevision: state.decisionRevision,
       })
+      if (request !== requestVersion.current) return
       const next = await adapter.getState({ projectId })
+      if (request !== requestVersion.current) return
       setState(next)
       const nextItem = next.items.find((item: JsonRecord) => item.pendingId === current.pendingId) ?? null
       setSelectedId(nextItem?.pendingId ?? null)
@@ -313,14 +330,15 @@ export function PendingAssetDialog({
       notify("本项暂存决定已撤销。")
       await onCommitted()
     } catch (submitError) {
-      setError(safeMessage(submitError, "撤销暂存决定失败"))
+      if (request === requestVersion.current) setError(safeMessage(submitError, "撤销暂存决定失败"))
     } finally {
-      setSubmitting(false)
+      if (request === requestVersion.current) setSubmitting(false)
     }
   }
 
   const finalize = async () => {
-    if (!projectId || !state || state.pendingCount !== 0 || state.decidedCount === 0) return
+    if (!open || !projectId || !state || state.pendingCount !== 0 || state.decidedCount === 0 || loading || submitting) return
+    const request = ++requestVersion.current
     setSubmitting(true)
     setError("")
     try {
@@ -331,14 +349,16 @@ export function PendingAssetDialog({
         expectedWorldOverviewFingerprint: state.worldOverviewFingerprint,
         expectedDecisionRevision: state.decisionRevision,
       })
+      if (request !== requestVersion.current) return
       notify(`全部待确认资产已正式应用；纳入 ${receipt.appliedCount ?? 0} 项决定，整理 ${receipt.renumberedCount ?? 0} 个既有编号。`)
-      onOpenChange(false)
       await onCommitted()
+      if (request !== requestVersion.current) return
       await onFinalized?.()
+      if (request === requestVersion.current) onOpenChange(false)
     } catch (submitError) {
-      setError(safeMessage(submitError, "正式应用决定集失败"))
+      if (request === requestVersion.current) setError(safeMessage(submitError, "正式应用决定集失败"))
     } finally {
-      setSubmitting(false)
+      if (request === requestVersion.current) setSubmitting(false)
     }
   }
 
@@ -529,14 +549,14 @@ export function PendingAssetDialog({
           </div>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>稍后处理</Button>
           {current?.status === "resolved" && (
-            <Button variant="outline" onClick={() => void undo()} disabled={!state?.ready || projectBusy || submitting}>撤销本项</Button>
+            <Button variant="outline" onClick={() => void undo()} disabled={!state?.ready || projectBusy || loading || submitting}>撤销本项</Button>
           )}
-          <Button onClick={() => void submit()} disabled={!current || !(reviewCase ? selectedCaseOptionId : decision) || !state?.ready || projectBusy || submitting}>
+          <Button onClick={() => void submit()} disabled={!current || !(reviewCase ? selectedCaseOptionId : decision) || !state?.ready || projectBusy || loading || submitting}>
             {submitting && <LoaderCircle className="animate-spin" />}
             {current?.status === "resolved" ? "更新本项决定" : "暂存本项决定"}
           </Button>
           {state?.pendingCount === 0 && (state?.decidedCount ?? 0) > 0 && (
-            <Button onClick={() => void finalize()} disabled={!state?.ready || projectBusy || submitting}>
+            <Button onClick={() => void finalize()} disabled={!state?.ready || projectBusy || loading || submitting}>
               {submitting && <LoaderCircle className="animate-spin" />}
               正式应用全部决定
             </Button>
