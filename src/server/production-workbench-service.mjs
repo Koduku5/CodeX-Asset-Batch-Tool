@@ -14,6 +14,7 @@ import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { emptyImportance } from '../../engine/scripts/lib/asset-importance.mjs';
 import { workbenchEvidence } from './production-workbench-evidence.mjs';
+import { projectWorkbenchReview, unavailableWorkbenchReview } from './production-workbench-review.mjs';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const stableEntity = (projectId, key) => `entity-${digest([projectId, key]).slice(0, 32)}`;
@@ -27,7 +28,7 @@ async function readExternal(project, formal) {
   return formal.document.assets.map((asset, index) => {
     const row = imported?.value.rows.find((item) => item.assetId === asset.assetId);
     const entity = row?.status === 'confirmed' ? imported.value.entities.find((item) => item.entityId === row.entityId) : null;
-    return { ...baseAsset(asset, index), entityId: entity?.entityId ?? stableEntity(project.projectId, asset.assetId),
+    return { ...baseAsset(asset, index), candidateIds: [], candidates: [], identity: null, entityId: entity?.entityId ?? stableEntity(project.projectId, asset.assetId),
       entityName: entity?.subjectName ?? asset.assetName, isReuse: false,
       occurrences: [], scriptEvidence: [], importanceEvidence: [], importance: asset.importance ?? emptyImportance(),
       evidenceUnavailableReason: '外部资产表未提供可核验的剧本证据，不关联此前分析的同名或同编号条目。' };
@@ -45,8 +46,9 @@ async function readSource(project, draft, seal) {
       || reference && partition.partitionHash !== reference.partitionHash)) {
       return { candidates: [], document: state.document, reason: '资产归并记录与当前剧本版本不一致，暂不关联原文证据。' };
     }
-    const candidates = (await readEpisodeCandidateResults(project.projectRoot, state.document)).flatMap((item) => item.candidates);
-    return { candidates, document: state.document, partition, reason: null };
+    const results = await readEpisodeCandidateResults(project.projectRoot, state.document);
+    const candidates = results.flatMap((item) => item.candidates);
+    return { candidates, episodeResultCount: results.length, document: state.document, partition, reason: null };
   } catch (error) {
     if (!['EPISODE_CANDIDATE_STATE_INVALID', 'SCREENPLAY_STATE_INVALID'].includes(error.code)) throw error;
     return { candidates: [], document: null, reason: '已保存候选的原文或位置校验失败，暂不显示未核验的证据。' };
@@ -74,7 +76,7 @@ export async function readProductionWorkbench(inputProject) {
   if (external.exists && formal) {
     const assets = await readExternal(project, formal);
     return { schemaVersion: 1, projectId: project.projectId, sourceKind: 'external',
-      revision: formal.sha256, assets, worldOverview: null };
+      revision: formal.sha256, assets, worldOverview: null, review: unavailableWorkbenchReview() };
   }
   const seal = await new IdentitySealStore(project.projectRoot).readCurrent();
   const draftStore = new IdentityReviewDraftStore(project.projectRoot);
@@ -106,11 +108,16 @@ export async function readProductionWorkbench(inputProject) {
     const reason = source.reason ?? (!candidateIds.length ? '当前生产条目没有已确认的剧本候选关联。'
       : candidates.length !== candidateIds.length ? '条目的部分来源候选缺失，暂不显示不完整的证据。' : null);
     return { ...baseAsset({ ...asset, draftAssetId: asset.draftAssetId ?? sealed?.draftAssetId }, index), entityId,
+      candidateIds, identity: identity ?? null,
+      candidates: candidates.map((candidate) => ({ candidateId: candidate.candidateId, assetName: candidate.proposedName,
+        category: candidate.category, scriptSetting: candidate.scriptSetting,
+        ...workbenchEvidence({ asset: { candidateIds: [candidate.candidateId] }, candidates: [candidate],
+          document: source.document, catalog: null, unavailableReason: reason }) })),
       entityName: frozen?.snapshot?.entities.find((item) => item.entityId === entityId)?.name
         ?? owner?.entity?.name ?? owner?.proposedName ?? asset.assetName,
       isReuse, ...(historical ? { assetName: historical.name, scriptSetting: historical.scriptSetting ?? '',
         productionNotes: historical.productionNotes ?? asset.productionNotes ?? '' } : {}),
-      ...workbenchEvidence({ asset: { ...asset, candidateIds }, candidates, document: source.document, catalog,
+      ...workbenchEvidence({ asset: { ...asset, candidateIds, importanceStale: reviewed?.importanceStale }, candidates, document: source.document, catalog,
         unavailableReason: reason }) };
   });
   const world = await new WorldOverviewStore(project.projectRoot).readCurrent();
@@ -120,5 +127,6 @@ export async function readProductionWorkbench(inputProject) {
   return { schemaVersion: 1, projectId: project.projectId,
     sourceKind: formal ? 'formal' : seal ? 'seal' : rows.length ? 'draft' : 'empty',
     revision: rows.length ? digest([formal?.sha256, seal?.sealHash, draft?.draftHash, source.partition?.partitionHash,
-      catalog?.inputHash, worldOverview?.revision]) : null, assets, worldOverview };
+      catalog?.inputHash, worldOverview?.revision]) : null, assets, worldOverview,
+    review: projectWorkbenchReview({ draft, unsealed, source, assets, frozen, catalog, sealed: Boolean(seal || formal) }) };
 }
