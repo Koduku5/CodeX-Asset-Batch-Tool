@@ -56,7 +56,7 @@ const normalizeTrashEntry = (value) => {
   if (value?.version !== undefined && value.version !== 2) fail('GALLERY_TRASH_STATE_INVALID', '回收站版本无效', { status: 409 });
   if (!isObject(value)
     || !GALLERY_DELETION_ID_PATTERN.test(cleanText(value.deletionId))
-    || !['branch', 'asset'].includes(value.scope)
+    || !['single', 'branch', 'asset'].includes(value.scope)
     || !Array.isArray(value.imageIds)
     || !value.imageIds.length
     || new Set(value.imageIds).size !== value.imageIds.length

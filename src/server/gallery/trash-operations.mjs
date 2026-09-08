@@ -74,7 +74,7 @@ export const createGalleryTrashOperations = ({
   const deleteImages = async ({ projectId, imageId, scope = 'branch' } = {}) => {
     const id = assertProjectId(projectId);
     const selectedImageId = assertImageId(imageId);
-    if (!['branch', 'asset'].includes(scope)) fail('INVALID_GALLERY_DELETION', '图库删除范围无效');
+    if (!['single', 'branch', 'asset'].includes(scope)) fail('INVALID_GALLERY_DELETION', '图库删除范围无效');
     return serializeWithCacheSafety(id, async (prepared) => {
       invalidateChangedRoot(id, prepared);
       let context = await reconcileAndCache(prepared, { allowStored: true });

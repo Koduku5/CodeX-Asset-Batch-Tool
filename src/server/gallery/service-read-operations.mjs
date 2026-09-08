@@ -199,6 +199,32 @@ export function createGalleryReadOperations({
     }));
   };
 
+  const listRevisionHistory = async ({ projectId, types, query, limit = 48, offset = 0 } = {}) => {
+    const selectedTypes = normalizeGalleryTypes(types);
+    const search = normalizeGalleryQuery(query);
+    const page = normalizeGalleryPage({ limit, offset });
+    return withCachedIndex(projectId, ({ id, index }) => {
+      const history = index.receipts.filter((item) => (
+        index.currentByGroup[item.groupId] !== item.imageId
+        && (!selectedTypes || selectedTypes.has(item.assetType))
+        && (!search || `${item.assetId} ${item.assetName}`.toLocaleLowerCase().includes(search))
+      )).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.imageId.localeCompare(a.imageId));
+      return {
+        version: 1, projectId: id, total: history.length,
+        nextOffset: page.offset + page.limit < history.length ? page.offset + page.limit : null,
+        items: history.slice(page.offset, page.offset + page.limit).map((item) => ({
+          imageId: item.imageId, assetId: item.assetId, assetName: item.assetName,
+          assetType: item.assetType, groupId: item.groupId,
+          currentImageId: index.currentByGroup[item.groupId] ?? null,
+          purpose: item.outputPurpose ?? 'primary', purposeTitle: item.derivation?.presetTitle ?? null,
+          revisionNumber: item.revisionNumber ?? 0, createdAt: item.createdAt,
+          parentImageId: item.parentImageId, parentDeleted: item.parentDeleted === true,
+          integrityStatus: item.integrityStatus, lineageStatus: item.lineageStatus
+        }))
+      };
+    });
+  };
+
   const listImageGroups = async ({ projectId, assetId } = {}) => {
     const requestedAssetId = assertAssetId(assetId);
     return withCachedIndex(projectId, ({ id, index }) => {
@@ -324,6 +350,7 @@ export function createGalleryReadOperations({
   return Object.freeze({
     list,
     listVersions,
+    listRevisionHistory,
     listImageGroups,
     getImageGroup,
     getImageGroupCurrentVersion,

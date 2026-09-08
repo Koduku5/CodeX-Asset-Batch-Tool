@@ -31,7 +31,7 @@ import {
 } from './service-contracts.mjs';
 import { assertStableOutputPathOwnership } from './stable-output-paths.mjs';
 
-const INDEX_VERSION = 8;
+const INDEX_VERSION = 9;
 const INTEGRITY_STATUSES = new Set(['available', 'missing', 'corrupt']);
 const LINEAGE_STATUSES = new Set([
   'root', 'ok', 'missing_parent', 'parent_asset_mismatch', 'parent_group_mismatch',
@@ -58,6 +58,8 @@ export const toIndexReceipt = (receipt) => Object.freeze({
   assetName: receipt.assetName,
   assetType: receipt.assetType,
   parentImageId: receipt.parentImageId,
+  revisionNumber: receipt.revisionNumber ?? 0,
+  parentDeleted: receipt.parentDeleted === true,
   ...(receipt.imageOwner ? { imageOwner: receipt.imageOwner, sourceReference: receipt.sourceReference } : {}),
   ...(receipt.crossSeasonSource ? { crossSeasonSource: receipt.crossSeasonSource } : {}),
   outputPurpose: receipt.outputPurpose ?? 'primary',
@@ -94,6 +96,8 @@ const normalizeIndexReceipt = (value) => {
   if (!isObject(value)
     || value.version !== 4
     || value.kind !== 'gallery-image-metadata'
+    || !Number.isSafeInteger(value.revisionNumber) || value.revisionNumber < 0
+    || typeof value.parentDeleted !== 'boolean'
     || (value.groupId !== null && !IMAGE_GROUP_ID_PATTERN.test(value.groupId))
     || Object.hasOwn(value, 'prompt')
     || Object.hasOwn(value, 'revisionInstruction')
@@ -153,7 +157,9 @@ const normalizeIndexReceipt = (value) => {
     ...(value.storageSource ? { storageSource: value.storageSource } : {}),
     promptAvailable: value.promptAvailable,
     integrityStatus: value.integrityStatus,
-    lineageStatus: value.lineageStatus
+    lineageStatus: value.lineageStatus,
+    revisionNumber: value.revisionNumber,
+    parentDeleted: value.parentDeleted
   });
 };
 
@@ -171,7 +177,9 @@ export const indexReceiptMatches = (fullReceipt, indexedReceipt) => {
     binding: indexedReceipt.binding,
     groupId: indexedReceipt.groupId,
     integrityStatus: indexedReceipt.integrityStatus,
-    lineageStatus: indexedReceipt.lineageStatus
+    lineageStatus: indexedReceipt.lineageStatus,
+    revisionNumber: indexedReceipt.revisionNumber,
+    parentDeleted: indexedReceipt.parentDeleted
   });
   return JSON.stringify(candidate) === JSON.stringify(indexedReceipt);
 };

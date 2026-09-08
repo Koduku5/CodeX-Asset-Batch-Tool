@@ -32,6 +32,17 @@ export const createGalleryApiRouteHandler = (context) => {
         : operation()
     );
 
+    if (resource === 'revision-history') {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, { ok: true, data: await services.galleryService.listRevisionHistory({
+          projectId, ...parseListQuery(request, pathname, HttpError)
+        }) });
+      } catch (error) { throw serviceHttpError(error); }
+      return;
+    }
+
     if (resource === 'styles') {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
