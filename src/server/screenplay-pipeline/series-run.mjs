@@ -85,6 +85,10 @@ export const validateSeriesIdentity = async (project, identity, category) => {
   if (category && !choices.entities.some((entity) => entity.entityId === identity.entityId && entity.category === category)) fail('SERIES_ENTITY_INVALID', '历史实体类别与本季资产不一致');
   if (identity.decision === 'reuse' && !choices.visuals.some((visual) => visual.visualId === identity.visualId
     && visual.entityId === identity.entityId && visual.version === identity.visualVersion)) fail('SERIES_VISUAL_INVALID', '视觉或版本不属于所选实体');
+  if (identity.referenceVisualId && !choices.visuals.some((visual) => visual.visualId === identity.referenceVisualId
+    && visual.entityId === identity.entityId && visual.version === identity.referenceVisualVersion && !visual.retired)) {
+    fail('SERIES_REFERENCE_INVALID', '参考造型或版本不属于所选实体的已确认来源');
+  }
 };
 
 export const freezeSeriesRun = async (workspace, project, sourceFingerprint) => {

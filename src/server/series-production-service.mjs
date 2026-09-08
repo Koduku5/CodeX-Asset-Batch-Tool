@@ -311,7 +311,8 @@ export function createSeriesProductionService({ workspace, galleryService,
         }
       }
       const source = asset.decision === 'reuse' ? visual
-        : data.visuals.find((v) => v.visualId === asset.referenceVisualId);
+        : data.visuals.find((v) => v.visualId === asset.referenceVisualId
+          && (!asset.referenceVisualVersion || v.version === asset.referenceVisualVersion));
       const image = source?.currentImageMissing ? null : source?.currentImage;
       if (asset.decision !== 'reuse' && source && image) {
         const bytes = await library.readImage(project.seriesAssets.seriesId, image.imageId)
