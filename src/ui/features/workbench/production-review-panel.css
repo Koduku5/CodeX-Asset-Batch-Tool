@@ -1,7 +1,18 @@
-.studio-control-theme .identity-review-case-navigation [data-slot="button"][aria-pressed="true"] {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-foreground);
+.studio-control-theme .identity-review-case-list [data-slot="button"][data-variant="ghost"] {
+  border-radius: .75rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--foreground);
+}
+
+.studio-control-theme .identity-review-case-list [data-slot="button"][data-variant="ghost"]:hover {
+  background: var(--muted);
+}
+
+.studio-control-theme .identity-review-case-list [data-slot="button"][aria-current="true"],
+.studio-control-theme .identity-review-case-list [data-slot="button"][aria-current="true"]:hover {
+  border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
+  background: color-mix(in oklab, var(--primary) 12%, var(--card));
 }
 
 .studio-control-theme .identity-review-decisions [data-slot="button"][data-variant="outline"] {

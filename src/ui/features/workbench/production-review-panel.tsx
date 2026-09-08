@@ -4,6 +4,7 @@ import { GitCompareArrows, GitMerge, Split, Trash2, UserRoundCheck } from "lucid
 import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog"
 import { IdentityReviewSide } from "./identity-review-side"
+import { ProductionReviewCaseList } from "./production-review-case-list"
 import type { ProductionWorkbenchAsset, ProductionReview, ReviewMutation, ReviewCase } from "./production-workbench-types"
 
 export function reviewCaseActions(review: ProductionReview, current: ReviewCase, assets: ProductionWorkbenchAsset[]) {
@@ -33,6 +34,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
   const [deleteError, setDeleteError] = React.useState("")
   const [counterpart, setCounterpart] = React.useState("")
   const previousIndex = React.useRef(0)
+  const detailRef = React.useRef<HTMLDivElement>(null)
   const matchedIndex = review.cases.findIndex((item) => item.caseId === caseId)
   const currentIndex = matchedIndex >= 0 ? matchedIndex : Math.min(previousIndex.current, Math.max(0, review.cases.length - 1))
   const current = review.cases[currentIndex]
@@ -41,6 +43,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     if (current && current.caseId !== caseId) setCaseId(current.caseId)
   }, [caseId, current, currentIndex])
   React.useEffect(() => setCounterpart(""), [current?.caseId])
+  React.useEffect(() => { if (detailRef.current) detailRef.current.scrollTop = 0 }, [current?.caseId])
   if (!current) return <div className="space-y-4 p-8 text-center"><p className="text-muted-foreground">疑点已处理，可以核对完整队列。</p><Button variant="outline" onClick={onQueue}>查看完整队列</Button></div>
   const actions = reviewCaseActions(review, current, assets)
   const anchor = actions.anchor
@@ -54,15 +57,14 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     } catch { setDeleteError("删除未完成，请重试。当前确认窗口保持打开。") }
     finally { deletingRef.current = false; setDeleting(false) }
   }
-  return <div className="min-h-0 flex-1 overflow-y-auto bg-background px-4 py-5 sm:p-6">
+  return <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background md:flex-row">
+    {review.cases.length > 1 && <ProductionReviewCaseList cases={review.cases} currentId={current.caseId} busy={busy || deleting} onSelect={setCaseId} />}
+    <div ref={detailRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:p-6">
     <div className="mx-auto max-w-7xl space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-3"><p className="text-xs font-medium text-muted-foreground" aria-live="polite">{review.cases.length === 1 ? "剩余 1 组" : `第 ${currentIndex + 1} 组 / 共 ${review.cases.length} 组`}</p>
       </div>
     </div>
-    {review.cases.length > 1 && <nav className="identity-review-case-navigation flex max-h-32 flex-wrap gap-2 overflow-y-auto" aria-label="选择待核对组">
-      {review.cases.map((item, index) => <Button key={item.caseId} variant={index === currentIndex ? "secondary" : "outline"} size="sm" className="min-w-9 tabular-nums" aria-pressed={index === currentIndex} aria-label={`第 ${index + 1} 组：${item.sides.map((side) => side.assetName).join(" 与 ")}`} title={item.sides.map((side) => side.assetName).join(" 与 ")} disabled={busy || deleting} onClick={() => setCaseId(item.caseId)}>{index + 1}</Button>)}
-    </nav>}
     <p className="-mt-2 text-xs leading-5 text-muted-foreground">{current.reviewRationale || "原记录未保存具体疑点说明，可展开双方原文核对。"}</p>
     {!genuineComparison && <section className="space-y-3 rounded-xl border bg-muted/20 p-4" aria-label="补充明确对照对象">
       <p className="text-sm leading-6">{current.comparisonUnavailableReason || "这条疑点尚未保存另一方的真实对照资料。请选择需要比较的条目后再判断。"}</p>
@@ -79,13 +81,14 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     </div>
     {review.canEdit && <footer className="space-y-3 pb-4" aria-label="审核处置">
       <div className="min-w-0 space-y-1"><h3 className="text-sm font-medium">确认这组关系</h3>{actions.disabledReason && <p className="text-xs text-muted-foreground">{actions.disabledReason}</p>}</div>
-      <div className="identity-review-decisions grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className={`identity-review-decisions grid gap-3 sm:grid-cols-2 ${review.cases.length > 1 ? "2xl:grid-cols-4" : "xl:grid-cols-4"}`}>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.independent} onClick={() => { if (actions.independent) void mutate(actions.independent) }}><Split className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">不同实体</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}保留为独立实体</span></span></Button>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.assign} onClick={() => { if (actions.assign) void mutate(actions.assign) }}><UserRoundCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">同一实体，不同造型</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}归入{actions.targetName || "对照实体"}，各自造型保留</span></span></Button>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.pairEditable} onClick={() => { if (anchor) onEdit(anchor, current.draftAssetIds, "merge") }}><GitMerge className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">同一造型，合并</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}与{actions.otherName || "对照条目"}合并，选择保留项</span></span></Button>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" aria-label={`删除「${anchor?.assetName ?? "当前条目"}」`} disabled={busy || deleting || !anchor?.draftAssetId} onClick={() => { if (anchor?.draftAssetId) { setDeleteError(""); setDeleteTarget({ id: anchor.draftAssetId, name: anchor.assetName }) } }}><Trash2 className="mt-0.5 size-4 shrink-0 text-destructive" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">删除当前项</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">从队列删除「{anchor?.assetName ?? "当前条目"}」</span></span></Button>
       </div>
     </footer>}
+    </div>
     </div>
     <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(next) => { if (!next && !busy && !deleting) setDeleteTarget(null) }}>
       <AlertDialogContent className="studio-control-theme dark">
