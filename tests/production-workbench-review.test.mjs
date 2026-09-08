@@ -47,6 +47,10 @@ test('review persists actual comparison targets and edits entity/form relationsh
   const originalLibrary = await readFile(join(await library.path(series.seriesId), 'library.json'));
 
   const independent = await apply({ type: 'keep_independent', draftAssetIds: [hat.draftAssetId] });
+  assert.deepEqual(independent.assets.find((asset) => asset.key === black.key), black,
+    'making the reviewed candidate independent leaves the comparison asset and its production definition untouched');
+  assert.deepEqual(independent.assets.find((asset) => asset.key === white.key), white,
+    'the comparison entity keeps its other existing visual forms');
   assert.notEqual(independent.assets.find((asset) => asset.key === hat.key).entityId,
     independent.assets.find((asset) => asset.key === black.key).entityId);
   assert.equal(independent.review.cases.length, 0);
