@@ -59,9 +59,12 @@ export async function createWorkbenchFixture(root) {
       ...(input.episodeIndex === 1 ? [{ name: '老王', aliases: [], evidence: [quote('老王穿灰色常服，认出密函上的印记。')],
         visualForms: [{ proposedName: '老王（灰色常服）', scriptSetting: '老王穿灰色常服，认出密函上的印记。',
           evidence: [quote('老王穿灰色常服，认出密函上的印记。')] }] }] : [])];
+      for (const entity of entities) for (const visual of entity.visualForms) visual.occurrenceFacts = visual.evidence;
       return { ...invocation, toolCalls: [], output: { episodeIndex: input.episodeIndex, category: input.category,
-        sourceFingerprint: input.sourceFingerprint, entities, narrativeEvents: entities.length ? [{ summary: '服装特征与身份相连',
-          participants: [{ entityIndex: 1, role: '展示身份' }], evidence: [quote(text)] }] : [] } };
+        sourceFingerprint: input.sourceFingerprint, ...(input.category === 'narrative' ? {
+          narrativeEvents: [{ summary: '服装特征与身份相连',
+            participants: [{ name: '小明', role: '展示身份', evidence: [quote(text)] }], evidence: [quote(text)] }]
+        } : { entities }) } };
     },
     runMergeTurn: async (input) => {
       if (input.forms) {

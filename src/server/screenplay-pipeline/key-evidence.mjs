@@ -57,7 +57,10 @@ export const packCandidateEvidence = (candidates) => {
     } : { localId: candidate.candidateId, name: candidate.proposedName, aliases: [], evidenceIds: [] },
     proposedName: candidate.proposedName,
     settingTextId: intern(candidate.scriptSetting),
-    evidenceIds: candidate.occurrenceFacts.map((fact) => quoteRef(candidate, fact))
+    evidenceIds: (candidate.keyEvidence ?? candidate.occurrenceFacts).map((fact) => quoteRef(candidate, fact)),
+    ...(candidate.keyEvidence ? {
+      occurrenceEvidenceIds: candidate.occurrenceFacts.map((fact) => quoteRef(candidate, fact))
+    } : {})
   }));
   return { candidates: records, texts, evidence };
 };

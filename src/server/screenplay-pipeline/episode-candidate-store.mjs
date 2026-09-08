@@ -8,6 +8,7 @@ import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORIES,
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
+  episodeExtractionTasks,
   episodeCandidateContext,
   episodeCandidateInputFingerprint,
   episodeCandidateOutputSchema,
@@ -46,7 +47,8 @@ const occurrenceFactMatchesDocument = (value, episode, normalizedText) => {
 const validCandidate = (value, result, document, episode, expectedSourceOrder) => {
   if (!exactKeys(value, [
     'candidateId', 'category', 'episodeIndex', 'occurrenceFacts', 'proposedName', 'scriptSetting',
-    'sourceFingerprint', 'sourceOrder', ...(value?.entity ? ['entity'] : [])
+    'sourceFingerprint', 'sourceOrder', ...(value?.entity ? ['entity'] : []),
+    ...(Object.hasOwn(value ?? {}, 'keyEvidence') ? ['keyEvidence'] : [])
   ])
     || value.episodeIndex !== result.episodeIndex
     || !EPISODE_CANDIDATE_CATEGORIES.includes(value.category)
@@ -58,6 +60,8 @@ const validCandidate = (value, result, document, episode, expectedSourceOrder) =
     || typeof value.scriptSetting !== 'string'
     || value.scriptSetting !== value.scriptSetting.trim()
     || [...value.scriptSetting].length > 4000
+    || (Object.hasOwn(value, 'keyEvidence') && (!Array.isArray(value.keyEvidence) || !value.keyEvidence.length
+      || !value.keyEvidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText))))
     || !Array.isArray(value.occurrenceFacts) || value.occurrenceFacts.length === 0
     || !value.occurrenceFacts.every((fact) => occurrenceFactMatchesDocument(
       fact, episode, document.normalizedText
@@ -89,8 +93,12 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     category,
     sourceFingerprint: document.sourceFingerprint
   };
-  const outputSchema = episodeCandidateOutputSchema({ ...schemaArguments,
-    version: value?.schemaId?.endsWith('/v4') ? 4 : value?.schemaId?.endsWith('/v7') ? 7 : value?.schemaId?.endsWith('/v6') ? 6 : 5 });
+  const version = Number(/\/v([4-8])$/u.exec(value?.schemaId ?? '')?.[1] ?? 5);
+  const outputSchema = episodeCandidateOutputSchema({ ...schemaArguments, version });
+  if (version === 8 && (category === 'narrative'
+    ? candidateCount !== 0 || !Array.isArray(value.narrativeEvents)
+    : Object.hasOwn(value, 'narrativeEvents')
+      || result.candidates.some((candidate) => !Array.isArray(candidate.keyEvidence)))) return false;
   return exactKeys(value, [
     'candidateCount', 'category', 'inputFingerprint', 'operationId', 'schemaId', 'schemaSha256',
     'sourceFingerprint', 'status', ...(value?.narrativeEvents ? ['narrativeEvents'] : [])
@@ -100,14 +108,21 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     && value.operationId === result.operationId
     && value.sourceFingerprint === document.sourceFingerprint
     && value.candidateCount === candidateCount
-    && (!(value.schemaId?.endsWith('/v7') && category === 'extras')
+    && (!(version >= 7 && category === 'extras')
       || result.candidates.filter((candidate) => candidate.category === 'extras')
         .every((candidate) => ['individual', 'group', 'unknown'].includes(candidate.entity?.subjectKind)))
     && (!value.narrativeEvents || (Array.isArray(value.narrativeEvents)
-      && value.narrativeEvents.every((event) => event.sourceFingerprint === document.sourceFingerprint
+      && value.narrativeEvents.every((event, index) => event.sourceFingerprint === document.sourceFingerprint
         && event.episodeIndex === episode.episodeIndex && typeof event.summary === 'string' && event.summary.trim()
+        && (category !== 'narrative' || event.eventId === `NARRATIVE-EP${episode.episodeIndex}-narrative-${index + 1}`)
         && Array.isArray(event.participants) && event.participants.every((participant) =>
-          new RegExp(`^ENTITY-EP${episode.episodeIndex}-${category}-[1-9][0-9]*$`, 'u').test(participant.localId))
+          category === 'narrative'
+            ? exactKeys(participant, ['name', 'role', 'evidence'])
+              && typeof participant.name === 'string' && participant.name.trim()
+              && typeof participant.role === 'string' && participant.role.trim()
+              && Array.isArray(participant.evidence) && participant.evidence.length > 0
+              && participant.evidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText))
+            : new RegExp(`^ENTITY-EP${episode.episodeIndex}-${category}-[1-9][0-9]*$`, 'u').test(participant.localId))
         && Array.isArray(event.evidence) && event.evidence.length > 0
         && event.evidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText)))))
     && value.schemaId === outputSchema.$id
@@ -122,6 +137,8 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
 
 const validateResult = (value, document, expectedEpisodeIndex) => {
   const episode = document?.episodes?.find(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex);
+  const version = value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v8')) ? 8 : 7;
+  const tasks = episodeExtractionTasks(version);
   if (!episode
     || !exactKeys(value, [
       'candidates', 'checkpoints', 'episode', 'episodeIndex', 'operationId', 'sourceFingerprint',
@@ -134,7 +151,8 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
     || !isDeepStrictEqual(value.episode, Object.hasOwn(value.episode ?? {}, 'text')
       ? episodeCandidateContext({ episode, normalizedText: document.normalizedText }) : episode)
     || !Array.isArray(value.checkpoints)
-    || value.checkpoints.length !== EPISODE_CANDIDATE_CATEGORIES.length
+    || value.checkpoints.length !== tasks.length
+    || (version === 8 && value.checkpoints.some((item) => !item?.schemaId?.endsWith('/v8')))
     || !Array.isArray(value.candidates)) {
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选持久状态字段无效');
   }
@@ -156,8 +174,8 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
     value,
     document,
     episode,
-    EPISODE_CANDIDATE_CATEGORIES[offset],
-    counts[EPISODE_CANDIDATE_CATEGORIES[offset]]
+    tasks[offset],
+    counts[tasks[offset]] ?? 0
   ))) {
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选 checkpoint 无效');
   }
@@ -168,7 +186,8 @@ export const episodeCandidateCategoryIsValid = ({
   checkpoint, candidates, document, episodeIndex, operationId, category
 }) => {
   const episode = document?.episodes?.find((item) => item.episodeIndex === episodeIndex);
-  if (!episode || !EPISODE_CANDIDATE_CATEGORIES.includes(category)
+  if (!episode || !episodeExtractionTasks(8).includes(category)
+    || (category === 'narrative' && candidates?.length !== 0)
     || !Array.isArray(candidates)) return false;
   const result = { episodeIndex, operationId, candidates };
   for (let offset = 0; offset < candidates.length; offset += 1) {

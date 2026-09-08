@@ -3,6 +3,7 @@ import { normalizeProductParameters, productInstruction } from '../../engine/scr
 import { getImageDerivationPreset } from '../../engine/scripts/lib/image-revision/derivation-presets.mjs';
 import { normalizeStyleTarget } from './gallery-style-derivation.mjs';
 import { validateImageDerivationPresetSnapshot } from '../../engine/scripts/lib/image-revision/derivation-presets.mjs';
+import { validateGalleryExecutionSnapshot } from '../shared/gallery-execution-contract.mjs';
 
 export function normalizeDerivationDemand(input, fail) {
   if (!Array.isArray(input.items) || !input.items.length || input.items.length > 10000) fail('INVALID_DERIVATION_ITEMS', '请选择 1 至 10000 项衍生需求');
@@ -26,7 +27,8 @@ export function normalizeDerivationDemand(input, fail) {
     keys.add(key);
     return { source: { ...source }, target };
   });
-  return { items, instruction, parameters, presetId: preset?.id ?? null, ...(saved ? { presetSnapshot: saved } : {}) };
+  return { items, instruction, parameters, presetId: preset?.id ?? null, ...(saved ? { presetSnapshot: saved } : {}),
+    ...(input.executionSnapshot ? { executionSnapshot: validateGalleryExecutionSnapshot(input.executionSnapshot) } : {}) };
 }
 
 export const findDemandSourceStyle = (styles, source) => source.imageId

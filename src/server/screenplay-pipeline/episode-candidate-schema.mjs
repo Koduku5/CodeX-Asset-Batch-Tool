@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { narrativeEventOutputSchema } from './narrative-assessment.mjs';
+import { episodeNarrativeOutputSchema } from './episode-narrative.mjs';
 
 export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
   'characters', 'extras', 'scenes', 'props', 'creatures'
@@ -7,6 +8,8 @@ export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
 export const EPISODE_CANDIDATE_CATEGORY_TOKENS = Object.freeze({
   characters: 'CHAR', extras: 'CROWD', scenes: 'SCENE', props: 'PROP', creatures: 'CREATURE'
 });
+export const episodeExtractionTasks = (version) => version >= 8
+  ? [...EPISODE_CANDIDATE_CATEGORIES, 'narrative'] : [...EPISODE_CANDIDATE_CATEGORIES];
 
 const occurrenceFactSchema = Object.freeze({
   type: 'object',
@@ -56,12 +59,19 @@ const episodeCandidateOutputSchemaForVersion = ({
 });
 
 export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFingerprint, version = 5 }) => {
+  if (category === 'narrative' && version === 8) return episodeNarrativeOutputSchema({
+    episodeIndex, sourceFingerprint, quoteSchema: occurrenceFactSchema
+  });
   const schema = episodeCandidateOutputSchemaForVersion({ episodeIndex, category, sourceFingerprint, version });
   if (version === 4) return schema;
   const visual = structuredClone(schema.properties.candidates.items);
   visual.properties.evidence = visual.properties.occurrenceFacts;
   delete visual.properties.occurrenceFacts;
   visual.required = ['proposedName', 'scriptSetting', 'evidence'];
+  if (version >= 8) {
+    visual.properties.occurrenceFacts = structuredClone(visual.properties.evidence);
+    visual.required.push('occurrenceFacts');
+  }
   const evidence = { type: 'array', minItems: 1, maxItems: 100, items: occurrenceFactSchema };
   schema.properties.entities = {
     type: 'array', maxItems: 1000,
@@ -81,7 +91,7 @@ export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFin
   };
   delete schema.properties.candidates;
   schema.required = ['episodeIndex', 'category', 'sourceFingerprint', 'entities'];
-  if (version >= 6) {
+  if (version >= 6 && version < 8) {
     schema.properties.narrativeEvents = { type: 'array', maxItems: 1000, items: narrativeEventOutputSchema };
     schema.required.push('narrativeEvents');
   }

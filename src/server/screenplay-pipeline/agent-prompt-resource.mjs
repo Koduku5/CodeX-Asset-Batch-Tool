@@ -15,6 +15,8 @@ const promptPath = (sharedAssetsRoot, task, category = null) => {
   let segments;
   if (task === 'candidate' && EPISODE_CANDIDATE_CATEGORIES.includes(category)) {
     segments = ['剧本资产分析', '候选提取', `${category}.md`];
+  } else if (task === 'candidate' && category === 'narrative') {
+    segments = ['剧本资产分析', '剧情事件.md'];
   } else if (task === 'merge' && category === null) {
     segments = ['剧本资产分析', '归并.md'];
   } else if (task === 'entity_visual_merge' && category === null) {

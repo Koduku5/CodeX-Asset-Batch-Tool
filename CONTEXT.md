@@ -79,6 +79,9 @@ Per-episode entities and their distinct visual forms, including verbatim Script 
 **Key Evidence（关键证据）**:
 支持身份、别名、视觉设定、变化或反例的准确原文摘录，附原文版本与位置。它保留判断所需限定，不是逐次出场日志。
 
+**剧情事件**:
+剧本中改变行动、目标、信息或关系的事情，包含原文依据和参与对象在当时的指称及作用。事件可以没有新增资产或再次提名的对象，参与指称也不代表已确认的跨集实体身份。
+
 **Script Setting**:
 A verbatim, source-backed collection of screenplay passages that explicitly state the asset's appearance, identity, or other stable visual facts. It is preserved without summarization, paraphrase, or production-design inference and is not an occurrence log.
 _Avoid_: Appearance setting, occurrence facts, production notes

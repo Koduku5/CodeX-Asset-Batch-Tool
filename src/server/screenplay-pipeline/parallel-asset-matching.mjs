@@ -3,6 +3,7 @@ import { packCandidateEvidence, readEvidenceContext } from './key-evidence.mjs';
 import { mergeAgentOutputSchema } from './first-merge-contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { fail } from './contracts.mjs';
+import { independentNarrativeEvents, narrativeParticipantCandidates } from './episode-narrative.mjs';
 import { ACTOR_CLASSIFICATION_PROMPT, canAssignCandidateCategory, compatibleActorSubjects,
   matchingDomain } from './actor-classification.mjs';
 
@@ -12,7 +13,7 @@ const namesOf = (candidate) => [candidate.entity?.name ?? candidate.proposedName
   ...(candidate.entity?.aliases ?? []).map((alias) => alias.name)].map(normalize).filter((name) => name && !GENERIC.test(name));
 
 // Connected components are comparison envelopes, NEVER identity equivalence classes.
-export const buildRelatedMatchTasks = (candidates, snapshot = null, maximumBytes = 64_000) => {
+export const buildRelatedMatchTasks = (candidates, snapshot = null, maximumBytes = 64_000, narrativeEvents = []) => {
   const parent = candidates.map((_, index) => index);
   const find = (index) => { while (parent[index] !== index) { parent[index] = parent[parent[index]]; index = parent[index]; } return index; };
   const union = (left, right) => { parent[find(left)] = find(right); };
@@ -49,6 +50,19 @@ export const buildRelatedMatchTasks = (candidates, snapshot = null, maximumBytes
     }
   }
   const groups = new Map();
+  // Event co-occurrence only joins comparison envelopes. The model must still decide
+  // identity from quotations, including late revelations, negation and impersonation.
+  for (const event of narrativeEvents) {
+    const text = normalize(event.evidence.map((quote) => quote.text).join('\n'));
+    for (const [domain, names] of namesByCategory) {
+      const related = [...names].filter(([name]) => text.includes(name)).map(([, index]) => index);
+      const anchored = event.participants.flatMap((participant) =>
+        narrativeParticipantCandidates(participant, event, candidates))
+        .filter((candidate) => matchingDomain(candidate) === domain).map((candidate) => candidates.indexOf(candidate));
+      const indexes = [...new Set([...related, ...anchored])];
+      for (const index of indexes.slice(1)) union(indexes[0], index);
+    }
+  }
   for (const [index, candidate] of candidates.entries()) {
     const key = find(index);
     if (!groups.has(key)) groups.set(key, []);
@@ -64,7 +78,11 @@ export const buildRelatedMatchTasks = (candidates, snapshot = null, maximumBytes
     const packed = packCandidateEvidence(members);
     const historicalEvidence = Object.fromEntries(historicalVisuals.flatMap((visual) => (visual.evidenceIds ?? [])
       .filter((id) => snapshot.evidence[id]).map((id) => [id, snapshot.evidence[id]])));
-    const input = { ...packed, historicalEntities, historicalVisuals, historicalEvidence };
+    const relatedEvents = narrativeEvents.filter((event) => event.participants.some((participant) =>
+      narrativeParticipantCandidates(participant, event, members).length)
+      || event.evidence.some((quote) => [...names].some((name) => normalize(quote.text).includes(name))));
+    const input = { ...packed, historicalEntities, historicalVisuals, historicalEvidence,
+      ...(relatedEvents.length ? { narrativeEvents: relatedEvents } : {}) };
     return { members, input, overflow: Buffer.byteLength(JSON.stringify(input)) > maximumBytes };
   });
   const batches = [];
@@ -76,7 +94,11 @@ export const buildRelatedMatchTasks = (candidates, snapshot = null, maximumBytes
       texts: { ...last.input.texts, ...task.input.texts }, evidence: { ...last.input.evidence, ...task.input.evidence },
       historicalEntities: [...new Map([...last.input.historicalEntities, ...task.input.historicalEntities].map((item) => [item.entityId, item])).values()],
       historicalVisuals: [...new Map([...last.input.historicalVisuals, ...task.input.historicalVisuals].map((item) => [`${item.visualId}:${item.version}`, item])).values()],
-      historicalEvidence: { ...last.input.historicalEvidence, ...task.input.historicalEvidence }
+      historicalEvidence: { ...last.input.historicalEvidence, ...task.input.historicalEvidence },
+      ...(last.input.narrativeEvents || task.input.narrativeEvents ? {
+        narrativeEvents: [...new Map([...(last.input.narrativeEvents ?? []), ...(task.input.narrativeEvents ?? [])]
+          .map((event) => [event.eventId, event])).values()]
+      } : {})
     };
     if (Buffer.byteLength(JSON.stringify(input)) > maximumBytes) { batches.push(task); continue; }
     last.members.push(...task.members); last.input = input;
@@ -144,8 +166,11 @@ export const runParallelAssetMatching = async ({ invocation, runTurn, control, s
   document = null, maximumConcurrentTasks = 12, readCheckpoint = async () => null,
   writeCheckpoint = async () => {}, maximumBytes = 64_000, prompt = MATCH_PROMPT }) => {
   prompt = `${prompt}\n${ACTOR_CLASSIFICATION_PROMPT}`;
+  const narrativeEvents = independentNarrativeEvents(invocation.episodeCandidateResults);
+  if (narrativeEvents.length) prompt += '\n若有 narrativeEvents，它们是独立剧情任务保存的原文事件。参与指称、同场或同名只用于找相关材料，不能证明同一实体；结合原文核查身份揭晓、假扮与否定，不得仅凭事件摘要合并。';
   const candidates = invocation.episodeCandidateResults.flatMap((result) => result.candidates);
-  const tasks = buildRelatedMatchTasks(candidates, snapshot, maximumBytes);
+  const tasks = buildRelatedMatchTasks(candidates, snapshot, maximumBytes,
+    narrativeEvents);
   const results = new Array(tasks.length);
   let cursor = 0;
   const metrics = { taskCount: tasks.length, candidateCount: candidates.length, inputBytes: 0, contextReads: 0, pendingCount: 0 };

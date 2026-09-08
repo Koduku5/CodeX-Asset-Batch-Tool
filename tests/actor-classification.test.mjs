@@ -103,13 +103,13 @@ test('public pipeline reclassifies early single extra through review and publica
     await input.recordAttemptIdentity(identity);
     const quote = { sceneIndex: input.episode.scenes[0].sceneIndex, text: input.episodeIndex === 1 ? firstText : laterText };
     const entity = (name, subjectKind) => ({ name, aliases: [], evidence: [quote],
-      ...(subjectKind ? { subjectKind } : {}), visualForms: [{ proposedName: name, scriptSetting: '', evidence: [quote] }] });
+      ...(subjectKind ? { subjectKind } : {}), visualForms: [{ proposedName: name, scriptSetting: '', evidence: [quote], occurrenceFacts: [quote] }] });
     const entities = input.category === 'extras' && input.episodeIndex === 1
       ? [entity('放行的守卫', 'individual'), entity('守卫队伍', 'group')]
       : input.category === 'characters' && input.episodeIndex === 2
         ? [{ ...entity('陈七'), aliases: [{ name: '放行的守卫', evidence: [quote] }] }] : [];
     return { ...identity, toolCalls: [], output: { episodeIndex: input.episodeIndex, category: input.category,
-      sourceFingerprint: input.sourceFingerprint, narrativeEvents: [], entities } };
+      sourceFingerprint: input.sourceFingerprint, ...(input.category === 'narrative' ? { narrativeEvents: [] } : { entities }) } };
   }, runMergeTurn: async (input) => {
     if (input.forms) return { assessments: input.forms.map((form) => ({ formId: form.formId,
       status: 'needs_review', level: null, reason: '此测试只验证分类发布。', tags: [], focus: '', evidenceIds: [] })),
