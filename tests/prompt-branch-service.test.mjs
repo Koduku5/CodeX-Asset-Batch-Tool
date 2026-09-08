@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  PromptBranchAppServerClassificationServiceError,
-  createPromptBranchAppServerClassificationService,
-  createUnavailablePromptBranchAppServerClassificationService
-} from '../src/server/prompt-branch-classification/app-server-service.mjs';
+  PromptBranchClassificationServiceError,
+  createPromptBranchClassificationService,
+  createUnavailablePromptBranchClassificationService
+} from '../src/server/prompt-branch-classification/service.mjs';
 
 const PROJECT_ID = 'project-0001';
 const EXECUTION_ID = 'execution-0001';
@@ -102,8 +102,8 @@ const makeHarness = ({
       this.rollbackCalls += 1;
     }
   };
-  const service = createPromptBranchAppServerClassificationService({
-    assertAppServerAvailable: async () => {
+  const service = createPromptBranchClassificationService({
+    assertRuntimeAvailable: async () => {
       calls.push(['available']);
       return available();
     },
@@ -125,7 +125,7 @@ const makeHarness = ({
       calls.push(['session', projectRoot, options]);
       return session;
     },
-    appServerRunner: {
+    runner: {
       async run(input) {
         calls.push(['runner', input]);
         return runRunner(input);
@@ -302,7 +302,7 @@ test('project identity change during materialization fails closed before session
 
   await assert.rejects(
     service.run(serviceRunInput()),
-    (error) => error instanceof PromptBranchAppServerClassificationServiceError
+    (error) => error instanceof PromptBranchClassificationServiceError
       && error.code === 'CODEX_CLASSIFICATION_PROJECT_IDENTITY_CHANGED'
   );
   assert.deepEqual(calls.map(([name]) => name), [
@@ -321,7 +321,7 @@ test('project identity change while freezing classification scope fails before s
 
   await assert.rejects(
     service.run(serviceRunInput()),
-    (error) => error instanceof PromptBranchAppServerClassificationServiceError
+    (error) => error instanceof PromptBranchClassificationServiceError
       && error.code === 'CODEX_CLASSIFICATION_PROJECT_IDENTITY_CHANGED'
   );
   assert.deepEqual(calls.map(([name]) => name), [
@@ -336,7 +336,7 @@ test('scope and candidate reference mismatch is blocked before opening a transac
 
   await assert.rejects(
     service.run(serviceRunInput()),
-    (error) => error instanceof PromptBranchAppServerClassificationServiceError
+    (error) => error instanceof PromptBranchClassificationServiceError
       && error.code === 'CODEX_CLASSIFICATION_SCOPE_INVALID'
   );
   assert.deepEqual(calls.map(([name]) => name), [
@@ -351,7 +351,7 @@ test('candidate reference cursor outside the frozen scope is blocked before open
 
   await assert.rejects(
     service.run(serviceRunInput()),
-    (error) => error instanceof PromptBranchAppServerClassificationServiceError
+    (error) => error instanceof PromptBranchClassificationServiceError
       && error.code === 'CODEX_CLASSIFICATION_SCOPE_INVALID'
   );
   assert.deepEqual(calls.map(([name]) => name), [
@@ -366,7 +366,7 @@ test('invalid project records and runtime root mismatches fail closed', async (t
     });
     await assert.rejects(
       service.run(serviceRunInput()),
-      (error) => error instanceof PromptBranchAppServerClassificationServiceError
+      (error) => error instanceof PromptBranchClassificationServiceError
         && error.code === 'CODEX_CLASSIFICATION_PROJECT_INVALID'
     );
     assert.deepEqual(calls.map(([name]) => name), ['available', 'resolve']);
@@ -382,22 +382,22 @@ test('invalid project records and runtime root mismatches fail closed', async (t
     });
     await assert.rejects(
       service.run(serviceRunInput()),
-      (error) => error instanceof PromptBranchAppServerClassificationServiceError
+      (error) => error instanceof PromptBranchClassificationServiceError
         && error.code === 'CODEX_CLASSIFICATION_RUNTIME_INVALID'
     );
     assert.deepEqual(calls.map(([name]) => name), ['available', 'resolve', 'materialize']);
   });
 });
 
-test('factory rejects missing dedicated App Server dependencies', () => {
+test('factory rejects missing dedicated SDK dependencies', () => {
   assert.throws(
-    () => createPromptBranchAppServerClassificationService({}),
+    () => createPromptBranchClassificationService({}),
     /dependencies are invalid/u
   );
 });
 
-test('non-App-Server environments expose a generic unavailable classification seam', async () => {
-  const service = createUnavailablePromptBranchAppServerClassificationService();
+test('unavailable SDK environments expose an explicit classification error', async () => {
+  const service = createUnavailablePromptBranchClassificationService();
   assert.equal(Object.isFrozen(service), true);
   for (const operation of [
     () => service.assertAvailable(),
@@ -405,8 +405,8 @@ test('non-App-Server environments expose a generic unavailable classification se
   ]) {
     await assert.rejects(
       operation(),
-      (error) => error instanceof PromptBranchAppServerClassificationServiceError
-        && error.code === 'CODEX_APP_SERVER_CLASSIFICATION_UNAVAILABLE'
+      (error) => error instanceof PromptBranchClassificationServiceError
+        && error.code === 'CODEX_SDK_CLASSIFICATION_UNAVAILABLE'
     );
   }
 });

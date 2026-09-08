@@ -25,7 +25,7 @@ const cleanRequiredText = (value, label, maximumLength) => {
     || value.length > maximumLength
     || value.trim() !== value
     || /[\u0000-\u001f\u007f]/u.test(value)) {
-    throw new PromptBranchAppServerClassificationServiceError(
+    throw new PromptBranchClassificationServiceError(
       'CODEX_CLASSIFICATION_PROJECT_INVALID',
       `分类项目的 ${label} 无效`
     );
@@ -40,7 +40,7 @@ const samePath = (left, right) => (
 
 const normalizeProjectRecord = (raw, expectedProjectId) => {
   if (!isRecord(raw) || !isRecord(raw.metadata)) {
-    throw new PromptBranchAppServerClassificationServiceError(
+    throw new PromptBranchClassificationServiceError(
       'CODEX_CLASSIFICATION_PROJECT_INVALID',
       '分类项目记录结构无效'
     );
@@ -51,7 +51,7 @@ const normalizeProjectRecord = (raw, expectedProjectId) => {
     || raw.metadata.availability !== 'available'
     || typeof raw.rootPath !== 'string'
     || !isAbsolute(raw.rootPath)) {
-    throw new PromptBranchAppServerClassificationServiceError(
+    throw new PromptBranchClassificationServiceError(
       'CODEX_CLASSIFICATION_PROJECT_INVALID',
       '分类项目记录没有唯一指向可用的隔离项目根'
     );
@@ -78,7 +78,7 @@ const sameProjectRecord = (left, right) => left.projectId === right.projectId
 const canonicalTime = (value, label) => {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))
     || new Date(value).toISOString() !== value) {
-    throw new PromptBranchAppServerClassificationServiceError(
+    throw new PromptBranchClassificationServiceError(
       'CODEX_CLASSIFICATION_RUN_INVALID',
       `分类 run 的 ${label} 无效`
     );
@@ -122,7 +122,7 @@ const normalizeClassificationScope = (raw, {
     || !Number.isSafeInteger(reference.scopeStartCursor)
     || reference.scopeStartCursor < 0
     || reference.scopeStartCursor > scope.cursor) {
-    throw new PromptBranchAppServerClassificationServiceError(
+    throw new PromptBranchClassificationServiceError(
       'CODEX_CLASSIFICATION_SCOPE_INVALID',
       '分类冻结范围与候选快照引用不一致'
     );
@@ -144,7 +144,7 @@ const normalizeRuntime = (raw, project) => {
     || !samePath(raw.projectRoot, project.rootPath)
     || typeof raw.scriptsRoot !== 'string'
     || !isAbsolute(raw.scriptsRoot)) {
-    throw new PromptBranchAppServerClassificationServiceError(
+    throw new PromptBranchClassificationServiceError(
       'CODEX_CLASSIFICATION_RUNTIME_INVALID',
       '分类项目 runtime 没有绑定 exact project record'
     );
@@ -164,9 +164,9 @@ const normalizeRunnerResult = (raw) => {
     || raw.attemptCount < 0
     || !Number.isSafeInteger(raw.toolRetryCount)
     || raw.toolRetryCount < 0) {
-    throw new PromptBranchAppServerClassificationServiceError(
+    throw new PromptBranchClassificationServiceError(
       'CODEX_CLASSIFICATION_RUNNER_RESULT_INVALID',
-      '分类 App Server runner 返回结构无效'
+      '分类 SDK runner 返回结构无效'
     );
   }
   return raw;
@@ -180,7 +180,7 @@ const normalizeCommitResult = (raw) => {
     || raw.semanticPageCount < 0
     || !Number.isSafeInteger(raw.classificationFailureCount)
     || raw.classificationFailureCount < 0) {
-    throw new PromptBranchAppServerClassificationServiceError(
+    throw new PromptBranchClassificationServiceError(
       'CODEX_CLASSIFICATION_COMMIT_RESULT_INVALID',
       '提示词分支 commit 返回结构无效'
     );
@@ -192,44 +192,44 @@ const needsProtectedRecovery = (error) => error?.protectedRecovery === true
   || error?.outcomeUnknown === true
   || error?.classificationBusinessCommitted === true;
 
-export class PromptBranchAppServerClassificationServiceError extends Error {
+export class PromptBranchClassificationServiceError extends Error {
   constructor(code, message, { cause = null } = {}) {
     super(message, cause ? { cause } : undefined);
-    this.name = 'PromptBranchAppServerClassificationServiceError';
+    this.name = 'PromptBranchClassificationServiceError';
     this.code = code;
   }
 }
 
-export function createUnavailablePromptBranchAppServerClassificationService() {
-  const unavailable = () => new PromptBranchAppServerClassificationServiceError(
-    'CODEX_APP_SERVER_CLASSIFICATION_UNAVAILABLE',
-    '当前环境没有可用的 Codex App Server 分类运行时'
+export function createUnavailablePromptBranchClassificationService() {
+  const unavailable = () => new PromptBranchClassificationServiceError(
+    'CODEX_SDK_CLASSIFICATION_UNAVAILABLE',
+    '当前环境没有可用的 Codex SDK 分类运行时'
   );
   const assertAvailable = async () => { throw unavailable(); };
   const run = async () => { throw unavailable(); };
   return Object.freeze({ assertAvailable, run });
 }
 
-export function createPromptBranchAppServerClassificationService({
-  assertAppServerAvailable,
+export function createPromptBranchClassificationService({
+  assertRuntimeAvailable,
   resolveProjectRecord,
   materializeProjectRuntime,
-  appServerRunner,
+  runner,
   resolveClassificationScope,
   createClassificationSession = createPromptBranchClassificationSession
 } = {}) {
-  if (typeof assertAppServerAvailable !== 'function'
+  if (typeof assertRuntimeAvailable !== 'function'
     || typeof resolveProjectRecord !== 'function'
     || typeof materializeProjectRuntime !== 'function'
-    || !isRecord(appServerRunner)
-    || typeof appServerRunner.run !== 'function'
+    || !isRecord(runner)
+    || typeof runner.run !== 'function'
     || typeof resolveClassificationScope !== 'function'
     || typeof createClassificationSession !== 'function') {
-    throw new TypeError('dedicated App Server classification service dependencies are invalid');
+    throw new TypeError('dedicated SDK classification service dependencies are invalid');
   }
 
   const assertAvailable = async () => {
-    await assertAppServerAvailable();
+    await assertRuntimeAvailable();
     return true;
   };
 
@@ -245,7 +245,7 @@ export function createPromptBranchAppServerClassificationService({
     const projectId = validateManagedProjectId(rawProjectId);
     const executionId = validateManagedExecutionId(rawExecutionId);
     if (!RUN_ID_PATTERN.test(runId)) {
-      throw new PromptBranchAppServerClassificationServiceError(
+      throw new PromptBranchClassificationServiceError(
         'CODEX_CLASSIFICATION_RUN_INVALID',
         '分类 runId 无效'
       );
@@ -257,7 +257,7 @@ export function createPromptBranchAppServerClassificationService({
     }
 
     // Availability is intentionally checked before project lookup or any
-    // materialization/transaction write. An unavailable App Server must fail
+    // materialization/transaction write. An unavailable SDK must fail
     // closed without touching project state.
     await assertAvailable();
 
@@ -279,7 +279,7 @@ export function createPromptBranchAppServerClassificationService({
       projectId
     );
     if (!sameProjectRecord(project, verifiedProject)) {
-      throw new PromptBranchAppServerClassificationServiceError(
+      throw new PromptBranchClassificationServiceError(
         'CODEX_CLASSIFICATION_PROJECT_IDENTITY_CHANGED',
         '分类项目身份在 runtime materialize 期间发生变化'
       );
@@ -297,7 +297,7 @@ export function createPromptBranchAppServerClassificationService({
       projectId
     );
     if (!sameProjectRecord(project, finalProject)) {
-      throw new PromptBranchAppServerClassificationServiceError(
+      throw new PromptBranchClassificationServiceError(
         'CODEX_CLASSIFICATION_PROJECT_IDENTITY_CHANGED',
         '分类项目身份在冻结候选范围期间发生变化'
       );
@@ -317,7 +317,7 @@ export function createPromptBranchAppServerClassificationService({
     }
 
     try {
-      const runnerResult = normalizeRunnerResult(await appServerRunner.run({
+      const runnerResult = normalizeRunnerResult(await runner.run({
         session,
         project: Object.freeze({
           projectId,
@@ -359,7 +359,7 @@ export function createPromptBranchAppServerClassificationService({
       } catch (rollbackError) {
         throw new AggregateError(
           [error, rollbackError],
-          '提示词分支 App Server 分类失败且事务回滚失败'
+          '提示词分支 SDK 分类失败且事务回滚失败'
         );
       }
       throw error;
