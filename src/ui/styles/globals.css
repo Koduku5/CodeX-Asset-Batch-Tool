@@ -1215,9 +1215,13 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 #prompt-studio-drawer :is(.prompt-template-inner, details) {
   background: #303030;
 }
+#prompt-studio-drawer .prompt-template-fields > .prompt-template-inner {
+  background: #fff;
+  color: #111;
+}
 #prompt-studio-drawer .prompt-template-panel textarea {
   background: transparent;
-  color: #e8e8e6;
+  color: #111;
 }
 #prompt-studio-drawer .prompt-template-panel .template-action-light {
   border-color: #fff;
@@ -1243,24 +1247,24 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 #prompt-studio-drawer .template-field-count {
   border-color: #fff;
 }
+#prompt-studio-drawer .prompt-template-fields label {
+  color: #111;
+}
 #prompt-studio-drawer .prompt-template-fields label > span:first-child {
-  color: #fff;
   font-weight: 700;
-  -webkit-text-stroke: .5px #2563eb;
-  paint-order: stroke fill;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radiogroup"] {
-  border-color: #404040;
-  background: #141414;
+  border-color: #d4d4d4;
+  background: #fff;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radiogroup"] > span[aria-hidden="true"] {
-  background: #333333;
+  background: #e5e5e5;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radio"] {
-  color: #aaa;
+  color: #111;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radio"]:is([aria-checked="true"], :hover) {
-  color: #f5f5f5;
+  color: #000;
 }
 
 /* Prompt Studio and Gallery share the same neutral pill controls as the monitor. */
