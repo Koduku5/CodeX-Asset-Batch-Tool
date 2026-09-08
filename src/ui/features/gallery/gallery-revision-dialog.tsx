@@ -34,6 +34,7 @@ export function GalleryRevisionDialog({
   adapter,
   notify,
   onCreated,
+  sourceLabel,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -45,6 +46,7 @@ export function GalleryRevisionDialog({
   adapter: GalleryAdapterLike
   notify: GalleryNotify
   onCreated: () => void | Promise<void>
+  sourceLabel?: string
 }) {
   const [instruction, setInstruction] = React.useState("")
   const [mode, setMode] = React.useState<"image_edit" | "prompt_redraw">("image_edit")
@@ -186,6 +188,10 @@ export function GalleryRevisionDialog({
         </DialogHeader>
 
         <div className="space-y-4">
+          {imageIds.length === 1 && <figure className="flex items-center gap-3 rounded-lg border p-3">
+            <img src={thumbnailUrl(imageIds[0])} alt="本次返修使用的图片" className="h-24 w-20 rounded object-contain" />
+            <figcaption className="min-w-0 text-sm">{sourceLabel ?? assets[0]?.assetName}<span className="mt-1 block text-xs text-muted-foreground">本次继续修改这张图片</span></figcaption>
+          </figure>}
           <div className="max-h-28 overflow-auto rounded-lg border bg-muted/15 p-3" aria-label="返修资产列表">
             <ul className="space-y-1 text-xs">
               {assets.map((asset) => (
@@ -209,7 +215,7 @@ export function GalleryRevisionDialog({
           </div>
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="gallery-revision-instruction">统一返修意见</Label>
+              <Label htmlFor="gallery-revision-instruction">{imageIds.length === 1 ? "返修意见" : "统一返修意见"}</Label>
               <span className="text-[10px] text-muted-foreground">{instruction.length} / 4000</span>
             </div>
             <Textarea

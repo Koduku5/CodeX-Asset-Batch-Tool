@@ -9,6 +9,7 @@ import {
 
 export const deletionClosure = (index, rootImageId, scope) => {
   const root = findReceipt(index, rootImageId);
+  if (scope === 'single') return Object.freeze([root.imageId]);
   if (scope === 'asset') {
     return Object.freeze(index.receipts
       .filter((receipt) => receipt.assetKey === root.assetKey)

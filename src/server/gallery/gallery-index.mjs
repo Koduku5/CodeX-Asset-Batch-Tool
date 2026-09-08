@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { preserveRevisionIdentities } from './revision-identities.mjs';
 
 import {
   BLOBS_RELATIVE_ROOT,
@@ -130,7 +131,7 @@ const chooseInitialCurrent = (versions) => {
   ))[0]?.imageId ?? null;
 };
 
-const annotateLineage = (receipts) => {
+const annotateLineage = (receipts, identities) => {
   const memo = new Map();
   const resolving = new Set();
   const visit = (imageId) => {
@@ -143,6 +144,12 @@ const annotateLineage = (receipts) => {
     }
     const parent = receipts.get(receipt.parentImageId);
     if (!parent) {
+      const prior = identities[receipt.parentImageId];
+      if (prior?.deleted && prior.assetKey === (receipt.storageAssetKey ?? receipt.assetKey)
+        && prior.groupId === imageGroupIdForReceipt({ ...receipt, assetKey: receipt.storageAssetKey ?? receipt.assetKey })) {
+        memo.set(imageId, 'ok');
+        return 'ok';
+      }
       memo.set(imageId, 'missing_parent');
       return 'missing_parent';
     }
@@ -169,6 +176,8 @@ const annotateLineage = (receipts) => {
     imageId,
     Object.freeze({
       ...receipt,
+      revisionNumber: identities[imageId]?.number ?? 0,
+      parentDeleted: Boolean(identities[receipt.parentImageId]?.deleted),
       integrityStatus: receipt.integrityStatus ?? 'available',
       lineageStatus: visit(imageId)
     })
@@ -247,7 +256,8 @@ export const buildAndStoreIndex = async (
       groupId: imageGroupIdForReceipt(receipt)
     })
   ]));
-  const indexedReceipts = annotateLineage(metadata);
+  const identities = await preserveRevisionIdentities(projectRoot, paths, metadata, { beforeWrite });
+  const indexedReceipts = annotateLineage(metadata, identities);
   const saved = suppliedCurrentState ?? await readCurrentState(projectRoot, paths);
   const migratingStoredLegacyCurrent = suppliedCurrentState === null && saved !== null
     && !Object.hasOwn(saved, 'outputByGroup');
