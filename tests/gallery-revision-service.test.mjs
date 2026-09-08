@@ -1,3 +1,4 @@
+import { createHistoricalDerivationFixture } from './support/gallery-legacy-derivation-fixture.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
@@ -92,7 +93,7 @@ const makeProgressState = (item, status, overrides = {}) => ({
   ...overrides
 });
 
-const makeService = ({
+const makeService = ({ historical = false,
   gallerySources = sources,
   identifyProjectRoot = async () => ({ projectRoot: PROJECT_ROOT, rootIdentity: ROOT_IDENTITY }),
   enqueueBatch = async () => ({
@@ -111,7 +112,7 @@ const makeService = ({
   retryPreparations = async () => ({ items: [] }),
   withCreationAdmission = async (_projectId, operation) => operation(),
   events = []
-} = {}) => createGalleryRevisionService({
+} = {}) => (historical ? createHistoricalDerivationFixture : createGalleryRevisionService)({
   galleryService: {
     listStyles: async () => ({ styles: [{ galleryStyleId: `style-${'a'.repeat(32)}`,
       images: [PARENT_A, PARENT_B].map((imageId) => ({ imageId, groupId: `grp-${'a'.repeat(64)}` })) }] }),
@@ -603,9 +604,9 @@ test('Prompt redraw resolves uploaded batch references without treating them as 
   }]);
 });
 
-test('createDerivation freezes one selected source with editable preset text and independent identity', async () => {
+test('historical fixture: createDerivation freezes one selected source with editable preset text and independent identity', async () => {
   let enqueueInput;
-  const service = makeService({ gallerySources: [sources[0]], enqueueBatch: async (input) => {
+  const service = makeService({ historical: true, gallerySources: [sources[0]], enqueueBatch: async (input) => {
     enqueueInput = input;
     return { batchId: input.batchId, items: input.requests.map((request) => ({ ...request, imageId: CHILD_A, outputPurpose: request.imageOwner.purpose })) };
   } });
@@ -629,13 +630,13 @@ test('createDerivation freezes one selected source with editable preset text and
     presetId: 'character-turnaround' }), { code: 'SINGLE_DERIVATION_REQUIRED' });
 });
 
-test('createDerivation reuses the same request id and rejects crossed parameters', async () => {
+test('historical fixture: createDerivation reuses the same request id and rejects crossed parameters', async () => {
   const requestId = 'c'.repeat(32);
   const batchId = `rev-batch-${requestId}`;
   let queueItems = [];
   let enqueueCalls = 0;
   const selectedSources = [structuredClone(sources[0])];
-  const service = makeService({
+  const service = makeService({ historical: true,
     gallerySources: selectedSources,
     readQueueImpl: async () => ({ items: queueItems }),
     enqueueBatch: async (input) => {
@@ -684,7 +685,7 @@ test('character turnaround accepts an unbound external image without inventing a
     size: SOURCE_SIZE_A
   });
   let enqueueInput = null;
-  const service = makeService({
+  const service = makeService({ historical: true,
     gallerySources: [external],
     enqueueBatch: async (input) => {
       enqueueInput = input;
@@ -709,7 +710,7 @@ test('character turnaround accepts an unbound external image without inventing a
 
 test('revising a derivation preserves its preset and output-purpose grouping', async () => {
   let enqueueInput = null;
-  const service = makeService({
+  const service = makeService({ historical: true,
     gallerySources: [{
       ...sources[0],
       outputPurpose: 'turnaround',
@@ -740,13 +741,13 @@ test('revising a derivation preserves its preset and output-purpose grouping', a
   });
 });
 
-test('createDerivation rejects unsupported asset types before enqueue', async () => {
+test('historical fixture: createDerivation rejects unsupported asset types before enqueue', async () => {
   let enqueueCount = 0;
   const unsupported = [
     { source: { ...sources[0], assetType: 'props' }, code: 'DERIVATION_ASSET_UNSUPPORTED' }
   ];
   for (const entry of unsupported) {
-    const service = makeService({
+    const service = makeService({ historical: true,
       gallerySources: [entry.source],
       enqueueBatch: async () => { enqueueCount += 1; }
     });

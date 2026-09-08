@@ -231,6 +231,7 @@ export type GalleryDerivationPreset = {
   readonly outputPurpose: string
   readonly description: string
   readonly instruction?: string
+  readonly aspectRatio?: string
 }
 
 export type GalleryImportTarget = {
@@ -523,7 +524,7 @@ export type GalleryAdapterLike = {
   }): Promise<GalleryDerivationReceipt>
   createDerivationBatch(input: {
     projectId: string; items: readonly import("./gallery-derivation-types").DerivationDemand[]
-    instruction: string; parameters: { aspectRatio: string }; presetId: string | null; requestId: string
+    instruction?: string; parameters?: { aspectRatio: string }; presetId: string | null; requestId: string
   }): Promise<import("./gallery-derivation-types").DerivationBatch>
   listDerivationBatches(input: { projectId: string }): Promise<{ version: 1; projectId: string; batches: readonly import("./gallery-derivation-types").DerivationBatch[] }>
   controlDerivationBatch(input: { projectId: string; batchId: string; action: import("./gallery-derivation-types").DerivationControl }): Promise<import("./gallery-derivation-types").DerivationBatch>

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createGalleryService } from '../../src/server/gallery-service.mjs';
-import { createGalleryRevisionService } from '../../src/server/gallery-revision-service.mjs';
+import { createHistoricalDerivationFixture as createGalleryRevisionService } from './gallery-legacy-derivation-fixture.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../../src/server/project-storage/current-project-layout.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';

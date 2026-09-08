@@ -409,9 +409,9 @@ export function GalleryLightbox({
                 <Button variant="outline" className="w-full" onClick={() => onRevise(asset, selectedVersion.imageId)}>
                   <Sparkles />返修这张
                 </Button>
-                <Button variant="outline" className="w-full" onClick={() => onDerive(asset, selectedVersion.imageId)} disabled={hasIntegrityFailure}>
-                  <ImagePlus />衍生这张
-                </Button>
+                {selectedVersion.outputPurpose === 'primary' && selectedVersion.imageId === asset.currentImageId && <Button variant="outline" className="w-full" onClick={() => onDerive(asset, selectedVersion.imageId)} disabled={hasIntegrityFailure}>
+                  <ImagePlus />对主图应用预设
+                </Button>}
                 {(
                   <Button className="w-full" onClick={() => void onSetCurrent(asset, selectedVersion.imageId)} disabled={selectedVersion.imageId === activeGroup.currentVersionId || updatingImageId !== null}>
                     {updatingImageId === selectedVersion.imageId && <LoaderCircle className="animate-spin" />}

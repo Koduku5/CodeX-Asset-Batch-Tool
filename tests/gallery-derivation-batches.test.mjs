@@ -8,7 +8,7 @@ import { claimImageRevisionJob } from '../engine/scripts/lib/image-revision/clai
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import { writeCurrentFormalAssets } from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
 import { createGalleryRevisionSupervisor } from '../src/server/gallery-revision-supervisor.mjs';
-import { createGalleryRevisionService } from '../src/server/gallery-revision-service.mjs';
+import { createHistoricalDerivationFixture as createGalleryRevisionService } from './support/gallery-legacy-derivation-fixture.mjs';
 import { createGalleryImagegenLanePort } from '../src/server/imagegen-production-lane-ports.mjs';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';

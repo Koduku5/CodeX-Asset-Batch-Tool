@@ -24,14 +24,14 @@ export const validateProductReference = (value) => {
 
 export const normalizeProductParameters = (value = { aspectRatio: 'auto' }) => {
   if (!hasExactKeys(value, ['aspectRatio'])
-    || !['auto', '1:1', '3:2', '2:3', '16:9', '9:16'].includes(value.aspectRatio)) {
+    || !['auto', '1:1', '3:2', '2:3', '16:9', '9:16', '4:3', '3:4'].includes(value.aspectRatio)) {
     throw new Error('衍生画幅参数无效');
   }
   return Object.freeze({ ...value });
 };
 
 export const productInstruction = (value) => {
-  if (typeof value !== 'string' || !value.trim() || value.trim().length > 20_000) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 30_000) {
     throw new Error('制作要求不能为空或超过 20000 字符');
   }
   return value.trim();
