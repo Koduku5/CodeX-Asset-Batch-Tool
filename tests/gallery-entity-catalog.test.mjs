@@ -148,8 +148,11 @@ test('new production queue separates subjects and styles, including the same for
     assets: f.assets.map((asset, index) => index === 0 ? { ...asset, assetName: '小明（夏季校服）' } : asset) });
   const renamed = await buildQueue(f);
   const renamedParts = renamed.items[0].outputPath.split('/');
-  assert.match(renamedParts.at(-2), /^夏季校服--[a-f0-9]+$/u);
-  assert.equal(renamedParts.at(-2).split('--')[1], paths[0].at(-2).split('--')[1], 'renaming does not change stable style identity');
+  assert.equal(renamedParts.at(-3), '重建版本', 'a later production epoch preserves prior images in place');
+  assert.match(renamedParts.at(-2), /^[a-f0-9]+$/u);
+  assert.match(renamedParts.at(-4), /^夏季校服--[a-f0-9]+$/u);
+  assert.equal(renamedParts.at(-4).split('--')[1], paths[0].at(-2).split('--')[1], 'renaming does not change stable style identity');
+  assert.deepEqual(await readFile(join(f.root, oldPath)), png, 'rebuilding must retain the original image bytes');
 });
 
 test('image imported into a confirmed style uses its delivery folder and appears once under that style', async (t) => {

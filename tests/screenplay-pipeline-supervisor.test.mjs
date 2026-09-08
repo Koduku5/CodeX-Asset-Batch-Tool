@@ -4481,7 +4481,8 @@ test('run start freezes the complete raw source fingerprint and changed bytes re
     projectId: created.projectId
   });
   assert.equal(restartedStatus.schedulerActive, false);
-  const { schedulerActive: _schedulerActive, ...restartedFrozen } = restartedStatus;
+  assert.equal(restartedStatus.productionPublication, null, 'source freezing has not published production assets');
+  const { schedulerActive: _schedulerActive, productionPublication: _restartedPublication, ...restartedFrozen } = restartedStatus;
   assert.deepEqual(restartedFrozen, frozen);
 
   await assert.rejects(
@@ -4495,7 +4496,8 @@ test('run start freezes the complete raw source fingerprint and changed bytes re
   );
   const unchangedStatus = await fixture.supervisor.getStatus({ projectId: created.projectId });
   assert.equal(unchangedStatus.schedulerActive, false);
-  const { schedulerActive: _unchangedSchedulerActive, ...unchangedFrozen } = unchangedStatus;
+  assert.equal(unchangedStatus.productionPublication, null);
+  const { schedulerActive: _unchangedSchedulerActive, productionPublication: _unchangedPublication, ...unchangedFrozen } = unchangedStatus;
   assert.deepEqual(unchangedFrozen, frozen);
   assert.deepEqual(await fixture.supervisor.start({ projectId: created.projectId }), frozen);
 
@@ -4512,7 +4514,8 @@ test('run start freezes the complete raw source fingerprint and changed bytes re
   );
   const changedSourceStatus = await fixture.supervisor.getStatus({ projectId: created.projectId });
   assert.equal(changedSourceStatus.schedulerActive, false);
-  const { schedulerActive: _changedSourceSchedulerActive, ...changedSourceFrozen } = changedSourceStatus;
+  assert.equal(changedSourceStatus.productionPublication, null);
+  const { schedulerActive: _changedSourceSchedulerActive, productionPublication: _changedSourcePublication, ...changedSourceFrozen } = changedSourceStatus;
   assert.deepEqual(changedSourceFrozen, frozen);
 });
 

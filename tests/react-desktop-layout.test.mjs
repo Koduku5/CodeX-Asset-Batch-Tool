@@ -383,7 +383,8 @@ test('pipeline keeps six stages in one row and preserves timing and stage action
   assert.match(screenplayPanel, /startOrContinue[\s\S]*await runPipeline\(\)/u);
   assert.match(screenplayPanel, /stageId === "analysis"[\s\S]*readyForWorkbench\(\)\) return stopAtWorkbench\(\)/u);
   assert.match(screenplayPanel, /\["world-overview", "asset-visual-specs", "excel"\]\.includes\(stageId\)[\s\S]*return stopAtWorkbench\(\)/u);
-  assert.match(screenplayPanel, /stageComplete\("excel"\) && lifecycle !== "completed"\) return recover\(\)/u);
+  assert.match(screenplayPanel, /if \(completionRecoveryRequired\) return recover\(\)/u);
+  assert.match(screenplayPanel, /if \(productionPublication\) return stopAtWorkbench\(\)/u);
   assert.match(screenplayPanel, /visibleAssets = assets\.filter/u);
 });
 
