@@ -34,7 +34,7 @@ test('review UI renders saved opposing evidence completely without guessing anot
     }
     for (const hidden of ['完整制作说明末段', '剧情支撑末段', '剧情原因', '伤疤位置', '复用 · 生产资料只读']) assert.equal(html.includes(hidden), false, `identity review excludes ${hidden}`);
     assert.ok(html.includes('原记录未保存具体疑点说明'));
-    assert.ok(html.includes('身份待核对'));
+    for (const redundant of ['身份待核对', '身份待确认', '造型待确认']) assert.equal(html.includes(redundant), false);
     assert.equal(html.includes('主体：'), false);
     assert.equal(html.includes('无关同名角色'), false, 'only backend sides enter the comparison');
     assert.equal(html.includes('锁定出图队列'), false);
@@ -55,8 +55,9 @@ test('review UI renders saved opposing evidence completely without guessing anot
     assert.ok(html.includes('对照对象：黑帽子'));
     assert.equal(html.includes('对照 1'), false);
     assert.equal(html.includes('对照 2'), false);
-    assert.equal((html.match(/删除此项/g) ?? []).length, 1, 'only the current editable subject has delete');
-    assert.equal(render({ assets, review: { ...review, canEdit: false } }).includes('删除此项'), false);
+    assert.equal((html.match(/删除「小明」/g) ?? []).length, 1, 'delete names the current editable subject');
+    assert.ok(html.indexOf('删除「小明」') > html.indexOf('<footer'), 'delete belongs to the unified action area');
+    assert.equal(render({ assets, review: { ...review, canEdit: false } }).includes('删除「'), false);
     assert.deepEqual(reviewCaseActions(review, review.cases[0], assets).independent, { type: 'keep_independent', draftAssetIds: ['ming'] }, 'independence never changes the comparison asset');
     assert.deepEqual(reviewCaseActions(review, review.cases[0], assets).assign, { type: 'assign_entity', draftAssetId: 'ming', targetDraftAssetId: 'hat' });
     assert.equal(html.includes('修正关系'), false, 'comparison sides are read-only');

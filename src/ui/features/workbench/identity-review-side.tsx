@@ -1,6 +1,5 @@
 import * as React from "react"
-import { ChevronDown, FileText, MapPin, Shirt, Trash2, UserRound, type LucideIcon } from "lucide-react"
-import { Button } from "@/components/ui/button"
+import { ChevronDown, FileText, MapPin, Shirt, UserRound, type LucideIcon } from "lucide-react"
 import type { Evidence, ReviewSide } from "./production-workbench-types"
 
 function EvidenceRows({ items, empty }: { items: Evidence[]; empty: string }) {
@@ -23,7 +22,7 @@ function EvidenceDisclosure({ title, count, icon: Icon, children }: { title: str
   </details>
 }
 
-export function IdentityReviewSide({ side, role = "comparison", onDelete, busy = false }: { side: ReviewSide; role?: "subject" | "comparison"; onDelete?: () => void; busy?: boolean }) {
+export function IdentityReviewSide({ side, role = "comparison" }: { side: ReviewSide; role?: "subject" | "comparison" }) {
   const [episode, setEpisode] = React.useState("all")
   React.useEffect(() => setEpisode("all"), [side.key])
   const episodes = [...new Set(side.occurrences.map((item) => item.episodeIndex).filter((value): value is number => typeof value === "number"))].sort((a, b) => a - b)
@@ -32,7 +31,7 @@ export function IdentityReviewSide({ side, role = "comparison", onDelete, busy =
   const roleName = role === "subject" ? "正在处理" : "对照对象"
   return <article className="min-w-0 px-4 pb-1 pt-4 sm:px-5 sm:pt-5" aria-label={`${roleName}：${side.assetName}`}>
     <header className="mb-5 space-y-2.5 [&>div:first-child]:min-h-7">
-      <div className="flex flex-wrap items-center gap-2"><span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${role === "subject" ? "text-primary" : "text-muted-foreground"}`}><span className={`size-1.5 rounded-full ${role === "subject" ? "bg-primary" : "bg-muted-foreground/50"}`} />{roleName}</span><span className="text-[11px] text-muted-foreground/70">身份待核对</span>{role === "subject" && onDelete && <Button type="button" variant="ghost" size="sm" className="ml-auto h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive" disabled={busy} onClick={onDelete}><Trash2 className="size-3.5" />删除此项</Button>}</div>
+      <div className="flex flex-wrap items-center gap-2"><span className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${role === "subject" ? "text-primary" : "text-muted-foreground"}`}><span className={`size-1.5 rounded-full ${role === "subject" ? "bg-primary" : "bg-muted-foreground/50"}`} />{roleName}</span></div>
       <h2 className="break-words text-lg font-semibold leading-7">{side.assetName}</h2>
       {side.observedName && <p className="text-xs text-muted-foreground">提取的称呼：<span className="text-foreground/80">{side.observedName}</span></p>}
       {role !== "subject" && !side.draftAssetId && <p className="text-xs text-muted-foreground">历史来源 · 不修改来源资料</p>}
