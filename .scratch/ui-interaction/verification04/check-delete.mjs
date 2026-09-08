@@ -20,7 +20,7 @@ try {
   const subject = before.assets.find((asset) => asset.draftAssetId === subjectId);
   const counterpart = before.assets.find((asset) => asset.draftAssetId === counterpartId);
   assert.equal(await page.locator('article').getByRole('button', { name: /删除/ }).count(), 0, 'evidence cards have no delete action');
-  assert.equal(await remove.textContent(), `删除「${subject.assetName}」`);
+  assert.equal(await remove.getAttribute('aria-label'), `删除「${subject.assetName}」`);
   await page.screenshot({ path: `${import.meta.dirname}/delete-entry-1052.png` });
   await remove.click();
   const confirmation = page.getByRole('alertdialog', { name: `删除${subject.assetName}？`, exact: true });
@@ -63,7 +63,24 @@ try {
   const bounds = await remove.boundingBox();
   assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 600);
   await page.screenshot({ path: `${import.meta.dirname}/delete-entry-600.png` });
-  const result = { passed: true, deleteSubject: subject.assetName, unifiedActionArea: true, evidenceCardsReadOnly: true, narrowViewport: 600, failureWindowRetained: true, actualDeletes: 1, undo: 1, counterpartUnchanged: true, evidenceRestored: true, errors };
+  // Eight saved-case DTOs exercise navigation only; real mutation checks above use the actual single-case service.
+  const navigationData = structuredClone(restored);
+  navigationData.review.cases = Array.from({ length: 8 }, (_, index) => ({ ...restored.review.cases[0], caseId: `navigation-case-${index}` }));
+  await page.route(`${api}/production-workbench`, (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, data: navigationData }) }));
+  await page.reload();
+  await page.getByRole('button', { name: '出图队列检查编辑', exact: true }).click();
+  const groups = page.getByRole('navigation', { name: '选择待核对组' });
+  assert.equal(await groups.getByRole('button').count(), 8);
+  await groups.getByRole('button', { name: /^第 8 组：/ }).click();
+  assert.equal(await groups.getByRole('button', { name: /^第 8 组：/ }).getAttribute('aria-pressed'), 'true');
+  await page.getByText('第 8 组 / 共 8 组', { exact: true }).waitFor();
+  await page.screenshot({ path: `${import.meta.dirname}/review-navigation-600.png` });
+  await groups.getByRole('button', { name: /^第 1 组：/ }).click();
+  await page.setViewportSize({ width: 1291, height: 920 });
+  await page.getByText('第 1 组 / 共 8 组', { exact: true }).waitFor();
+  await page.screenshot({ path: `${import.meta.dirname}/review-navigation-1291.png` });
+  assert.deepEqual(errors, []);
+  const result = { passed: true, deleteSubject: subject.assetName, unifiedActionArea: true, evidenceCardsReadOnly: true, narrowViewport: 600, directNavigationCases: 8, failureWindowRetained: true, actualDeletes: 1, undo: 1, counterpartUnchanged: true, evidenceRestored: true, errors };
   await writeFile(`${import.meta.dirname}/delete-result.json`, JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result));
 } finally { await browser.close(); }

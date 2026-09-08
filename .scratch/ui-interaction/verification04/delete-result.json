@@ -4,6 +4,7 @@
   "unifiedActionArea": true,
   "evidenceCardsReadOnly": true,
   "narrowViewport": 600,
+  "directNavigationCases": 8,
   "failureWindowRetained": true,
   "actualDeletes": 1,
   "undo": 1,
