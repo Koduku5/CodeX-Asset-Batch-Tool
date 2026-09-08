@@ -12,6 +12,10 @@ import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agent-prompts.mjs';
 import { evaluateAssetMatching } from '../src/server/screenplay-pipeline/asset-matching-evaluation.mjs';
+import { writeCurrentFormalAssets } from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
+import { IdentitySealStore } from '../src/server/screenplay-pipeline/identity-seal-store.mjs';
+import { projectApprovedAssetIdentities } from '../src/server/screenplay-pipeline/approved-formal-boundary.mjs';
+import { createGalleryService } from '../src/server/gallery-service.mjs';
 
 const temporary = async (context) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-series-test-'));
@@ -166,6 +170,16 @@ test('new project public pipeline extracts nested candidates, merges and publish
   assert.equal((await library.read(series.seriesId)).seasons.length, 1);
   const archived = await library.readSource(series.seriesId, result.sourceFingerprint);
   assert.ok(archived.normalizedText.includes('小明身穿白衣。'));
+  const currentProject = await workspace.getProject(project.projectId);
+  const seal = await new IdentitySealStore(currentProject.projectRoot).readCurrent();
+  await writeCurrentFormalAssets(currentProject.projectRoot, { expectedSha256: null, operationId: 'test-reviewed-publication',
+    assets: projectApprovedAssetIdentities(seal).map((asset) => ({ ...asset, productionNotes: '白色校服制作说明' })) });
+  const gallery = createGalleryService({ resolveProjectRoot: async () => currentProject.projectRoot });
+  const catalog = await gallery.listStyles({ projectId: project.projectId });
+  assert.equal(catalog.styles.length, 1, 'modern formal catalog does not depend on the legacy engine usage export');
+  assert.equal(catalog.styles[0].assetId, 'CHAR-001-EP1-S01');
+  assert.equal(catalog.styles[0].creationSource.seasonNumber, 1);
+  assert.deepEqual((await gallery.listStyles({ projectId: project.projectId })).styles, catalog.styles);
 });
 
 test('evaluation counts pending as unfinished and never inflates accuracy with duplicate IDs', () => {

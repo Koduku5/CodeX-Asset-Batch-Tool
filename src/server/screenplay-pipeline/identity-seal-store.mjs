@@ -269,6 +269,13 @@ export class IdentitySealStore {
     return withIdentitySealPublication(this.lockPath, async () => {
       await recoverPendingTransaction(this.cacheRoot);
       const precommit = await this.#readPrecommit();
+      // A pre-upgrade precommit already froze its numbering/order. Only replay
+      // the old allocator when that exact plan was recorded on disk; new seals
+      // always use the current plan. The source/operation checks still apply.
+      if (precommit && request.legacyPlan?.planHash === precommit.planHash) {
+        request = { ...request, planHash: request.legacyPlan.planHash,
+          allocatePublication: request.legacyPlan.allocatePublication };
+      }
       if (precommit !== null) {
         const committed = await this.#findOperation(request.operationId);
         if (committed !== null) {

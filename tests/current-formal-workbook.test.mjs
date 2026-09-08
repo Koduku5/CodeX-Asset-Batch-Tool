@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -7,6 +10,9 @@ import test from 'node:test';
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
 import { IMPORTANCE_HEADERS, emptyImportance } from '../engine/scripts/lib/asset-importance.mjs';
+import { allocateFormalAssetPublication } from '../src/server/screenplay-pipeline/asset-seal-projection.mjs';
+import { projectApprovedAssetIdentities } from '../src/server/screenplay-pipeline/approved-formal-boundary.mjs';
+import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import {
   buildCurrentFormalWorkbook,
   reconcileCurrentFormalWorkbookCompletion
@@ -35,6 +41,35 @@ const makeProject = async (context, assets) => {
   ]);
   return projectRoot;
 };
+
+test('season numbering stays aligned through formal publication, Excel and the prepared queue', async (t) => {
+  const plan = Array.from({ length: 50 }, (_, offset) => ({
+    draftAssetId: `draft-${offset}`, candidateIds: [`candidate-${offset}`], category: 'characters',
+    assetName: offset === 49 ? '小明（校服）' : `本季角色${offset + 1}`,
+    firstEpisodeIndex: offset === 49 ? 30 : 1, sourceSeasonNumber: offset === 49 ? 1 : 2,
+    sourceOrder: offset + 1, appearanceCount: 1, scriptSetting: '剧本设定', occurrenceFacts: []
+  }));
+  const assets = projectApprovedAssetIdentities(allocateFormalAssetPublication(plan))
+    .map((asset) => ({ ...asset, productionNotes: `制作说明：${asset.assetName}` }));
+  const root = await makeProject(t, assets);
+  const { workbookPath } = await buildCurrentFormalWorkbook({ projectRoot: root });
+  const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
+  const workbook = await SpreadsheetFile.importXlsx(await FileBlob.load(workbookPath));
+  assert.deepEqual(workbook.worksheets.getItem('角色').getRange('A2:A51').values.flat(), assets.map((asset) => asset.assetId));
+  const configRoot = path.join(root, 'assets/图片生成');
+  await mkdir(configRoot, { recursive: true });
+  for (const name of ['出图路由.json', '内置imagegen字段.json']) {
+    await copyFile(new URL(`../engine/assets/图片生成/${name}`, import.meta.url), path.join(configRoot, name));
+  }
+  await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../engine/scripts/pipeline/build_image_queue.mjs', import.meta.url)), root, '--api-prompts-env'], {
+    windowsHide: true, env: { ...process.env, KA_API_PROMPT_TEMPLATES_B64: Buffer.from(JSON.stringify({
+      角色: '角色模板', 生物: '生物模板', 群演: '群演模板', 场景: '场景模板', 道具: '道具模板'
+    })).toString('base64') }
+  });
+  const queue = JSON.parse(await readFile(screenplayStoragePaths(path.join(root, 'cache/screenplay')).imageQueue, 'utf8'));
+  assert.deepEqual(queue.items.map((item) => item.assetId), assets.map((asset) => asset.assetId));
+  assert.equal(queue.items[49].assetId, 'CHAR-050-EP30-S01');
+});
 
 test('Excel appends narrative information without changing the four production columns', async (context) => {
   const root = await makeProject(context, [{ assetId: 'PROP-001-EP1', category: 'props', assetName: '铁钥匙',

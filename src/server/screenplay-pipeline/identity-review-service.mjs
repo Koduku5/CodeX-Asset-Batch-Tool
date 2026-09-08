@@ -431,7 +431,7 @@ const sealIdentityReviewUnderOwner = async ({
     fail('IDENTITY_REVIEW_UNRESOLVED', '仍有未解决的身份、视觉形态、制作资格、类别或名称冲突');
   }
   const numbering = project ? await readSeriesNumberingContext(project) : {};
-  const plan = source.assets.map((asset, offset) => {
+  const sourcePlan = source.assets.map((asset, offset) => {
     const candidates = asset.candidateIds.map((candidateId) => authority.candidateById.get(candidateId));
     const episodeIndexes = candidates.map(({ episodeIndex }) => episodeIndex);
     const firstEpisodeIndex = Math.min(...episodeIndexes);
@@ -447,7 +447,9 @@ const sealIdentityReviewUnderOwner = async ({
       sourceSeasonNumber: sourceSeasonForIdentity(asset.identity, numbering),
       sourceOrder: offset + 1
     };
-  }).sort((left, right) => left.firstEpisodeIndex - right.firstEpisodeIndex
+  });
+  const legacyPlan = sourcePlan.map(({ sourceSeasonNumber: _origin, ...asset }) => asset);
+  const plan = [...sourcePlan].sort((left, right) => left.firstEpisodeIndex - right.firstEpisodeIndex
     || left.sourceOrder - right.sourceOrder)
     .map((asset, offset) => ({ ...asset, sourceOrder: offset + 1 }));
   if (plan.some(({ appearanceCount, candidateIds }) => appearanceCount < 1 || candidateIds.length < 1)) {
@@ -463,6 +465,10 @@ const sealIdentityReviewUnderOwner = async ({
     sourcePartition: sourceReference(authority.partition),
     operationId,
     planHash,
+    legacyPlan: {
+      planHash: jsonSha256({ sourceRevision, sourcePartition: sourceReference(authority.partition), plan: legacyPlan }),
+      allocatePublication: () => allocateFormalAssetPublication(legacyPlan)
+    },
     allocatePublication: () => allocateFormalAssetPublication(plan)
   });
   return publicApprovedAssetQueue(revision);

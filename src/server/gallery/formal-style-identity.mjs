@@ -8,6 +8,7 @@ import { withRecoveredPipelineTransactionSnapshot } from '../../../engine/script
 import { validateCurrentFormalAssetsDocument } from '../../../engine/scripts/lib/formal-assets-contract.mjs';
 import { normalizeStyle } from './style-contracts.mjs';
 import { fail } from './errors.mjs';
+import { readModernFormalIdentity } from './modern-formal-identity.mjs';
 
 const stableId = (prefix, ...parts) => `${prefix}-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`;
 const label = (name, subject) => {
@@ -36,6 +37,7 @@ export const readFormalStyleIdentity = async (context, stored) => {
   }
   const cacheRoot = await resolveProjectScreenplayRoot(context.projectRoot);
   try { await lstat(cacheRoot); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const modern = await readModernFormalIdentity(context, cacheRoot);
   return withRecoveredPipelineTransactionSnapshot(cacheRoot, async () => {
     const storage = screenplayStoragePaths(cacheRoot);
     const formal = (await readIdentityJson(context.projectRoot, storage.formalAssets)).value;
@@ -45,7 +47,7 @@ export const readFormalStyleIdentity = async (context, stored) => {
     // evidence left by an earlier internal analysis.
     if ((await readIdentityJson(context.projectRoot, storage.externalAssetRegistration)).exists) return null;
     const series = (await readIdentityJson(context.projectRoot, join(cacheRoot, 'series-usage.json'))).value;
-    const usage = series ?? (await readIdentityJson(context.projectRoot, join(cacheRoot, 'asset-identity-usage.json'))).value;
+    const usage = modern ?? series ?? (await readIdentityJson(context.projectRoot, join(cacheRoot, 'asset-identity-usage.json'))).value;
     if (!usage) return null;
     if (usage.version !== 1 || !Array.isArray(usage.assets)) invalid();
     const current = new Map(formal.assets.map((asset) => [asset.assetId, asset]));
@@ -75,9 +77,9 @@ export const readFormalStyleIdentity = async (context, stored) => {
       const style = normalizeStyle({ galleryStyleId, entityId, assetType: asset.category,
         name: label(asset.assetName, entity.name), description: asset.productionNotes ?? '',
         creationSource: row.creationSource ?? existing?.creationSource ?? { projectId: context.id,
-          seasonNumber: series?.settings?.seasonNumber ?? null, galleryStyleId },
+          seasonNumber: usage.settings?.seasonNumber ?? null, galleryStyleId },
         firstFormalBinding: row.firstFormalBinding ?? existing?.firstFormalBinding ?? { projectId: context.id,
-          seasonNumber: series?.settings?.seasonNumber ?? null, assetType: asset.category, assetId: asset.assetId },
+          seasonNumber: usage.settings?.seasonNumber ?? null, assetType: asset.category, assetId: asset.assetId },
         createdAt: existing?.createdAt ?? new Date(0).toISOString(),
         sourceReference: existing?.sourceReference ?? null,
         legacyAssetKey: `${asset.category}:${asset.assetId}` });
