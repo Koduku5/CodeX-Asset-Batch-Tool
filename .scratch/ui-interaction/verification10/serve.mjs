@@ -1,3 +1,8 @@
+import { createServer as createHttpServer } from 'node:http';
+import { createGalleryApiClient } from '../../../src/server/gallery-api-client.mjs';
+import { createGalleryGenerationConfigService } from '../../../src/server/gallery-generation-config-service.mjs';
+import { createGalleryApiGenerationService } from '../../../src/server/gallery-api-generation-service.mjs';
+import { handleGalleryGenerationConfigApiRoute } from '../../../src/server/routes/api/gallery-generation-config-api-route.mjs';
 import { createServer } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -26,13 +31,33 @@ for (const [i,a] of assets.entries()) {
   await put(projectRoot,sourcePath,photos[i]);
   await gallery.registerReceipt({projectId:'p',receipt:{imageId:`img-${hash(a.assetId)}`,assetId:a.assetId,assetKey:`characters:${a.assetId}`,assetType:'characters',assetName:a.assetName,sourcePath,backend:'imported',prompt:'已保存主图',promptSource:'exact',inputFingerprint:hash(a.assetId)}});
 }
-let presets=[{...DEFAULT_TURNAROUND_TEMPLATE},{id:'costume-detail',version:1,title:'服装细节',instruction:'依据当前主图绘制服装细节',outputPurpose:'服装细节',aspectRatio:'4:3'}];
-const revisions = createGalleryRevisionService({galleryService:gallery,resolveProjectRoot:async()=>projectRoot,materializeProjectRuntime:async()=>{},readPresetState:async()=>({activePresetId:'default',presets:[{id:'default',derivationPresets:presets}]})});
+const submitted=[]; let released=false;
+const remote=createHttpServer(async(req,res)=>{
+ const chunks=[];for await(const chunk of req)chunks.push(chunk);const bytes=Buffer.concat(chunks);
+ const send=(value)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify(value))};
+ if(req.url==='/api/v1/auth/login')return send({token:'fixture-token'});
+ if(req.url==='/api/v1/projects?owner=me')return send([{id:'project-api',name:'远端项目'}]);
+ if(req.url==='/api/v1/models')return send(['model-a','model-b'].map(id=>({id,name:id,capability:'image_generation'})));
+ if(req.url==='/api/v1/images/upload')return send({url:'/reference.png'});
+ if(req.url==='/api/v1/ai/image-gen'){submitted.push(JSON.parse(bytes));return send({task_id:`task-${submitted.length}`})}
+ if(req.url?.startsWith('/api/v1/ai/task-result/'))return send(released?{status:'completed',images:['/result.png']}:{status:'processing'});
+ if(req.url==='/result.png'){res.setHeader('content-type','image/png');return res.end(photos[1])}
+ res.statusCode=404;send({message:'unknown fixture route'});
+});
+await new Promise(resolve=>remote.listen(0,'127.0.0.1',resolve));
+const remoteUrl=`http://127.0.0.1:${remote.address().port}`;
+const apiClient=createGalleryApiClient({pollIntervalMs:100});
+const configuration=createGalleryGenerationConfigService({resolveProjectRoot:async()=>projectRoot,client:apiClient});
+const apiRunner=createGalleryApiGenerationService({resolveProjectRoot:async()=>projectRoot,configuration,client:apiClient});let presets=[{...DEFAULT_TURNAROUND_TEMPLATE},{id:'costume-detail',version:1,title:'服装细节',instruction:'依据当前主图绘制服装细节',outputPurpose:'服装细节',aspectRatio:'4:3'}];
+const revisions = createGalleryRevisionService({freezeExecution:configuration.freeze,apiRunner,galleryService:gallery,resolveProjectRoot:async()=>projectRoot,materializeProjectRuntime:async()=>{},readPresetState:async()=>({activePresetId:'default',presets:[{id:'default',derivationPresets:presets}]})});
 const handler=createGalleryApiRouteHandler(http);
 const server=await createServer({configFile:false,root,plugins:[react(),tailwindcss(),{name:'fixture-api',configureServer(server){server.middlewares.use(async(req,res,next)=>{
   const pathname=new URL(req.url,'http://localhost').pathname;
   try {
-    if(pathname==='/fixture/complete') {
+    if(pathname==='/fixture/api'){http.sendJson(res,200,{remoteUrl,submitted});return;}
+    if(pathname==='/fixture/release'){released=true;await apiRunner.wait({projectId:'p'});await gallery.reconcile({projectId:'p'});http.sendJson(res,200,{ok:true});return;}
+    if(pathname.includes('api-default')){http.sendJson(res,200,{ok:true,data:Object.fromEntries(['角色','生物','群演','场景','道具'].map(s=>[s,'fixture template']))});return;}
+    if(await handleGalleryGenerationConfigApiRoute({request:req,response:res,pathname,services:{ensureReady:async()=>{},galleryGenerationConfig:configuration},context:http}))return;    if(pathname==='/fixture/complete') {
       const queue=await readImageRevisionQueue(projectRoot);
       for(const item of queue.items) {
         const batches=(await revisions.listDerivationBatches({projectId:'p'})).batches;
@@ -47,4 +72,4 @@ const server=await createServer({configFile:false,root,plugins:[react(),tailwind
   }catch(e){http.sendJson(res,e.status??500,{ok:false,error:{code:e.code??'ERROR',message:e.message}});}
 });}}],resolve:{alias:{'@':resolve(root,'src/ui')}},server:{host:'127.0.0.1',port:4230,strictPort:true}});
 await server.listen(); console.log(`UI10 browser 4230, isolated root ${projectRoot}`);
-process.on('SIGINT',async()=>{await server.close(); await rm(projectRoot,{recursive:true,force:true});process.exit(0)});
+process.on('SIGINT',async()=>{await server.close(); remote.closeAllConnections(); remote.close(); await rm(projectRoot,{recursive:true,force:true});process.exit(0)});
