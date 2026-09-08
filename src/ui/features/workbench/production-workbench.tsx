@@ -6,12 +6,11 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 
 import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog"
 import { ProductionContentEditor, ProductionStageControl, productionContentStates, useProductionDrafts } from "./production-content-editors"
-import { AssetDetails } from "./production-workbench-evidence"
 import { categories, type ProductionWorkbenchAsset } from "./production-workbench-types"
 import { useProductionReview } from "./use-production-review"
 import { ProductionReviewPanel } from "./production-review-panel"
 import { QueuePairRelationDialog, ReviewActionDialog, type ReviewEditorAction } from "./production-review-actions"
-import { ProductionQueueAssetHeader } from "./production-queue-asset-header"
+import { ProductionQueueAssetCard } from "./production-queue-asset-card"
 export type { ProductionWorkbenchAsset, ProductionWorkbenchData } from "./production-workbench-types"
 
 export function ProductionWorkbench({ projectId, projectName, open, onOpenChange, returnFocusRef, onPublished }: {
@@ -26,7 +25,6 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   const [edit, setEdit] = React.useState<{ asset: ProductionWorkbenchAsset; initialIds: string[]; initialAction?: ReviewEditorAction; selectable?: boolean } | null>(null)
   const [pairIds, setPairIds] = React.useState<string[]>([])
   const [pairOpen, setPairOpen] = React.useState(false)
-  const [deleteAsset, setDeleteAsset] = React.useState<ProductionWorkbenchAsset | null>(null)
   const initialView = React.useRef(true)
   const [selected, setSelected] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState("")
@@ -75,18 +73,18 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
     if (saved) contentDrafts.discard("world")
     return saved
   }
-  const assetEditor = current && data?.production ? <ProductionContentEditor
-    key={current.key} title="制作说明" text={current.productionNotes}
-    status={{ ...(data.production.assetsByKey[current.key] ?? { state: "missing", canEdit: false, error: null }), ...(current.isReuse ? { canEdit: false } : {}) }}
-    readOnlyReason={current.isReuse ? "复用资产沿用来源制作说明，当前季不能改写。" : undefined}
-    draft={contentDrafts.drafts[`asset:${current.key}`]} busy={busy}
-    onChange={(change) => contentDrafts.update(`asset:${current.key}`, { text: current.productionNotes }, change)}
-    onDiscard={() => contentDrafts.discard(`asset:${current.key}`)}
+  const assetEditor = (asset: ProductionWorkbenchAsset) => data?.production ? <ProductionContentEditor
+    key={asset.key} title="制作说明" text={asset.productionNotes}
+    status={{ ...(data.production.assetsByKey[asset.key] ?? { state: "missing", canEdit: false, error: null }), ...(asset.isReuse ? { canEdit: false } : {}) }}
+    readOnlyReason={asset.isReuse ? "复用资产沿用来源制作说明，当前季不能改写。" : undefined}
+    draft={contentDrafts.drafts[`asset:${asset.key}`]} busy={busy}
+    onChange={(change) => contentDrafts.update(`asset:${asset.key}`, { text: asset.productionNotes }, change)}
+    onDiscard={() => contentDrafts.discard(`asset:${asset.key}`)}
     onSave={async () => {
-      const key = `asset:${current.key}`
+      const key = `asset:${asset.key}`
       const draft = contentDrafts.drafts[key]
       if (!draft) return false
-      const saved = await writeProduction("asset", { assetKey: current.key, text: draft.text })
+      const saved = await writeProduction("asset", { assetKey: asset.key, text: draft.text })
       if (saved) contentDrafts.discard(key)
       return saved
     }} /> : undefined
@@ -113,11 +111,6 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
           <label className="flex min-w-0 flex-1 items-center gap-2"><Search className="size-4 shrink-0 text-muted-foreground" /><Input aria-label="搜索制作队列" placeholder="搜索主体、造型或资产编号" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
           <select aria-label="制作队列类别" className="h-9 rounded-md border bg-background px-2 text-sm" value={category} onChange={(event) => setCategory(event.target.value)}><option value="all">全部类别</option>{Object.entries(categories).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
         </div>
-        {review?.canEdit && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-muted/15 px-3 py-2" aria-label="已选关系对象">
-          <span className="text-xs text-muted-foreground">{pairAssets.length ? `已选 ${pairAssets.length} / 2` : "按住 Shift 单击选择"}</span>
-          {pairAssets.map((asset) => <span key={asset.key} className="inline-flex max-w-full items-center gap-1 rounded-lg border bg-background py-1 pl-2 text-xs"><button type="button" className="min-w-0 break-words text-left" onClick={() => { setQuery(""); setCategory("all"); setSelected(asset.key) }}>{asset.assetName}</button><Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label={`取消选择：${asset.assetName}`} disabled={controlsDisabled} onClick={() => setPairIds((old) => old.filter((key) => key !== asset.key))}><X className="size-3" /></Button></span>)}
-          <Button type="button" className="ml-auto" variant="outline" size="sm" disabled={controlsDisabled || !pairAssets.length} onClick={() => pairAssets.length === 1 ? setEdit({ asset: pairAssets[0], initialIds: [pairAssets[0].draftAssetId!], selectable: true }) : setPairOpen(true)}>修正关系</Button>
-        </div>}
         {!loading && !error && !visible.length && <p className="p-10 text-center text-muted-foreground">{assets.length ? "当前筛选下没有资产。" : "还没有制作条目。完成资产分析或导入外部资产表后，可在这里核对。"}</p>}
         {!!visible.length && <div className="grid min-h-0 flex-1 md:grid-cols-[17rem_minmax(0,1fr)]">
           <nav className="max-h-64 space-y-4 overflow-y-auto border-b p-3 md:max-h-none md:border-r md:border-b-0" aria-label="主体与造型制作清单">
@@ -132,7 +125,16 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
               </button></div>)}</div>
             </section>)}
           </nav>
-          <div ref={detailPane} className="min-w-0 overflow-y-auto">{current && <AssetDetails asset={current} productionNotesSlot={assetEditor} headerSlot={<ProductionQueueAssetHeader key={current.key} asset={current} canEdit={!!review?.canEdit} busy={controlsDisabled} mutate={mutate} onDelete={() => setDeleteAsset(current)} onRelation={(action) => setEdit({ asset: current, initialIds: [current.draftAssetId!], initialAction: action })} />} />}</div>
+          <div ref={detailPane} className="min-w-0 overflow-y-auto p-4 sm:p-6">
+            <div className={pairAssets.length === 2 ? "grid items-start gap-4 lg:grid-cols-2" : "grid gap-4"} aria-label="完整队列资料卡">
+              {(pairAssets.length === 2 ? pairAssets : current ? [current] : []).map((asset) => <ProductionQueueAssetCard key={asset.key} asset={asset} canEdit={!!review?.canEdit} busy={controlsDisabled} mutate={mutate} productionNotes={assetEditor(asset)} />)}
+            </div>
+        {review?.canEdit && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-muted/15 px-3 py-2" aria-label="已选关系对象">
+          <span className="text-xs text-muted-foreground">{pairAssets.length ? `已选 ${pairAssets.length} / 2` : "按住 Shift 单击选择"}</span>
+          {pairAssets.map((asset) => <span key={asset.key} className="inline-flex max-w-full items-center gap-1 rounded-lg border bg-background py-1 pl-2 text-xs"><button type="button" className="min-w-0 break-words text-left" onClick={() => { setQuery(""); setCategory("all"); setSelected(asset.key) }}>{asset.assetName}</button><Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label={`取消选择：${asset.assetName}`} disabled={controlsDisabled} onClick={() => setPairIds((old) => old.filter((key) => key !== asset.key))}><X className="size-3" /></Button></span>)}
+          <Button type="button" className="ml-auto" variant="outline" size="sm" disabled={controlsDisabled || !pairAssets.length} onClick={() => pairAssets.length === 1 ? setEdit({ asset: pairAssets[0], initialIds: [pairAssets[0].draftAssetId!], selectable: true }) : setPairOpen(true)}>修正关系</Button>
+        </div>}
+          </div>
         </div>}
       </div>}
       {mode === "queue" && data?.production && <ProductionStageControl production={data.production} busy={controlsDisabled} hasUnsaved={contentDrafts.hasUnsaved} canConfirmLock={canConfirmLock} onGenerate={() => void writeProduction("generate")}
@@ -144,9 +146,6 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}><AlertDialogContent className="studio-control-theme dark"><AlertDialogTitle>还有未保存的制作内容</AlertDialogTitle><AlertDialogDescription>返回后，这些未保存的世界观或制作说明修改会丢弃。可以先继续编辑并保存。</AlertDialogDescription><AlertDialogFooter><AlertDialogCancel>继续编辑</AlertDialogCancel><Button variant="destructive" onClick={() => { contentDrafts.discard(); setConfirmDiscard(false); onOpenChange(false) }}>放弃未保存修改并返回</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
       {edit && review?.canEdit && <ReviewActionDialog asset={edit.asset} assets={assets} review={review} initialIds={edit.initialIds} initialAction={edit.initialAction} selectable={edit.selectable} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setEdit(null)} />}
       {pairOpen && review?.canEdit && pairAssets.length === 2 && <QueuePairRelationDialog assets={[pairAssets[0], pairAssets[1]]} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setPairOpen(false)} onEditAsset={(asset) => { setPairOpen(false); setEdit({ asset, initialIds: [asset.draftAssetId!], selectable: true }) }} />}
-      <AlertDialog open={!!deleteAsset} onOpenChange={(open) => { if (!open && !busy) setDeleteAsset(null) }}><AlertDialogContent className="studio-control-theme dark"><AlertDialogTitle>删除{deleteAsset?.assetName}？</AlertDialogTitle><AlertDialogDescription>仅从当前出图队列移除此项，保留剧本证据和系列历史。可以通过工作台的撤销恢复。</AlertDialogDescription>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}<AlertDialogFooter><AlertDialogCancel disabled={busy}>取消</AlertDialogCancel><Button variant="destructive" disabled={busy || !review?.canEdit} onClick={async () => {
-        if (deleteAsset?.draftAssetId && await mutate({ type: "delete", draftAssetId: deleteAsset.draftAssetId })) setDeleteAsset(null)
-      }}>{busy ? "正在删除…" : "确认删除此项"}</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
     </DialogContent>
   </Dialog>
 }
