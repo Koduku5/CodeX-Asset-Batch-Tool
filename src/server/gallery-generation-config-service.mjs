@@ -6,6 +6,7 @@ import { assertSafeTargetChain } from './software-workspace/path-safety.mjs';
 import { normalizeCanvasBaseUrl } from './intinify-canvas-service.mjs';
 import { validateGalleryExecutionSnapshot } from '../shared/gallery-execution-contract.mjs';
 import { GalleryApiExecutionError } from './gallery-api-client.mjs';
+import { withImagegenPoolTransaction } from '../../engine/scripts/lib/imagegen-pool-transaction.mjs';
 
 const fail = (code, message) => { throw new GalleryApiExecutionError(code, message); };
 export function createGalleryGenerationConfigService({ resolveProjectRoot, client }) {
@@ -18,7 +19,7 @@ export function createGalleryGenerationConfigService({ resolveProjectRoot, clien
     await assertSafeTargetChain(root, folder, '图库 API 配置');
     await mkdir(folder, { recursive: true });
     await assertSafeTargetChain(root, join(folder, 'configuration.json'), '图库 API 配置文件');
-    return { root, file: join(folder, 'configuration.json') };
+    return { root, folder, file: join(folder, 'configuration.json') };
   };
   const read = async (projectId) => {
     const path = await paths(projectId); let value;
@@ -35,7 +36,11 @@ export function createGalleryGenerationConfigService({ resolveProjectRoot, clien
   };
   const key = (projectId, baseUrl, username) => canonicalSha256([projectId, baseUrl, username]);
   const serial = (projectId, operation) => {
-    const result = (flights.get(projectId) ?? Promise.resolve()).catch(() => {}).then(operation);
+    const result = (flights.get(projectId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      const path = await paths(projectId);
+      return withImagegenPoolTransaction({ lockPath: join(path.folder, '.configuration.lock'),
+        lock: { kind: 'gallery_api_configuration', key: projectId, leaseMode: 'transient' }, operation });
+    });
     flights.set(projectId, result); return result.finally(() => { if (flights.get(projectId) === result) flights.delete(projectId); });
   };
   const get = async ({ projectId }) => {

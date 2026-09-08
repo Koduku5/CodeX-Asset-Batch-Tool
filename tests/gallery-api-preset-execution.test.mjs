@@ -14,10 +14,11 @@ import { readImageRevisionProgress } from '../engine/scripts/lib/image-revision/
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import { selectImageRevisionJob } from '../engine/scripts/lib/image-revision/job-selection.mjs';
 import { DEFAULT_TURNAROUND_TEMPLATE } from '../src/shared/derivation-preset-contract.mjs';
+import { summarizeRevisionBatches } from '../src/server/gallery/revision-supervisor-state.mjs';
 
 test('saved preset executes the frozen explicit API model and recovers remote task without duplicate generation or group registration', async (t) => {
   const f = await prepareStyleFixture(t);
-  const submitted = []; const uploads = []; let failPoll = true;
+  const submitted = []; const uploads = []; let failPoll = true; let terminalFailure = false;
   const server = createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks);
@@ -26,9 +27,10 @@ test('saved preset executes the frozen explicit API model and recovers remote ta
     if (req.url === '/api/v1/projects?owner=me') return send([{ id: 'remote-project', name: '测试远端项目' }]);
     if (req.url === '/api/v1/models') return send(['model-a', 'model-b'].map((id) => ({ id, name: id, capability: 'image_generation' })));
     if (req.url === '/api/v1/images/upload') { uploads.push(body); return send({ url: '/reference.png' }); }
-    if (req.url === '/api/v1/ai/image-gen') { submitted.push(JSON.parse(body)); return send({ task_id: 'remote-task-1' }); }
-    if (req.url === '/api/v1/ai/task-result/remote-task-1') {
+    if (req.url === '/api/v1/ai/image-gen') { submitted.push(JSON.parse(body)); return send({ task_id: `remote-task-${submitted.length}` }); }
+    if (req.url.startsWith('/api/v1/ai/task-result/remote-task-')) {
       if (failPoll) { failPoll = false; req.socket.destroy(); return; }
+      if (terminalFailure) { terminalFailure = false; return send({ status: 'failed' }); }
       return send({ status: 'completed', images: ['/result.png'] });
     }
     if (req.url === '/result.png') { res.setHeader('content-type', 'image/png'); return res.end(revisedPng); }
@@ -66,6 +68,7 @@ test('saved preset executes the frozen explicit API model and recovers remote ta
   assert.equal(submitted[0].image_size, '2K'); assert.equal(submitted[0].project_id, 'remote-project');
   assert.ok(uploads[0].includes(png));
   assert.equal(selectImageRevisionJob({ queue, progress }).selected, null);
+  assert.deepEqual(summarizeRevisionBatches(queue, progress).groups, []);
   // A fresh process-equivalent config service has metadata but no credentials.
   configuration = makeConfig();
   await assert.rejects(configuration.session({ projectId: 'p', snapshot: task.executionSnapshot }), { code: 'API_RECONNECT_REQUIRED' });
@@ -83,6 +86,20 @@ test('saved preset executes the frozen explicit API model and recovers remote ta
   assert.equal((await f.gallery.getStyle({ projectId: 'p', galleryStyleId: task.imageOwner.galleryStyleId })).currentImageId, f.imageId);
   runner.reconcile({ projectId: 'p' }); await runner.wait({ projectId: 'p' });
   assert.equal(submitted.length, 1);
+  terminalFailure = true;
+  const later = await createService(configuration).createDerivationBatch({ projectId: 'p', requestId: 'b'.repeat(32),
+    presetId: DEFAULT_TURNAROUND_TEMPLATE.id, items: [{ source: { imageId: f.imageId } }] });
+  runner.reconcile({ projectId: 'p' }); await runner.wait({ projectId: 'p' });
+  const laterTask = (await readImageRevisionQueue(f.root)).items.find((item) => item.batchId === later.batchId);
+  assert.equal((await readImageRevisionProgress(getImageRevisionPaths(f.root))).items[laterTask.imageId].failureCode, 'API_TASK_FAILED');
+  await runner.retry({ projectId: 'p', batchId: later.batchId }); await runner.wait({ projectId: 'p' });
+  assert.equal((await readImageRevisionProgress(getImageRevisionPaths(f.root))).items[laterTask.imageId].status, 'completed');
+  assert.equal(submitted.length, 3);
+  assert.equal(submitted[1].model_id, 'model-b'); assert.equal(submitted[2].model_id, 'model-b');
+  assert.notEqual(submitted[1].request_id, submitted[2].request_id);
+  await f.gallery.reconcile({ projectId: 'p' });
+  const versions = await f.gallery.getImageGroup({ projectId: 'p', groupId: task.imageOwner.productId });
+  assert.equal(1 + versions.historyVersions.length, 2);
   const saved = await readFile(join(f.root, '.ka/state/gallery-generation/configuration.json'), 'utf8');
   assert.ok(!saved.includes('never-persist-this') && !saved.includes('test-session-secret'));
   await f.unchanged();

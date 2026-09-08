@@ -9,6 +9,7 @@ import { readDerivationBatches } from '../../engine/scripts/lib/image-revision/d
 import { assertRevisionSourceUnchanged, ensureRevisionOutputParent, readRevisionOutputSnapshot } from '../../engine/scripts/lib/image-revision/file-contracts.mjs';
 import { makeGalleryReceipt, writeGalleryReceiptImmutable } from '../../engine/scripts/lib/image-revision/receipt-contracts.mjs';
 import { publishSeriesImage } from './storage/series-image-publication.mjs';
+import { MAX_IMAGE_REVISION_ATTEMPTS } from '../../engine/scripts/lib/image-revision/constants.mjs';
 
 export function createGalleryApiGenerationService({ resolveProjectRoot, configuration, client,
   withGalleryMutation = async (_id, operation) => operation(), onError = () => {} }) {
@@ -34,15 +35,15 @@ export function createGalleryApiGenerationService({ resolveProjectRoot, configur
     const progress = await readImageRevisionProgress(paths);
     state = progress.items[item.imageId]; assertProgressMatchesQueueItem(state, item);
     if (state?.status === 'completed' || state?.status === 'failed') return;
-    if (!state) await save({ status: 'generating', backend: 'api', batchId: item.batchId, imageId: item.imageId,
+    if (!state) await withGalleryMutation(projectId, () => save({ status: 'generating', backend: 'api', batchId: item.batchId, imageId: item.imageId,
       inputFingerprint: item.inputFingerprint, sourceSha256: item.sourceSha256, outputPath: item.outputPath,
-      configurationId: snapshot.configurationId, attempts: 1, api: {}, error: '', claimedAt: new Date().toISOString() });
+      configurationId: snapshot.configurationId, attempts: 1, api: {}, error: '', claimedAt: new Date().toISOString() }));
     try {
       const session = await configuration.session({ projectId, snapshot });
       const source = resolveRevisionSourcePath(paths, item.sourcePath);
       const sourceSnapshot = await assertRevisionSourceUnchanged(paths, item, source);
       const reference = { bytes: await readFile(source.absolute), sha256: item.sourceSha256 };
-      const result = await client.execute({ session, snapshot, executionId: item.imageId,
+      const result = await client.execute({ session, snapshot, executionId: `${item.imageId}:${state.attempts}`,
         prompt: item.effectivePrompt, aspectRatio: item.parameters.aspectRatio === 'inherit' ? snapshot.aspectRatio : item.parameters.aspectRatio,
         reference, checkpoint: state.api, saveCheckpoint: (api) => save({ api }),
         onStatus: (remote) => save({ remoteStatus: remote.status, queuePosition: remote.queuePosition }) });
@@ -72,7 +73,8 @@ export function createGalleryApiGenerationService({ resolveProjectRoot, configur
         await writeImageRevisionProgress(paths, latest);
       }));
     } catch (error) {
-      await save({ status: 'failed', terminal: true, retryable: false, error: String(error.message ?? 'API 出图失败').slice(0, 2000) });
+      await save({ status: 'failed', terminal: true, retryable: false, failureCode: error.code ?? 'API_CONNECTION_INTERRUPTED',
+        error: String(error.message ?? 'API 出图失败').slice(0, 2000) });
     }
   };
   const run = async ({ projectId }) => {
@@ -106,6 +108,8 @@ export function createGalleryApiGenerationService({ resolveProjectRoot, configur
     await mutate(paths, async () => {
       const progress = await readImageRevisionProgress(paths);
       for (const state of Object.values(progress.items)) if (state.backend === 'api' && state.batchId === batchId && state.status === 'failed') {
+        if (state.attempts >= MAX_IMAGE_REVISION_ATTEMPTS) continue;
+        if (state.failureCode === 'API_TASK_FAILED') { state.api = {}; state.attempts++; }
         state.status = 'generating'; state.error = ''; delete state.terminal; delete state.retryable;
       }
       await writeImageRevisionProgress(paths, progress);

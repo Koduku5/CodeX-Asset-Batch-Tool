@@ -159,6 +159,9 @@ export const assertProgressMatchesQueueItem = (state, item) => {
     state.inputFingerprint !== item.inputFingerprint ||
     state.sourceSha256 !== item.sourceSha256 ||
     state.outputPath !== item.outputPath
+    || ((state.backend === 'api' || item.executionSnapshot?.backend === 'api')
+      && (state.backend !== 'api' || item.executionSnapshot?.backend !== 'api'
+        || state.configurationId !== item.executionSnapshot.configurationId))
   ) {
     throw new Error(`返修队列项已变化，禁止覆盖旧进度：${item.imageId}`);
   }
