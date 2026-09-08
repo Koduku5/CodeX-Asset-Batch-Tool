@@ -21,6 +21,8 @@ import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-la
 import { fileURLToPath } from 'node:url';
 import { createImageRevisionQueueItems, validateImageRevisionQueueItem } from '../engine/scripts/lib/image-revision/queue-contracts.mjs';
 import { getImageDerivationPreset, makeImageDerivationPresetSnapshot } from '../engine/scripts/lib/image-revision/derivation-presets.mjs';
+import { createProductionWorkbenchOperations } from '../src/server/production-workbench-operations.mjs';
+import { readProductionWorkbench } from '../src/server/production-workbench-service.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const revisedPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
@@ -182,6 +184,15 @@ for (const source of ['internal', 'external']) test(`${source} project keeps rev
       materializeProjectRuntime: async () => {}, parseWorkbook: async () => ({ version: 1, source: 'external-workbook',
         filename: '资产.xlsx', sha256: hash('workbook'), registeredAt: new Date().toISOString(), ...parsed }) });
     await registration.registerWorkbook({ projectId: 'p', filename: '资产.xlsx', stream: Readable.from(['workbook']) });
+    await assert.rejects(buildQueue(f), /PRODUCTION_REVIEW_REQUIRED/u, 'imported content must be reviewed before preparing images');
+    const project = { projectId: 'p', projectRoot: f.root, displayName: '外部图库验收' };
+    const operations = createProductionWorkbenchOperations({ workspace: {
+      workspaceRoot: dirname(f.root), getProject: async () => project,
+    }, supervisor: {}, delivery: {} });
+    const data = await readProductionWorkbench(project);
+    const locked = await operations.lock({ projectId: 'p', operationId: 'review-external-gallery',
+      expectedRevision: data.production.revision });
+    assert.equal(locked.production.lock.state, 'published');
   }
   const queue = await buildQueue(f);
   const register = async (index, parentImageId = null) => {
