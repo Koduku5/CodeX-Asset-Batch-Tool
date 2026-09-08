@@ -122,6 +122,8 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
       assert.ok(external.assets.every((asset) => !asset.isReuse && asset.occurrences.length === 0
         && asset.importanceEvidence.length === 0 && asset.scriptEvidence.length === 0));
       assert.equal(external.worldOverview, null);
+      await rm(externalPaths.formalAssets);
+      await assert.rejects(readProductionWorkbench(externalProject), { code: 'FORMAL_ASSETS_STATE_INVALID' });
   });
   await t.test('GET route returns the frozen envelope and rejects mutations without invoking pipeline actions', async () => {
     const response = {};
