@@ -131,6 +131,7 @@ export const generateWorldOverview = async ({
   runWorldTurn,
   reconcileWorldOperation,
   reconcileWorldTurn,
+  generationTarget = null,
   authorizeNewWork = async (operation) => (
     typeof operation === 'function' ? operation() : undefined
   ),
@@ -144,12 +145,18 @@ export const generateWorldOverview = async ({
   if (typeof operationId !== 'string' || !operationId.trim()) {
     fail('INVALID_OPERATION_ID', '世界观 operationId 格式无效');
   }
-  const seal = await new IdentitySealStore(projectRoot).readCurrent();
+  // The workbench supplies an immutable generation basis and an isolated store.
+  // It does not publish an identity seal or make the review draft read-only.
+  const seal = generationTarget?.approved ?? await new IdentitySealStore(projectRoot).readCurrent();
   if (seal === null) {
     fail('WORLD_OVERVIEW_IDENTITY_NOT_SEALED', '全部归并与人工审核封存正式 ID 后才能生成世界观');
   }
+  if (generationTarget && (seal.sourceFingerprint !== document.sourceFingerprint
+    || !generationTarget.store || !Array.isArray(seal.assets) || !Array.isArray(seal.occurrenceFacts))) {
+    fail('WORLD_OVERVIEW_SOURCE_MISMATCH', '制作内容生成基准不属于当前剧本');
+  }
   const sourceSeal = Object.freeze({ sealId: seal.sealId, sealHash: seal.sealHash });
-  const store = new WorldOverviewStore(projectRoot, { maybeFault: worldMaybeFault });
+  const store = generationTarget?.store ?? new WorldOverviewStore(projectRoot, { maybeFault: worldMaybeFault });
   const committed = await store.readForOperation({
     operationId,
     sourceFingerprint: document.sourceFingerprint,

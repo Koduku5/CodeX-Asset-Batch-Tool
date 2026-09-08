@@ -18,6 +18,8 @@ import { exactKeys, MERGE_REVIEW_REASONS, sameJson } from './first-merge-contrac
 import { assertPartitionChainForPlan } from './merge-block-runner.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
+import { readProductionContent } from '../production-workbench-storage.mjs';
+import { productionJobIsRunning } from '../production-workbench-content.mjs';
 import { withIdentityReviewOwner } from './merge-lock-execution.mjs';
 import { readSeriesNumberingContext } from './series-run.mjs';
 import { applyReviewRelationshipCommand, assertReuseWritable, detachReviewEntity } from './identity-review-relations.mjs';
@@ -317,9 +319,14 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
   return { assets, deletedCandidateIds, touchedCandidateIds, resolvedConflictTypes };
 };
 
-const assertReviewIsMutable = async (projectRoot) => {
+const assertReviewIsMutable = async (projectRoot, document) => {
   if (await new IdentitySealStore(projectRoot).readCurrent() !== null) {
     fail('IDENTITY_REVIEW_ALREADY_SEALED', '正式视觉资产身份已经封存，draft 不得继续修改');
+  }
+  const content = await readProductionContent(projectRoot);
+  if (content?.authority === `screenplay:${document.sourceFingerprint}`
+    && (productionJobIsRunning(content.job) || content.job?.outcomeUnknown)) {
+    fail('PRODUCTION_CONTENT_BUSY', '制作内容正在生成或等待原任务核对，结束后可继续修改资产关系');
   }
 };
 
@@ -358,7 +365,7 @@ export const applyIdentityReviewCommand = async ({
     fail('INVALID_OPERATION_ID', '审核 operationId 格式无效');
   }
   return withIdentityReviewOwner(projectRoot, operationId, async () => {
-    await assertReviewIsMutable(projectRoot);
+    await assertReviewIsMutable(projectRoot, document);
     const authority = await loadReviewAuthority({ projectRoot, document, maybeFault });
     const source = await authority.store.readRevision(sourceRevision);
     if (!sameJson(source.sourcePartition, sourceReference(authority.partition))) {
@@ -406,7 +413,7 @@ export const undoIdentityReview = async ({
     fail('INVALID_OPERATION_ID', '审核 operationId 格式无效');
   }
   return withIdentityReviewOwner(projectRoot, operationId, async () => {
-    await assertReviewIsMutable(projectRoot);
+    await assertReviewIsMutable(projectRoot, document);
     const authority = await loadReviewAuthority({ projectRoot, document, maybeFault });
     const source = await authority.store.readRevision(sourceRevision);
     const undoReference = Object.hasOwn(source, 'undoReference') ? source.undoReference : source.parentReference;
