@@ -17,9 +17,9 @@ export function reviewCaseActions(review: ProductionReview, current: ReviewCase,
   const assign = pair && compatible && anchor ? { type: "assign_entity", draftAssetId: anchor.draftAssetId,
     ...(other ? { targetDraftAssetId: other.draftAssetId } : { entityId: historical!.entityId }) } : null
   const pairEditable = pair && editable.length === 2 && compatible
-  return { anchor, editable, assign, pairEditable,
+  return { anchor, editable, assign, pairEditable, independent: pair && anchor ? { type: "keep_independent", draftAssetIds: [anchor.draftAssetId] } : null, otherName: other?.assetName ?? historical?.assetName ?? "",
     targetName: other?.entityName ?? historical?.assetName ?? "",
-    disabledReason: !pair ? "请先保存明确的两方对照。" : !compatible ? "双方类别或实体归属尚不明确，暂不能直接归并。" : !pairEditable ? "对照包含历史来源；不能拆改来源实体或合并来源造型。" : null }
+    disabledReason: !pair ? "请先保存明确的两方对照。" : !compatible ? "双方类别或实体归属尚不明确，暂不能直接归并。" : !pairEditable ? "对照对象来自历史来源；当前操作只修改正在处理的本季条目，不能合并来源造型。" : null }
 }
 
 export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, onQueue }: {
@@ -54,15 +54,21 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
       {review.canEdit && anchor && <div className="flex flex-wrap gap-2"><select aria-label="选择对照条目" className="min-h-10 min-w-0 flex-1 rounded-lg border bg-background px-3 text-sm" value={counterpart} onChange={(event) => setCounterpart(event.target.value)} disabled={busy}><option value="">从完整清单选择对照对象</option>{assets.filter((asset) => asset.draftAssetId && !current.draftAssetIds.includes(asset.draftAssetId)).map((asset) => <option key={asset.key} value={asset.draftAssetId!}>{asset.assetName} · {asset.entityName}</option>)}</select><Button variant="outline" disabled={busy || !counterpart} onClick={() => void mutate({ type: "compare", draftAssetId: anchor.draftAssetId, otherDraftAssetId: counterpart })}><GitCompareArrows />保存对照</Button></div>}
     </section>}
     <div className={`grid min-h-0 flex-1 overflow-y-auto ${genuineComparison ? "md:grid-cols-2" : "grid-cols-1"}`} aria-label="疑点双方资料对照">
-      {current.sides.map((side, index) => <div key={side.key} className="min-h-0 min-w-0 border-b md:overflow-y-auto md:border-r md:last:border-r-0"><header className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b bg-background px-4 py-3"><span className="text-sm font-semibold">{genuineComparison ? `对照 ${index + 1}` : "待核对条目"}</span></header><IdentityReviewSide side={side} /></div>)}
+      {current.sides.map((side) => {
+        const isSubject = Boolean(anchor && side.draftAssetId === anchor.draftAssetId)
+        return <div key={side.key} className={`min-h-0 min-w-0 border-b md:overflow-y-auto md:border-r md:last:border-r-0 ${isSubject ? "ring-2 ring-inset ring-primary/60" : ""}`}>
+          <header className={`sticky top-0 z-10 border-b px-4 py-3 ${isSubject ? "bg-accent" : "bg-background"}`}><p className="whitespace-normal break-words text-sm font-semibold">{isSubject ? `正在处理：${anchor!.assetName}` : `对照对象：${side.assetName}`}</p>{!isSubject && !side.draftAssetId && <p className="mt-1 text-xs text-muted-foreground">历史来源 · 不修改来源资料</p>}</header>
+          <IdentityReviewSide side={side} />
+        </div>
+      })}
     </div>
     {review.canEdit && <footer className="shrink-0 space-y-2 border-t bg-background p-3">
       {actions.assign && anchor && <p className="text-xs text-muted-foreground">认定同一实体后，“{anchor.assetName}”归入“{actions.targetName}”，各自造型保留。</p>}
       {actions.disabledReason && <p className="text-xs text-muted-foreground">{actions.disabledReason}</p>}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" disabled={busy || !actions.pairEditable} onClick={() => void mutate({ type: "keep_independent", draftAssetIds: actions.editable.map((asset) => asset.draftAssetId) })}>不同实体</Button>
-        <Button variant="outline" disabled={busy || !actions.assign} onClick={() => { if (actions.assign) void mutate(actions.assign) }}>同一实体、不同造型</Button>
-        <Button disabled={busy || !actions.pairEditable} onClick={() => { if (anchor) onEdit(anchor, current.draftAssetIds, "merge") }}>合并为同一造型</Button>
+        <Button variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal break-words text-left" disabled={busy || !actions.independent} onClick={() => { if (actions.independent) void mutate(actions.independent) }}>将{anchor?.assetName ?? "当前条目"}保留为独立实体</Button>
+        <Button variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal break-words text-left" disabled={busy || !actions.assign} onClick={() => { if (actions.assign) void mutate(actions.assign) }}>将{anchor?.assetName ?? "当前条目"}归入{actions.targetName || "对照实体"}</Button>
+        <Button className="h-auto min-h-9 max-w-full whitespace-normal break-words text-left" disabled={busy || !actions.pairEditable} onClick={() => { if (anchor) onEdit(anchor, current.draftAssetIds, "merge") }}>将{anchor?.assetName ?? "当前条目"}与{actions.otherName || "对照条目"}合并</Button>
       </div>
     </footer>}
   </div>

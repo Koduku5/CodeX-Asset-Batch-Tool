@@ -49,8 +49,13 @@ test('review UI renders saved opposing evidence completely without guessing anot
     assert.ok(multipleHtml.includes('第 1 组 / 共 2 组'));
     assert.ok(multipleHtml.includes('上一组'));
     assert.ok(multipleHtml.includes('下一组'));
-    for (const label of ['不同实体', '同一实体、不同造型', '合并为同一造型']) assert.equal((html.match(new RegExp(label, 'g')) ?? []).length, 1);
+    for (const label of ['将小明保留为独立实体', '将小明归入黑帽子', '将小明与黑帽子合并']) assert.equal((html.match(new RegExp(label, 'g')) ?? []).length, 1);
     assert.equal(html.includes('处理这组关系'), false);
+    assert.ok(html.includes('正在处理：小明'));
+    assert.ok(html.includes('对照对象：黑帽子'));
+    assert.equal(html.includes('对照 1'), false);
+    assert.equal(html.includes('对照 2'), false);
+    assert.deepEqual(reviewCaseActions(review, review.cases[0], assets).independent, { type: 'keep_independent', draftAssetIds: ['ming'] }, 'independence never changes the comparison asset');
     assert.deepEqual(reviewCaseActions(review, review.cases[0], assets).assign, { type: 'assign_entity', draftAssetId: 'ming', targetDraftAssetId: 'hat' });
     assert.equal(html.includes('修正关系'), false, 'comparison sides are read-only');
     assert.equal(html.includes('确认“'), false, 'a case is resolved as a relationship, not a vague single-side confirmation');
@@ -75,6 +80,7 @@ test('review UI renders saved opposing evidence completely without guessing anot
     historical.cases[0].sides[1].entityId = 'historical-entity';
     historical.entityTargets = [{ key: 'history', entityId: 'historical-entity', category: 'characters', draftAssetIds: [], visuals: [] }];
     const allowed = reviewCaseActions(historical, historical.cases[0], assets);
+    assert.deepEqual(allowed.independent, { type: 'keep_independent', draftAssetIds: ['ming'] }, 'only current-season subject changes against history');
     assert.equal(allowed.pairEditable, false, 'history cannot be detached or merged as two editable local rows');
     assert.deepEqual(allowed.assign, { type: 'assign_entity', draftAssetId: 'ming', entityId: 'historical-entity' });
     historical.entityTargets = [];
@@ -89,7 +95,7 @@ test('review UI renders saved opposing evidence completely without guessing anot
     assert.ok(missingHtml.includes('选择对照条目'));
     assert.ok(missingHtml.includes('保存对照'));
     assert.equal(missingHtml.includes('黑帽子第三十集再出场'), false);
-    const button = missingHtml.match(/<button[^>]+disabled=""[^>]*>[\s\S]*?合并为同一造型/)?.[0];
+    const button = missingHtml.match(/<button[^>]+disabled=""[^>]*>[\s\S]*?将小明与对照条目合并/)?.[0];
     assert.ok(button, 'case processing is unavailable until a real counterpart is saved');
   } finally { await server.close(); }
 });
