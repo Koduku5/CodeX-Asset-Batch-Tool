@@ -24,15 +24,18 @@ test('review UI renders saved opposing evidence completely without guessing anot
   const server = await createServer({ configFile: false, appType: 'custom', logLevel: 'silent', plugins: [react()],
     root: resolve('.'), resolve: { alias: { '@': resolve('src/ui') } }, server: { middlewareMode: true, watch: null } });
   try {
-    const { ProductionReviewPanel, reviewSideAsset, reviewCaseActions } = await server.ssrLoadModule('/src/ui/features/workbench/production-review-panel.tsx');
+    const { ProductionReviewPanel, reviewCaseActions } = await server.ssrLoadModule('/src/ui/features/workbench/production-review-panel.tsx');
     const { assets, review } = fixture();
     const render = (value) => renderToStaticMarkup(createElement(ProductionReviewPanel, { ...value, busy: false,
       mutate: async () => true, onEdit() {}, onQueue() {} }));
     const html = render({ assets, review });
-    for (const name of ['小明', '黑帽子']) for (const suffix of ['第一次出场', '第三十集再出场', '剧情支撑末段', '完整制作说明末段']) {
+    for (const name of ['小明', '黑帽子']) for (const suffix of ['第一次出场', '第三十集再出场']) {
       assert.ok(html.includes(`${name}${suffix}`), `missing ${name}${suffix}`);
     }
-    assert.ok(html.includes('复用 · 生产资料只读'));
+    for (const hidden of ['完整制作说明末段', '剧情支撑末段', '剧情原因', '伤疤位置', '复用 · 生产资料只读']) assert.equal(html.includes(hidden), false, `identity review excludes ${hidden}`);
+    assert.ok(html.includes('原记录未保存具体疑点说明'));
+    assert.ok(html.includes('身份待核对'));
+    assert.equal(html.includes('主体：'), false);
     assert.equal(html.includes('无关同名角色'), false, 'only backend sides enter the comparison');
     assert.equal(html.includes('锁定出图队列'), false);
     assert.equal(html.includes('生成世界观'), false);
@@ -41,9 +44,20 @@ test('review UI renders saved opposing evidence completely without guessing anot
     assert.deepEqual(reviewCaseActions(review, review.cases[0], assets).assign, { type: 'assign_entity', draftAssetId: 'ming', targetDraftAssetId: 'hat' });
     assert.equal(html.includes('修正关系'), false, 'comparison sides are read-only');
     assert.equal(html.includes('确认“'), false, 'a case is resolved as a relationship, not a vague single-side confirmation');
-    const candidateSide = { ...review.cases[0].sides[0], draftAssetId: null, key: 'unbound-side', evidenceUnavailableReason: '来源尚无可定位原文' };
-    assert.equal(reviewSideAsset(candidateSide, assets).evidenceUnavailableReason, '来源尚无可定位原文');
-    assert.equal(reviewSideAsset(candidateSide, assets).productionNotes, '', 'unbound counterpart does not inherit similarly named asset content');
+    const { IdentityReviewSide } = await server.ssrLoadModule('/src/ui/features/workbench/identity-review-side.tsx');
+    const side = { ...review.cases[0].sides[0], observedName: '小明', identityEvidence: [{ text: '黑帽男子摘帽，说我就是小明。', episodeIndex: 30 }],
+      aliases: [{ name: '黑帽男子', evidence: [{ text: '他们叫他黑帽男子。', episodeIndex: 3 }] }, { name: '无依据别名', evidence: [] }] };
+    const focused = renderToStaticMarkup(createElement(IdentityReviewSide, { side }));
+    assert.ok(focused.includes('黑帽男子摘帽，说我就是小明。'));
+    assert.ok(focused.includes('他们叫他黑帽男子。'));
+    assert.equal(focused.includes('无依据别名'), false);
+    assert.ok(focused.includes('全部集数 · 2 条'));
+    assert.ok(focused.includes('第 30 集 · 1 条'));
+    assert.equal(focused.includes('<details open'), false, 'evidence and appearance start collapsed');
+    const { AssetDetails } = await server.ssrLoadModule('/src/ui/features/workbench/production-workbench-evidence.tsx');
+    const full = renderToStaticMarkup(createElement(AssetDetails, { asset: assets[0] }));
+    assert.ok(full.includes('完整制作说明末段'));
+    assert.ok(full.includes('剧情支撑末段'));
 
     const historical = structuredClone(review);
     historical.cases[0].draftAssetIds = ['ming'];
