@@ -1586,16 +1586,16 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 }
 #prompt-studio-drawer .prompt-route-workspace .prompt-support-surface [data-slot="select-trigger"],
 #prompt-studio-drawer .prompt-route-workspace .prompt-support-surface .prompt-paper [data-slot="select-trigger"] {
-  color-scheme: light;
-  background: #efedf6;
-  border-color: #c1bdd4;
-  color: #252534;
-  --muted-foreground: #62617b;
+  color-scheme: dark;
+  background: #62627c;
+  border-color: #85859c;
+  color: #f2f3fa;
+  --muted-foreground: #d0d2e3;
 }
 #prompt-studio-drawer .prompt-route-workspace .prompt-support-surface [data-slot="select-trigger"]:is(:hover, [data-state="open"]),
 #prompt-studio-drawer .prompt-route-workspace .prompt-support-surface .prompt-paper [data-slot="select-trigger"]:is(:hover, [data-state="open"]) {
-  background: #fff;
-  border-color: #a9bffc;
+  background: #70708a;
+  border-color: #a0a0b8;
 }
 .prompt-route-editor {
   container: route-editor / inline-size;
