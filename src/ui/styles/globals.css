@@ -1255,9 +1255,9 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   color-scheme: light;
   background: linear-gradient(
     125deg,
-    #c6cde6 0%,
-    #c9c8de 48%,
-    #d3c2db 100%
+    #cfd5e5 0%,
+    #d3d4e1 48%,
+    #d9d2e0 100%
   );
   border-color: rgb(162 189 255 / 80%);
   -webkit-backdrop-filter: none;
