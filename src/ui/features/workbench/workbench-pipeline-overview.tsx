@@ -5,6 +5,7 @@ import { WorkbenchStageCard } from "@/features/workbench/workbench-stage-card"
 import { type StageTimingDisplay, useProjectStageTimingDisplay } from "@/features/workbench/use-workbench-stage-timings"
 import type { JsonRecord } from "@/features/workbench/workbench-types"
 import { cn } from "@/lib/utils"
+import { stageInteractionDisabled } from "./production-pipeline-presentation.mjs"
 
 export type WorkbenchPipelineOverviewStudio = {
   activeProjectAvailable: boolean
@@ -39,6 +40,7 @@ export type WorkbenchPipelineOverviewStudio = {
   pause: () => void
   start: () => void
   runtimeControls?: React.ReactNode
+  idleEntry?: { label: string; activate: () => void }
 }
 
 export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelineOverviewStudio }) {
@@ -49,7 +51,7 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
     showSummaryProgressPercent, showVisualSpecsCard, stageTimingDisplay, start,
     startTaskAction, startTaskAllowed, startTaskIntent, summaryProgress,
     visualSpecsTask, screenplayTaskControl,
-    activateStage, cancel, runtimeControls,
+    activateStage, cancel, runtimeControls, idleEntry,
   } = studio
   const { activeStageElapsedSeconds, stageElapsedSeconds } = (
     useProjectStageTimingDisplay(stageTimingDisplay, activeProjectId, activePipelineStageId)
@@ -59,15 +61,17 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
   const taskRunning = screenplayTaskControl?.running
     ?? (pipelineActuallyRunning || pauseTaskAllowed)
   const effectiveStartIntent = screenplayTaskControl?.intent ?? startTaskIntent
+  const nextEntry = effectiveStartIntent === "recover" ? undefined : idleEntry
+  const startLabel = nextEntry?.label ?? (effectiveStartIntent === "recover" ? "恢复完成状态"
+    : effectiveStartIntent === "start" ? "开始任务" : effectiveStartIntent === "resume" ? "继续任务" : "暂无可执行任务")
   const taskLabel = taskRunning
     ? "暂停任务"
-    : effectiveStartIntent === "recover"
-      ? "恢复完成状态"
-      : effectiveStartIntent === "start" ? "开始任务" : effectiveStartIntent === "resume" ? "继续任务" : "暂无可执行任务"
+    : startLabel
   const taskDisabled = taskRunning
     ? screenplayTaskControl
       ? !screenplayTaskControl.canPause || screenplayTaskControl.busy
       : !pauseTaskAllowed || busyAction === "pause-task"
+    : nextEntry ? !activeProjectAvailable || Boolean(busyAction) || Boolean(screenplayTaskControl?.busy)
     : screenplayTaskControl
       ? !screenplayTaskControl.canStart || screenplayTaskControl.busy
       : true
@@ -83,7 +87,7 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
             type="button"
             data-state={taskRunning ? "running" : "paused"}
             className={cn("command-task-toggle", taskRunning && "is-running")}
-            onClick={taskRunning ? pause : start}
+            onClick={taskRunning ? pause : nextEntry?.activate ?? start}
             disabled={taskDisabled}
             aria-label={taskLabel}
           >
@@ -93,7 +97,7 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
                 <span className={cn(taskRunning && "is-visible")}><Pause /></span>
               </>}
             </span>
-            <span className="command-task-toggle-copy" aria-hidden="true"><span className={cn("command-task-toggle-stack", taskRunning && "is-running")}><span>{effectiveStartIntent === "recover" ? "恢复完成状态" : effectiveStartIntent === "start" ? "开始任务" : "继续任务"}</span><span>暂停任务</span></span></span>
+            <span className="command-task-toggle-copy" aria-hidden="true"><span className={cn("command-task-toggle-stack", taskRunning && "is-running")}><span>{startLabel}</span><span>暂停任务</span></span></span>
           </button>
           {screenplayTaskControl && cancel && (
             <button
@@ -110,10 +114,10 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
       </div>
 
       <div className="command-stages">
-        <div className="grid grid-cols-6 gap-[10px]">
+        <div className="grid grid-cols-3 gap-[10px] xl:grid-cols-6">
           {showVisualSpecsCard && (
             <div className="col-span-6 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs" aria-live="polite">
-              <p className="font-semibold text-foreground">当前阶段：资产设定生成中</p>
+              <p className="font-semibold text-foreground">当前阶段：制作说明生成中</p>
               <p className="mt-1 text-muted-foreground">
                 正在处理：{visualSpecsTask?.assetId
                   ? `当前${visualSpecsTask.sheetName ?? "资产"} ${visualSpecsTask.assetId}`
@@ -133,13 +137,7 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
                 activePipelineStageId={activePipelineStageId}
                 activeStageElapsedSeconds={activeStageElapsedSeconds}
                 completedElapsedSeconds={completedElapsedSeconds}
-                interactionDisabled={
-                  projectBusy
-                  || Boolean(busyAction)
-                  || stage.state === "complete"
-                  || stage.state === "skipped"
-                  || stage.state === "registered"
-                }
+                interactionDisabled={stage.state === "skipped" || stageInteractionDisabled(stage, { projectBusy, busyAction })}
                 onActivate={activateStage}
                 pipelineActuallyRunning={pipelineActuallyRunning}
                 stage={stage}

@@ -49,8 +49,8 @@ export function useScreenplayPipelinePresentation({
       const copy = {
         split: ["剧本切分", "正在生成逐集结构化 JSON"],
         "world-overview": ["世界观总览", "正在生成世界观总览"],
-        "asset-visual-specs": ["资产设定", "正在生成制作说明并发布当前正式资产 JSON"],
-        excel: ["Excel 制表", "正在从当前正式资产 JSON 生成 Excel"],
+        "asset-visual-specs": ["制作说明", "正在生成制作说明，完成后请核对并锁定"],
+        excel: ["核验", "正在保存已核对的出图队列并导出资产表"],
         delivery: ["交付收尾", "正在依次生成世界观、制作说明、当前正式资产 JSON 与最终 Excel"],
       }[stageBusy] ?? ["剧本资产流程", "正在处理当前阶段"]
       onProgressChange?.({

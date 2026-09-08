@@ -19,6 +19,8 @@ import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
 import { WorkbenchAssetDashboard } from "@/features/workbench/workbench-asset-dashboard"
 import { AssetImportanceProvider } from "@/features/workbench/asset-importance-panel"
 import { ProductionWorkbench } from "@/features/workbench/production-workbench"
+import { useProductionPipelineStatus } from "./use-production-pipeline-status"
+import { productionPipelineStages, stageOpensProductionWorkbench } from "./production-pipeline-presentation.mjs"
 import { WorkbenchCommandInspector } from "@/features/workbench/workbench-command-inspector"
 import { WorkbenchCommandSidebar } from "@/features/workbench/workbench-command-sidebar"
 import { WorkbenchDestinationSurfaces } from "@/features/workbench/workbench-destination-surfaces"
@@ -165,11 +167,12 @@ export default function App() {
     setBusyAction,
     runTask,
     openGenerationDock: () => setGenerationDockOpen(true),
+    openProductionWorkbench: () => setQueueWorkbenchOpen(true),
   })
   const {
     activeProjectIsIsolated,
     currentStageLabel,
-    displayPipelineStages,
+    displayPipelineStages: observedPipelineStages,
     pendingAssetCount,
     pendingAssetsReady,
     screenplaySource,
@@ -191,6 +194,8 @@ export default function App() {
     snapshotAvailable,
     snapshotStale,
   })
+  const productionStatus = useProductionPipelineStatus(activeProjectId, queueWorkbenchOpen)
+  const displayPipelineStages = productionPipelineStages(observedPipelineStages, productionStatus.data, productionStatus)
   const visibleTask = deriveVisibleWorkbenchTask({ snapshot, activeTask })
   const assetCompletion = useWorkbenchAssetCompletion({
     adapter: galleryAdapter,
@@ -357,7 +362,17 @@ export default function App() {
                   summaryProgress,
                   visualSpecsTask,
                   screenplayTaskControl: screenplayRuntime.controlsActive ? screenplayRuntime.taskControl ?? undefined : undefined,
-                  activateStage: screenplayRuntime.activateStage,
+                  idleEntry: productionStatus.data?.assets.length ? {
+                    label: productionStatus.data.production?.lock?.state === "published" ? "配置出图" : "出图队列检查编辑",
+                    activate: () => {
+                      if (productionStatus.data?.production?.lock?.state === "published") setGenerationDockOpen(true)
+                      else setQueueWorkbenchOpen(true)
+                    },
+                  } : undefined,
+                  activateStage: (stage: JsonRecord) => {
+                    if (stageOpensProductionWorkbench(stage)) setQueueWorkbenchOpen(true)
+                    else screenplayRuntime.activateStage(stage)
+                  },
                 }}
               />
 

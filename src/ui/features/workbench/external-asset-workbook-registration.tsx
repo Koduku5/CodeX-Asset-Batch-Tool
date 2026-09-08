@@ -87,8 +87,8 @@ export function useExternalAssetWorkbookRegistration({
         isProjectCurrent: registrationTargetIsCurrent,
       })
       notify(configurationOpened
-        ? `已注册 ${result.registration.assetCount} 条外部资产；已进入 Prompt 配置`
-        : `已为原项目注册 ${result.registration.assetCount} 条外部资产；项目选择状态已变化，未打开 Prompt 配置`, configurationOpened ? undefined : "warning")
+        ? `已导入 ${result.registration.assetCount} 条外部资产；请检查表内资料并锁定出图队列`
+        : `已为原项目导入 ${result.registration.assetCount} 条外部资产；返回该项目后可在出图队列检查编辑中核对`, configurationOpened ? undefined : "warning")
       return true
     } catch (error) {
       const details = validationErrorsFrom((error as { details?: unknown })?.details)

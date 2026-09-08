@@ -13,7 +13,7 @@ test('one shared descriptor owns stage order, labels, actions and prerequisites'
     'split', 'analysis', 'world-overview', 'asset-visual-specs', 'excel', 'generation'
   ]);
   assert.deepEqual(PIPELINE_STAGE_DESCRIPTORS.map(({ label }) => label), [
-    '剧本切分', '分析与消解', '世界观总览', '资产设定', 'Excel 制表', '资产出图'
+    '剧本切分', '资产提取与消解', '世界观总览', '制作说明', '核验', '资产出图'
   ]);
   assert.deepEqual(
     PIPELINE_STAGE_DESCRIPTORS.find(({ id }) => id === 'asset-visual-specs').prerequisiteIds,

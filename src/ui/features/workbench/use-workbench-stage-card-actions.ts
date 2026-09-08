@@ -2,6 +2,7 @@ import * as React from "react"
 
 import { useExternalAssetWorkbookRegistration } from "@/features/workbench/external-asset-workbook-registration"
 import { upstreamPipelineStageIsDisabled } from "@/features/workbench/upstream-pipeline-gate.mjs"
+import { stageOpensProductionWorkbench } from "./production-pipeline-presentation.mjs"
 import type { JsonRecord, ToastState } from "@/features/workbench/workbench-types"
 
 export function useWorkbenchStageCardActions({
@@ -14,6 +15,7 @@ export function useWorkbenchStageCardActions({
   setBusyAction,
   runTask,
   openGenerationDock,
+  openProductionWorkbench,
 }: {
   activeProjectId: string | null
   externalAssetWorkbookEntryEnabled: boolean
@@ -24,6 +26,7 @@ export function useWorkbenchStageCardActions({
   setBusyAction: (action: string | null) => void
   runTask: (action: string) => unknown
   openGenerationDock: () => void
+  openProductionWorkbench: () => void
 }) {
   const externalAssetWorkbookInputRef = React.useRef<HTMLInputElement>(null)
   const {
@@ -37,11 +40,15 @@ export function useWorkbenchStageCardActions({
     projectBusy,
     refreshProject,
     setBusyAction,
-    onRegistered: openGenerationDock,
+    onRegistered: openProductionWorkbench,
   })
 
   const activateStage = React.useCallback((stage: JsonRecord) => {
     if (!activeProjectId) return
+    if (stageOpensProductionWorkbench(stage)) {
+      openProductionWorkbench()
+      return
+    }
     if (projectBusy) {
       notify("当前项目已有任务运行，请先暂停或等待完成后再操作", "warning")
       return
@@ -63,7 +70,7 @@ export function useWorkbenchStageCardActions({
       return
     }
     if (typeof stage.action === "string") void runTask(stage.action)
-  }, [activeProjectId, notify, openGenerationDock, projectBusy, runTask])
+  }, [activeProjectId, notify, openGenerationDock, openProductionWorkbench, projectBusy, runTask])
 
   const openExternalWorkbookPicker = React.useCallback(() => {
     if (!activeProjectId) return
