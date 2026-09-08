@@ -22,7 +22,7 @@ export function useGalleryDerivationBatches({ projectId, adapter, refreshVersion
   const currentProject = React.useRef(projectId)
   currentProject.current = projectId
   React.useEffect(() => {
-    setBatches([]); setBusy(""); setConfirmCancel(""); completion.current = ""
+    setBatches([]); setError(""); setBusy(""); setConfirmCancel(""); completion.current = ""
   }, [projectId])
   React.useEffect(() => {
     if (!projectId || !open) { setLoading(false); if (!projectId) setBatches([]); return }
@@ -74,7 +74,6 @@ export function GalleryDerivationBatchDetail({ batch, state }: { batch: Derivati
         <Button size="sm" variant="destructive" disabled={Boolean(busy)} onClick={() => void control(batch, "cancel")}>确认取消</Button>
         <Button size="sm" variant="ghost" onClick={() => setConfirmCancel("")}>返回</Button></div>}
       <p className="text-xs text-muted-foreground" aria-live="polite">成功 {batch.completed} · 执行 {batch.active} · 就绪 {batch.queued} · 等待参考图 {batch.waiting_reference} · 失败 {batch.failed}{batch.cancelled ? ` · 取消 ${batch.cancelled}` : ""}</p>
-      {batch.execution?.message && <p className="text-xs text-muted-foreground">{batch.execution.message}</p>}
       <details><summary className="cursor-pointer text-xs">查看 {batch.total} 项需求与参考对象</summary>
         <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto">{batch.items.map((item, index) => <li key={index} className="rounded-md bg-muted/50 p-2 text-xs">
           <p>{item.targetLabel} · {labels[item.status]}</p><p className="mt-1 text-muted-foreground">参考：{item.sourceLabel}</p>

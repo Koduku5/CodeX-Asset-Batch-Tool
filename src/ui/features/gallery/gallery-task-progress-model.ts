@@ -24,7 +24,7 @@ export function galleryProgressBatches(runtime: readonly GalleryRevisionBatchSta
   }]))
   for (const demand of demands) {
     const existing = byId.get(demand.batchId)
-    const executionStatus = existing?.runtime?.runtimeStatus ?? demand.execution?.runtimeStatus
+    const executionStatus = demand.execution?.runtimeStatus ?? existing?.runtime?.runtimeStatus
     const blockedExecution = ['environment_blocked', 'integrity_blocked', 'recovering_output', 'retry_wait', 'awaiting_capacity', 'turn_starting'].includes(executionStatus ?? '')
     const status = demand.state === 'running' && !terminal.has(demand.status) && blockedExecution ? executionStatus! : demand.status
     byId.set(demand.batchId, {
