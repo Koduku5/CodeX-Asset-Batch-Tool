@@ -14,4 +14,8 @@
 3. 演示缺 WorkbenchMotion，筛选选中 pill 不可见。
 4. 外部导入造型用 style ID 读取版本返回404。
 
-最终结果待主线程修复第4项后补充；前三项已实际复测消失。当前队列验收已通过，主图完整提示词/复制和3张历史也分别通过。
+最终结果：主线程补齐 HTTP 投影 `c607afb` 后，同一 `check-gallery.mjs` 整轮通过。`gallery-result.json` 记录实际 GET URL、0 HTTP失败、0 pageerror、三个宽度的图库与详情边界、提示词精确复制、外部导入缺提示词、3张历史。
+
+外部导入主图已等待图片完成解码后截图，图片与“这张导入图片未附带提示词。”同时可见。队列整轮在最新集成代码也通过，见 `queue-result.json`。返回正式页仅以只读 `/api/projects` 请求确认文档 fetch 隔离已清除；没有读取或更改任何真实项目明细。
+
+图像证据以 `gallery-*`、`detail-*`、`external-no-prompt.png`、`revision-review.png`、`queue-reader-*` 为准；`gallery-failure.png` 是修复前的404定位记录，保留作问题追踪，不代表最终状态。所有 headless 浏览器均已关闭，无新端口或长期进程。
