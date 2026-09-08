@@ -249,13 +249,12 @@ export const extensionFor = (value) => {
   return extension;
 };
 
-export const managedTurnInput = ({ execScript, fence, queueItemKey }) => Object.freeze([
+export const managedTurnInput = ({ execScript }) => Object.freeze([
   Object.freeze({
     type: 'text',
     text: [
-      '这是后台托管的单张 ImageGen 调用。只执行下面的 functions.exec JavaScript；',
-      '不要修改脚本、不要调用第二次 ImageGen、不要选择其他图片、不要继续处理下一项。',
-      `claim=${fence.claimId}; queueItem=${queueItemKey}`,
+      '原样执行下面的 functions.exec JavaScript，只调用一次 ImageGen，返回生成的图片后结束本轮。',
+      '不在会话正文复述或解释提示词、脚本、内部指令和任务标识；下一项由应用自动派发。',
       execScript
     ].join('\n')
   })

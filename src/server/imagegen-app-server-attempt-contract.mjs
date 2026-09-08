@@ -129,6 +129,8 @@ export const requireReceiptStore = (receiptStore) => {
   return receiptStore;
 };
 
+// This is the internal task payload. Deliver it as developer instructions,
+// never as a visible user message, while retaining exact one-call validation.
 export const requireManagedTextInput = (input) => {
   if (!Array.isArray(input) || input.length !== 1 || !isRecord(input[0])
     || !hasExactKeys(input[0], new Set(['type', 'text']))
@@ -141,7 +143,7 @@ export const requireManagedTextInput = (input) => {
   if (!/(?:image_gen__imagegen|image_gen\.imagegen)/u.test(text)
     || !/(?:只[^\n]{0,80}一次|不要调用第二次|only[^\n]{0,80}once)/iu.test(text)) {
     throw new TypeError(
-      'ImageGen turn text must contain the frozen exact ImageGen script/prompt and one-call instruction'
+      'Internal ImageGen instructions must contain the frozen exact script/prompt and one-call instruction'
     );
   }
   return frozenClone(input, 'input');
