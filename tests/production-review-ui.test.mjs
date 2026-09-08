@@ -36,6 +36,9 @@ test('review UI renders saved opposing evidence completely without guessing anot
     assert.equal(html.includes('无关同名角色'), false, 'only backend sides enter the comparison');
     assert.equal(html.includes('锁定出图队列'), false);
     assert.equal(html.includes('生成世界观'), false);
+    assert.equal((html.match(/处理这组关系/g) ?? []).length, 1);
+    assert.equal(html.includes('修正关系'), false, 'comparison sides are read-only');
+    assert.equal(html.includes('确认“'), false, 'a case is resolved as a relationship, not a vague single-side confirmation');
     const candidateSide = { ...review.cases[0].sides[0], draftAssetId: null, key: 'unbound-side', evidenceUnavailableReason: '来源尚无可定位原文' };
     assert.equal(reviewSideAsset(candidateSide, assets).evidenceUnavailableReason, '来源尚无可定位原文');
     assert.equal(reviewSideAsset(candidateSide, assets).productionNotes, '', 'unbound counterpart does not inherit similarly named asset content');
@@ -49,7 +52,7 @@ test('review UI renders saved opposing evidence completely without guessing anot
     assert.ok(missingHtml.includes('选择对照条目'));
     assert.ok(missingHtml.includes('保存对照'));
     assert.equal(missingHtml.includes('黑帽子第三十集再出场'), false);
-    const button = missingHtml.match(/<button[^>]+disabled=""[^>]*>[\s\S]*?确认“/)?.[0];
-    assert.ok(button, 'confirmation is unavailable until a real counterpart is saved');
+    const button = missingHtml.match(/<button[^>]+disabled=""[^>]*>[\s\S]*?处理这组关系/)?.[0];
+    assert.ok(button, 'case processing is unavailable until a real counterpart is saved');
   } finally { await server.close(); }
 });
