@@ -3,6 +3,7 @@ import { CircleDot, FolderKanban, Layers, Pencil, Plus, Trash2, ChevronRight, Fo
 import * as m from "motion/react-m"
 import { Button } from "@/components/ui/button"
 import { AnimatedActionButton } from "@/components/ui/animated-action-button"
+import { SidebarProjectAction } from "./sidebar-project-action"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { preloadPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-loader"
 import type { WorkbenchDestination } from "./workbench-command-center-types"
@@ -62,6 +63,7 @@ export function WorkbenchCommandSidebar({
     return () => compact.removeEventListener("change", change)
   }, [])
   const activeSeriesId = multi.groups.find((group) => group.seasons.some((season) => season.projectId === activeProjectId))?.seriesId
+  const activeSeason = multi.groups.flatMap((group) => group.seasons).find((season) => season.projectId === activeProjectId)
   React.useEffect(() => {
     scrollToSelection.current = multi.selectedGroupId ?? activeProjectId
     setOpenNodes((current) => new Set([...current, ...[activeProjectId, activeSeriesId, multi.selectedGroupId].filter((id): id is string => Boolean(id))]))
@@ -126,6 +128,16 @@ export function WorkbenchCommandSidebar({
       <button type="button" onClick={() => { manualLayout.current = true; setExpanded((value) => !value) }}
         aria-label={expanded ? "收起项目栏" : "展开项目栏"} aria-expanded={expanded} className="command-logo"><CircleDot className="size-5" /></button>
       {expanded && <div className="command-sidebar-brand min-w-0 overflow-hidden whitespace-nowrap"><p className="command-kicker">Asset production</p><h1 className="text-base font-semibold">KA Batch</h1></div>}
+    </div>
+    <div className="command-project-actions mb-3 shrink-0">
+      <SidebarProjectAction label="重命名当前项目" icon={Pencil} expanded={expanded}
+        disabled={!activeProjectId || renameDisabled || multi.busy}
+        onClick={() => { if (multi.activeGroup) multi.rename(multi.activeGroup); else if (activeProjectId) onRename(activeProjectId) }} />
+      <AnimatedActionButton destructive icon={Trash2} interaction="shake"
+        label={activeSeason ? `删除第 ${activeSeason.seasonNumber} 季` : "删除当前项目"}
+        title={activeSeason ? `仅删除当前第 ${activeSeason.seasonNumber} 季` : "删除当前项目"}
+        iconOnly={!expanded} disabled={!activeProjectId || deleteDisabled || multi.busy}
+        onClick={() => { if (activeProjectId) onDelete(activeProjectId) }} className="command-sidebar-action is-destructive" />
     </div>
     <nav ref={treeRef} className="command-project-list" role="tree" aria-label="项目列表" onKeyDown={keys}>
       {(projectsLoading || multi.loading) && !projects.length && <p role="status" className="p-2 text-xs">正在读取项目…</p>}
