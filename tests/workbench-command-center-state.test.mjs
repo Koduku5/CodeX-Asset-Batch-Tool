@@ -315,7 +315,9 @@ test('command center keeps three independent progress sources and lazy feature e
   assert.match(dashboard, /当前批次进度/u);
   assert.doesNotMatch(dashboard, /开始出图/u);
   assert.match(pipeline, /grid-cols-6/u);
-  assert.match(sidebar, /监听[\s\S]*Prompt Studio[\s\S]*图库[\s\S]*回收站/u);
+  assert.match(sidebar, /监听[\s\S]*Prompt Studio[\s\S]*回收站/u);
+  assert.doesNotMatch(sidebar, /id: "gallery"/u);
+  assert.match(app, /command-asset-workspace-action[\s\S]*出图队列检查编辑[\s\S]*openDestination\("gallery"\)[\s\S]*图库/u);
   assert.match(motionBoundary, /LazyMotion strict features=\{domAnimation\}/u);
   assert.match(motionBoundary, /reduced \? "always" : "user"/u);
   assert.match(dashboard, /完成度暂不可用 · 显示上次数据/u);
