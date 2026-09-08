@@ -71,7 +71,7 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(lightbox, /上一版本/u);
   assert.match(lightbox, /下一版本/u);
   assert.match(lightbox, /返修这张/u);
-  assert.match(lightbox, /md:grid-cols-\[minmax\(0,1fr\)_20rem\]/u);
+  assert.match(lightbox, /md:grid-cols-\[minmax\(0,1fr\)_19rem\]/u);
   assert.match(lightbox, /md:border-t-0 md:border-l/u);
   assert.match(lightbox, /selectedVersion\.outputPurpose === "primary"/u);
   assert.doesNotMatch(lightbox, /生成角色三视图/u);

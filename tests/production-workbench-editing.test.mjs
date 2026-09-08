@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createWorkbenchFixture } from './fixtures/production-workbench.mjs';
+import { createProductionWorkbenchOperations } from '../src/server/production-workbench-operations.mjs';
+import { readProductionWorkbench } from '../src/server/production-workbench-service.mjs';
+import { readProductionContent, productionBasisRoot } from '../src/server/production-workbench-storage.mjs';
+import { createScreenplayPipelineDeliveryService } from '../src/server/screenplay-pipeline-delivery-service.mjs';
+import { IdentitySealStore } from '../src/server/screenplay-pipeline/identity-seal-store.mjs';
+import { ProductionNoteDraftStore } from '../src/server/screenplay-pipeline/production-note-draft-store.mjs';
+import { readCurrentFormalAssets } from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
+
+async function setup(t, options = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'ka-production-editing-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const f = await createWorkbenchFixture(root, options);
+  const noteCalls = [];
+  const delivery = createScreenplayPipelineDeliveryService({ workspace: f.workspace, supervisor: f.supervisor,
+    withWorkbookRepairAdmission: async (_projectId, operation) => operation(), readPrompt: async () => 'fixture',
+    runProductionNoteTurn: async (invocation) => {
+      noteCalls.push(invocation.input);
+      if (options.reject?.(invocation.input)) throw new Error('该项服务暂时失败');
+      await invocation.recordInvocationIdentity({ threadId: `note-${noteCalls.length}`, turnId: `turn-${noteCalls.length}` });
+      return { toolCalls: [], output: { productionNotes: `${invocation.input.assetName}：已生成的完整制作说明。` } };
+    } });
+  const makeOperations = () => createProductionWorkbenchOperations({ workspace: f.workspace, supervisor: f.supervisor, delivery });
+  const operations = makeOperations();
+  const read = () => readProductionWorkbench(f.project);
+  const generate = async (operationId) => {
+    const before = await read();
+    const result = await operations.generate({ projectId: f.project.projectId, operationId,
+      expectedRevision: before.production.revision });
+    await operations.wait(f.project.projectId);
+    return { result, data: await read() };
+  };
+  return { ...f, operations, makeOperations, noteCalls, read, generate };
+}
+
+test('explicit generation leaves review editable, skips reuse, persists manual content and supports merge/split without early publishing', async (t) => {
+  const f = await setup(t), projectId = f.project.projectId;
+  const review = await f.supervisor.startReview({ projectId });
+  assert.equal(review.unresolvedCases.length, 0);
+  assert.equal(f.calls.world, 0);
+  let data = await f.read();
+  assert.equal(data.production.phase, 'review');
+  assert.equal(data.production.canGenerate, true);
+  const generated = await f.generate('explicit-generation');
+  assert.equal(generated.result.production.phase, 'generating');
+  data = generated.data;
+  assert.equal(data.production.phase, 'editing');
+  assert.equal(data.production.error, null);
+  assert.equal(data.production.progress.completed, 4);
+  assert.equal(data.review.canEdit, true);
+  assert.equal(f.calls.world, 1);
+  assert.equal(f.noteCalls.length, 2);
+  assert.ok(f.noteCalls.every((call) => !call.assetName.includes('老王')));
+  assert.equal(await new IdentitySealStore(f.project.projectRoot).readCurrent(), null);
+  assert.equal(await readCurrentFormalAssets(f.project.projectRoot), null);
+
+  const state = await readProductionContent(f.project.projectRoot);
+  const dispatchStore = new ProductionNoteDraftStore(productionBasisRoot(f.project.projectRoot, state.job.basisId));
+  const originalDispatch = await dispatchStore.readCurrent();
+  const black = data.assets.find((asset) => asset.assetName.includes('黑色校服'));
+  const white = data.assets.find((asset) => asset.assetName.includes('白色礼服'));
+  const reuse = data.assets.find((asset) => asset.isReuse);
+  const staleRevision = data.production.revision;
+  data = await f.operations.saveAsset({ projectId, operationId: 'manual-note', expectedRevision: staleRevision,
+    assetKey: black.key, text: '人工核对：校服袖口保留完整银线。' });
+  await assert.rejects(f.operations.saveAsset({ projectId, operationId: 'stale-note', expectedRevision: staleRevision,
+    assetKey: black.key, text: '过时页面不能覆盖' }), { code: 'PRODUCTION_CONTENT_CONFLICT' });
+  await assert.rejects(f.operations.saveAsset({ projectId, operationId: 'change-reuse', expectedRevision: data.production.revision,
+    assetKey: reuse.key, text: '不可改写来源' }), { code: 'PRODUCTION_ASSET_READONLY' });
+  data = await f.operations.saveWorld({ projectId, operationId: 'manual-world', expectedRevision: data.production.revision,
+    genre: '悬疑', text: '人工补充世界观，现有说明不自动联动。' });
+  assert.equal(f.calls.world, 1);
+  assert.equal(f.noteCalls.length, 2);
+  assert.deepEqual(await dispatchStore.readCurrent(), originalDispatch, 'manual changes do not rewrite frozen agent results');
+  assert.equal((await f.read()).worldOverview.text, '人工补充世界观，现有说明不自动联动。');
+  assert.equal((await f.makeOperations().saveWorld({ projectId, operationId: 'manual-world', expectedRevision: staleRevision,
+    genre: '悬疑', text: '重复ID但不同原请求' }).catch((e) => e)).code, 'PRODUCTION_OPERATION_CONFLICT');
+
+  await f.supervisor.applyReviewCommand({ projectId, operationId: 'keep-existing-design', sourceRevision: data.review.sourceRevision,
+    command: { type: 'merge_duplicate', draftAssetIds: [black.key, white.key], keepDraftAssetId: black.key } });
+  data = await f.read();
+  assert.equal(data.assets.length, 2);
+  assert.equal(data.assets.find((asset) => asset.key === black.key).productionNotes, '人工核对：校服袖口保留完整银线。');
+  assert.equal(data.production.assetsByKey[black.key].state, 'ready');
+  assert.equal(f.noteCalls.length, 2, 'choosing an existing duplicate never calls a redesign agent');
+  await f.supervisor.undoReview({ projectId, operationId: 'undo-merge', sourceRevision: data.review.sourceRevision });
+  data = await f.read();
+  assert.match(data.assets.find((asset) => asset.key === white.key).productionNotes, /白色礼服/);
+  const currentBlack = data.assets.find((asset) => asset.key === black.key);
+  await f.supervisor.applyReviewCommand({ projectId, operationId: 'split-style', sourceRevision: data.review.sourceRevision,
+    command: { type: 'split', draftAssetId: black.key, assets: currentBlack.candidateIds.map((id, i) => ({
+      category: 'characters', assetName: `校服造型${i + 1}`, candidateIds: [id] })) } });
+  data = await f.read();
+  assert.equal(Object.values(data.production.assetsByKey).filter((asset) => asset.state === 'missing').length, 2);
+  const filled = await f.generate('fill-new-styles');
+  assert.equal(filled.data.production.progress.completed, filled.data.production.progress.total);
+  assert.equal(f.calls.world, 1, 'saved world is reused for newly added styles');
+  assert.equal(f.noteCalls.length, 4);
+  assert.equal(await readCurrentFormalAssets(f.project.projectRoot), null);
+});
+
+test('unresolved identities block generation; partial failure reopens and retries only missing notes', async (t) => {
+  let rejectWhite = true;
+  const f = await setup(t, { ambiguous: true, reject: (input) => rejectWhite && input.assetName.includes('白色礼服') });
+  const projectId = f.project.projectId;
+  await f.supervisor.startReview({ projectId });
+  let data = await f.read();
+  await assert.rejects(f.operations.generate({ projectId, operationId: 'too-early', expectedRevision: data.production.revision }),
+    { code: 'PRODUCTION_GENERATION_BLOCKED' });
+  const pending = data.assets.find((asset) => asset.identity?.decision === 'pending');
+  await f.supervisor.applyReviewCommand({ projectId, operationId: 'independent', sourceRevision: data.review.sourceRevision,
+    command: { type: 'keep_independent', draftAssetIds: [pending.key] } });
+  data = (await f.generate('partial-generation')).data;
+  assert.equal(data.production.phase, 'editing');
+  assert.equal(data.production.canRetry, true);
+  assert.equal(data.production.progress.failed, 1);
+  const completedNames = f.noteCalls.filter((call) => !call.assetName.includes('白色礼服')).map((call) => call.assetName);
+  rejectWhite = false;
+  data = (await f.generate('retry-missing')).data;
+  assert.equal(data.production.error, null);
+  assert.equal(data.production.progress.completed, data.production.progress.total);
+  assert.equal(f.calls.world, 1);
+  assert.deepEqual(f.noteCalls.filter((call) => !call.assetName.includes('白色礼服')).map((call) => call.assetName), completedNames);
+  assert.equal(await new IdentitySealStore(f.project.projectRoot).readCurrent(), null);
+});

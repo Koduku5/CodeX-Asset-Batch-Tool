@@ -35,14 +35,14 @@ export function GalleryProductGrid({ groups, organized, thumbnailUrl, onPick }: 
       aria-label={`查看${group.label}`}>
       <img src={thumbnailUrl(group.currentVersionId)} alt={group.label} className="h-40 w-full object-contain" />
       <span className="block px-2 pt-2 text-sm font-medium">{group.label}</span>
-      <span className="block break-all px-2 pb-2 text-[10px] text-muted-foreground">{group.sourceImageId ? `来源版本 ${group.sourceImageId}` : "本造型主图"}</span>
+      <span className="block break-all px-2 pb-2 text-[10px] text-muted-foreground">{group.sourceImageId ? "由造型主图制作" : "本造型主图"}</span>
     </button>)}
   </div>
   if (!organized) return <div className="p-4">{cards(groups)}</div>
   const sources = new Map<string, VersionGroup[]>()
   for (const group of groups) sources.set(group.sourceImageId ?? "primary", [...(sources.get(group.sourceImageId ?? "primary") ?? []), group])
   return <div className="space-y-3 p-4">{[...sources].map(([source, members]) => <details key={source} open className="rounded-lg border p-3">
-    <summary className="cursor-pointer break-all text-xs font-medium">{source === "primary" ? "造型主图" : `制作来源版本 ${source}`} · {members.length} 项</summary>
+    <summary className="cursor-pointer break-all text-xs font-medium">{source === "primary" ? "造型主图" : "同一来源的补充图片"} · {members.length} 项</summary>
     <div className="mt-3">{cards(members)}</div>
   </details>)}</div>
 }

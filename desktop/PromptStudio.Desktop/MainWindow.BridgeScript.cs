@@ -57,6 +57,10 @@ internal sealed partial class MainWindow
                 data => ({ ok: true, data }),
                 error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '文件夹选择失败' } })
               ),
+              exportGallery: input => call('exportGallery', input, 1800000).then(
+                data => ({ ok: true, data }),
+                error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '图库交付导出失败' } })
+              ),
               startApiBatch: input => call('startApiBatch', input, 60000).then(
                 data => ({ ok: true, data }),
                 error => ({ ok: false, error: { code: 'DESKTOP_BRIDGE_ERROR', message: error.message || '无限画板任务启动失败' } })

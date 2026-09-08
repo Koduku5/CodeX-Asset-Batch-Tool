@@ -89,6 +89,7 @@ internal sealed partial class DesktopRpcBridge : IDisposable
                 "openApiBatchSettings" => await OpenApiBatchSettingsAsync(root).ConfigureAwait(true),
                 "loadApiCatalog" => await LoadApiCatalogAsync(root).ConfigureAwait(true),
                 "selectApiDirectory" => SelectApiDirectory(root),
+                "exportGallery" => await ExportGalleryAsync(root).ConfigureAwait(true),
                 "startApiBatch" => await StartApiBatchAsync(root).ConfigureAwait(true),
                 "getApiBatchStatus" => await GetApiBatchStatusAsync(root).ConfigureAwait(true),
                 "prepareGalleryImageRevision" => await PrepareGalleryImageRevisionAsync(root).ConfigureAwait(true),

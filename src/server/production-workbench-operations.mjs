@@ -1,0 +1,143 @@
+import { randomUUID } from 'node:crypto';
+import { readProductionWorkbenchSource } from './production-workbench-service.mjs';
+import { readProductionContentView, productionJobIsRunning } from './production-workbench-content.mjs';
+import { assertProductionOperation, initialProductionContent, noteBinding, productionAuthority,
+  productionBasisRoot, productionDigest, productionError, readProductionBasis, readProductionContent,
+  writeProductionBasis, writeProductionContent } from './production-workbench-storage.mjs';
+import { withIdentityReviewOwner } from './screenplay-pipeline/merge-lock-execution.mjs';
+import { ProductionNoteDraftStore } from './screenplay-pipeline/production-note-draft-store.mjs';
+import { WorldOverviewStore } from './screenplay-pipeline/world-overview-store.mjs';
+
+const active = new Map();
+const unknownOutcome = (error) => error?.outcomeUnknown === true
+  || /OUTCOME_UNKNOWN|RECOVERY_REQUIRED/u.test(error?.code ?? '')
+  || error?.errors?.some(unknownOutcome) === true;
+const requiredText = (value, label) => {
+  if (typeof value !== 'string' || !value.trim() || value.length > 2_000_000) {
+    throw productionError('PRODUCTION_CONTENT_INPUT_INVALID', `${label}必须是非空正文`, 400);
+  }
+  return value.replace(/\r\n?/gu, '\n').trim();
+};
+
+export function createProductionWorkbenchOperations({ workspace, supervisor, delivery }) {
+  const inspect = async (project) => readProductionContentView(project,
+    await readProductionWorkbenchSource(project, { workspaceRoot: workspace.workspaceRoot }));
+  const mutate = async (projectId, request, action) => {
+    const project = await workspace.getProject(projectId);
+    return withIdentityReviewOwner(project.projectRoot, request.operationId, async () => {
+      const view = await inspect(project);
+      const state = view.state ?? initialProductionContent(view.data);
+      const operation = assertProductionOperation(state, request.operationId, request);
+      if (operation.repeated) return view.data;
+      if (request.expectedRevision !== view.data.production.revision) {
+        throw productionError('PRODUCTION_CONTENT_CONFLICT', '内容或资产关系已经变化，请核对最新内容后重新保存');
+      }
+      if (productionJobIsRunning(state.job)) throw productionError('PRODUCTION_CONTENT_BUSY', '正在生成制作内容，请等待本次生成结束');
+      const next = await action({ project, view, state });
+      next.operations[operation.key] = operation.fingerprint;
+      await writeProductionContent(project.projectRoot, next);
+      return (await inspect(project)).data;
+    });
+  };
+
+  const saveWorld = ({ projectId, ...request }) => mutate(projectId, request, async ({ view, state }) => {
+    if (!view.data.production.world.canEdit) throw productionError('PRODUCTION_WORLD_READONLY', '当前世界观不可编辑');
+    state.world = { text: requiredText(request.text, '世界观'), genre: requiredText(request.genre, '题材') };
+    return state;
+  });
+  const saveAsset = ({ projectId, ...request }) => mutate(projectId, request, async ({ view, state }) => {
+    const asset = view.data.assets.find((item) => item.key === request.assetKey);
+    if (!asset || !view.data.production.assetsByKey[asset.key]?.canEdit) {
+      throw productionError('PRODUCTION_ASSET_READONLY', '复用来源说明只读，或当前条目已不在清单中');
+    }
+    state.notes[asset.key] = { ...noteBinding(asset), text: requiredText(request.text, '制作说明'), manual: true };
+    return state;
+  });
+
+  const run = async (project, job) => {
+    const root = project.projectRoot;
+    const basis = await readProductionBasis(root, job.basisId);
+    const generationRoot = productionBasisRoot(root, basis.basisId);
+    const worldStore = new WorldOverviewStore(generationRoot);
+    const draftStore = new ProductionNoteDraftStore(generationRoot);
+    let error = null;
+    try {
+      const current = await readProductionContent(root);
+      let world = current?.world ? { genre: current.world.genre, content: current.world.text }
+        : basis.world ?? await worldStore.readCurrent();
+      world ??= await supervisor.generateWorldOverview({ projectId: project.projectId,
+        operationId: job.worldOperationId, generationTarget: { approved: basis.approved, store: worldStore } });
+      const initialNotesByAssetId = Object.fromEntries(basis.assets.filter((asset) => asset.productionNotes.trim())
+        .map((asset) => [asset.key, asset.productionNotes]));
+      // A manual save between attempts takes priority over an old missing item.
+      for (const asset of basis.assets) {
+        if (current?.notes[asset.key]?.text) initialNotesByAssetId[asset.key] = current.notes[asset.key].text;
+      }
+      await delivery.generateProductionNoteDraft({ projectId: project.projectId, operationId: job.operationId,
+        approved: basis.approved, world: { genre: world.genre, content: world.content }, draftStore, initialNotesByAssetId });
+    } catch (cause) { error = cause; }
+    await withIdentityReviewOwner(root, job.operationId, async () => {
+      const current = await readProductionContent(root);
+      if (current?.authority !== basis.authority || current.job?.operationId !== job.operationId) return;
+      const [world, notes] = await Promise.all([worldStore.readCurrent(), draftStore.readCurrent()]);
+      if (!current.world && world) current.world = { text: world.content, genre: world.genre };
+      for (const entry of notes?.document.entries ?? []) {
+        const asset = basis.assets.find((item) => item.key === entry.assetId);
+        if (entry.completed && asset && !asset.isReuse && !current.notes[asset.key]?.manual) {
+          current.notes[asset.key] = { ...noteBinding(asset), text: entry.productionNotes, manual: false };
+        }
+      }
+      current.job = { ...current.job, status: error ? 'failed' : 'completed', ownerPid: null,
+        error: error?.message ?? null, outcomeUnknown: unknownOutcome(error),
+        failures: Object.fromEntries((error?.failures ?? []).map((item) => [item.assetId, item.message])) };
+      await writeProductionContent(root, current);
+    });
+  };
+
+  const generate = async ({ projectId, ...request }) => {
+    let launch = null;
+    const result = await mutate(projectId, request, async ({ project, view, state }) => {
+      if (!view.data.production.canGenerate) throw productionError('PRODUCTION_GENERATION_BLOCKED', view.data.production.blockedReason);
+      const sameReview = view.basis && productionDigest(view.basis.sourceRevision) === productionDigest(view.data.review.sourceRevision);
+      const retry = state.job && state.job.status !== 'completed' && (sameReview || state.job.outcomeUnknown);
+      let basis = retry ? view.basis : null;
+      if (!basis) {
+        const basisId = randomUUID();
+        const assets = structuredClone(view.data.assets);
+        const approved = { sealId: basisId, sourceDraft: view.data.review.sourceRevision,
+          sourceFingerprint: view.data.sourceFingerprint,
+          assets: assets.map((asset) => ({ assetId: asset.key, draftAssetId: asset.draftAssetId,
+            category: asset.category, assetName: asset.assetName, scriptSetting: asset.scriptSetting,
+            appearanceCount: asset.occurrences.length, sourceOrder: asset.sourceOrder,
+            candidateIds: asset.candidateIds, identity: asset.identity })),
+          occurrenceFacts: assets.flatMap((asset) => asset.occurrences.map((fact) => ({ ...fact, assetId: asset.key }))) };
+        approved.sealHash = productionDigest(approved);
+        basis = { basisId, authority: productionAuthority(view.data), sourceRevision: view.data.review.sourceRevision,
+          approved, assets, world: view.data.production.world.text ? { genre: view.data.production.world.genre,
+            content: view.data.production.world.text } : null };
+        await writeProductionBasis(project.projectRoot, basis);
+        state.generations.push(basisId);
+        for (const asset of assets) if (!asset.isReuse && asset.productionNotes.trim()) {
+          state.notes[asset.key] ??= { ...noteBinding(asset), text: asset.productionNotes, manual: false };
+        }
+      }
+      const preserveWorldOperation = retry && (state.job.outcomeUnknown || state.job.status === 'running');
+      state.job = { basisId: basis.basisId, status: 'running', ownerPid: process.pid,
+        operationId: request.operationId, worldOperationId: preserveWorldOperation ? state.job.worldOperationId : `${request.operationId}:world`,
+        error: null, outcomeUnknown: false, failures: {} };
+      launch = { project, job: state.job };
+      return state;
+    });
+    if (launch) {
+      const key = launch.project.projectRoot;
+      const promise = run(launch.project, launch.job).finally(() => active.delete(key));
+      // Keep rejected settlement visible in persisted running state; a subsequent
+      // server restart can recover the exact dispatch without creating a new one.
+      promise.catch(() => {});
+      active.set(key, promise);
+    }
+    return result;
+  };
+  return { generate, saveWorld, saveAsset,
+    wait: async (projectId) => { const project = await workspace.getProject(projectId); await active.get(project.projectRoot); } };
+}

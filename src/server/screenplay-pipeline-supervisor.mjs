@@ -479,7 +479,7 @@ export const createScreenplayPipelineSupervisor = ({
     undoReview: reviewController.undoReview,
     sealReview: reviewController.sealReview,
 
-    async generateWorldOverview({ projectId, operationId } = {}) {
+    async generateWorldOverview({ projectId, operationId, generationTarget = null } = {}) {
       await admitScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
       const authorizeWait = await prepareCapacityWaitAuthorization(projectId);
       return withScreenplayPoolCapacity(workspace.workspaceRoot, {
@@ -494,6 +494,7 @@ export const createScreenplayPipelineSupervisor = ({
             projectRoot,
             document,
             operationId,
+            generationTarget,
             readWorldPrompt,
             worldTargetModel,
             resolveWorldModelCapability,
