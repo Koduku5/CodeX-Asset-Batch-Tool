@@ -23,7 +23,7 @@ const plugin = { name: 'lock-dto-fixture', configureServer(server) { server.midd
   requests.push({ path, method: request.method, body });
   if (path.endsWith('/asset')) { data.assets[0].productionNotes = body.text; data.production.revision = 'p2'; return send({ ok: true, data }); }
   if (path.endsWith('/lock')) {
-    if (fail) { fail = false; Object.assign(data.production.lock, { state: 'failed', operationId: body.operationId, error: '模拟 Excel 写入失败，保留制作资料。' }); return send({ error: { message: data.production.lock.error } }, 500); }
+    if (fail) { fail = false; Object.assign(data.production.lock, { state: 'failed', operationId: body.operationId, retryExpectedRevision: body.expectedRevision, error: '模拟 Excel 写入失败，保留制作资料。' }); data.production.revision = 'failed-p3'; return send({ error: { message: data.production.lock.error } }, 500); }
     Object.assign(data.production.lock, { state: 'published', canLock: false, error: null, operationId: body.operationId,
       result: { workbookPath: '/fixture/assets.xlsx', assetCount: 1, formalAssetsSha256: 'formal-sha', workbookSha256: 'excel-sha' } });
     data.production.revision = 'published-p3'; return send({ ok: true, data });

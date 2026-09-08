@@ -20,6 +20,7 @@ export type ProductionContentState = "missing" | "generating" | "ready" | "faile
 export type ProductionContentStatus = { state: ProductionContentState; canEdit: boolean; error: string | null }
 export type ProductionLock = {
   state: "idle" | "publishing" | "failed" | "published"; canLock: boolean; blockedReason: string | null; error: string | null; operationId: string | null
+  retryExpectedRevision?: string | null
   result: null | { workbookPath: string; assetCount: number; formalAssetsSha256: string; workbookSha256: string }
 }
 export type WorkbenchProduction = {
