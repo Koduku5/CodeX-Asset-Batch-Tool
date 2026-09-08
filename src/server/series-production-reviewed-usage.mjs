@@ -33,13 +33,13 @@ export function validateReviewedSeriesProduction(data, project, usage) {
     const binding = season.assets.find((entry) => entry.assetId === asset.assetId);
     const visual = data.visuals.find((entry) => entry.visualId === binding?.visualId && entry.version === binding.visualVersion);
     // Older reviewed publications did not copy origin metadata onto visuals.
-    // Recover it only from the already published stable visual/entity/version
-    // relationship, never from a current season's display number.
+    // Origin follows the stable visual/entity across versions. The exact
+    // current version is checked above; a later version does not change origin.
     const firstSeason = visual && [...data.seasons].filter((entry) => entry.assets.some((item) =>
-      item.visualId === visual.visualId && item.entityId === visual.entityId && item.visualVersion === visual.version))
+      item.visualId === visual.visualId && item.entityId === visual.entityId))
       .sort((left, right) => left.seasonNumber - right.seasonNumber)[0];
     const firstBinding = firstSeason?.assets.find((item) => item.visualId === visual.visualId
-      && item.entityId === visual.entityId && item.visualVersion === visual.version);
+      && item.entityId === visual.entityId);
     if (visual && firstBinding) {
       visual.sourceProjectId ??= firstSeason.projectId;
       visual.sourceSeasonNumber ??= firstSeason.seasonNumber;
