@@ -4,18 +4,24 @@ import tailwind from '@tailwindcss/vite';
 import { resolve, join } from 'node:path';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { fixture, complete } from '../../../tests/support/gallery-product-fixture.mjs';
+import { fixture, complete, hash } from '../../../tests/support/gallery-product-fixture.mjs';
+import { createGalleryService } from '../../../src/server/gallery-service.mjs';
+import { createGalleryRevisionService } from '../../../src/server/gallery-revision-service.mjs';
+import { createGalleryRevisionSupervisor } from '../../../src/server/gallery-revision-supervisor.mjs';
 import { writeCurrentFormalAssets } from '../../../src/server/screenplay-pipeline/current-formal-assets.mjs';
 import { createGalleryApiRouteHandler } from '../../../src/server/routes/api/gallery-api-routes.mjs';
 import * as http from '../../../src/server/server-http.mjs';
 
 // Isolated real services, existing sample PNGs. No model executor or user project.
-const f = await fixture({ after() {} });
+const resumedRoot = process.argv[2];
+const f = resumedRoot ? { root: resumedRoot, imageId: `img-${hash('source')}`, gallery: createGalleryService({ resolveProjectRoot: async () => resumedRoot }) } : await fixture({ after() {} });
 const bytes = await readFile(resolve('.scratch/ui-showcase/images/black-coat.png'));
+const supervisor = createGalleryRevisionSupervisor({ resolveProjectRoot: async () => ({ rootPath: f.root }), scanProjects: async () => [{ rootPath: f.root, metadata: { projectId: 'p' } }] });
+const revisions = createGalleryRevisionService({ galleryService: f.gallery, supervisor, resolveProjectRoot: async () => f.root, materializeProjectRuntime: async () => {} });
+if (!resumedRoot) {
 await writeCurrentFormalAssets(f.root, { expectedSha256: null, operationId: 'ui11-demo', assets: [{
   assetId: 'CHAR-001-EP1', assetName: '小明（校服）', category: 'characters', productionNotes: '保持服装细节', scriptSetting: '校服少年', sourceOrder: 1, appearanceCount: 1
 }] });
-const revisions = f.revisions();
 let source = f.imageId;
 for (const id of ['1', '2']) {
   const batch = await revisions.createBatch({ projectId: 'p', imageIds: [source], instruction: '核对衣领', requestId: id.repeat(32) });
@@ -26,6 +32,7 @@ const derived = await revisions.createDerivation({ projectId: 'p', imageIds: [f.
 await complete(f, derived, bytes);
 const revision = await revisions.createBatch({ projectId: 'p', imageIds: derived.imageIds, instruction: '补充图片修正', requestId: '4'.repeat(32) });
 await complete(f, revision, bytes);
+}
 const handler = createGalleryApiRouteHandler(http);
 const server = await createServer({ configFile: false, appType: 'custom', root: resolve('src/ui'),
   cacheDir: await mkdtemp(join(tmpdir(), 'ui11-vite-')), plugins: [react(), tailwind()], resolve: { alias: { '@': resolve('src/ui') } },
