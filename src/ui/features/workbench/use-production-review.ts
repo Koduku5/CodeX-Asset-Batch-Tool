@@ -85,8 +85,15 @@ export function useProductionReview(projectId: string | null, open: boolean) {
     && data.production.lock.operationId === lockAttempt.current?.operationId
   const lockProduction = async () => {
     if (!projectId || busyRef.current || !data?.production?.revision || (!data.production.lock?.canLock && !canConfirmLock)) return false
-    if (lockAttempt.current?.projectId !== projectId) lockAttempt.current = {
-      projectId, expectedRevision: data.production.revision, operationId: crypto.randomUUID(),
+    if (lockAttempt.current?.projectId !== projectId) {
+      const lock = data.production.lock
+      if (lock && ["failed", "publishing"].includes(lock.state)) {
+        if (!lock.operationId || !lock.retryExpectedRevision) {
+          setError("服务未返回本次发布的完整重试记录，请刷新资料后重试。")
+          return false
+        }
+        lockAttempt.current = { projectId, expectedRevision: lock.retryExpectedRevision, operationId: lock.operationId }
+      } else lockAttempt.current = { projectId, expectedRevision: data.production.revision, operationId: crypto.randomUUID() }
     }
     const attempt = lockAttempt.current
     busyRef.current = true; setBusy(true); setError(""); setNotice("")
