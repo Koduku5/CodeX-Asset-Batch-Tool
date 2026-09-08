@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog"
 import { IdentityReviewSide } from "./identity-review-side"
 import { ProductionReviewCaseList } from "./production-review-case-list"
+import { ProductionEvidenceReader, type EvidenceReaderKind } from "./production-evidence-reader"
 import type { ProductionWorkbenchAsset, ProductionReview, ReviewMutation, ReviewCase } from "./production-workbench-types"
 
 export function reviewCaseActions(review: ProductionReview, current: ReviewCase, assets: ProductionWorkbenchAsset[]) {
@@ -33,6 +34,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
   const deletingRef = React.useRef(false)
   const [deleteError, setDeleteError] = React.useState("")
   const [counterpart, setCounterpart] = React.useState("")
+  const [reader, setReader] = React.useState<{ sides: ReviewCase["sides"]; kind: EvidenceReaderKind; sideKey: string } | null>(null)
   const previousIndex = React.useRef(0)
   const detailRef = React.useRef<HTMLDivElement>(null)
   const matchedIndex = review.cases.findIndex((item) => item.caseId === caseId)
@@ -75,7 +77,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
         const isSubject = Boolean(anchor && side.draftAssetId === anchor.draftAssetId)
         return <section key={side.key} className={`min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
           <div className={`h-0.5 ${isSubject ? "bg-primary/70" : "bg-transparent"}`} />
-          <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} />
+          <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} onRead={(kind) => setReader({ sides: current.sides, kind, sideKey: side.key })} />
         </section>
       })}
     </div>
@@ -90,6 +92,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     </footer>}
     </div>
     </div>
+    {reader && <ProductionEvidenceReader sides={reader.sides} initialKind={reader.kind} initialSideKey={reader.sideKey} onClose={() => setReader(null)} />}
     <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(next) => { if (!next && !busy && !deleting) setDeleteTarget(null) }}>
       <AlertDialogContent className="studio-control-theme dark">
         <AlertDialogTitle className="break-words">删除{deleteTarget?.name}？</AlertDialogTitle>
