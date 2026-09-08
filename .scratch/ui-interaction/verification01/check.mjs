@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+const { chromium } = await import(pathToFileURL(process.argv[2]).href);
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const page = await browser.newPage({ viewport: { width: 1291, height: 920 } });
+const errors = [];
+page.on('pageerror', (error) => errors.push(error.message));
+try {
+  await page.goto('http://127.0.0.1:4221/.scratch/ui-interaction/verification01/sidebar.html');
+  const group = page.getByRole('treeitem', { name: '这是需要截断但不能挤走角标和管理按钮的很长多季项目名称', exact: true });
+  await group.waitFor();
+  await group.click();
+  assert.equal(await group.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.getByTestId('workspace').textContent(), 's1/monitor');
+  await group.press('ArrowRight');
+  await page.getByRole('treeitem', { name: '第 30 季', exact: false }).click();
+  assert.equal(await page.getByTestId('workspace').textContent(), 's2/monitor');
+  const season1 = page.getByRole('treeitem', { name: '第 1 季', exact: true });
+  await season1.click();
+  await page.getByRole('treeitem', { name: '回收站', exact: true }).first().click();
+  assert.equal(await page.getByTestId('workspace').textContent(), 's1/trash');
+  await group.click();
+  await group.press('ArrowRight');
+  assert.equal(await page.getByTestId('workspace').textContent(), 's1/trash');
+  await page.getByRole('button', { name: '独立项目管理', exact: true }).click();
+  await page.getByRole('button', { name: '重命名项目', exact: true }).click();
+  assert.match(await page.getByTestId('events').textContent(), /rename:ordinary/);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '独立项目管理');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '独立项目管理');
+  await page.getByRole('button', { name: '这是需要截断但不能挤走角标和管理按钮的很长多季项目名称管理', exact: true }).click();
+  await page.getByRole('button', { name: '添加季', exact: true }).click();
+  assert.match(await page.getByTestId('events').textContent(), /add:series/);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '切换运行状态', exact: true }).click();
+  await page.getByRole('button', { name: '这是需要截断但不能挤走角标和管理按钮的很长多季项目名称 / 第 1 季管理', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: '仅删除第 1 季', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByRole('button', { name: '修改季号', exact: true }).isDisabled(), true);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '新建空白项目', exact: true }).click();
+  await page.getByLabel('导入剧本文件', { exact: true }).setInputFiles({ name: '侧栏样例.txt', mimeType: 'text/plain', buffer: Buffer.from('测试剧本') });
+  assert.match(await page.getByTestId('events').textContent(), /create/);
+  assert.match(await page.getByTestId('events').textContent(), /import:侧栏样例.txt/);
+  for (const width of [1291, 1052, 820]) {
+    await page.setViewportSize({ width, height: 890 });
+    if (await page.getByRole('button', { name: '展开项目栏', exact: true }).count()) await page.getByRole('button', { name: '展开项目栏', exact: true }).click();
+    await page.waitForTimeout(400);
+    const rows = await page.locator('.season-tree-row').evaluateAll((nodes) => nodes.filter((n) => !n.closest('[inert]')).map((n) => {
+      const row = n.getBoundingClientRect();
+      const sidebar = n.closest('aside').getBoundingClientRect();
+      return row.right <= sidebar.right && [...n.children].every((child) => { const r = child.getBoundingClientRect(); return r.left >= row.left - 1 && r.right <= row.right + 1 && r.top >= row.top - 1 && r.bottom <= row.bottom + 1; });
+    }));
+    assert.ok(rows.every(Boolean), `row overflow at ${width}`);
+    await page.screenshot({ path: `${import.meta.dirname}/sidebar-${width}.png`, fullPage: true });
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.ok(await page.locator('.season-drawer').first().evaluate((node) => parseFloat(getComputedStyle(node).transitionDuration) <= .00001));
+  assert.doesNotMatch(await page.getByTestId('events').textContent(), /BAD-parent-navigation/);
+  assert.deepEqual(errors, []);
+  console.log('PASS: parent toggle, season/destination navigation, target-scoped management, Escape focus, running guards, 1291/1052/820 layouts, reduced motion; no browser exceptions.');
+} finally { await browser.close(); }
