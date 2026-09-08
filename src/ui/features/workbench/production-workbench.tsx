@@ -44,7 +44,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   const review = data?.review
   const controlsDisabled = loading || busy
   return <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next) }}>
-    <DialogContent className="studio-control-theme dark flex h-[92dvh] max-w-6xl flex-col gap-0 overflow-hidden p-0 sm:p-0" showCloseButton={false}
+    <DialogContent className="studio-control-theme dark flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:p-0" showCloseButton={false}
       onCloseAutoFocus={(event) => { if (returnFocusRef?.current) { event.preventDefault(); returnFocusRef.current.focus() } }}>
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b p-4">
         <div><DialogTitle>出图队列检查编辑</DialogTitle><DialogDescription className="mt-2">{projectName || "当前项目"} · {assets.length} 个资产</DialogDescription></div>
