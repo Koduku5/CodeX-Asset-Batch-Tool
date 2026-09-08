@@ -7,6 +7,7 @@ import { handleScreenplayProjectApiRoute } from './screenplay-project-api-routes
 import { handleSeriesAssetsApiRoute } from './series-assets-api-routes.mjs';
 import { handleAssetImportanceApiRoute } from './asset-importance-api-route.mjs';
 import { handleAssetIdentityApiRoute } from './asset-identity-api-route.mjs';
+import { handleProductionWorkbenchApiRoute } from './production-workbench-api-route.mjs';
 
 export const isProjectApiPath = (pathname) => pathname.startsWith('/api/projects/');
 
@@ -31,6 +32,7 @@ export const createProjectApiRouteHandler = (context) => {
   } = context;
 
   return async (request, response, pathname, services) => {
+    if (await handleProductionWorkbenchApiRoute({ request, response, pathname, services, context })) return;
     if (await handleAssetIdentityApiRoute({ request, response, pathname, services, context })) return;
     if (await handleAssetImportanceApiRoute({ request, response, pathname, services, context })) return;
     if (await handleScreenplayProjectApiRoute({
