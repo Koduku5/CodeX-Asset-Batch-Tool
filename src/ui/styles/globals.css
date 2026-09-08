@@ -759,6 +759,37 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 /* Prompt template uses a 4px nested-radius step without changing other command panels. */
 .prompt-template-panel { border-radius: 20px; }
 .prompt-template-panel .prompt-template-inner { border-radius: 16px; }
+.prompt-template-fields {
+  --template-field-columns: 10.5rem minmax(0, 1fr) 5.5rem;
+}
+.prompt-template-fields:has([data-prompt-field-removable="true"]) {
+  --template-field-columns: 10.5rem minmax(0, 1fr) 5.5rem 2rem;
+}
+.prompt-template-fields > :first-child {
+  grid-template-columns: var(--template-field-columns);
+  padding-inline: 12px;
+  border-inline: 1px solid transparent;
+}
+.prompt-template-fields > .prompt-template-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.prompt-template-fields [data-prompt-field-index] {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+}
+.prompt-template-fields [data-prompt-field-index] > div {
+  width: 100%;
+  grid-template-columns: var(--template-field-columns);
+}
+.prompt-template-fields:not(:has([data-prompt-field-removable="true"])) [data-prompt-field-index] > div > span[aria-hidden="true"] {
+  display: none;
+}
+.prompt-template-fields label > span:first-child {
+  white-space: nowrap;
+}
 
 .command-section-head { position: relative; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .command-section-head h1,

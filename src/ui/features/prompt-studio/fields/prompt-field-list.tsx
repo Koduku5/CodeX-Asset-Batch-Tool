@@ -92,6 +92,7 @@ export function PromptFieldList({
             key={field.label}
             ref={(row) => registerRow(field.label, row)}
             data-prompt-field-index={index}
+            data-prompt-field-removable={removable ? "true" : undefined}
             data-prompt-field-reorderable={reorderable ? "true" : undefined}
             data-prompt-field-reorder-locked={reorderLocked ? "true" : undefined}
             data-prompt-field-dragging={rowIsDragging ? "true" : undefined}

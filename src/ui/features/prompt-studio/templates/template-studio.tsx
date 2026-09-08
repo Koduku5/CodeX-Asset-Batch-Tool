@@ -105,8 +105,7 @@ export function TemplateStudio({ notify }: TemplateStudioProps) {
             fields={draftFields as { label: string; value: string }[]}
             editable
             agentDecisionTags
-            physicsDockMotion
-            className="flex min-h-0 flex-1 flex-col"
+            className="prompt-template-fields flex min-h-0 flex-1 flex-col"
             containerClassName="prompt-template-inner min-h-0 flex-1 overflow-x-hidden overflow-y-auto border-[var(--command-line)] bg-[var(--command-panel-strong)]"
             onChange={updateField}
             onRemove={requestFieldRemoval}
