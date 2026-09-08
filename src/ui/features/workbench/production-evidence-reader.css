@@ -16,6 +16,11 @@
 }
 .evidence-reading-pane-left { left: 0; }
 .evidence-reading-pane-right { right: 0; }
+.evidence-reading-pane-workspace {
+  position: absolute;
+  box-shadow: none;
+}
+.evidence-reading-pane-workspace:not(.is-paired) { width: 100%; }
 @media (max-width: 767px) {
   .evidence-reading-pane { width: 100%; }
 }
