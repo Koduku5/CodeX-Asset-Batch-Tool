@@ -10,7 +10,7 @@ export type ProductionWorkbenchAsset = {
   candidateIds?: string[]; candidates?: ReviewCandidate[]; identity?: ProductionIdentity | null
   referenceVisualId?: string | null; referenceVisualVersion?: number; referenceUnresolved?: boolean
 }
-export type ReviewSide = { observedName?: string | null; aliases?: { name: string; evidence: Evidence[] }[]; identityEvidence?: Evidence[]; key: string; candidateIds: string[]; draftAssetId: string | null; entityId: string | null; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[]; importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason?: string | null }
+export type ReviewSide = { observedName?: string | null; aliases?: { name: string; evidence: Evidence[] }[]; identityEvidence?: Evidence[]; identityEvidenceUnavailableReason?: string | null; key: string; candidateIds: string[]; draftAssetId: string | null; entityId: string | null; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[]; importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason?: string | null }
 export type ReviewCase = { caseId: string; draftAssetIds: string[]; conflictTypes: string[]; sides: ReviewSide[]; comparisonUnavailableReason: string | null; reviewRationale?: string | null }
 export type ReviewVisual = { visualId: string; visualVersion: number; assetName: string; scriptSetting: string; productionNotes: string; isDefault: boolean }
 export type ReviewEntity = { key: string; entityId: string | null; identityCandidateId: string | null; entityName: string; category: string; draftAssetIds: string[]; visuals: ReviewVisual[] }

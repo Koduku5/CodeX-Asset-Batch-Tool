@@ -29,10 +29,12 @@ export function workbenchIdentityEvidence(candidate, document) {
   const aliases = (candidate.entity?.aliases ?? []).map((alias) => ({
     name: alias.name, evidence: checked(alias.evidence)
   })).filter((alias) => alias.name && alias.evidence.length);
+  const identityEvidence = unique([...checked(candidate.entity?.evidence), ...aliases.flatMap((alias) => alias.evidence)]);
   return {
     observedName: candidate.entity?.name ?? candidate.proposedName,
     aliases,
-    identityEvidence: unique([...checked(candidate.entity?.evidence), ...aliases.flatMap((alias) => alias.evidence)])
+    identityEvidence,
+    identityEvidenceUnavailableReason: identityEvidence.length ? null : '原记录尚无可核验的身份与称呼依据，可展开出场事实查看已有原文。'
   };
 }
 

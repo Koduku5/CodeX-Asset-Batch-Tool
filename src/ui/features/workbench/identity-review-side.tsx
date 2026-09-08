@@ -11,9 +11,9 @@ export function IdentityReviewSide({ side }: { side: ReviewSide }) {
   const aliases = (side.aliases ?? []).filter((item) => item.evidence.length > 0)
   return <article className="min-w-0 space-y-5 p-4 sm:p-5" aria-label={`${side.assetName} 身份核对资料`}>
     <header className="space-y-2"><div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-semibold">{side.assetName}</h2><Badge variant="outline">身份待核对</Badge></div>
-      {side.observedName && <p className="text-sm">原文称呼：{side.observedName}</p>}
+      {side.observedName && <p className="text-sm">提取的称呼：{side.observedName}</p>}
     </header>
-    {side.evidenceUnavailableReason && <p className="rounded-lg border p-3 text-sm text-muted-foreground">{side.evidenceUnavailableReason}</p>}
+    {side.identityEvidenceUnavailableReason && <p className="rounded-lg border p-3 text-sm text-muted-foreground">{side.identityEvidenceUnavailableReason}</p>}
     {aliases.length > 0 && <section className="space-y-3" aria-label="有原文依据的别名"><h3 className="font-semibold">原文中的其他称呼</h3>{aliases.map((alias, index) => <EvidenceList key={`${index}:${alias.name}`} title={alias.name} items={alias.evidence} empty="尚无称呼依据。" />)}</section>}
     <EvidenceList title="身份与称呼原文" items={side.identityEvidence ?? []} empty="原记录尚无已核验的身份与称呼原文。" />
     <section className="space-y-3" aria-label="全部出场记录">

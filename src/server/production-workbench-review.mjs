@@ -46,6 +46,7 @@ export async function projectWorkbenchReview({ draft, unsealed, source, assets, 
         sides.push({ key: `historical:${visual.visualId}:${visual.version}`,
         candidateIds: [], draftAssetId: null, entityId: visual.entityId, assetName: visual.name, category: asset.category,
         observedName: entity?.name ?? visual.name, aliases: [], identityEvidence: identityQuotes.scriptEvidence,
+        identityEvidenceUnavailableReason: identityQuotes.evidenceUnavailableReason,
         scriptSetting: visual.scriptSetting ?? '', ...await historicalEvidence(visual) });
       }
     }
