@@ -299,6 +299,7 @@ test('workbench separates controllers, shared domains and app orchestration', as
   const pipelineActions = await read('src/ui/features/workbench/use-workbench-pipeline-actions.ts');
   const stageTimings = await read('src/ui/features/workbench/use-workbench-stage-timings.ts');
   const taskController = await read('src/ui/features/workbench/use-workbench-tasks.ts');
+  const pendingAssets = await read('src/ui/features/workbench/use-workbench-pending-assets.tsx');
 
   assert.match(app, /<WorkbenchCommandSidebar/u);
   assert.match(app, /<WorkbenchAssetDashboard/u);
@@ -326,7 +327,8 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(projectController, /selectionIntent[\s\S]*intent !== selectionIntent\.current/u);
   assert.match(pipelineActions, /export function useWorkbenchPipelineActions[\s\S]*controlAdapter\.startTask[\s\S]*resumesAfterDesktopRestart/u);
   assert.doesNotMatch(projectController, /if \(!activeProjectId\) \{[\s\S]{0,180}if \(drawerOpen\) return/u);
-  assert.match(app, /if \(!activeProjectId \|\| drawerOpen\) return[\s\S]{0,260}pendingAssetCount/u);
+  assert.match(app, /useWorkbenchPendingAssets\(\{[\s\S]{0,200}count: pendingAssetCount, ready: pendingAssetsReady/u);
+  assert.match(pendingAssets, /if \(!activeProjectId \|\| drawerOpen\) return[\s\S]{0,260}count === 0/u);
   assert.match(stageTimings, /export function useWorkbenchStageTimings[\s\S]*createStageTimingSaveCoordinator[\s\S]*checkpointStageTimingModel/u);
   assert.doesNotMatch(stageTimings, /\b(?:clockNow|setClockNow)\b|window\.setInterval/u);
   assert.equal((stageTimings.match(/createStageTimingClock\(\)/gu) ?? []).length, 1);
