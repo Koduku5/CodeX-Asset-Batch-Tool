@@ -55,6 +55,8 @@ test('review UI renders saved opposing evidence completely without guessing anot
     assert.ok(html.includes('对照对象：黑帽子'));
     assert.equal(html.includes('对照 1'), false);
     assert.equal(html.includes('对照 2'), false);
+    assert.equal((html.match(/删除此项/g) ?? []).length, 1, 'only the current editable subject has delete');
+    assert.equal(render({ assets, review: { ...review, canEdit: false } }).includes('删除此项'), false);
     assert.deepEqual(reviewCaseActions(review, review.cases[0], assets).independent, { type: 'keep_independent', draftAssetIds: ['ming'] }, 'independence never changes the comparison asset');
     assert.deepEqual(reviewCaseActions(review, review.cases[0], assets).assign, { type: 'assign_entity', draftAssetId: 'ming', targetDraftAssetId: 'hat' });
     assert.equal(html.includes('修正关系'), false, 'comparison sides are read-only');
