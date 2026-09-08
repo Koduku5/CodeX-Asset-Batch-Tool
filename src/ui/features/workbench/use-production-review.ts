@@ -1,5 +1,5 @@
 import * as React from "react"
-import { writeWorkbenchProduction } from "@/services/production-workbench-adapter.mjs"
+import { lockWorkbenchProduction, writeWorkbenchProduction } from "@/services/production-workbench-adapter.mjs"
 import type { ProductionWorkbenchData, ReviewCommand, ProductionWrite } from "./production-workbench-types"
 
 export function useProductionReview(projectId: string | null, open: boolean) {
@@ -12,6 +12,7 @@ export function useProductionReview(projectId: string | null, open: boolean) {
   projectRef.current = projectId
   const requestVersion = React.useRef(0)
   const busyRef = React.useRef(false)
+  const lockAttempt = React.useRef<{ projectId: string; expectedRevision: string; operationId: string } | null>(null)
   const refresh = React.useCallback(async ({ quiet = false } = {}) => {
     if (!projectId) return false
     const version = ++requestVersion.current
@@ -51,7 +52,7 @@ export function useProductionReview(projectId: string | null, open: boolean) {
     return () => { requestVersion.current++ }
   }, [projectId, open, refresh])
   React.useEffect(() => {
-    if (!open || data?.production?.phase !== "generating") return
+    if (!open || (data?.production?.phase !== "generating" && data?.production?.lock?.state !== "publishing")) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
@@ -60,7 +61,7 @@ export function useProductionReview(projectId: string | null, open: boolean) {
     }
     timer = setTimeout(() => void poll(), 1500)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [open, data?.production?.phase, refresh])
+  }, [open, data?.production?.phase, data?.production?.lock?.state, refresh])
   const writeProduction: ProductionWrite = async (operation, payload = {}) => {
     if (!projectId || busyRef.current || !data?.production?.revision) return false
     busyRef.current = true; setBusy(true); setError(""); setNotice("")
@@ -69,12 +70,36 @@ export function useProductionReview(projectId: string | null, open: boolean) {
       if (projectRef.current !== projectId) return false
       requestVersion.current++
       setData(next); setLoading(false)
+      lockAttempt.current = null
       setNotice(operation === "generate" ? "已提交制作内容生成，可关闭工作台，稍后返回查看实际进度。" : "已保存制作内容。")
       return true
     } catch (cause) {
       if (projectRef.current === projectId) {
         if ((cause as { status?: number })?.status === 409) await refresh({ quiet: true })
         setError(cause instanceof Error ? cause.message : "制作内容保存失败，输入内容已保留。")
+      }
+      return false
+    } finally { busyRef.current = false; setBusy(false) }
+  }
+  const canConfirmLock = lockAttempt.current?.projectId === projectId && data?.production?.lock?.state === "published"
+    && data.production.lock.operationId === lockAttempt.current?.operationId
+  const lockProduction = async () => {
+    if (!projectId || busyRef.current || !data?.production?.revision || (!data.production.lock?.canLock && !canConfirmLock)) return false
+    if (lockAttempt.current?.projectId !== projectId) lockAttempt.current = {
+      projectId, expectedRevision: data.production.revision, operationId: crypto.randomUUID(),
+    }
+    const attempt = lockAttempt.current
+    busyRef.current = true; setBusy(true); setError(""); setNotice("")
+    try {
+      const next = await lockWorkbenchProduction(projectId, attempt)
+      if (projectRef.current !== projectId) return false
+      requestVersion.current++; setData(next); setLoading(false)
+      lockAttempt.current = null
+      return true
+    } catch (cause) {
+      if (projectRef.current === projectId) {
+        await refresh({ quiet: true })
+        setError(cause instanceof Error ? cause.message : "锁定或导出未确认完成，请重试。")
       }
       return false
     } finally { busyRef.current = false; setBusy(false) }
@@ -91,6 +116,7 @@ export function useProductionReview(projectId: string | null, open: boolean) {
       const body = await response.json()
       if (!response.ok) throw new Error(body.error?.message ?? body.message ?? "保存审核结果失败")
       if (projectRef.current !== projectId) return false
+      lockAttempt.current = null
       const refreshed = await refresh()
       setNotice(!refreshed ? "操作已保存，但最新资料未能刷新，请点击刷新资料。" : kind === "undo" ? "已撤销上一次操作，完整队列已刷新。" : "已保存，完整队列与证据归属已刷新。")
       return true
@@ -99,5 +125,5 @@ export function useProductionReview(projectId: string | null, open: boolean) {
       return false
     } finally { busyRef.current = false; setBusy(false) }
   }
-  return { data, loading, busy, error, notice, refresh, writeProduction, mutate: (command: ReviewCommand) => write("command", command), undo: () => write("undo") }
+  return { data, loading, busy, error, notice, refresh, writeProduction, lockProduction, canConfirmLock, mutate: (command: ReviewCommand) => write("command", command), undo: () => write("undo") }
 }
