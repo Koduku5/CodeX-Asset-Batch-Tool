@@ -63,7 +63,9 @@ export function createGalleryRevisionService({
   getGalleryConcurrency = async () => galleryConcurrency,
   productionCoordinatorEnabled = false,
   derivationSubmitItem = undefined,
-  readPresetState = async () => null
+  readPresetState = async () => null,
+  freezeExecution = async () => ({ backend: 'builtin' }),
+  apiRunner = null
 } = {}) {
   if (!galleryService || typeof galleryService.getRevisionSources !== 'function') {
     throw new TypeError('galleryService.getRevisionSources is required');
@@ -434,6 +436,7 @@ export function createGalleryRevisionService({
     });
   };
   const derivationBatches = createGalleryDerivationBatchService({
+    apiRunner,
     galleryService, fail, supervisor, submitItem: derivationSubmitItem,
     resolveProject: async (projectId) => {
       requireProjectId(projectId);
@@ -447,7 +450,7 @@ export function createGalleryRevisionService({
       return items[0];
     }
   });
-  const savedPresets = createSavedPresetExecution({ readPresetState, resolveProject: resolveRoot, batches: derivationBatches, fail });
+  const savedPresets = createSavedPresetExecution({ readPresetState, resolveProject: resolveRoot, batches: derivationBatches, fail, freezeExecution });
   const { getBatchStatus, listBatchStatuses } = createGalleryRevisionStatus({
     supervisor, resolveRoot, readQueue, readProgress, preparationRecovery, schedulePreparingQueueItems
   });

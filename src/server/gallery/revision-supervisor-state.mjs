@@ -37,10 +37,12 @@ export const summarizeRevisionBatches = (queue, progress) => {
     const item = itemById.get(imageId);
     if (!item) throw new Error(`图片返修进度引用了队列外任务：${imageId}`);
     assertProgressMatchesQueueItem(state, item);
+    if (item.executionSnapshot?.backend === 'api') continue;
     if (ACTIVE_REVISION_STATUS_SET.has(state.status)) activeStates.push({ item, state });
   }
   const groups = new Map();
   for (const item of queue.items) {
+    if (item.executionSnapshot?.backend === 'api') continue;
     if (!groups.has(item.batchId)) groups.set(item.batchId, { batchId: item.batchId, items: [] });
     groups.get(item.batchId).items.push(item);
   }

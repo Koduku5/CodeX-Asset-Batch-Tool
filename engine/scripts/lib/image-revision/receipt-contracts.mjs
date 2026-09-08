@@ -245,7 +245,7 @@ export const makeGalleryImageReceipt = ({
   ...(promptLineage ? { promptLineage } : {}),
 });
 
-export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedPrompt, createdAt }) =>
+export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedPrompt, createdAt, backend = 'builtin' }) =>
   makeGalleryImageReceipt({
     imageId: item.imageId,
     asset: {
@@ -256,7 +256,7 @@ export const makeGalleryReceipt = ({ item, sourceSnapshot, outputSnapshot, usedP
     },
     parentImageId: item.parentImageId,
     ...(item.imageOwner ? { imageOwner: item.imageOwner, sourceReference: item.sourceReference } : {}),
-    backend: "builtin",
+    backend,
     originKind: item.operation === "derivation"
       ? "derivation"
       : item.operation === "prompt_redraw" ? "prompt_redraw" : "revision",

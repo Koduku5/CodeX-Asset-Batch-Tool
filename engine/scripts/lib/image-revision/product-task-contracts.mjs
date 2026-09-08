@@ -8,6 +8,7 @@ import { readProjectRootIdentity, readRevisionSourceSnapshot } from './file-cont
 
 import { buildStyleTargetPrompt, validateStyleTargetSnapshot } from './style-target-contracts.mjs';
 import { makePrimaryImageGroupId } from '../../../../src/shared/gallery-primary-identity.mjs';
+import { validateGalleryExecutionSnapshot } from '../../../../src/shared/gallery-execution-contract.mjs';
 
 const frozenPrompt = (item) => item.targetSnapshot ? buildStyleTargetPrompt(item) : buildProductPrompt(item);
 const KEYS = ['taskVersion', 'batchId', 'imageId', 'assetKey', 'assetId', 'assetName', 'assetType',
@@ -17,13 +18,14 @@ const KEYS = ['taskVersion', 'batchId', 'imageId', 'assetKey', 'assetId', 'asset
 export const productTaskFingerprint = ({ inputFingerprint: _ignored, ...item }) => canonicalSha256(item);
 
 export const validateProductTask = (value) => {
-  const keys = [...KEYS, ...(Object.hasOwn(value, 'targetSnapshot') ? ['targetSnapshot'] : []), ...(value.operation === 'prompt_redraw' ? ['promptRedraw', 'preparation'] : [])];
+  const keys = [...KEYS, ...(Object.hasOwn(value, 'executionSnapshot') ? ['executionSnapshot'] : []), ...(Object.hasOwn(value, 'targetSnapshot') ? ['targetSnapshot'] : []), ...(value.operation === 'prompt_redraw' ? ['promptRedraw', 'preparation'] : [])];
   if (!hasExactKeys(value, Object.hasOwn(value, 'deliveryFolder') ? [...keys, 'deliveryFolder'] : keys)
     || value.taskVersion !== 5 || !REVISION_BATCH_ID_PATTERN.test(value.batchId)
     || !IMAGE_ID_PATTERN.test(value.imageId) || !['derivation', 'derivation_revision', 'prompt_redraw'].includes(value.operation)) {
     throw new Error('v5 独立产物任务结构无效');
   }
   assertRevisionAssetIdentity(value);
+  if (value.executionSnapshot) validateGalleryExecutionSnapshot(value.executionSnapshot);
   if (value.targetSnapshot) {
     const target = validateStyleTargetSnapshot(value.targetSnapshot);
     if (value.operation !== 'derivation' || value.imageOwner.purpose !== 'primary'
@@ -82,6 +84,7 @@ export const createProductTask = async ({ skillRoot, batchId, request, now, deli
     revisionInstruction: productInstruction(request.revisionInstruction),
     ...(request.operation === 'prompt_redraw' ? { promptRedraw: request.promptRedraw, preparation: { status: 'preparing', source: '', promptFingerprint: '', diff: '', error: '' } } : {}),
     ...(request.targetSnapshot ? { targetSnapshot: request.targetSnapshot } : {}),
+    ...(request.executionSnapshot ? { executionSnapshot: validateGalleryExecutionSnapshot(request.executionSnapshot) } : {}),
     operation: request.operation, outputPurpose: request.imageOwner.purpose,
     presetSnapshot: request.presetSnapshot ?? null, imageOwner: request.imageOwner,
     sourceReference: request.sourceReference, parameters: normalizeProductParameters(request.parameters),

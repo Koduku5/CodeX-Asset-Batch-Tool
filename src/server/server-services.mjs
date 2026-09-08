@@ -30,6 +30,9 @@ import { createGalleryImagegenPoolConfigStore } from './gallery-imagegen-pool-co
 import { createGalleryPromptRedrawPreparer } from './gallery-prompt-redraw-preparer.mjs';
 import { createGalleryRevisionReferenceStore } from './gallery-revision-reference-store.mjs';
 import { createGalleryRevisionService } from './gallery-revision-service.mjs';
+import { createGalleryApiClient } from './gallery-api-client.mjs';
+import { createGalleryGenerationConfigService } from './gallery-generation-config-service.mjs';
+import { createGalleryApiGenerationService } from './gallery-api-generation-service.mjs';
 import { createGalleryRevisionSupervisor } from './gallery-revision-supervisor.mjs';
 import { createGalleryService } from './gallery-service.mjs';
 import { createGalleryImportService } from './gallery-import-service.mjs';
@@ -515,6 +518,11 @@ export const createServerServices = (options = {}) => {
     defaultConcurrency: options.galleryConcurrency ?? 3,
     migrateProjectLayout: assertCurrentProjectLayoutV4
   }) : null;
+  const galleryApiClient = softwareWorkspace ? options.galleryApiClient ?? createGalleryApiClient() : null;
+  const galleryGenerationConfig = softwareWorkspace ? createGalleryGenerationConfigService({ resolveProjectRoot, client: galleryApiClient }) : null;
+  const galleryApiGenerationService = softwareWorkspace ? createGalleryApiGenerationService({ resolveProjectRoot,
+    client: galleryApiClient, configuration: galleryGenerationConfig,
+    withGalleryMutation: (projectId, operation) => projectExecutionCoordinator.withGalleryMutationAdmission(projectId, operation) }) : null;
   const galleryRevisionSupervisor = softwareWorkspace ? createGalleryRevisionSupervisor({
     reconcileDerivationBatches: (request) => galleryRevisionService.reconcileDerivationBatches(request),
     resolveProjectRoot,
@@ -538,6 +546,8 @@ export const createServerServices = (options = {}) => {
     productionCoordinatorEnabled: imagegenProductionEnabled
   }) : null;
   const galleryRevisionService = softwareWorkspace ? createGalleryRevisionService({
+    freezeExecution: galleryGenerationConfig.freeze,
+    apiRunner: galleryApiGenerationService,
     readPresetState: () => promptPresetStateStore?.get() ?? null,
     galleryService,
     galleryImportService,
@@ -637,6 +647,8 @@ export const createServerServices = (options = {}) => {
     galleryImportService,
     galleryRevisionSupervisor,
     galleryRevisionService,
+    galleryGenerationConfig,
+    galleryApiGenerationService,
     galleryRevisionReferenceStore,
     galleryImagegenPoolConfigStore,
     galleryRevisionHandoffService,

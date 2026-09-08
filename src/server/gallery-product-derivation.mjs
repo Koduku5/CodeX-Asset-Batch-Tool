@@ -58,6 +58,7 @@ export function createGalleryProductDerivation({
       parentImageId: null, sourcePath: source.sourcePath, sourceSha256: source.sha256, sourceSize: source.size,
       projectRootIdentity: source.rootIdentity, basePrompt: source.prompt ?? '', revisionInstruction: text,
       operation: 'derivation', presetSnapshot: preset?.kind === 'saved-preset' ? preset : preset ? makeImageDerivationPresetSnapshot(preset) : null,
+      ...(request.executionSnapshot ? { executionSnapshot: request.executionSnapshot } : {}),
       imageOwner, ...targetFields, parameters: params, sourceReference: { imageId: source.imageId,
         galleryStyleId: style.galleryStyleId, productId: selected.groupId, sha256: source.sha256, size: source.size }
     }] };
