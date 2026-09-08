@@ -4,6 +4,7 @@ import * as m from "motion/react-m"
 import { Button } from "@/components/ui/button"
 import { AnimatedActionButton } from "@/components/ui/animated-action-button"
 import { SidebarProjectAction } from "./sidebar-project-action"
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { preloadPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-loader"
 import type { WorkbenchDestination } from "./workbench-command-center-types"
 import { projectSelectionBlock } from "./project-selection-coordinator.mjs"
@@ -42,6 +43,9 @@ export function WorkbenchCommandSidebar({
   const [expanded, setExpanded] = React.useState(true)
   const [openNodes, setOpenNodes] = React.useState<Set<string>>(() => new Set(activeProjectId ? [activeProjectId] : []))
   const manualLayout = React.useRef(false)
+  const [deleteScopeOpen, setDeleteScopeOpen] = React.useState(false)
+  const pendingDeleteChoice = React.useRef<(() => void) | null>(null)
+  const chooseDeleteScope = (action: () => void) => { pendingDeleteChoice.current = action; setDeleteScopeOpen(false) }
   const treeRef = React.useRef<HTMLElement | null>(null)
   const scrollToSelection = React.useRef<string | null>(null)
   React.useEffect(() => {
@@ -112,6 +116,23 @@ export function WorkbenchCommandSidebar({
   )
   const members = new Set(multi.groups.flatMap((group) => group.seasons.map((season) => season.projectId)))
   const ordinary = projects.filter((project) => !members.has(project.projectId))
+  const deleteAction = <AnimatedActionButton destructive icon={Trash2} interaction="shake" label="删除当前项目" title="删除当前项目"
+    iconOnly={!expanded} disabled={!activeProjectId || deleteDisabled || multi.busy}
+    onClick={multi.activeGroup ? undefined : () => { if (activeProjectId) onDelete(activeProjectId) }} className="command-sidebar-action is-destructive" />
+  const projectActions = <div className="command-project-actions mb-3 shrink-0">
+      <SidebarProjectAction label={multi.activeGroup ? "已设为多季项目" : "设为多季项目"} icon={Layers} expanded={expanded}
+        disabled={!activeProjectId || Boolean(multi.activeGroup) || renameDisabled || multi.busy || multi.loading || Boolean(multi.error)} onClick={multi.convert} />
+      <SidebarProjectAction label="重命名当前项目" icon={Pencil} expanded={expanded}
+        disabled={!activeProjectId || renameDisabled || multi.busy}
+        onClick={() => { if (multi.activeGroup) multi.rename(multi.activeGroup); else if (activeProjectId) onRename(activeProjectId) }} />
+      {multi.activeGroup ? <Dialog open={deleteScopeOpen} onOpenChange={setDeleteScopeOpen}><DialogTrigger asChild>{deleteAction}</DialogTrigger>
+        <DialogContent className="studio-control-theme dark max-w-sm" onCloseAutoFocus={(event) => { const action = pendingDeleteChoice.current; pendingDeleteChoice.current = null; if (action) { event.preventDefault(); requestAnimationFrame(action) } }}>
+          <DialogTitle>删除范围</DialogTitle><DialogDescription>{multi.activeGroup.name} · 选择后查看删除确认。</DialogDescription>
+          <Button variant="outline" disabled={!activeSeason || deleteDisabled} onClick={() => { const id = activeProjectId; if (id) chooseDeleteScope(() => onDelete(id)) }}>仅删除第 {activeSeason?.seasonNumber} 季</Button>
+          <Button variant="outline" className="text-destructive" disabled={multi.activeGroup.seasons.some((season) => seasonProjectBusy(projects.find((project) => project.projectId === season.projectId)))} onClick={() => { const group = multi.activeGroup; if (group) chooseDeleteScope(() => multi.remove(group)) }}>删除整个项目（全部 {multi.activeGroup.seasons.length} 季）</Button>
+        </DialogContent>
+      </Dialog> : deleteAction}
+    </div>
   return <m.aside className="command-sidebar" aria-label="项目空间" data-expanded={expanded} initial={false}
     animate={{ width: expanded ? 260 : 64, paddingLeft: expanded ? 14 : 10, paddingRight: expanded ? 14 : 10 }} transition={transition}>
     <div className="command-sidebar-header">
@@ -119,18 +140,7 @@ export function WorkbenchCommandSidebar({
         aria-label={expanded ? "收起项目栏" : "展开项目栏"} aria-expanded={expanded} className="command-logo"><CircleDot className="size-5" /></button>
       {expanded && <div className="command-sidebar-brand min-w-0 overflow-hidden whitespace-nowrap"><p className="command-kicker">Asset production</p><h1 className="text-base font-semibold">KA Batch</h1></div>}
     </div>
-    <div className="command-project-actions mb-3 shrink-0">
-      <SidebarProjectAction label={multi.activeGroup ? "已设为多季项目" : "设为多季项目"} icon={Layers} expanded={expanded}
-        disabled={!activeProjectId || Boolean(multi.activeGroup) || renameDisabled || multi.busy || multi.loading || Boolean(multi.error)} onClick={multi.convert} />
-      <SidebarProjectAction label="重命名当前项目" icon={Pencil} expanded={expanded}
-        disabled={!activeProjectId || renameDisabled || multi.busy}
-        onClick={() => { if (multi.activeGroup) multi.rename(multi.activeGroup); else if (activeProjectId) onRename(activeProjectId) }} />
-      <AnimatedActionButton destructive icon={Trash2} interaction="shake"
-        label={activeSeason ? `删除第 ${activeSeason.seasonNumber} 季` : "删除当前项目"}
-        title={activeSeason ? `仅删除当前第 ${activeSeason.seasonNumber} 季` : "删除当前项目"}
-        iconOnly={!expanded} disabled={!activeProjectId || deleteDisabled || multi.busy}
-        onClick={() => { if (activeProjectId) onDelete(activeProjectId) }} className="command-sidebar-action is-destructive" />
-    </div>
+    {expanded && projectActions}
     <nav ref={treeRef} className="command-project-list" role="tree" aria-label="项目列表" onKeyDown={keys}>
       {(projectsLoading || multi.loading) && !projects.length && <p role="status" className="p-2 text-xs">正在读取项目…</p>}
       {multi.error && expanded && <p role="alert" className="p-2 text-xs text-destructive">{multi.error}</p>}
@@ -191,7 +201,6 @@ export function WorkbenchCommandSidebar({
               </div>
             })}
             <Button variant="ghost" size="sm" className="w-full justify-start text-muted-foreground" disabled={multi.busy || group.deleting || Boolean(multi.error)} onClick={() => multi.add(group)}><Plus />添加季</Button>
-            <Button variant="ghost" size="sm" className="w-full justify-start text-destructive" disabled={multi.busy || group.seasons.some((season) => seasonProjectBusy(projects.find((project) => project.projectId === season.projectId)))} onClick={() => multi.remove(group)}><Trash2 />删除整个多季项目</Button>
           </div></ProjectDrawer>
         </div>
       })}
