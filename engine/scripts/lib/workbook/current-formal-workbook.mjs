@@ -17,6 +17,7 @@ import {
   releasePipelineLock
 } from '../pipeline_runtime.mjs';
 import { currentScreenplayStoragePaths } from '../project-storage-layout.mjs';
+import { assertProductionPublicationReady } from '../production-publication-guard.mjs';
 import { IMPORTANCE_HEADERS, importanceWorkbookCells } from '../asset-importance.mjs';
 import { IDENTITY_HEADERS, IDENTITY_COLUMN_WIDTHS, readWorkbookIdentity, assertWorkbookIdentityUnchanged } from './identity-columns.mjs';
 import {
@@ -225,6 +226,15 @@ const createWorkbook = async ({ document, world, identity }) => {
   return Object.freeze({ workbook, SpreadsheetFile });
 };
 
+// Render a reviewed immutable snapshot before changing any current production
+// file. The caller owns publication; formatting is shared with the old builder.
+export const renderReviewedWorkbook = async ({ document, world, identity, target }) => {
+  assertReadyFormalAssets(document);
+  const { workbook, SpreadsheetFile } = await createWorkbook({ document, world, identity });
+  const output = await SpreadsheetFile.exportXlsx(workbook);
+  await output.save(target);
+};
+
 const backupExistingWorkbook = async ({ projectRoot, workbookPath, expectedSnapshot }) => {
   const backupRoot = path.join(projectRoot, '备份');
   await assertSafeOutputPath(projectRoot, backupRoot);
@@ -315,6 +325,7 @@ export const buildCurrentFormalWorkbook = async ({
     throw new TypeError('projectRoot must be a non-empty path');
   }
   const root = path.resolve(projectRoot);
+  await assertProductionPublicationReady(root);
   const cacheRoot = path.join(root, 'cache', 'screenplay');
   const storage = currentScreenplayStoragePaths(cacheRoot);
   const workbookPath = path.join(root, '输出', '剧本资产制表.xlsx');

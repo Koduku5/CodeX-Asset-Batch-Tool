@@ -443,7 +443,7 @@ const publicApprovedAssetQueue = (revision) => Object.freeze({
   occurrenceFacts: structuredClone(revision.occurrenceFacts)
 });
 
-const sealIdentityReviewUnderOwner = async ({
+export const sealIdentityReviewUnderOwner = async ({
   project, projectRoot, document, sourceRevision, operationId, reviewMaybeFault, sealMaybeFault
 }) => {
   const authority = await loadReviewAuthority({

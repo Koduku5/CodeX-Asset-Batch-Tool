@@ -32,6 +32,9 @@ export const createTransactionOperations = ({ fail, hashPattern }) => {
         if (operation.action === "write-json") {
           return { target: operation.target, after: serialize(operation.target, operation.value), ...before };
         }
+        if (operation.action === "write-bytes" && operation.value instanceof Uint8Array) {
+          return { target: operation.target, after: Buffer.from(operation.value), ...before };
+        }
         fail(`Unknown transaction operation: ${operation.action}`);
       });
     }
