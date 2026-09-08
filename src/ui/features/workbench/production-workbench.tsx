@@ -13,11 +13,12 @@ import { ProductionReviewPanel } from "./production-review-panel"
 import { ReviewActionDialog } from "./production-review-actions"
 export type { ProductionWorkbenchAsset, ProductionWorkbenchData } from "./production-workbench-types"
 
-export function ProductionWorkbench({ projectId, projectName, open, onOpenChange, returnFocusRef }: {
+export function ProductionWorkbench({ projectId, projectName, open, onOpenChange, returnFocusRef, onPublished }: {
   projectId: string | null; projectName: string | null; open: boolean; onOpenChange: (open: boolean) => void
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>
+  onPublished?: () => void
 }) {
-  const { data, error, loading, busy, notice, refresh, mutate, undo, writeProduction } = useProductionReview(projectId, open)
+  const { data, error, loading, busy, notice, refresh, mutate, undo, writeProduction, lockProduction, canConfirmLock } = useProductionReview(projectId, open)
   const contentDrafts = useProductionDrafts(projectId)
   const [confirmDiscard, setConfirmDiscard] = React.useState(false)
   const [mode, setMode] = React.useState<"review" | "queue">("queue")
@@ -110,7 +111,12 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
           <div ref={detailPane} className="min-w-0 overflow-y-auto">{current && <>{review?.canEdit && current.draftAssetId && <div className="sticky top-0 z-10 flex justify-end border-b bg-background px-4 py-2"><Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => setEdit({ asset: current, initialIds: [] })}><Settings2 />修正关系</Button></div>}<AssetDetails asset={current} productionNotesSlot={assetEditor} /></>}</div>
         </div>}
       </div>}
-      {mode === "queue" && data?.production && <ProductionStageControl production={data.production} busy={controlsDisabled} hasUnsaved={contentDrafts.hasUnsaved} onGenerate={() => void writeProduction("generate")} />}
+      {mode === "queue" && data?.production && <ProductionStageControl production={data.production} busy={controlsDisabled} hasUnsaved={contentDrafts.hasUnsaved} canConfirmLock={canConfirmLock} onGenerate={() => void writeProduction("generate")}
+        onLock={async () => {
+          if (contentDrafts.hasUnsaved || !await lockProduction()) return
+          onOpenChange(false)
+          onPublished?.()
+        }} />}
       <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}><AlertDialogContent className="studio-control-theme dark"><AlertDialogTitle>还有未保存的制作内容</AlertDialogTitle><AlertDialogDescription>返回后，这些未保存的世界观或制作说明修改会丢弃。可以先继续编辑并保存。</AlertDialogDescription><AlertDialogFooter><AlertDialogCancel>继续编辑</AlertDialogCancel><Button variant="destructive" onClick={() => { contentDrafts.discard(); setConfirmDiscard(false); onOpenChange(false) }}>放弃未保存修改并返回</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
       {edit && review?.canEdit && <ReviewActionDialog asset={edit.asset} assets={assets} review={review} initialIds={edit.initialIds} initialAction={edit.initialAction} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setEdit(null)} />}
     </DialogContent>

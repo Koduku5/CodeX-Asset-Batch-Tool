@@ -32,5 +32,11 @@ test('content controls respect server stage, preserve conflicting input, and exp
     assert.ok(missing.includes('补充缺失制作内容'), 'newly split missing items can be generated without a failure retry');
     assert.equal(retry.includes('生成世界观及制作说明'), false);
     assert.equal(retry.includes('锁定出图队列'), false);
+    const lockable = { ...production, phase: 'editing', blockedReason: null, lock: { state: 'idle', canLock: true, blockedReason: null, error: null, operationId: null, result: null } };
+    const locking = (extra) => render(ProductionStageControl, { production: lockable, busy: false, hasUnsaved: false, onGenerate() {}, onLock() {}, ...extra });
+    assert.match(locking({}), /锁定出图队列并导出资产表/);
+    assert.match(locking({ hasUnsaved: true }), /<button[^>]*disabled=""[^>]*>锁定出图队列并导出资产表/);
+    assert.match(locking({ production: { ...lockable, lock: { ...lockable.lock, canLock: false, blockedReason: '还有说明未保存' } } }), /还有说明未保存/);
+    assert.match(locking({ production: { ...lockable, lock: { ...lockable.lock, state: 'publishing' } } }), /<button[^>]*disabled=""[^>]*>正在锁定并导出资产表/);
   } finally { await server.close(); }
 });

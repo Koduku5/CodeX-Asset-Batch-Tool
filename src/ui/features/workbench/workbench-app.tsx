@@ -462,7 +462,7 @@ export default function App() {
           }}
           notify={notify}
         />
-        <ProductionWorkbench projectId={activeProjectId} projectName={multi.title || null} open={showWorkspace && queueWorkbenchOpen} onOpenChange={setQueueWorkbenchOpen} returnFocusRef={queueWorkbenchTrigger} />
+        <ProductionWorkbench projectId={activeProjectId} projectName={multi.title || null} open={showWorkspace && queueWorkbenchOpen} onOpenChange={setQueueWorkbenchOpen} returnFocusRef={queueWorkbenchTrigger} onPublished={() => void refreshActiveProjectState()} />
         <WorkbenchProjectDialogs
           studio={{
             busyAction,

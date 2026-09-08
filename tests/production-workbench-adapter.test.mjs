@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeWorkbenchProduction } from '../src/ui/services/production-workbench-adapter.mjs';
+import { lockWorkbenchProduction, writeWorkbenchProduction } from '../src/ui/services/production-workbench-adapter.mjs';
 
 test('production adapter sends explicit generation and isolated complete text saves with optimistic revision', async () => {
   const requests = [];
@@ -17,6 +17,21 @@ test('production adapter sends explicit generation and isolated complete text sa
     { url: '/api/projects/project%2Fa/production-workbench/production/world', method: 'PUT', body: { expectedRevision: 'r2', operationId: 'operation-1', genre: '校园', text: '完整世界观\n最后一段' } },
     { url: '/api/projects/project%2Fa/production-workbench/production/asset', method: 'PUT', body: { expectedRevision: 'r3', operationId: 'operation-1', assetKey: 'draft:1', text: '完整说明\n末段' } },
   ]);
+});
+
+test('lock accepts only the matching completed publication and reuses supplied operation identity', async () => {
+  const attempt = { expectedRevision: 'saved-content-r1', operationId: 'lock-once' };
+  const result = { workbookPath: '/project/assets.xlsx', assetCount: 2, formalAssetsSha256: 'formal', workbookSha256: 'excel' };
+  const data = { production: { lock: { state: 'published', operationId: 'lock-once', result } } };
+  const requests = [];
+  const options = { fetchImpl: async (url, request) => { requests.push({ url, method: request.method, body: JSON.parse(request.body) }); return { ok: true, json: async () => ({ data }) }; } };
+  assert.equal(await lockWorkbenchProduction('project/a', attempt, options), data);
+  assert.equal(await lockWorkbenchProduction('project/a', attempt, options), data);
+  assert.deepEqual(requests[0], requests[1]);
+  assert.deepEqual(requests[0], { url: '/api/projects/project%2Fa/production-workbench/production/lock', method: 'POST', body: attempt });
+  for (const lock of [{ state: 'publishing', operationId: 'lock-once', result: null }, { state: 'published', operationId: 'another', result }, { state: 'published', operationId: 'lock-once', result: { ...result, workbookSha256: '' } }]) {
+    await assert.rejects(lockWorkbenchProduction('p', attempt, { fetchImpl: async () => ({ ok: true, json: async () => ({ data: { production: { lock } } }) }) }), /尚未确认完成/);
+  }
 });
 
 test('a content conflict stays a failed write with its status and message', async () => {
