@@ -1,0 +1,221 @@
+✔ builtin batch configuration writes a valid v9 preset with completion policy and normal-worker concurrency (61.1479ms)
+✔ pending rebuild preset stays isolated until the old queue has safely closed (155.8624ms)
+✔ pending rebuild seals one immutable run snapshot and preserves later pending edits (157.5879ms)
+✔ one pendingRunId cannot be rebound to a different rebuild preset (114.149ms)
+✔ immutable rebuild decisions make cancellation and activation mutually exclusive (224.1794ms)
+✔ lost activation receipt fails closed without inventing either decision (155.1103ms)
+✔ an identical preexisting active preset never invents an activation decision (75.3925ms)
+✔ separate service instances cannot commit opposite rebuild decisions (110.4168ms)
+✔ oversized rebuild decision receipts fail closed without being parsed (74.9504ms)
+✔ candidate discovery uses only the sealed rebuild preset and returns its exact fingerprint (73.2202ms)
+✔ classification preparation freezes one run snapshot and derives an exact first lazy scope (52.0466ms)
+✔ classification preparation never extends a settled finite batch with replacement candidates (42.9578ms)
+✔ builtin batch configuration accepts a custom positive generation limit and rejects values above the queue bound (23.0509ms)
+✔ reclassification invalidates only cache entries from the selected categories (43.3316ms)
+✔ unchanged incremental batches commit a complete classification cache without an Agent task (29.1385ms)
+✔ classification cache reuse retains the current run frozen scope (41.6951ms)
+✔ a first batch without classification cache skips the synchronous reuse probe (30.3312ms)
+✔ classification reuse rolls back and defers to the Agent when any item changed (25.6436ms)
+✔ builtin batch configuration rejects cross-style references, weak visual unification and unknown fields (20.0434ms)
+✔ builtin batch configuration preserves validated custom prompt fields (18.7799ms)
+✔ batch custom-field drafts persist per project and style with strict schema validation (38.7114ms)
+✔ batch custom-field drafts read the legacy Cache location and migrate on the next save (21.8852ms)
+✔ version 1 persisted runs upgrade to version 4 recovery, cancellation and safety state (1.3497ms)
+✔ version 3 auto rebuild without immutable snapshots migrates fail closed (0.3548ms)
+✔ existing version 4 runs default the new rebuild preparation field to null (0.3011ms)
+✔ one start intent classifies, dispatches and reaches a non-reusable terminal state (202.4549ms)
+✔ a settled finite batch does not start a replacement classification window (75.5868ms)
+✔ two supervisors cannot create different next runs from one terminal snapshot (114.0306ms)
+▶ managed dispatch resolves project lease rollback outcomes after registration failure
+  ✔ released (135.1611ms)
+  ✔ already absent (176.7724ms)
+  ✔ outcome unknown (128.4908ms)
+✔ managed dispatch resolves project lease rollback outcomes after registration failure (442.6315ms)
+✔ production reconciliation releases an empty lost dispatch lease and reopens the same queue (200.2962ms)
+✔ a historical cancellation completes when the handoff proves no claims despite an unknown App Server admission error (86.9373ms)
+✔ production reconciliation uses the bound generation control port, never legacy mutations (114.0599ms)
+✔ an in-flight reuse-or-build classification cannot inherit an old queue terminal state (83.3246ms)
+✔ an unchanged next batch reuses classification without starting another agent task (48.9476ms)
+✔ consecutive unchanged batches consume each completed reuse job exactly once (345.6094ms)
+✔ classification cache reuse retries a transient execution lease release failure (1.0263ms)
+✔ classification cache reuse retains cleanup ownership beyond the immediate retry window (0.6229ms)
+✔ unavailable App Server classification is rejected before taking a project lease (0.2934ms)
+✔ failed App Server classification retains and drains its lease before a later retry (0.9776ms)
+✔ classification cache reuse is cancellable while its deterministic builder is still running (0.5689ms)
+✔ classification coordinator shutdown aborts background reuse and rejects new work (0.8651ms)
+✔ classification coordinator shutdown prevents a cache probe from starting late work (0.3951ms)
+✔ classification coordinator shutdown drains a pending task start before returning (0.6553ms)
+✔ classification coordinator shutdown succeeds after a pending lease cleanup recovers (0.8716ms)
+✔ classification cache reuse aborts a hung deterministic builder after its bounded timeout (17.5359ms)
+✔ pausing a run aborts and drains an in-flight classification cache reuse job (164.163ms)
+✔ a succeeded classification treats delayed queue visibility as recoverable (249.7372ms)
+✔ a failed classification preserves its bounded diagnostic during automatic recovery (120.7659ms)
+✔ reclassification drains active claims and invalidates selected cache exactly once (126.716ms)
+✔ a recovered reclassification reuses its committed scope instead of expanding a finite window again (231.9966ms)
+✔ reclassification waits for the previous task lease instead of reporting recovery failure (315.6908ms)
+✔ active rebuild closes admission and persists its fixed deadline before candidate freeze (183.7433ms)
+✔ active rebuild freezes the newly confirmed draft instead of the old run preset (201.2403ms)
+✔ a hung rebuild freeze cannot delay the fixed cancellation deadline (179.9069ms)
+✔ cancelling pending rebuild wins while candidate freeze is still running (270.2009ms)
+✔ rebuild intent and deadline are durable before admission closure is attempted (341.0711ms)
+✔ rebuild intent remains durable when generation control binding fails before admission (248.3047ms)
+✔ a peer cancellation cannot be overwritten by a late admission failure (97.2665ms)
+✔ two supervisor instances cannot both register an active rebuild (233.1286ms)
+✔ a second supervisor cancellation cannot be overwritten by a stale control summary (248.0333ms)
+✔ a stale cancelled control failure cannot reopen a completed cancellation (246.5747ms)
+✔ a terminal paused-intent run does not replay its superseded pause fence (74.1631ms)
+✔ a stale pause fence does not mark the authoritative paused run blocked (116.0099ms)
+✔ a stale peer reconcile cannot overwrite durable cancellation intent or its fixed deadline (143.8698ms)
+✔ a stale paused handoff snapshot cannot reopen generation admission after peer cancellation (235.3701ms)
+✔ a stale paused reconcile cannot close generation admission after peer continue (250.498ms)
+✔ a blocked resume cannot delay persistence or restart the peer cancellation clock (193.2508ms)
+✔ a stale peer reconcile cannot discard a registered rebuild intent or frozen deadline (258.2908ms)
+✔ shutdown drains every rebuild preparation even when a newer binding replaces the same project (281.3838ms)
+✔ a completed persistence recovery cannot overwrite a peer cancellation (218.1454ms)
+✔ activation decision is an immutable commit point across supervisor instances (233.4003ms)
+✔ project blocker queued behind final activation cannot split preset activation from new-run commit (220.5712ms)
+✖ restart reconciles a durable cancel decision that crashed before clearing the run intent (1048.664ms)
+✔ rebuild snapshot failure keeps admission closed and the original intent recoverable (159.754ms)
+✔ rebuild freezes config after admission close and cancelling the pending rebuild never resumes old work (415.5701ms)
+✔ cancellation waits for bound control closure before completing the safe drain (241.2067ms)
+✔ duplicate cancel and late rebuild registration are rejected without restarting the clock (303.7252ms)
+✔ cancellation delegates active image closure to the bound generation control port (149.2013ms)
+✔ continue is forbidden while pausing and becomes available only after active claims settle (866.8343ms)
+✔ a peer cancel persists during paused continue and remains the final durable intent (627.0488ms)
+✔ project integrity blocking rejects new Gallery creation without running the operation (290.9046ms)
+✔ destructive project operations share the generation serial and cannot race a new run (191.5051ms)
+✔ destructive project operations reject every unsettled generation phase with stable codes (366.7077ms)
+✔ project deletion reconciles a requested cancellation before deciding it is still active (328.8345ms)
+✔ project deletion completes a historical cancellation with an unclaimed stale queue (169.5545ms)
+✔ unresolved quarantine blocks destructive operations until the terminal run is fully clear (177.4725ms)
+✔ quarantine recheck is serialized through the authoritative resolver without regeneration (87.2716ms)
+✔ discard requires confirmation and only the resolver may queue a targeted retry (72.4961ms)
+✔ default quarantine resolver fails closed and leaves the persisted block untouched (135.5497ms)
+✔ project integrity conflict blocks registration and deletion before either mutation runs (152.8886ms)
+✔ legacy ready queues without a paused run remain fail closed for continue (46.0962ms)
+✔ a failed automatic dispatch revokes the prepared handoff and enters bounded recovery (248.3974ms)
+✔ a missing worker claim is reclaimed after the handoff window and then backs off (409.4171ms)
+✔ an orphaned active claim is recovered automatically before redispatch (321.8985ms)
+✔ pause rescues an orphaned generated image before remaining paused (150.7192ms)
+✔ cancel rescues an orphaned generated image before discarding the remaining queue (224.4738ms)
+✔ cancellation preserves the original claim for 60 seconds before isolating a missing result (560.9703ms)
+✔ claim-local cancellation isolation cannot be abandoned or requeued (251.0393ms)
+✔ legacy recovery without quarantine evidence stays protected and cannot be abandoned (269.5199ms)
+✔ legacy missing session evidence never expires or requeues without a confirmed discard (1000.9665ms)
+✔ an immediate transient start failure still returns a durable recovering intent (62.8012ms)
+✔ a stale unsupported-pinning diagnostic is transient instead of a permanent attention gate (68.1241ms)
+✔ manual pause remains authoritative after a supervisor restart (353.0992ms)
+✔ a paused run continues its frozen snapshot after the next draft changes (411.3825ms)
+✔ classification failure reason codes are bounded and malformed values downgrade safely (0.8975ms)
+✔ v5 active scope enforces assignment XOR classificationFailure and exact window binding (3.7049ms)
+✔ classification failures become terminal progress and remain unclaimable (2.3552ms)
+✔ new built-in queues require external review while an already frozen batch continues (4752.3401ms)
+✔ a confirmed built-in run builds and claims its original full production inputs after formal publication; a new run reads new formal (5254.4936ms)
+✔ an unfinished production publication blocks fresh queue preparation while its prior admitted snapshot still prepares (5862.6496ms)
+✔ a changed production input gets a fresh output target without deleting the existing image or its gallery receipt (2302.4684ms)
+✖ source modules stay below the reviewable implementation ceiling (1369.9915ms)
+✔ asset evidence compiler hotspots cannot grow during staged decomposition (152.8454ms)
+✖ public entries and compatibility facades remain thin (6.8883ms)
+✔ active coordinators keep extension headroom below the general ceiling (16.1394ms)
+✔ domain partitions do not depend back on their configured facades (71.1281ms)
+✔ gallery UI remains independent from the workbench feature (112.5383ms)
+✔ removed conversational agent surface remains absent from production code and docs (740.9378ms)
+✔ Prompt Studio and Generation keep one-way feature boundaries (213.034ms)
+✔ Prompt Studio and Generation composing controllers remain reviewable (5.1043ms)
+✔ composed entrypoints load every required partition in dependency order (7.0611ms)
+✔ base queue contract requires strict scope stages and all identity fingerprints (3.3959ms)
+✔ single-item classification schema binds exact candidates and Prompt placeholder coordinates (0.6334ms)
+✔ fixed queue builder binds the project Prompt Catalog into the child environment (1.6578ms)
+✔ fixed queue builder waits for Windows process-tree termination before reporting cancellation (1.2972ms)
+✔ fixed queue builder inherits only the active project execution id (104.3789ms)
+✔ fixed queue builder does not restore execution context from ambient process state (76.9175ms)
+✔ fixed queue builder rejects an invalid inherited execution id (59.3887ms)
+✔ classification commits strict matching and rebuilds the formal final queue (92.2563ms)
+✔ a page classification failure commits as an explicit non-cacheable XOR result (89.5948ms)
+✔ final classification rebuild reuses the transaction-start queue and progress baseline (89.1679ms)
+✔ each semantic queue item is isolated in its own Agent request (96.9774ms)
+✔ validated single-item results survive interruption and resume only missing pages (227.2446ms)
+✔ a changed classification input invalidates only the corresponding persisted item (139.7662ms)
+✔ classification cache survives successful selected-category switches (282.5458ms)
+✔ a new incremental batch revision reuses unchanged semantic classification results (181.7502ms)
+✔ one SHA reference set is visually analyzed once and its neutral observations are reused by multiple assets (211.4492ms)
+✔ an empty condition registry writes one empty selection for every queue key without Agent pages (137.0995ms)
+✔ an item without condition candidates still uses Agent for declared Prompt placeholders (74.6037ms)
+✔ a failed final queue build restores matching, queue and progress byte-for-byte (197.5643ms)
+✔ a failed rollback preserves its journal, snapshots, and lock for an idempotent retry (102.9644ms)
+✔ a stale concurrent classification reader cannot clean the active owner stage (9.7348ms)
+✔ a dead classification process restores its journaled snapshots before a new session (149.8508ms)
+✔ unlimited classification windows use the bounded concurrency formula (0.6419ms)
+✔ finite incremental selection skips valid images and unresolved integrity blocks while filling quota (0.9147ms)
+✔ finite rebuild binds the first N targets even when an item is valid or integrity blocked (1.4137ms)
+✔ unlimited scope advances by cursor only after a running prior window safely closes (1.0966ms)
+✔ window expansion requires running intent and terminal or protected state for every prior item (1.2892ms)
+✔ candidate fingerprint is deterministic, ordered, and sensitive to eligibility evidence (0.8644ms)
+✔ scope expansion is bound to the prior cursor, candidate snapshot and exact item identities (4.271ms)
+✔ an incremental scope with no eligible candidates advances to the end without Agent work (0.4976ms)
+✔ lazy scope contracts reject extra fields, duplicate identities, invalid cursors and forged expansion state (1.1677ms)
+✔ finite incremental scope freezes N targets per selected category and never backfills failures (0.3544ms)
+✔ finite incremental scope does not expand after reaching its success target (0.4652ms)
+✔ finite incremental failures do not create a second window (0.2264ms)
+✔ finite success quota waits for protected recovery before backfilling (0.5453ms)
+ℹ tests 159
+ℹ suites 0
+ℹ pass 156
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 42885.6482
+
+✖ failing tests:
+
+test at tests\builtin-generation-supervisor.test.mjs:2495:1
+✖ restart reconciles a durable cancel decision that crashed before clearing the run intent (1048.664ms)
+  AssertionError [ERR_ASSERTION]: condition did not become true; last value: null
+      at eventually (file:///C:/Users/liuzhuonan/.codex/worktrees/2dd7/CodeX-Asset-Batch-Tool/.local/prompt-fill-sdk/tests/builtin-generation-supervisor.test.mjs:98:10)
+      at async TestContext.<anonymous> (file:///C:/Users/liuzhuonan/.codex/worktrees/2dd7/CodeX-Asset-Batch-Tool/.local/prompt-fill-sdk/tests/builtin-generation-supervisor.test.mjs:2529:20)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:788:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: undefined,
+    operator: 'fail',
+    diff: 'simple'
+  }
+
+test at tests\modular-architecture.test.mjs:35:1
+✖ source modules stay below the reviewable implementation ceiling (1369.9915ms)
+  AssertionError [ERR_ASSERTION]: new modules must stay below 550 lines and staged monoliths cannot grow: src/server/managed-codex-thread-lifecycle.mjs (1339 > 1327), src/ui/features/gallery/gallery-types.ts (575 > 550)
+  + actual - expected
+  
+  + [
+  +   'src/server/managed-codex-thread-lifecycle.mjs (1339 > 1327)',
+  +   'src/ui/features/gallery/gallery-types.ts (575 > 550)'
+  + ]
+  - []
+  
+      at TestContext.<anonymous> (file:///C:/Users/liuzhuonan/.codex/worktrees/2dd7/CodeX-Asset-Batch-Tool/.local/prompt-fill-sdk/tests/modular-architecture.test.mjs:76:10)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:788:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: [Array],
+    expected: [],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\modular-architecture.test.mjs:102:1
+✖ public entries and compatibility facades remain thin (6.8883ms)
+  AssertionError [ERR_ASSERTION]: src/ui/features/workbench/workbench-app.tsx grew to 515 lines (ceiling: 500)
+      at TestContext.<anonymous> (file:///C:/Users/liuzhuonan/.codex/worktrees/2dd7/CodeX-Asset-Batch-Tool/.local/prompt-fill-sdk/tests/modular-architecture.test.mjs:122:12)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:788:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }

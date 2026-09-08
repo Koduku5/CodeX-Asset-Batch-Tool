@@ -240,3 +240,35 @@ test('oversized input and cancelled calls are rejected before any SDK thread sta
   await assert.rejects(runner.run({ session: session(), signal: controller.signal }), { code: 'CODEX_CLASSIFICATION_ABORTED' });
   assert.equal(calls.length, 0);
 });
+
+test('failed reference analysis skips only its dependent assets', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-sdk-reference-failed-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, 'reference.png');
+  const bytes = Buffer.from('fixed reference');
+  await writeFile(source, bytes);
+  const fingerprint = 'a'.repeat(64);
+  const state = session([page(), page('角色:CHAR-002')]);
+  state.pendingPages[0].items[0].referenceAnalysisFingerprint = fingerprint;
+  state.pendingReferenceAnalyses = [{ fingerprint, localImagePaths: [source], referenceSha256: [createHash('sha256').update(bytes).digest('hex')] }];
+  const { runner, calls } = harness(async function* ({ index }) {
+    if (index < 2) yield { type: 'turn.failed', error: { message: 'reference failed' } };
+    else yield* success();
+  });
+  const result = await runner.run({ session: state });
+  assert.equal(calls.length, 3);
+  assert.equal(result.failures.length, 2);
+  assert.deepEqual(state.saved.map((value) => value.key), ['角色:CHAR-002']);
+});
+
+test('changed reference contents are rejected before SDK dispatch', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-sdk-reference-changed-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, 'reference.png');
+  await writeFile(source, 'new content');
+  const state = session();
+  state.pendingReferenceAnalyses = [{ fingerprint: 'a'.repeat(64), localImagePaths: [source], referenceSha256: ['b'.repeat(64)] }];
+  const { runner, calls } = harness();
+  await assert.rejects(runner.run({ session: state }), { code: 'CODEX_CLASSIFICATION_REFERENCE_FINGERPRINT_CHANGED' });
+  assert.equal(calls.length, 0);
+});

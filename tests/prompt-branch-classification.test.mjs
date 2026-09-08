@@ -24,6 +24,7 @@ import {
   validateBaseQueue
 } from '../src/server/prompt-branch-classification/contracts.mjs';
 import { prepareClassificationOperation } from '../src/server/prompt-branch-classification/recovery.mjs';
+import { createPromptBranchSdkRunner } from '../src/server/prompt-branch-classification/sdk-runner.mjs';
 import {
   canonicalSha256,
   runWithProjectExecutionContext
@@ -229,6 +230,59 @@ const assertSessionArtifactsRemoved = async (root) => {
   assert.equal(names.some((name) => name.startsWith('.提示词分支分类')
     && name !== path.basename(checkpointPath(root))), false);
 };
+
+test('SDK cancellation preserves saved semantic checkpoints and resume commits only unfinished assets', async (context) => {
+  const root = await makeProjectRoot();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const baseQueue = makeBaseQueue([1, 2].map((index) => ({
+    key: `场景:SCENE-00${index}`, sheetName: '场景', assetName: `公路${index}`, productionNotes: '夜间高速公路'
+  })));
+  const module = makeModule();
+  let token = 0;
+  const createSession = () => createPromptBranchClassificationSession(root, {
+    createToken: () => `classification-sdk-resume-000${++token}`,
+    loadCatalog: async () => makeCatalogApi([module]),
+    runBuildQueue: makeBuildQueue({ baseQueue })
+  });
+  const dispatched = [];
+  const runner = createPromptBranchSdkRunner({
+    pageConcurrency: 1, assertRuntimeAvailable: async () => {},
+    readRuntimeConfig: async () => ({}),
+    createCodex: async () => ({ startThread: () => ({ runStreamed: async (input) => {
+      const payload = JSON.parse(input[0].text.split('\n').at(-1));
+      dispatched.push(payload.items[0].key);
+      return { events: (async function* () {
+        yield { type: 'thread.started', thread_id: 'sdk-checkpoint-test' };
+        yield { type: 'turn.started' };
+        yield { type: 'item.completed', item: { id: 'json', type: 'agent_message', text: JSON.stringify({
+          selectedConditionModuleIds: [module.id], placeholderValues: {}
+        }) } };
+        yield { type: 'turn.completed' };
+      })() };
+    } }) })
+  });
+  const controller = new AbortController();
+  const first = await createSession();
+  await assert.rejects(runner.run({ session: { ...first,
+    savePageResult: async (...args) => {
+      const saved = await first.savePageResult(...args);
+      controller.abort();
+      return saved;
+    }
+  }, signal: controller.signal }), { code: 'CODEX_CLASSIFICATION_ABORTED' });
+  await first.rollback();
+  assert.equal((await readJson(checkpointPath(root))).items.length, 1);
+  const second = await createSession();
+  assert.deepEqual(second.pendingPages.map((p) => p.items[0].key), ['场景:SCENE-002']);
+  const result = await runner.run({ session: second });
+  await second.commit(result.pageResults, result.failures);
+  assert.deepEqual(dispatched, ['场景:SCENE-001', '场景:SCENE-002']);
+  const matching = await readJson(matchingPath(root));
+  assert.equal(Object.keys(matching.items).length, 2);
+  assert.deepEqual(matching.items['场景:SCENE-001'].selectedConditionModuleIds, [module.id]);
+  assert.deepEqual(matching.items['场景:SCENE-002'].selectedConditionModuleIds, [module.id]);
+  await assertSessionArtifactsRemoved(root);
+});
 
 test('base queue contract requires strict scope stages and all identity fingerprints', () => {
   const catalog = makeCatalogApi().loaded.catalog;

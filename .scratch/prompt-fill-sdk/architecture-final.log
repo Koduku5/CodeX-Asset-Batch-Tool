@@ -1,0 +1,34 @@
+✔ source modules stay below the reviewable implementation ceiling (1203.713ms)
+✔ asset evidence compiler hotspots cannot grow during staged decomposition (134.5597ms)
+✖ public entries and compatibility facades remain thin (1.7345ms)
+✔ active coordinators keep extension headroom below the general ceiling (11.6976ms)
+✔ domain partitions do not depend back on their configured facades (40.4427ms)
+✔ gallery UI remains independent from the workbench feature (20.6703ms)
+✔ removed conversational agent surface remains absent from production code and docs (878.3126ms)
+✔ Prompt Studio and Generation keep one-way feature boundaries (180.363ms)
+✔ Prompt Studio and Generation composing controllers remain reviewable (8.6706ms)
+✔ composed entrypoints load every required partition in dependency order (4.3873ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 9
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2521.2056
+
+✖ failing tests:
+
+test at tests\modular-architecture.test.mjs:102:1
+✖ public entries and compatibility facades remain thin (1.7345ms)
+  AssertionError [ERR_ASSERTION]: src/ui/features/workbench/workbench-app.tsx grew to 515 lines (ceiling: 500)
+      at TestContext.<anonymous> (file:///C:/Users/liuzhuonan/.codex/worktrees/2dd7/CodeX-Asset-Batch-Tool/.local/prompt-fill-sdk/tests/modular-architecture.test.mjs:122:12)
+      at async Test.run (node:internal/test_runner/test:1113:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:788:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
