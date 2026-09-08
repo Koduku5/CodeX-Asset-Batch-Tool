@@ -134,13 +134,26 @@ export function GalleryLightbox({
   notify: GalleryNotify
 }) {
   const detailContentRef = React.useRef<HTMLDivElement>(null)
+  const returnFocusRef = React.useRef<HTMLElement | null>(null)
+  const pickedGroupRef = React.useRef<string | null>(null)
+  const rememberFocus = () => {
+    if (!returnFocusRef.current && document.activeElement instanceof HTMLElement && !detailContentRef.current?.contains(document.activeElement)) returnFocusRef.current = document.activeElement
+  }
+  const restoreFocus = (event: Event) => {
+    event.preventDefault()
+    const target = returnFocusRef.current
+    returnFocusRef.current = null
+    if (target?.isConnected) target.focus()
+  }
   const [view, setView] = React.useState<"group" | "detail">("group")
   const [selectedImageId, setSelectedImageId] = React.useState<string | null>(null)
   const [referenceImageId, setReferenceImageId] = React.useState<string | null>(null)
   const [imageFailed, setImageFailed] = React.useState(false)
   const versions = React.useMemo(() => [...(asset?.versions ?? [])], [asset?.versions])
   const groups = React.useMemo(
-    () => primaryGroup ? galleryVersionGroups(versions, imageGroups) : [],
+    () => primaryGroup ? galleryVersionGroups(versions, imageGroups).map((group) => ({ ...group,
+      versions: [...group.versions].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.imageId.localeCompare(right.imageId)),
+    })) : [],
     [primaryGroup, imageGroups, versions],
   )
   const candidateVersion = versions.find((version) => version.imageId === selectedImageId)
@@ -162,6 +175,18 @@ export function GalleryLightbox({
       setSelectedImageId(null)
     }
   }, [asset?.assetId, open, Boolean(primaryGroup)])
+
+  React.useEffect(() => {
+    if (!open) return
+    const frame = window.requestAnimationFrame(() => {
+      const content = detailContentRef.current
+      const cards = [...(content?.querySelectorAll<HTMLButtonElement>('[data-product-id]') ?? [])]
+      const target = view === "detail" ? content?.querySelector<HTMLButtonElement>('[aria-label="返回造型图片"]')
+        : cards.find((button) => button.dataset.productId === pickedGroupRef.current) ?? cards[0]
+      target?.focus()
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [open, view, Boolean(primaryGroup)])
 
   React.useEffect(() => {
     setImageFailed(false)
@@ -190,7 +215,7 @@ export function GalleryLightbox({
   if (!primaryGroup || !selectedVersion || !activeGroup) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-md">
+        <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} className="max-w-md">
           <DialogHeader>
             <DialogTitle className="min-w-0 break-words">{asset.assetName}</DialogTitle>
             <DialogDescription>
@@ -219,7 +244,7 @@ export function GalleryLightbox({
   if (view === "group") {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="grid max-h-[min(92dvh,48rem)] max-w-[min(94vw,58rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
+        <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} className="grid max-h-[min(92dvh,48rem)] max-w-[min(94vw,58rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
           <DialogHeader className="border-b px-5 py-4 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle className="min-w-0 break-words">{asset.assetName}</DialogTitle>
@@ -229,6 +254,7 @@ export function GalleryLightbox({
           </DialogHeader>
           <ScrollArea className="min-h-0">
             <GalleryProductGrid groups={groups} organized={organized} thumbnailUrl={thumbnailUrl} onPick={(imageId) => {
+              pickedGroupRef.current = groups.find((group) => group.currentVersionId === imageId)?.id ?? null
               setSelectedImageId(imageId)
               setView("detail")
             }} />
@@ -243,10 +269,11 @@ export function GalleryLightbox({
       open={open}
       onOpenChange={(next) => { if (!referenceImageId) onOpenChange(next) }}
     >
-      <DialogContent ref={detailContentRef} onEscapeKeyDown={(event) => {
+      <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} onEscapeKeyDown={(event) => {
         event.preventDefault()
         if (referenceImageId) { setReferenceImageId(null); return }
-        const expanded = detailContentRef.current?.querySelector<HTMLDetailsElement>("details[open]")
+        const focusedDisclosure = document.activeElement?.closest<HTMLDetailsElement>("details[open]")
+        const expanded = focusedDisclosure ?? detailContentRef.current?.querySelector<HTMLDetailsElement>("details[open]")
         if (expanded) { expanded.open = false; expanded.querySelector("summary")?.focus(); return }
         setView("group")
       }} className="grid h-[min(96dvh,64rem)] max-w-[min(98vw,96rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
@@ -287,7 +314,7 @@ export function GalleryLightbox({
               <ol className="flex min-w-max items-center gap-2" aria-label={`${activeGroup.label}版本时间线`}>
                 {activeGroup.versions.map((version) => (
                   <li key={version.imageId}>
-                    <button type="button" aria-label={`查看${activeGroup.label}第 ${activeGroup.versions.length - activeGroup.versions.indexOf(version)} 版，${formatDateTime(version.createdAt)}`} aria-current={version.imageId === selectedVersion.imageId ? "true" : undefined} onClick={() => setSelectedImageId(version.imageId)} className={cn("relative h-16 w-20 overflow-hidden rounded-md border-2 border-transparent bg-neutral-900 transition-[border-color,opacity] hover:opacity-100 focus-visible:ring-2 focus-visible:ring-white", version.imageId === selectedVersion.imageId ? "border-primary opacity-100" : "opacity-65")}>
+                    <button type="button" aria-label={`查看${activeGroup.label}第 ${activeGroup.versions.indexOf(version) + 1} 版，${formatDateTime(version.createdAt)}`} aria-current={version.imageId === selectedVersion.imageId ? "true" : undefined} onClick={() => setSelectedImageId(version.imageId)} className={cn("relative h-16 w-20 overflow-hidden rounded-md border-2 border-transparent bg-neutral-900 transition-[border-color,opacity] hover:opacity-100 focus-visible:ring-2 focus-visible:ring-white", version.imageId === selectedVersion.imageId ? "border-primary opacity-100" : "opacity-65")}>
                       <img src={thumbnailUrl(version.imageId)} alt={`${activeGroup.label}版本缩略图`} loading="lazy" decoding="async" className="size-full object-cover" />
                       {version.reviewStatus === "current" && !isCurrent && <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 text-[9px] text-white">当前</span>}
                       {(version.integrityStatus !== "available" || !["root", "ok"].includes(version.lineageStatus)) && <span className="absolute top-1 right-1 size-2 rounded-full bg-destructive" aria-label="版本完整性异常" />}
@@ -306,7 +333,7 @@ export function GalleryLightbox({
                 <h2 className="text-sm font-medium">{activeGroup.label}</h2>
                 {isCurrent && <Badge variant="success">已采用</Badge>}
               </div>
-              <p className="text-[11px] text-muted-foreground">{formatDateTime(selectedVersion.createdAt)} · 第 {activeGroup.versions.length - versionIndex} / {activeGroup.versions.length} 版</p>
+              <p className="text-[11px] text-muted-foreground">{formatDateTime(selectedVersion.createdAt)} · 第 {versionIndex + 1} / {activeGroup.versions.length} 版</p>
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" onClick={() => onRevise(asset, selectedVersion.imageId)} disabled={!canUseImage}><Sparkles />返修这张</Button>
                 {!isCurrent && canUseImage && <Button size="sm" onClick={() => void onSetCurrent(asset, selectedVersion.imageId)} disabled={updatingImageId !== null}>

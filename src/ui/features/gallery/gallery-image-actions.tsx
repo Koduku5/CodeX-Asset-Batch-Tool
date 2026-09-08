@@ -21,9 +21,7 @@ export function GalleryImageActions({ asset, version, onDelete, onImportVersion,
   }
   const run = (action: () => void) => { close(); action() }
   const formal = asset.assetType !== "external" && !asset.assetId.startsWith("style-")
-  return <details ref={disclosure} className="group rounded-xl border bg-muted/10" onKeyDown={(event) => {
-    if (event.key === "Escape" && disclosure.current?.open) { event.preventDefault(); event.stopPropagation(); close() }
-  }}>
+  return <details ref={disclosure} className="group rounded-xl border bg-muted/10">
     <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
       更多操作<MoreHorizontal className="size-4" />
     </summary>
