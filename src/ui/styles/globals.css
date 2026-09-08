@@ -1350,6 +1350,28 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   color: #2563eb;
   font-weight: 700;
 }
+#prompt-studio-drawer .prompt-secondary-theme .prompt-route-gray {
+  --background: #333333;
+  --foreground: #f2f3f2;
+  --muted: #454545;
+  --muted-foreground: #c0c0c5;
+  --accent: #454545;
+  --accent-foreground: #fff;
+  --border: #555555;
+  --command-text: #f2f3f2;
+  --command-muted: #c0c0c5;
+  --command-line: #555555;
+  --command-line-strong: #707070;
+  background: #333333;
+  border-color: #454545;
+  color: #f2f3f2;
+}
+#prompt-studio-drawer .prompt-secondary-theme .prompt-route-gray details {
+  background: #3d3d3d;
+}
+#prompt-studio-drawer .prompt-secondary-theme .prompt-route-gray label {
+  color: #85adff;
+}
 :is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) :is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
   color-scheme: light;
   border-color: #d4dbe5;
@@ -1389,12 +1411,18 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   color: inherit;
 }
 #prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] [aria-pressed="true"] {
-  border-color: #2563eb;
-  background: #2563eb;
-  color: #fff;
+  border-color: #fff;
+  background: #fff;
+  color: #111;
 }
 #prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] [aria-pressed="true"] .text-muted-foreground {
-  color: #edf2ff;
+  color: #626d7e;
+}
+#prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] .bg-success {
+  background: #16a34a;
+}
+#prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] [aria-pressed="true"] .text-success {
+  color: #15803d;
 }
 :is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) [data-slot="button"]:is(.prompt-danger-button, [data-variant="destructive"]) {
   border-color: #efb0bb;

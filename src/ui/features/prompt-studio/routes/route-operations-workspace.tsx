@@ -22,7 +22,7 @@ export function RouteOperationsWorkspace({ busy, commitModule, module, preview, 
     <div className="grid min-h-[30rem] gap-3 xl:grid-cols-[minmax(0,1.15fr)_minmax(22rem,0.85fr)] xl:items-stretch">
       <Card className="command-panel flex h-full min-h-0 gap-3 rounded-[13px] py-4 shadow-none">
         <CardHeader className="pb-3"><SectionHeading title="命中后怎么修改提示词" description="设置修改方式、目标字段和内容。" /></CardHeader>
-        <CardContent className="prompt-paper flex min-h-0 flex-1 flex-col space-y-3">
+        <CardContent className="prompt-paper prompt-route-gray flex min-h-0 flex-1 flex-col space-y-3">
           {module.operations.map((operation: JsonRecord, index: number) => (
             <div key={index} className="space-y-2 rounded-xl border p-3">
               <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_32px] gap-2">
@@ -38,7 +38,7 @@ export function RouteOperationsWorkspace({ busy, commitModule, module, preview, 
       </Card>
       <Card className="command-panel flex h-full min-h-0 gap-3 rounded-[13px] py-4 shadow-none">
         <CardHeader className="pb-3"><SectionHeading title="对应字段预览" description="只显示这个分支会修改的字段；展开字段查看前后差异。" action={<Button variant="outline" size="sm" onClick={() => void resolvePreview()} disabled={busy}>{busy ? <LoaderCircle className="animate-spin" /> : <TestTube2 />}刷新预览</Button>} /></CardHeader>
-        <CardContent className="prompt-paper min-h-[22rem] flex-1"><RouteFieldPreview module={module} preview={preview} /></CardContent>
+        <CardContent className="prompt-paper prompt-route-gray min-h-[22rem] flex-1"><RouteFieldPreview module={module} preview={preview} /></CardContent>
       </Card>
     </div>
   )
