@@ -7,6 +7,7 @@ import { assertProductionOperation, initialProductionContent, noteBinding, produ
 import { withIdentityReviewOwner } from './screenplay-pipeline/merge-lock-execution.mjs';
 import { ProductionNoteDraftStore } from './screenplay-pipeline/production-note-draft-store.mjs';
 import { WorldOverviewStore } from './screenplay-pipeline/world-overview-store.mjs';
+import { withSeriesSeal } from './screenplay-pipeline/series-run.mjs';
 import { activeProductionPublications, productionContentFingerprint, publishReviewedProduction, synchronizeReviewedPublication } from './production-workbench-publication.mjs';
 
 const active = new Map();
@@ -80,9 +81,12 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
       activeProductionPublications.add(request.operationId);
       try {
         state = await writeProductionContent(project.projectRoot, state);
-        const result = await publishReviewedProduction({ project, workspace, snapshot: state.lock.snapshot,
-          operationId: request.operationId, ...publicationOptions });
-        await synchronizeReviewedPublication({ workspace, project, snapshot: state.lock.snapshot });
+        const result = await withSeriesSeal(workspace, project, async () => {
+          const published = await publishReviewedProduction({ project, workspace, snapshot: state.lock.snapshot,
+            operationId: request.operationId, ...publicationOptions });
+          await synchronizeReviewedPublication({ workspace, project, snapshot: state.lock.snapshot });
+          return published;
+        });
         if (state.lock.snapshot.sourceKind === 'external') state.authority = `external:${result.formalAssetsSha256}`;
         state.lock = { ...state.lock, state: 'published', ownerPid: null, result };
         await writeProductionContent(project.projectRoot, state);

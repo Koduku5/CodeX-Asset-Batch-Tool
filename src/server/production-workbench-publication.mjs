@@ -52,10 +52,14 @@ export function projectProductionLock(data, state, { running, needsRecovery, unr
 
 export async function synchronizeReviewedPublication({ workspace, project, snapshot }) {
   if (snapshot.sourceKind === 'external' || !normalizeSeriesSettings(project.seriesAssets).enabled) return;
-  const usage = await readReviewedSeriesProductionUsage(project);
-  if (!usage) return;
   const storage = currentScreenplayStoragePaths(projectOwnerPath(project.projectRoot, 'screenplay'));
   const formal = await readCurrentFormalAssetsFile(storage.formalAssets, { optional: false });
+  const { document } = await inspectScreenplayPipelineState(project.projectRoot, project.projectId);
+  // Publish to other seasons only after the complete reviewed formal/Excel
+  // commit exists. Newly visible visuals already include their final prose.
+  await publishSeriesSeal({ workspace, project, document, productionAssets: formal.document.assets });
+  const usage = await readReviewedSeriesProductionUsage(project);
+  if (!usage) return;
   usage.assets = usage.assets.map((asset) => {
     const current = formal.document.assets.find((row) => row.assetId === asset.assetId && row.category === asset.category);
     if (!current) throw productionError('PRODUCTION_PUBLICATION_BINDING_INVALID', '系列资料与本次正式清单不一致');
@@ -110,7 +114,6 @@ export async function publishReviewedProduction({ project, workspace, snapshot, 
       await preflightSeriesSeal(workspace, project, snapshot.review.sourceRevision);
       const result = await sealIdentityReviewUnderOwner({ project, projectRoot: root,
         document: pipeline.document, sourceRevision: snapshot.review.sourceRevision, operationId });
-      await publishSeriesSeal({ workspace, project, document: pipeline.document });
       return result;
     });
   }

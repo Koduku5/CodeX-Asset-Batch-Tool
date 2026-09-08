@@ -127,7 +127,7 @@ export const executeParallelMerge = async ({ workspace, project, invocation, con
   return { operations: result.operations };
 };
 
-export const publishSeriesSeal = async ({ workspace, project, document }) => {
+export const publishSeriesSeal = async ({ workspace, project, document, productionAssets = null }) => {
   // A disabled project must not touch the series library, even if it has an older binding.
   if (!normalizeSeriesSettings(project.seriesAssets).enabled) return null;
   const frozen = await readOptional(join(rootFor(project), 'series-review-snapshot.json'))
@@ -168,7 +168,11 @@ export const publishSeriesSeal = async ({ workspace, project, document }) => {
       for (const alias of packedEntity?.aliases ?? []) aliases.set(alias.name, { ...alias,
         scope: { projectId: project.projectId, seasonNumber: frozen.settings.seasonNumber } });
     }
-    return { ...asset, ...identity, entityKey: identity.identityCandidateId,
+    const production = productionAssets?.find((item) => item.assetId === asset.assetId && item.category === asset.category);
+    if (productionAssets && !production) fail('SERIES_PUBLICATION_MISMATCH', '已核定制作内容与封存编号不一致');
+    return { ...asset, ...(production ? { assetName: production.assetName,
+      scriptSetting: production.scriptSetting, productionNotes: production.productionNotes } : {}),
+      ...identity, entityKey: identity.identityCandidateId,
       entityName: candidate.entity?.name ?? candidate.proposedName,
       aliases: [...aliases.values()],
       evidenceIds: packed.candidates.filter((item) => asset.candidateIds.includes(item.candidateId)).flatMap((item) => item.evidenceIds) };

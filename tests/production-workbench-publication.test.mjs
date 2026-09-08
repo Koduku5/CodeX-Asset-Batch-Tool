@@ -84,6 +84,8 @@ test('failed render and response loss preserve a recoverable operation; new cons
   const request = { projectId, operationId: 'retry-lock', expectedRevision: data.production.revision };
   await assert.rejects(operations.lock(request), /simulated/);
   assert.equal(await readCurrentFormalAssets(f.project.projectRoot), null);
+  assert.equal((await f.library.read(f.project.seriesAssets.seriesId)).visuals.filter((v) => v.sourceProjectId === projectId).length, 0,
+    'failed local publication never exposes incomplete new visuals to another season');
   data = await f.read();
   assert.equal(data.production.lock.state, 'failed');
   assert.equal(data.production.lock.canLock, true);
