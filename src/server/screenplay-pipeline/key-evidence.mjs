@@ -21,7 +21,7 @@ export const locateKeyEvidence = ({ quote, episode, document }) => {
 };
 
 // Transport deduplication only. Candidate identities and every distinct source remain intact.
-export const packCandidateEvidence = (candidates) => {
+export const packCandidateEvidence = (candidates, { includeOccurrences = true, narrativeEvents = [] } = {}) => {
   const texts = {};
   const evidence = {};
   const intern = (text) => {
@@ -58,11 +58,18 @@ export const packCandidateEvidence = (candidates) => {
     proposedName: candidate.proposedName,
     settingTextId: intern(candidate.scriptSetting),
     evidenceIds: (candidate.keyEvidence ?? candidate.occurrenceFacts).map((fact) => quoteRef(candidate, fact)),
-    ...(candidate.keyEvidence ? {
+    ...(includeOccurrences && candidate.keyEvidence ? {
       occurrenceEvidenceIds: candidate.occurrenceFacts.map((fact) => quoteRef(candidate, fact))
     } : {})
   }));
-  return { candidates: records, texts, evidence };
+  const events = narrativeEvents.map(({ evidence: quotes, participants, ...event }) => ({
+    ...event,
+    evidenceIds: quotes.map((quote) => quoteRef(event, quote)),
+    participants: participants.map(({ evidence: quotes, ...participant }) => ({
+      ...participant, evidenceIds: quotes.map((quote) => quoteRef(event, quote))
+    }))
+  }));
+  return { candidates: records, texts, evidence, ...(events.length ? { narrativeEvents: events } : {}) };
 };
 
 export const readEvidenceContext = ({ document, episodeIndex, sceneIndex }) => {

@@ -41,8 +41,7 @@ export const extractEpisodeCandidates = async ({
   const legacy = (await readFirstMergeBlock(projectRoot, document))?.protocolVersion === 1;
   if (!episode) fail('EPISODE_NOT_FOUND', '内部 episodeIndex 不存在于规范化剧本');
   let state = await readEpisodeExtractionState(projectRoot, episodeIndex, document);
-  // Freeze the existing journal's contract when resuming, including the former mixed task.
-  const schemaVersion = legacy ? 4 : state?.protocolVersion === 1 ? 7 : 8;
+  const schemaVersion = legacy ? 4 : 8;
   const tasks = episodeExtractionTasks(schemaVersion);
   if (state && state.operationId !== operationId) {
     fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有不同 operation 的候选提取状态');
@@ -53,14 +52,18 @@ export const extractEpisodeCandidates = async ({
       && existing.sourceFingerprint === document.sourceFingerprint) {
       if (state && state.status !== 'succeeded') {
         const categoriesSucceeded = state.categories.every(({ status }) => status === 'succeeded');
+        const checkpoints = state.categories.map(({ checkpoint }) => checkpoint);
+        const candidates = state.categories.flatMap(({ candidates }) => candidates);
         if (!categoriesSucceeded
-          || JSON.stringify(state.checkpoints) !== JSON.stringify(existing.checkpoints)
-          || JSON.stringify(state.candidates) !== JSON.stringify(existing.candidates)) {
+          || JSON.stringify(checkpoints) !== JSON.stringify(existing.checkpoints)
+          || JSON.stringify(candidates) !== JSON.stringify(existing.candidates)) {
           fail('EPISODE_EXTRACTION_STATE_INVALID',
             '不可变候选结果与未完成类别 journal 不一致，禁止猜测恢复');
         }
         state = await commit(() => writeEpisodeExtractionState(projectRoot, {
           ...state,
+          checkpoints,
+          candidates,
           status: 'succeeded',
           mergeReadiness: 'ready_with_candidates'
         }, document));
@@ -68,6 +71,9 @@ export const extractEpisodeCandidates = async ({
       return existing;
     }
     fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有不同 operation 的候选结果');
+  }
+  if (!legacy && state?.protocolVersion === 1) {
+    fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '提取任务格式已更新，请用新任务重新分析剧本');
   }
   if (!state && recoverOnly) {
     fail('EPISODE_EXTRACTION_RECOVERY_NOT_FOUND', '该剧集没有可恢复的类别提取状态');

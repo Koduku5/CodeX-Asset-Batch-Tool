@@ -7,11 +7,11 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import { prepareScreenplaySource } from '../src/server/screenplay-pipeline/source-document.mjs';
 import { extractEpisodeCandidates } from '../src/server/screenplay-pipeline/episode-candidate-extraction.mjs';
 import { readEpisodeCandidateResult, writeEpisodeCandidateResult } from '../src/server/screenplay-pipeline/episode-candidate-store.mjs';
-import { createEpisodeExtractionState, writeEpisodeExtractionState } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
+import { createEpisodeExtractionState, readEpisodeExtractionState, writeEpisodeExtractionState } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
 import { episodeCandidateOutputSchema } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 import { canonicalEpisodeNarrative } from '../src/server/screenplay-pipeline/episode-narrative.mjs';
 import { buildNarrativeInput } from '../src/server/screenplay-pipeline/narrative-project.mjs';
-import { runParallelAssetMatching } from '../src/server/screenplay-pipeline/parallel-asset-matching.mjs';
+import { buildRelatedMatchTasks, runParallelAssetMatching } from '../src/server/screenplay-pipeline/parallel-asset-matching.mjs';
 import { assessNarrativeEntity } from '../src/server/screenplay-pipeline/narrative-assessment.mjs';
 
 const first = '黑帽子穿着黑色外套，把一把铁钥匙放在桌上。';
@@ -49,6 +49,42 @@ const run = (handler = async () => {}) => async (input) => {
   return { ...identity, output: answer(input), toolCalls: [] };
 };
 
+test('ordinary narrative conversations do not force unrelated characters into one overflowing comparison', async () => {
+  const candidates = Array.from({ length: 40 }, (_, index) => {
+    const name = `角色${String(index).padStart(3, '0')}`;
+    const quote = { sceneIndex: index + 1, sourceSpan: { startByte: index * 2000, endByte: index * 2000 + 1000 },
+      text: `${name}：${'身穿灰色长袍，腰上系着一根旧皮带。'.repeat(18)}` };
+    return { candidateId: `C-${index}`, category: 'characters', episodeIndex: 1, sourceFingerprint: 'a'.repeat(64),
+      entity: { localId: `E-${index}`, name, aliases: [], evidence: [quote] },
+      proposedName: `${name}（常服）`, scriptSetting: quote.text, keyEvidence: [quote], occurrenceFacts: [quote] };
+  });
+  const events = candidates.slice(1).map((candidate, index) => ({
+    eventId: `event-${index}`, episodeIndex: 1, sourceFingerprint: 'a'.repeat(64), summary: '两人交谈', participants: [],
+    evidence: [{ sceneIndex: index + 1, sourceSpan: { startByte: index * 2000, endByte: index * 2000 + 1000 },
+      text: `${candidates[index].entity.name}与${candidate.entity.name}交谈，各自讨论自己的安排。` }]
+  }));
+  const tasks = buildRelatedMatchTasks(candidates, null, 64000, events);
+  assert.ok(tasks.length > 1);
+  assert.ok(tasks.every((task) => !task.overflow));
+  assert.equal(new Set(tasks.flatMap((task) => task.input.narrativeEvents.map((event) => event.eventId))).size, events.length);
+  let calls = 0;
+  const result = await runParallelAssetMatching({ invocation: { sourceFingerprint: 'a'.repeat(64),
+    inputFingerprint: 'input', rules: { fingerprint: 'rules' },
+    episodeCandidateResults: [{ candidates, checkpoints: [{ category: 'narrative', narrativeEvents: events }] }]
+  }, runTurn: async (input) => {
+    calls++;
+    return { operations: input.candidates.map((candidate) => ({
+      type: 'group', category: 'characters', candidateIds: [candidate.candidateId],
+      referenceCandidateId: candidate.candidateId, identityCandidateId: candidate.candidateId,
+      entityId: '', visualId: '', visualVersion: 0, decision: 'new', reviewReasons: [],
+      inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint
+    })) };
+  } });
+  assert.equal(calls, tasks.length);
+  assert.equal(result.metrics.pendingCount, 0);
+  assert.equal(result.operations.length, candidates.length);
+});
+
 test('one episode runs five asset tasks and one independent narrative concurrently, retaining repeated appearances', async (t) => {
   const args = await fixture(t);
   const started = new Set(); let release; const gate = new Promise((resolve) => { release = resolve; });
@@ -66,6 +102,26 @@ test('one episode runs five asset tasks and one independent narrative concurrent
   assert.equal(result.checkpoints[5].narrativeEvents.length, 1);
   assert.deepEqual(await readEpisodeCandidateResult(args.projectRoot, 1, args.document), result);
   await extractEpisodeCandidates({ ...args, runCategoryTurn: () => assert.fail('must reuse successful episode') });
+});
+
+test('pending identity comparison can fetch appearances omitted from its fixed key evidence', async (t) => {
+  const args = await fixture(t);
+  const result = await extractEpisodeCandidates({ ...args, runCategoryTurn: run() });
+  let calls = 0;
+  const matched = await runParallelAssetMatching({ invocation: { episodeCandidateResults: [result],
+    sourceFingerprint: args.document.sourceFingerprint, inputFingerprint: 'input', rules: { fingerprint: 'rules' } },
+  document: args.document, runTurn: async (input) => {
+    calls++;
+    if (calls === 1) assert.ok(!Object.values(input.texts).includes(second));
+    else assert.ok(input.additionalContext.some((scene) => scene.text.includes(second)));
+    const id = input.candidates[0].candidateId;
+    return { operations: [{ type: 'group', category: 'characters', candidateIds: [id],
+      referenceCandidateId: id, identityCandidateId: id, entityId: '', visualId: '', visualVersion: 0,
+      decision: calls === 1 ? 'pending' : 'new', reviewReasons: calls === 1 ? ['identity'] : [],
+      inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint }] };
+  } });
+  assert.equal(calls, 2);
+  assert.equal(matched.metrics.pendingCount, 0);
 });
 
 test('unknown narrative outcome resumes its exact turn without rerunning five successful siblings', async (t) => {
@@ -106,18 +162,36 @@ test('failed narrative exhausts bounded retries and cannot publish a partial suc
   assert.equal(await readEpisodeCandidateResult(args.projectRoot, 1, args.document), null);
 });
 
-test('existing v7 journals retain five mixed-contract tasks when resumed', async (t) => {
+test('unfinished mixed-contract tasks require fresh analysis without starting old model work', async (t) => {
   const args = await fixture(t);
   await writeEpisodeExtractionState(args.projectRoot, createEpisodeExtractionState({
     ...args, schemaVersion: 7
   }), args.document);
-  const calls = [];
-  const result = await extractEpisodeCandidates({ ...args, runCategoryTurn: run(async (input) => {
-    calls.push(input.category); assert.ok(input.schemaId.endsWith('/v7'));
-  }) });
-  assert.equal(calls.length, 5);
-  assert.ok(!calls.includes('narrative'));
-  assert.equal(result.checkpoints.length, 5);
+  await assert.rejects(() => extractEpisodeCandidates({ ...args,
+    runCategoryTurn: () => assert.fail('obsolete unfinished tasks must not run')
+  }), { code: 'EPISODE_EXTRACTION_RESTART_REQUIRED' });
+});
+
+test('published episode recovers after interruption before aggregate journal commit without repeating model work', async (t) => {
+  const args = await fixture(t);
+  await assert.rejects(() => extractEpisodeCandidates({ ...args, runCategoryTurn: run(),
+    commit: async (operation) => {
+      const value = await operation();
+      if (value.status === 'succeeded' && !value.categories) throw new Error('after immutable publication');
+      return value;
+    }
+  }), /after immutable publication/);
+  const before = await readEpisodeExtractionState(args.projectRoot, 1, args.document);
+  assert.ok(before.categories.every((entry) => entry.status === 'succeeded'));
+  assert.equal(before.checkpoints.length, 0, 'publication crash leaves aggregate fields uncommitted');
+  const saved = await readEpisodeCandidateResult(args.projectRoot, 1, args.document);
+  const recovered = await extractEpisodeCandidates({ ...args,
+    runCategoryTurn: () => assert.fail('all six model results are already durable') });
+  assert.deepEqual(recovered, saved);
+  const after = await readEpisodeExtractionState(args.projectRoot, 1, args.document);
+  assert.equal(after.status, 'succeeded');
+  assert.deepEqual(after.checkpoints, saved.checkpoints);
+  assert.deepEqual(after.candidates, saved.candidates);
 });
 
 test('split outputs reject missing occurrences, mixed narrative responsibilities and forged participant evidence', async (t) => {
@@ -146,15 +220,16 @@ test('late independent events reach identity comparison and importance, includin
   const invocation = { episodeCandidateResults: results, sourceFingerprint: args.document.sourceFingerprint,
     inputFingerprint: 'input', rules: { fingerprint: 'rules' } };
   const matched = await runParallelAssetMatching({ invocation, document: args.document, runTurn: async (input) => {
-    evidenceSeen.push(...(input.narrativeEvents ?? []));
+    evidenceSeen.push(...(input.narrativeEvents ?? []).flatMap((event) =>
+      event.evidenceIds.map((id) => input.texts[input.evidence[id].textId])));
     assert.equal(input.candidates[0].evidenceIds.length, 1);
-    assert.equal(input.candidates[0].occurrenceEvidenceIds.length, 2);
+    assert.equal(Object.hasOwn(input.candidates[0], 'occurrenceEvidenceIds'), false);
     const ids = input.candidates.map((row) => row.candidateId);
     return { operations: [{ type: 'group', category: 'characters', candidateIds: ids,
       referenceCandidateId: ids[0], identityCandidateId: ids[0], entityId: '', visualId: '', visualVersion: 0,
       decision: 'new', reviewReasons: [], inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint }] };
   } });
-  assert.ok(evidenceSeen.some((event) => event.evidence.some((quote) => quote.text === reveal)));
+  assert.ok(evidenceSeen.includes(reveal));
   const input = buildNarrativeInput(args.document, results, matched.operations);
   assert.equal(input.events.length, 3);
   assert.equal(input.events[0].participants[0].entityId, null, 'name/span retrieval is not confirmed identity');

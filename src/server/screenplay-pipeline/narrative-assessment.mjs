@@ -39,10 +39,10 @@ links 必须引用两端事件并引用双方原文，时间相邻本身不是�
 分页输入只能判定本页支持的作用，宿主汇集全部分页。不要以外部作品知识补充剧情。只返回 schema JSON。`;
 
 // Every item survives pagination. Oversized units are explicit failures, never truncated text.
-export function paginateNarrative(items, maximumBytes = 24000) {
+export function paginateNarrative(items, maximumBytes = 24000, measure = (item) => Buffer.byteLength(JSON.stringify(item))) {
   const pages = []; let page = []; let size = 2;
   for (const item of items) {
-    const bytes = Buffer.byteLength(JSON.stringify(item)) + 1;
+    const bytes = measure(item) + 1;
     if (page.length && size + bytes > maximumBytes) { pages.push(page); page = []; size = 2; }
     page.push(item); size += bytes;
   }
@@ -87,8 +87,18 @@ export async function assessNarrativeEntity({ sourceFingerprint, entityId, forms
   maximumBytes = 128000, assertActive = async () => {} }) {
   const direct = events.filter((event) => event.entityIds.includes(entityId)
     || event.possibleEntityIds?.includes(entityId));
-  const pages = paginateNarrative(events);
-  const directPages = paginateNarrative(direct);
+  const fixedIds = new Set(forms.flatMap((form) => form.evidenceIds));
+  const fixedEvidence = evidence.filter((item) => fixedIds.has(item.evidenceId));
+  const fixedBytes = Buffer.byteLength(JSON.stringify({ sourceFingerprint, entityId, forms,
+    directEvents: [], events: [], evidence: fixedEvidence, sceneDirectory }));
+  // Both page sides and their expanded quotations must fit beside the fixed
+  // form context. Counting metadata alone misses the actual source-text cost.
+  const pageBudget = Math.max(1, Math.floor((maximumBytes - fixedBytes) / 2));
+  const byId = new Map(evidence.map((item) => [item.evidenceId, item]));
+  const expandedBytes = (event) => Buffer.byteLength(JSON.stringify({ event,
+    evidence: [...new Set(event.evidenceIds)].filter((id) => !fixedIds.has(id)).map((id) => byId.get(id)) }));
+  const pages = paginateNarrative(events, pageBudget, expandedBytes);
+  const directPages = paginateNarrative(direct, pageBudget, expandedBytes);
   const results = []; const failures = [];
   const evidenceById = new Map(evidence.map((item) => [item.evidenceId, item]));
   const expand = async (ids) => {

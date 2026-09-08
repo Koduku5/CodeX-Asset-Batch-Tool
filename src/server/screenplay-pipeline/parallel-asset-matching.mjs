@@ -3,7 +3,7 @@ import { packCandidateEvidence, readEvidenceContext } from './key-evidence.mjs';
 import { mergeAgentOutputSchema } from './first-merge-contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { fail } from './contracts.mjs';
-import { independentNarrativeEvents, narrativeParticipantCandidates } from './episode-narrative.mjs';
+import { independentNarrativeEvents } from './episode-narrative.mjs';
 import { ACTOR_CLASSIFICATION_PROMPT, canAssignCandidateCategory, compatibleActorSubjects,
   matchingDomain } from './actor-classification.mjs';
 
@@ -50,19 +50,8 @@ export const buildRelatedMatchTasks = (candidates, snapshot = null, maximumBytes
     }
   }
   const groups = new Map();
-  // Event co-occurrence only joins comparison envelopes. The model must still decide
-  // identity from quotations, including late revelations, negation and impersonation.
-  for (const event of narrativeEvents) {
-    const text = normalize(event.evidence.map((quote) => quote.text).join('\n'));
-    for (const [domain, names] of namesByCategory) {
-      const related = [...names].filter(([name]) => text.includes(name)).map(([, index]) => index);
-      const anchored = event.participants.flatMap((participant) =>
-        narrativeParticipantCandidates(participant, event, candidates))
-        .filter((candidate) => matchingDomain(candidate) === domain).map((candidate) => candidates.indexOf(candidate));
-      const indexes = [...new Set([...related, ...anchored])];
-      for (const index of indexes.slice(1)) union(indexes[0], index);
-    }
-  }
+  // Ordinary narrative co-occurrence must not connect the whole cast. Identity
+  // evidence above defines groups; related events below remain comparison context.
   for (const [index, candidate] of candidates.entries()) {
     const key = find(index);
     if (!groups.has(key)) groups.set(key, []);
@@ -75,14 +64,19 @@ export const buildRelatedMatchTasks = (candidates, snapshot = null, maximumBytes
         .some((name) => names.has(normalize(name))));
     const ids = new Set(historicalEntities.map((entity) => entity.entityId));
     const historicalVisuals = (snapshot?.visuals ?? []).filter((visual) => ids.has(visual.entityId));
-    const packed = packCandidateEvidence(members);
+    const identityQuotes = members.flatMap((candidate) => [
+      ...(candidate.entity?.evidence ?? []), ...(candidate.entity?.aliases ?? []).flatMap((alias) => alias.evidence),
+      ...(candidate.keyEvidence ?? candidate.occurrenceFacts)
+    ].map((quote) => ({ ...quote, episodeIndex: candidate.episodeIndex, sourceFingerprint: candidate.sourceFingerprint })));
+    const relatedEvents = narrativeEvents.filter((event) =>
+      [...event.evidence, ...event.participants.flatMap((participant) => participant.evidence)]
+        .some((quote) => identityQuotes.some((anchor) => anchor.sourceFingerprint === event.sourceFingerprint
+          && anchor.episodeIndex === event.episodeIndex && anchor.sceneIndex === quote.sceneIndex
+          && anchor.sourceSpan.startByte < quote.sourceSpan.endByte && quote.sourceSpan.startByte < anchor.sourceSpan.endByte)));
+    const packed = packCandidateEvidence(members, { includeOccurrences: false, narrativeEvents: relatedEvents });
     const historicalEvidence = Object.fromEntries(historicalVisuals.flatMap((visual) => (visual.evidenceIds ?? [])
       .filter((id) => snapshot.evidence[id]).map((id) => [id, snapshot.evidence[id]])));
-    const relatedEvents = narrativeEvents.filter((event) => event.participants.some((participant) =>
-      narrativeParticipantCandidates(participant, event, members).length)
-      || event.evidence.some((quote) => [...names].some((name) => normalize(quote.text).includes(name))));
-    const input = { ...packed, historicalEntities, historicalVisuals, historicalEvidence,
-      ...(relatedEvents.length ? { narrativeEvents: relatedEvents } : {}) };
+    const input = { ...packed, historicalEntities, historicalVisuals, historicalEvidence };
     return { members, input, overflow: Buffer.byteLength(JSON.stringify(input)) > maximumBytes };
   });
   const batches = [];
