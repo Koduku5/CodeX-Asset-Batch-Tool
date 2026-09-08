@@ -9,11 +9,11 @@ type Action = "assign" | "detach" | "independent" | "merge" | "split" | "delete"
 const actionNames: Record<Action, string> = { assign: "归入已有实体", detach: "从当前实体剥离", independent: "保持独立", merge: "合并重复造型", split: "拆分误合并", delete: "不纳入本季", rename: "修改资产名称", category: "修改类别", reuse: "重新选择复用造型", reference: "选择新造型的参考" }
 const selectClass = "min-h-10 w-full min-w-0 rounded-lg border bg-background px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring"
 
-export function ReviewActionDialog({ asset, assets, review, initialIds, busy, mutationError, mutate, onClose }: {
-  asset: ProductionWorkbenchAsset; assets: ProductionWorkbenchAsset[]; review: ProductionReview; initialIds: string[]
+export function ReviewActionDialog({ asset, assets, review, initialIds, initialAction, busy, mutationError, mutate, onClose }: {
+  asset: ProductionWorkbenchAsset; assets: ProductionWorkbenchAsset[]; review: ProductionReview; initialIds: string[]; initialAction?: "merge"
   busy: boolean; mutationError: string; mutate: ReviewMutation; onClose: () => void
 }) {
-  const [action, setAction] = React.useState<Action>("assign")
+  const [action, setAction] = React.useState<Action>(initialAction ?? "assign")
   const [target, setTarget] = React.useState("")
   const [visualId, setVisualId] = React.useState("")
   const [chosen, setChosen] = React.useState<string[]>(() => [...new Set([asset.draftAssetId!, ...initialIds])])
@@ -24,7 +24,7 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, busy, mu
   const [error, setError] = React.useState("")
   const [groups, setGroups] = React.useState([{ key: "1", assetName: asset.assetName, category: asset.category }, { key: "2", assetName: "", category: asset.category }])
   const [assignments, setAssignments] = React.useState<Record<string, string>>(() => Object.fromEntries((asset.candidateIds ?? []).map((id) => [id, "1"])))
-  const rows = assets.filter((item) => item.draftAssetId)
+  const rows = assets.filter((item) => item.draftAssetId && (!initialAction || initialIds.includes(item.draftAssetId)))
   const targets = review.entityTargets.filter((entity) => entity.category === asset.category
     && (action !== "reference" || entity.entityId === asset.identity?.entityId))
   const referenceEntities = review.entityTargets.filter((item) => item.entityId === asset.identity?.entityId && item.visuals.length > 0)
@@ -79,10 +79,10 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, busy, mu
   }
   return <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose() }}>
     <DialogContent className="studio-control-theme dark max-w-2xl" onEscapeKeyDown={(event) => { if (busy) event.preventDefault() }}>
-      <DialogTitle>修正 {asset.assetName} 的关系</DialogTitle>
+      <DialogTitle>{initialAction === "merge" ? "合并为同一造型" : `修正 ${asset.assetName} 的关系`}</DialogTitle>
       <DialogDescription>保存后立即更新本季审核清单，可撤销上一次操作。</DialogDescription>
       <form onSubmit={(event) => void submit(event)}><fieldset className="space-y-5" disabled={busy}>
-        <label className="block space-y-2 text-sm font-medium">要处理什么<select aria-label="关系处理方式" className={selectClass} value={action} disabled={busy} onChange={(event) => changeAction(event.target.value as Action)}>{Object.entries(actionNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        {!initialAction && <label className="block space-y-2 text-sm font-medium">要处理什么<select aria-label="关系处理方式" className={selectClass} value={action} disabled={busy} onChange={(event) => changeAction(event.target.value as Action)}>{Object.entries(actionNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
         {isReadOnlyEdit && <p role="status" className="rounded-lg border p-3 text-sm text-muted-foreground">这项使用来源造型的资料，不能直接改写。若匹配错误，请先“从当前实体剥离”或“重新选择复用造型”。</p>}
         {action === "reference" && !isReadOnlyEdit && <div className="space-y-2 rounded-lg border p-3 text-sm">
           <p>{asset.referenceUnresolved ? "尚未确认参考：请明确选择来源造型。" : savedReference ? `当前制作参考：${savedReference.assetName}${asset.identity?.referenceVisualId ? "（手动选择）" : "（默认参考）"}` : "这项尚未关联可用的历史参考。"}</p>
@@ -102,7 +102,7 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, busy, mu
         {action === "rename" && !isReadOnlyEdit && <label className="block space-y-2 text-sm">资产名称<Input value={name} onChange={(event) => setName(event.target.value)} maxLength={200} disabled={busy} /></label>}
         {action === "category" && !isReadOnlyEdit && <label className="block space-y-2 text-sm">资产类别<select className={selectClass} value={category} onChange={(event) => setCategory(event.target.value)} disabled={busy}>{Object.entries(categories).filter(([value]) => value !== "external").map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
         {["merge", "independent"].includes(action) && <div className="space-y-3"><p className="text-sm text-muted-foreground">{action === "merge" ? "仅合并重复的同一种造型。选择保留哪项现有名称与说明，其余证据归入该项。" : "所选条目分别保留为独立实体，不合并它们的造型。"}</p>
-          <fieldset className="max-h-52 space-y-2 overflow-y-auto rounded-lg border p-3"><legend className="px-1 text-sm">选择条目</legend>{rows.map((item) => <label key={item.key} className="flex items-start gap-2 rounded-md p-1 text-sm"><input type="checkbox" checked={chosen.includes(item.draftAssetId!)} disabled={busy} onChange={(event) => setChosen((old) => event.target.checked ? [...old, item.draftAssetId!] : old.filter((id) => id !== item.draftAssetId))} /><span>{item.assetName} <span className="text-muted-foreground">{categories[item.category]}{item.isReuse ? " · 复用" : ""}</span></span></label>)}</fieldset>
+          {!initialAction && <fieldset className="max-h-52 space-y-2 overflow-y-auto rounded-lg border p-3"><legend className="px-1 text-sm">选择条目</legend>{rows.map((item) => <label key={item.key} className="flex items-start gap-2 rounded-md p-1 text-sm"><input type="checkbox" checked={chosen.includes(item.draftAssetId!)} disabled={busy} onChange={(event) => setChosen((old) => event.target.checked ? [...old, item.draftAssetId!] : old.filter((id) => id !== item.draftAssetId))} /><span>{item.assetName} <span className="text-muted-foreground">{categories[item.category]}{item.isReuse ? " · 复用" : ""}</span></span></label>)}</fieldset>}
           {action === "merge" && <label className="block space-y-2 text-sm">保留哪项名称与制作说明<select className={selectClass} value={chosen.includes(keep) ? keep : ""} onChange={(event) => setKeep(event.target.value)} disabled={busy}><option value="">请选择保留项</option>{selectedRows.map((item) => <option key={item.key} value={item.draftAssetId!}>{item.assetName}</option>)}</select><p className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg border p-3 leading-6">{selectedRows.find((item) => item.draftAssetId === keep)?.productionNotes || "该项尚未生成制作说明。"}</p></label>}
         </div>}
         {action === "split" && !isReadOnlyEdit && <div className="space-y-4"><p className="text-sm text-muted-foreground">按实际出场资料分组，每个候选只分配一次。原文和事实随分组保留。</p>
