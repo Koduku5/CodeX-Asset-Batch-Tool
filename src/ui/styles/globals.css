@@ -492,10 +492,10 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   gap: 10px;
   padding: 0 14px;
   overflow: hidden;
-  border: 1px solid #1e1f1e;
+  border: 1px solid #ededed;
   border-radius: 40px;
-  background: #121312;
-  color: #fff;
+  background: #f5f5f5;
+  color: #171717;
   font-size: 13px;
   font-weight: 500;
   letter-spacing: -.01em;
@@ -503,9 +503,9 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   transition: transform 150ms ease, background-color 150ms ease;
 }
 
-.command-sidebar-action:hover { background: #171817; }
-.command-sidebar-action.is-destructive { color: #f87171; }
-.command-sidebar-action:disabled { cursor: not-allowed; opacity: 1; border-color: #121312; background: #0c0d0c; }
+.command-sidebar-action:hover { background: #fff; }
+.command-sidebar-action.is-destructive { color: #c5293d; }
+.command-sidebar-action:disabled { cursor: not-allowed; opacity: 1; border-color: #dcdcdc; background: #e5e5e5; }
 .command-sidebar-action:disabled > span { opacity: .45; }
 
 .command-project-list {
