@@ -63,7 +63,13 @@ export const createGalleryApiClient = ({ fetchImpl = globalThis.fetch, requestTi
     }
     if (!state.images) {
       for (let attempt = 0; attempt < maxPolls; attempt++) {
-        const { value } = await request(session, 'GET', `/ai/task-result/${encodeURIComponent(state.taskId)}`);
+        let polled;
+        try { polled = await request(session, 'GET', `/ai/task-result/${encodeURIComponent(state.taskId)}`); }
+        catch (error) {
+          if (error.status === 404 && attempt < Math.min(5, maxPolls - 1)) { await sleep(pollIntervalMs); continue; }
+          throw error;
+        }
+        const { value } = polled;
         await onStatus({ status: value.status, queuePosition: value.queue_position ?? null });
         if (value.status === 'completed') {
           if (!Array.isArray(value.images) || !value.images.length || value.images.some((url) => typeof url !== 'string')) fail('API_RESULT_INVALID', 'API 完成任务没有返回图片');

@@ -136,7 +136,7 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
         return { sourceLabel: item.sourceLabel, targetLabel: item.targetLabel, status,
           sourceImageId: item.selectedImageId, imageId: item.frozen?.imageId ?? null,
           targetStyleId: item.frozen?.imageOwner.galleryStyleId ?? null,
-          message: item.error || (status === 'waiting_reference' ? `等待 ${item.sourceLabel} 的有效参考图片`
+          message: item.error || (state?.backend === 'api' ? state.error : '') || (status === 'waiting_reference' ? `等待 ${item.sourceLabel} 的有效参考图片`
             : execution?.message ?? '') };
       });
       const counts = Object.fromEntries(['waiting_reference', 'queued', 'active', 'completed', 'failed', 'cancelled'].map((status) => [status, items.filter((item) => item.status === status).length]));
@@ -153,7 +153,9 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
         execution: execution ? { runtimeStatus: execution.runtimeStatus, message: execution.message,
           canRedispatch: execution.canRedispatch, recovery: execution.recovery } : null,
         canRetry: batch.state !== 'cancelled' && (batch.items.some((item) => item.error)
-          || batch.request.executionSnapshot?.backend === 'api' && counts.failed > 0 || execution?.canRedispatch === true) };
+          || batch.request.executionSnapshot?.backend === 'api' && batch.items.some((item) =>
+            progress.items[item.frozen?.imageId]?.status === 'failed' && progress.items[item.frozen.imageId].attempts < MAX_IMAGE_REVISION_ATTEMPTS)
+          || execution?.canRedispatch === true) };
     }) };
   };
   const get = async ({ projectId, batchId }) => {
