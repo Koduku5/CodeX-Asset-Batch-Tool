@@ -229,9 +229,10 @@ def load_queue() -> dict:
     return queue
 
 
-def queue_freshness_errors(queue: dict) -> list[str]:
+def queue_freshness_errors(queue: dict, *, check_production_source: bool = True) -> list[str]:
     return find_queue_freshness_errors(
         queue,
+        check_production_source=check_production_source,
         cache_dir=CACHE_DIR,
         directory_redraw_mode=DIRECTORY_REDRAW_MODE,
         directory_redraw_source_root=DIRECTORY_REDRAW_SOURCE_ROOT,

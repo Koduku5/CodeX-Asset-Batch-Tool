@@ -160,6 +160,7 @@ def queue_freshness_errors(
     directory_redraw_output_root: Path | None,
     skill_root: Path,
     image_sheet_order: tuple[str, ...],
+    check_production_source: bool = True,
 ) -> list[str]:
     reference_errors = reference_freshness_errors(
         queue,
@@ -177,14 +178,15 @@ def queue_freshness_errors(
         errors.append("外部资产表已注册，但尚未重新完成出图配置")
     eligibility = clean_text(queue.get("eligibilityFingerprint"))
     if eligibility.startswith(FORMAL_ELIGIBILITY_PREFIX):
-        formal_path = screenplay_storage_paths(cache_dir).formal_assets
-        try:
-            current = file_sha256(formal_path)
-        except OSError:
-            errors.append("当前正式资产不存在或无法读取")
-        else:
-            if eligibility != f"{FORMAL_ELIGIBILITY_PREFIX}{current}":
-                errors.append("当前正式资产已变化，请重新经过 Prompt Studio 生成出图队列")
+        if check_production_source:
+            formal_path = screenplay_storage_paths(cache_dir).formal_assets
+            try:
+                current = file_sha256(formal_path)
+            except OSError:
+                errors.append("当前正式资产不存在或无法读取")
+            else:
+                if eligibility != f"{FORMAL_ELIGIBILITY_PREFIX}{current}":
+                    errors.append("当前正式资产已变化，请重新经过 Prompt Studio 生成出图队列")
     elif eligibility.startswith(ASSET_TABLE_ELIGIBILITY_PREFIX):
         binding = asset_table_source_binding(queue.get("assetTableSource"))
         if binding is None:
@@ -196,7 +198,7 @@ def queue_freshness_errors(
     else:
         errors.append("出图队列未绑定正式资产或所选资产表，请重新建立批量队列")
 
-    if eligibility.startswith(FORMAL_ELIGIBILITY_PREFIX):
+    if check_production_source and eligibility.startswith(FORMAL_ELIGIBILITY_PREFIX):
         storage = screenplay_storage_paths(cache_dir)
         try:
             current_registration = read_json(storage.external_asset_registration)
