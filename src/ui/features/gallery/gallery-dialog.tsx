@@ -171,7 +171,7 @@ export function GalleryDialog({
   const deleteImages = React.useCallback(async (
     asset: GalleryAsset,
     imageId: string,
-    scope: "branch" | "asset",
+    scope: "single" | "branch" | "asset",
   ) => {
     if (!projectId || deleting) return
     const selected = asset.versions.find((version) => version.imageId === imageId)
@@ -189,15 +189,17 @@ export function GalleryDialog({
     }
     const description = scope === "asset"
       ? `将“${asset.assetName}”的 ${asset.versionCount} 张图库图片全部移入回收站。资产表条目不会删除。`
-      : `将所选版本和当前已知的 ${Math.max(0, descendants.size - 1)} 个衍生后代移入回收站。`
+      : scope === "single"
+        ? `仅将“${asset.assetName}”的这一个版本移入回收站。后续返修和其他历史版本保留；若删除的是当前图片，会改用该组其他有效版本。`
+        : `将“${asset.assetName}”的所选版本及其后续返修分支移入回收站（当前已加载 ${descendants.size} 张，完整范围由服务端核对）。不在这条分支中的图片保留。`
     if (!window.confirm(`${description}\n\n删除内容保留 7 天，可在项目图库回收站恢复。`)) return
     setDeleting(true)
     try {
       const result = await adapter.deleteGalleryImages({ projectId, imageId, scope }) as { deletedCount?: number }
-      gallery.setLightboxOpen(false)
-      notify(`已将 ${result.deletedCount ?? (scope === "asset" ? asset.versionCount : descendants.size)} 张图片移入回收站，将在 7 天后永久清理`)
+      if (scope === "asset") gallery.setLightboxOpen(false)
+      notify(`已将 ${result.deletedCount ?? (scope === "asset" ? asset.versionCount : scope === "single" ? 1 : descendants.size)} 张图片移入回收站，将在 7 天后永久清理`)
       await gallery.refresh()
-      if (selected?.reviewStatus === "current") setTrashOpen(true)
+      if (scope === "asset" && selected?.reviewStatus === "current") setTrashOpen(true)
     } catch (error) {
       notify(error instanceof Error ? error.message : "删除图库图片失败", "error")
     } finally {
