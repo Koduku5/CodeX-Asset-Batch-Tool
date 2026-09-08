@@ -9,7 +9,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { usePromptPresets } from "./prompt-preset-context"
 import { validatePromptPresetPersistence, type DerivationPreset } from "./prompt-preset-model"
-import { createDerivationPresetFile, DEFAULT_TURNAROUND_TEMPLATE, DERIVATION_ASPECT_RATIOS, parseDerivationPresetFile, planDerivationPresetImport, validateDerivationPresets } from "../../../../shared/derivation-preset-contract.mjs"
+import { createDerivationPresetFile, DERIVATION_ASPECT_RATIOS, parseDerivationPresetFile, planDerivationPresetImport, validateDerivationPresets } from "../../../../shared/derivation-preset-contract.mjs"
 import { downloadJson } from "@/lib/json-download"
 import { nowIso, uniqueId } from "@/lib/value-utils"
 import type { Notify } from "@/lib/app-types"
@@ -86,11 +86,10 @@ export function DerivationPresetsStudio({ notify }: { notify: Notify }) {
         <div className="flex flex-wrap gap-2">
           <Button ref={addRef} onClick={() => beginEdit()} disabled={!activePreset}><Plus />新建衍生预设</Button>
           <Button variant="outline" onClick={() => inputRef.current?.click()} disabled={!activePreset}><Upload />导入单条预设</Button>
-          <Button variant="outline" disabled={!activePreset} onClick={() => { try { stageImport({ ...DEFAULT_TURNAROUND_TEMPLATE }, snapshot()) } catch (cause) { notify(message(cause), "error") } }}>从模板添加角色三视图</Button>
           <input ref={inputRef} type="file" accept=".json" className="sr-only" aria-label="导入单条衍生预设文件" onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void importFile(file) }} />
         </div>
         <p className="text-xs text-muted-foreground">这些条目随整套预设保存、切换和导入导出。修改或删除预设不会删除已生成图片。</p>
-        {list.length === 0 ? <div className="rounded-xl border border-dashed p-8 text-center text-muted-foreground">当前整套还没有衍生预设。新建一条，或添加角色三视图模板。</div> : <ul className="prompt-derivation-grid grid gap-3">{list.map((item) => <li key={item.id} className="prompt-derivation-card flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-3">
+        {list.length === 0 ? <div className="rounded-xl border border-dashed p-8 text-center text-muted-foreground">当前整套还没有衍生预设。新建一条，或导入已有预设。</div> : <ul className="prompt-derivation-grid grid gap-3">{list.map((item) => <li key={item.id} className="prompt-derivation-card flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-3">
           <div><h3 className="break-words font-semibold">{item.title}</h3><p className="mt-1 text-xs text-muted-foreground">用途：{item.outputPurpose} · 画幅：{item.aspectRatio === "auto" ? "沿用配置" : item.aspectRatio}</p></div>
           <div className="prompt-support-surface min-h-40 flex-1"><p className="line-clamp-6 whitespace-pre-wrap break-words text-sm leading-relaxed">{item.instruction}</p></div>
           <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => beginEdit(item)} aria-label={`编辑 ${item.title}`}><Pencil />编辑</Button><Button variant="ghost" size="sm" onClick={() => void exportFile(item)} aria-label={`导出 ${item.title}`}><Download />导出</Button><Button className="prompt-danger-button" variant="ghost" size="sm" onClick={() => setPending({ kind: "delete", title: item.title, next: list.filter((entry) => entry.id !== item.id), snapshot: snapshot() })} aria-label={`删除 ${item.title}`}><Trash2 />删除</Button></div>
