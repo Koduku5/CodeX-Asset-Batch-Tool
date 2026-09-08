@@ -12,14 +12,14 @@ const backend = resolve(process.env.KA_REVIEW_BACKEND_ROOT || root);
 const { createWorkbenchFixture } = await import(pathToFileURL(join(backend, 'tests/fixtures/production-workbench.mjs')));
 const { readProductionWorkbench } = await import(pathToFileURL(join(backend, 'src/server/production-workbench-service.mjs')));
 const temporaryRoot = await mkdtemp(join(tmpdir(), 'ka-review-ui04-'));
-const { project, supervisor } = await createWorkbenchFixture(temporaryRoot, { ambiguous: true });
+const { project, supervisor, workspace } = await createWorkbenchFixture(temporaryRoot, { ambiguous: true });
 const fixture = { name: 'review-service-fixture', configureServer(server) {
   server.middlewares.use(async (request, response, next) => {
     const path = request.url?.split('?')[0];
     if (!path?.startsWith('/api/projects/review-fixture/')) return next();
     try {
       let result;
-      if (request.method === 'GET' && path.endsWith('/production-workbench')) result = { data: await readProductionWorkbench(project) };
+      if (request.method === 'GET' && path.endsWith('/production-workbench')) result = { data: await readProductionWorkbench(project, { workspaceRoot: workspace.workspaceRoot }) };
       else if (request.method === 'POST') {
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);

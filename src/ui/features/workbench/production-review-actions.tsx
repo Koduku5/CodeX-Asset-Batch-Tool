@@ -27,6 +27,15 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, busy, mu
   const rows = assets.filter((item) => item.draftAssetId)
   const targets = review.entityTargets.filter((entity) => entity.category === asset.category
     && (action !== "reference" || entity.entityId === asset.identity?.entityId))
+  const referenceEntities = review.entityTargets.filter((item) => item.entityId === asset.identity?.entityId && item.visuals.length > 0)
+  const savedReference = referenceEntities.flatMap((item) => item.visuals).find((item) => item.visualId === asset.referenceVisualId
+    && (!asset.referenceVisualVersion || item.visualVersion === asset.referenceVisualVersion))
+  const changeAction = (next: Action) => {
+    setAction(next); setError("")
+    const referenceEntity = next === "reference" ? referenceEntities.find((item) => item.visuals.some((entry) => entry.visualId === savedReference?.visualId)) : null
+    setTarget(referenceEntity?.key ?? "")
+    setVisualId(referenceEntity && savedReference ? `${savedReference.visualId}:${savedReference.visualVersion}` : "")
+  }
   const entity = targets.find((item) => item.key === target)
   const visual = entity?.visuals.find((item) => `${item.visualId}:${item.visualVersion}` === visualId)
   const selectedRows = rows.filter((item) => chosen.includes(item.draftAssetId!))
@@ -73,8 +82,14 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, busy, mu
       <DialogTitle>修正 {asset.assetName} 的关系</DialogTitle>
       <DialogDescription>保存后立即更新本季审核清单，可撤销上一次操作。</DialogDescription>
       <form onSubmit={(event) => void submit(event)}><fieldset className="space-y-5" disabled={busy}>
-        <label className="block space-y-2 text-sm font-medium">要处理什么<select aria-label="关系处理方式" className={selectClass} value={action} disabled={busy} onChange={(event) => { setAction(event.target.value as Action); setError(""); setTarget(""); setVisualId("") }}>{Object.entries(actionNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        <label className="block space-y-2 text-sm font-medium">要处理什么<select aria-label="关系处理方式" className={selectClass} value={action} disabled={busy} onChange={(event) => changeAction(event.target.value as Action)}>{Object.entries(actionNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         {isReadOnlyEdit && <p role="status" className="rounded-lg border p-3 text-sm text-muted-foreground">这项使用来源造型的资料，不能直接改写。若匹配错误，请先“从当前实体剥离”或“重新选择复用造型”。</p>}
+        {action === "reference" && !isReadOnlyEdit && <div className="space-y-2 rounded-lg border p-3 text-sm">
+          <p>{asset.referenceUnresolved ? "尚未确认参考：请明确选择来源造型。" : savedReference ? `当前制作参考：${savedReference.assetName}${asset.identity?.referenceVisualId ? "（手动选择）" : "（默认参考）"}` : "这项尚未关联可用的历史参考。"}</p>
+          {!referenceEntities.length && <p className="text-muted-foreground">只有已确认归属的历史实体才能选择其参考造型。请先核对实体归属。</p>}
+          {asset.identity?.referenceVisualId && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={async () => { if (await mutate({ type: "set_reference", draftAssetId: asset.draftAssetId, visualId: "", visualVersion: 0 })) onClose() }}>恢复默认参考</Button>}
+          <p className="text-xs text-muted-foreground">默认参考必须是该实体唯一的默认造型；没有唯一默认时会继续等待确认。</p>
+        </div>}
         {["assign", "reuse", "reference"].includes(action) && !isReadOnlyEdit && <div className="space-y-3">
           <p className="text-sm text-muted-foreground">{action === "assign" ? "归入同一实体后，各自造型仍单独保留。" : action === "reuse" ? "只改变本季引用，来源资产的名称、造型和制作说明保持只读。" : "参考只用于制作当前新造型，不会把来源图片当作目标成品。"}</p>
           <label className="block space-y-2 text-sm">{action === "reference" ? "参考所属实体" : "目标实体"}<select className={selectClass} value={target} disabled={busy} onChange={(event) => { setTarget(event.target.value); setVisualId("") }}><option value="">请选择实体</option>{targets.filter((item) => action === "assign" || item.visuals.length).map((item) => <option key={item.key} value={item.key}>{item.entityName} · {item.visuals.length || item.draftAssetIds.length} 种造型</option>)}</select></label>
