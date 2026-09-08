@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, access, writeFile, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -16,6 +17,7 @@ import { writeCurrentFormalAssets } from '../src/server/screenplay-pipeline/curr
 import { IdentitySealStore } from '../src/server/screenplay-pipeline/identity-seal-store.mjs';
 import { projectApprovedAssetIdentities } from '../src/server/screenplay-pipeline/approved-formal-boundary.mjs';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
+import { createSeriesProductionService } from '../src/server/series-production-service.mjs';
 
 const temporary = async (context) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-series-test-'));
@@ -133,16 +135,23 @@ test('new project public pipeline extracts nested candidates, merges and publish
   const engineRoot = join(root, 'engine');
   await installScreenplayAgentPromptFixtures(engineRoot);
   const workspace = createSoftwareWorkspace({ softwareRoot: join(root, 'software'), engineRoot });
+  let secondSeason = false;
   const supervisor = createScreenplayPipelineSupervisor({ workspace,
     runCategoryTurn: async (input) => {
       const identity = { threadId: `thread-${input.category}-${input.episodeIndex}`, turnId: `turn-${input.category}-${input.episodeIndex}` };
       await input.recordAttemptIdentity(identity);
-      const quote = { sceneIndex: input.episode.scenes[0].sceneIndex, text: '小明身穿白衣。' };
+      const name = secondSeason && input.episodeIndex === 1 ? '小红' : '小明';
+      const quote = { sceneIndex: input.episode.scenes[0].sceneIndex, text: `${name}身穿白衣。` };
       return { ...identity, toolCalls: [], output: { episodeIndex: input.episodeIndex, category: input.category,
-        sourceFingerprint: input.sourceFingerprint, narrativeEvents: [], entities: input.category === 'characters' ? [{
-          name: '小明', aliases: [], evidence: [quote], visualForms: [{ proposedName: '小明白衣', scriptSetting: quote.text, evidence: [quote] }]
+        sourceFingerprint: input.sourceFingerprint, narrativeEvents: [], entities: input.category === 'characters' && (!secondSeason || [1, 30].includes(input.episodeIndex)) ? [{
+          name, aliases: [], evidence: [quote], visualForms: [{ proposedName: `${name}白衣`, scriptSetting: quote.text, evidence: [quote] }]
         }] : [] } };
-    }, runMergeTurn: async (input) => operationsFor(input)
+    }, runMergeTurn: async (input) => ({ operations: operationsFor(input).operations.map((op) => {
+      const member = input.candidates.find((item) => item.candidateId === op.identityCandidateId);
+      const entity = input.historicalEntities?.find((item) => item.name === member.entity.name);
+      const visual = input.historicalVisuals?.find((item) => item.entityId === entity?.entityId);
+      return visual ? { ...op, entityId: entity.entityId, visualId: visual.visualId, visualVersion: visual.version, decision: 'reuse' } : op;
+    }) })
   });
   const project = await supervisor.createProject({ displayName: '第一季', screenplay: { filename: 's1.txt', buffer: Buffer.from('第一集\n第1场 室内\n小明身穿白衣。') } });
   const library = new SeriesAssetLibrary(workspace.workspaceRoot);
@@ -174,12 +183,105 @@ test('new project public pipeline extracts nested candidates, merges and publish
   const seal = await new IdentitySealStore(currentProject.projectRoot).readCurrent();
   await writeCurrentFormalAssets(currentProject.projectRoot, { expectedSha256: null, operationId: 'test-reviewed-publication',
     assets: projectApprovedAssetIdentities(seal).map((asset) => ({ ...asset, productionNotes: '白色校服制作说明' })) });
-  const gallery = createGalleryService({ resolveProjectRoot: async () => currentProject.projectRoot });
+  const gallery = createGalleryService({ resolveProjectRoot: async (id) => (await workspace.getProject(id)).projectRoot });
   const catalog = await gallery.listStyles({ projectId: project.projectId });
   assert.equal(catalog.styles.length, 1, 'modern formal catalog does not depend on the legacy engine usage export');
   assert.equal(catalog.styles[0].assetId, 'CHAR-001-EP1-S01');
   assert.equal(catalog.styles[0].creationSource.seasonNumber, 1);
   assert.deepEqual((await gallery.listStyles({ projectId: project.projectId })).styles, catalog.styles);
+
+  // Real gallery receipt history is published before the next season freezes its snapshot.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const historyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
+  const imageId = (label) => `img-${createHash('sha256').update(label).digest('hex')}`;
+  const sourceImages = [imageId('season-source-current'), imageId('season-source-history')];
+  await mkdir(join(currentProject.projectRoot, '输出/资产图/角色'), { recursive: true });
+  for (const [index, bytes] of [png, historyPng].entries()) {
+    const sourcePath = `输出/资产图/角色/CHAR-001-EP1-S01_小明白衣${index ? '-历史' : ''}.png`;
+    await writeFile(join(currentProject.projectRoot, sourcePath), bytes);
+    await gallery.registerReceipt({ projectId: project.projectId, receipt: {
+      assetId: 'CHAR-001-EP1-S01', assetName: '小明白衣', assetType: 'characters',
+      imageId: sourceImages[index], sourcePath, backend: 'builtin', status: index ? 'history' : 'current'
+    } });
+  }
+  const sourceReceipts = await Promise.all(sourceImages.map((id) => readFile(join(currentProject.projectRoot, '.ka/state/gallery/receipts', `${id}.json`))));
+  const production = createSeriesProductionService({ workspace, galleryService: gallery });
+  for (const item of await production.syncAll()) if (item.status === 'rejected') throw item.reason;
+  const sourceLibrary = await library.read(series.seriesId);
+  const sourceVisual = sourceLibrary.visuals[0];
+  const sourceSeason = structuredClone(sourceLibrary.seasons[0]);
+  assert.equal(sourceVisual.galleryImageId, sourceImages[0], JSON.stringify({ sourceLibrary, gallery: await gallery.listStyles({ projectId: project.projectId }) }));
+
+  secondSeason = true;
+  const screenplay = Array.from({ length: 30 }, (_, index) => `第${index + 1}集\n第1场 室内\n${index === 0 ? '小红身穿白衣。' : index === 29 ? '小明身穿白衣。' : '空镜。'}`).join('\n');
+  const next = await supervisor.createProject({ displayName: '第二季', screenplay: { filename: 's2.txt', buffer: Buffer.from(screenplay) } });
+  await workspace.configureSeriesAssets(next.projectId, { enabled: true, seriesId: series.seriesId, seasonNumber: 2 });
+  await supervisor.start({ projectId: next.projectId });
+  await supervisor.runScheduler({ projectId: next.projectId, operationId: 'schedule-second' });
+  const secondReview = await supervisor.startReview({ projectId: next.projectId });
+  assert.equal(secondReview.unresolvedCases.length, 0);
+  await supervisor.sealReview({ projectId: next.projectId, operationId: 'seal-second', sourceRevision: secondReview.draft.reference });
+  const nextProject = await workspace.getProject(next.projectId);
+  const nextSeal = await new IdentitySealStore(nextProject.projectRoot).readCurrent();
+  const expectedIds = ['CHAR-001-EP1-S02', 'CHAR-002-EP30-S01'];
+  assert.deepEqual(nextSeal.assets.map((asset) => asset.assetId), expectedIds);
+  await writeCurrentFormalAssets(nextProject.projectRoot, { expectedSha256: null, operationId: 'test-second-publication',
+    assets: projectApprovedAssetIdentities(nextSeal).map((asset) => ({ ...asset, productionNotes: '白色校服制作说明' })) });
+  const secondCatalog = await gallery.listStyles({ projectId: next.projectId });
+  const reusedStyle = secondCatalog.styles.find((style) => style.assetId === expectedIds[1]);
+  assert.equal(reusedStyle.entityId, sourceVisual.entityId);
+  assert.equal(reusedStyle.creationSource.projectId, project.projectId);
+  assert.equal(reusedStyle.creationSource.galleryStyleId, catalog.styles[0].galleryStyleId);
+  assert.equal(reusedStyle.firstFormalBinding.assetId, 'CHAR-001-EP1-S01');
+  assert.equal(reusedStyle.currentFormalBinding.assetId, expectedIds[1]);
+  const synced = await production.sync(next.projectId);
+  assert.equal(synced.needsRegistration, undefined, 'modern publication must reach production without a legacy usage sidecar');
+  const reused = synced.assets.find((asset) => asset.assetId === expectedIds[1]);
+  assert.equal(reused.status, 'reused');
+  assert.equal(reused.sourceAssetId, 'CHAR-001-EP1-S01');
+  assert.deepEqual((await gallery.readImage({ projectId: next.projectId, imageId: reused.imageId })).bytes, png);
+  const after = await gallery.listStyles({ projectId: next.projectId });
+  assert.equal(after.styles.length, 2);
+  assert.equal(after.styles.find((style) => style.assetId === expectedIds[1]).currentImageId, reused.imageId);
+  assert.equal((await production.sync(next.projectId)).assets.find((asset) => asset.assetId === expectedIds[1]).imageId, reused.imageId);
+  await supervisor.sealReview({ projectId: next.projectId, operationId: 'seal-second', sourceRevision: secondReview.draft.reference });
+  const latest = await library.read(series.seriesId);
+  assert.equal(latest.visuals.length, 2, 'reuse must not register another visual');
+  assert.deepEqual(latest.seasons.find((season) => season.projectId === project.projectId), sourceSeason);
+  assert.equal(latest.visuals.find((visual) => visual.visualId === sourceVisual.visualId).sourceAssetId, 'CHAR-001-EP1-S01');
+  assert.equal(latest.seasons.find((season) => season.projectId === next.projectId).assets[1].visualId, sourceVisual.visualId);
+  assert.deepEqual(await Promise.all(sourceImages.map((id) => readFile(join(currentProject.projectRoot, '.ka/state/gallery/receipts', `${id}.json`)))), sourceReceipts);
+  assert.deepEqual((await gallery.readImage({ projectId: project.projectId, imageId: sourceImages[1] })).bytes, historyPng);
+  assert.equal((await gallery.listStyles({ projectId: project.projectId })).styles[0].currentImageId, sourceImages[0]);
+
+  // Reject a mismatched stable reference without guessing from the public ID
+  // or replacing the published series season with the legacy bootstrap.
+  const usagePath = join(nextProject.projectRoot, 'cache/screenplay/asset-matching/season-usage.json');
+  const usageBytes = await readFile(usagePath);
+  const invalidUsage = JSON.parse(usageBytes);
+  invalidUsage.assets[1].visualId = invalidUsage.assets[0].visualId;
+  await writeFile(usagePath, JSON.stringify(invalidUsage));
+  const beforeInvalidSync = await library.read(series.seriesId);
+  await assert.rejects(production.sync(next.projectId), { code: 'SERIES_PUBLICATION_MISMATCH' });
+  assert.deepEqual(await library.read(series.seriesId), beforeInvalidSync);
+  await writeFile(usagePath, usageBytes);
+
+  // Before season-local numbering, reviewed visuals omitted origin metadata.
+  // The old published season relationship remains the authority for recovery.
+  const oldLibrary = await library.read(series.seriesId);
+  const oldVisual = oldLibrary.visuals.find((visual) => visual.visualId === sourceVisual.visualId);
+  delete oldVisual.sourceProjectId;
+  delete oldVisual.sourceSeasonNumber;
+  delete oldVisual.sourceAssetId;
+  await writeFile(join(await library.path(series.seriesId), 'library.json'), JSON.stringify(oldLibrary));
+  for (const item of await production.syncAll()) if (item.status === 'rejected') throw item.reason;
+  const recoveredLibrary = await library.read(series.seriesId);
+  const recoveredVisual = recoveredLibrary.visuals.find((visual) => visual.visualId === sourceVisual.visualId);
+  assert.equal(recoveredVisual.sourceProjectId, project.projectId);
+  assert.equal(recoveredVisual.sourceSeasonNumber, 1);
+  assert.equal(recoveredVisual.sourceAssetId, 'CHAR-001-EP1-S01');
+  assert.equal(recoveredLibrary.visuals.length, 2);
+  assert.deepEqual((await gallery.readImage({ projectId: project.projectId, imageId: sourceImages[1] })).bytes, historyPng);
 });
 
 test('evaluation counts pending as unfinished and never inflates accuracy with duplicate IDs', () => {
