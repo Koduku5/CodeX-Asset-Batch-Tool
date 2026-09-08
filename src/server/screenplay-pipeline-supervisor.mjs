@@ -1,4 +1,5 @@
 import { ACTOR_CANDIDATE_PROMPT } from './screenplay-pipeline/actor-classification.mjs';
+import { assertLegacyProductionEntryAllowed } from './screenplay-pipeline/legacy-production-entry-guard.mjs';
 import {
   projectIdFromDisplayName,
   sanitizeScreenplayFilename
@@ -480,6 +481,10 @@ export const createScreenplayPipelineSupervisor = ({
     sealReview: reviewController.sealReview,
 
     async generateWorldOverview({ projectId, operationId, generationTarget = null } = {}) {
+      if (!generationTarget) {
+        const project = await workspace.getProject(projectId);
+        await assertLegacyProductionEntryAllowed(project.projectRoot);
+      }
       await admitScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
       const authorizeWait = await prepareCapacityWaitAuthorization(projectId);
       return withScreenplayPoolCapacity(workspace.workspaceRoot, {
