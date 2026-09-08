@@ -30,6 +30,7 @@ type DrawerProps = {
 const MODES = [
   { value: "templates", label: "基础提示词" },
   { value: "routes", label: "路由分支" },
+  { value: "derivation-presets", label: "衍生预设" },
   { value: "validation", label: "单项检查" },
 ] as const
 
@@ -42,6 +43,9 @@ const LazyRouteStudio = React.lazy(() =>
 const LazyValidationStudio = React.lazy(() =>
   import("@/features/prompt-studio/validation/validation-studio")
     .then(({ ValidationStudio }) => ({ default: ValidationStudio })))
+const LazyDerivationPresetsStudio = React.lazy(() =>
+  import("@/features/prompt-studio/presets/derivation-presets-studio")
+    .then(({ DerivationPresetsStudio }) => ({ default: DerivationPresetsStudio })))
 
 export const MemoPromptStudioDrawer = React.memo(PromptStudioDrawer)
 
@@ -161,6 +165,9 @@ export function PromptStudioDrawer({
           </TabsContent>
           <TabsContent value="validation" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
             {visitedTabs.validation && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyValidationStudio projectName={projectName} notify={notify} /></React.Suspense>}
+          </TabsContent>
+          <TabsContent value="derivation-presets" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
+            {visitedTabs["derivation-presets"] && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyDerivationPresetsStudio notify={notify} /></React.Suspense>}
           </TabsContent>
         </Tabs>
       </aside>

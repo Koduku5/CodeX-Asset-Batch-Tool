@@ -1,4 +1,5 @@
 import { normalizeRouteModule } from '../../../services/route-module-workbench.mjs'
+import { initialDerivationPresets, validateDerivationPresets } from '../../../../shared/derivation-preset-contract.mjs'
 
 export const RETIRED_STARTER_PRESET_IDS = new Set(['highway-a', 'highway-b'])
 
@@ -23,6 +24,7 @@ export function decodeStoredPresetState(value, _registered, legacyTemplates) {
     ...preset,
     revision: Math.max(1, Number.parseInt(String(preset.revision || 1), 10) || 1),
     templates: preset.templates ?? (preset.id === 'workspace' ? legacyTemplates : {}),
+    derivationPresets: validateDerivationPresets(preset.derivationPresets ?? (preset.id === 'workspace' ? initialDerivationPresets() : [])),
     modules: Array.isArray(preset.modules)
       ? withoutRetiredCatalogEnhancers(preset.modules.map(normalizeRouteModule))
       : [],

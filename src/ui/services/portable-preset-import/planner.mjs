@@ -11,6 +11,7 @@ import {
   routePresetNamesEqual,
 } from '../route-module-workbench.mjs';
 import { PortablePresetImportError, portablePresetIssue, throwPortablePresetIssues } from './issues.mjs';
+import { validateDerivationPresets } from '../../../shared/derivation-preset-contract.mjs';
 
 const PRESET_KEYS = ['id', 'name', 'revision', 'source', 'updatedAt', 'templates', 'modules'];
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -98,10 +99,12 @@ export function validatePortablePresetAggregate(presets, activePresetId, fallbac
       return;
     }
     const keys = Object.keys(preset);
-    const unknown = keys.find((key) => !PRESET_KEYS.includes(key));
+    const unknown = keys.find((key) => !PRESET_KEYS.includes(key) && key !== 'derivationPresets');
     const missing = PRESET_KEYS.find((key) => !Object.prototype.hasOwnProperty.call(preset, key));
     if (unknown) issues.push(portablePresetIssue({ ...context, code: 'UNKNOWN_FIELD', path: `${path}.${unknown}`, message: `未知字段 ${unknown}` }));
     if (missing) issues.push(portablePresetIssue({ ...context, code: 'MISSING_FIELD', path: `${path}.${missing}`, message: `缺少必需字段 ${missing}` }));
+    try { validateDerivationPresets(preset.derivationPresets); }
+    catch (error) { issues.push(portablePresetIssue({ ...context, code: 'INVALID_DERIVATION_PRESETS', path: `${path}.derivationPresets`, message: error.message })); }
     if (typeof preset.id !== 'string' || !PROMPT_PRESET_ID_PATTERN.test(preset.id) || ids.has(preset.id)) issues.push(portablePresetIssue({ ...context, code: 'INVALID_OR_DUPLICATE_PRESET_ID', path: `${path}.id`, message: '稳定预设 ID 无效或重复' }));
     else ids.add(preset.id);
     if (typeof preset.name !== 'string' || !preset.name.trim() || preset.name.length > MAX_PROMPT_PRESET_NAME_LENGTH) issues.push(portablePresetIssue({ ...context, code: 'INVALID_PRESET_NAME', path: `${path}.name`, message: `名称必须是 1–${MAX_PROMPT_PRESET_NAME_LENGTH} 个字符` }));
