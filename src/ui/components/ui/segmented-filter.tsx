@@ -67,12 +67,12 @@ export function SegmentedFilter<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       className={cn(
-        "relative inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-white/10 bg-[#959595] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.04)]",
+        "relative inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-white/10 bg-[#3a3a3a] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.04)]",
         className,
       )}
     >
       <m.span
-        className="pointer-events-none absolute inset-y-1 left-0 rounded-xl bg-[#efefed] shadow-[0_2px_10px_rgba(0,0,0,0.28)]"
+        className="pointer-events-none absolute inset-y-1 left-0 rounded-xl bg-white shadow-[0_2px_10px_rgba(0,0,0,0.28)]"
         initial={false}
         animate={{ x: indicator.left, width: indicator.width }}
         transition={{ type: "spring", bounce: 0.2, duration: 0.35 }}
@@ -116,8 +116,8 @@ export function SegmentedFilter<T extends string>({
               }
             }}
             className={cn(
-              "relative z-10 shrink-0 cursor-pointer rounded-xl border-0 bg-transparent px-3 py-1.5 text-xs font-semibold outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#181818]",
-              active ? "font-bold text-[#090909]" : "text-neutral-400 hover:text-white",
+              "relative z-10 shrink-0 cursor-pointer rounded-xl border-0 bg-transparent px-3 py-1.5 text-xs font-semibold outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-[#3a3a3a]",
+              active ? "font-bold text-black" : "text-white",
             )}
           >
             {option.label}
