@@ -422,6 +422,29 @@ test('recorded source manifest never authorizes overwriting user-modified shared
   assert.equal(await readFile(manifestPath, 'utf8'), manifestBefore);
 });
 
+test('customized shared assets gain the independent narrative prompt without replacing user content', async (t) => {
+  const fixture = await createFixture(t);
+  const paths = await fixture.workspace.initialize();
+  const manifestPath = join(paths.workspaceRoot, '.shared-assets-source.json');
+  const originalManifest = await readFile(manifestPath, 'utf8');
+  const customPath = join(paths.sharedAssetsRoot, 'prompts', 'catalog.json');
+  await writeFile(customPath, '{"user":"custom"}\n');
+  const bundledRoot = join(fixture.packageRoot, 'assets', '剧本资产分析');
+  await mkdir(bundledRoot, { recursive: true });
+  await writeFile(join(bundledRoot, '剧情事件.md'), 'independent narrative prompt');
+  const restart = () => createSoftwareWorkspace({
+    softwareRoot: fixture.softwareRoot, packageRoot: fixture.packageRoot
+  }).initialize();
+  await restart();
+  const target = join(paths.sharedAssetsRoot, '剧本资产分析', '剧情事件.md');
+  assert.equal(await readFile(target, 'utf8'), 'independent narrative prompt');
+  assert.equal(await readFile(customPath, 'utf8'), '{"user":"custom"}\n');
+  assert.equal(await readFile(manifestPath, 'utf8'), originalManifest);
+  await writeFile(target, 'user customized narrative');
+  await restart();
+  assert.equal(await readFile(target, 'utf8'), 'user customized narrative');
+});
+
 test('runtime materialization keeps one software script root and removes project copies', async (t) => {
   const fixture = await createFixture(t);
   await mkdir(join(fixture.packageRoot, 'scripts', 'pipeline', '__pycache__'));

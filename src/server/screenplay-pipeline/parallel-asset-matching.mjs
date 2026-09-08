@@ -166,10 +166,11 @@ export const runParallelAssetMatching = async ({ invocation, runTurn, control, s
   document = null, maximumConcurrentTasks = 12, readCheckpoint = async () => null,
   writeCheckpoint = async () => {}, maximumBytes = 64_000, prompt = MATCH_PROMPT }) => {
   prompt = `${prompt}\n${ACTOR_CLASSIFICATION_PROMPT}`;
-  prompt += '\n若有 narrativeEvents，它们是独立剧情任务保存的原文事件。参与指称、同场或同名只用于找相关材料，不能证明同一实体；结合原文核查身份揭晓、假扮与否定，不得仅凭事件摘要合并。';
+  const narrativeEvents = independentNarrativeEvents(invocation.episodeCandidateResults);
+  if (narrativeEvents.length) prompt += '\n若有 narrativeEvents，它们是独立剧情任务保存的原文事件。参与指称、同场或同名只用于找相关材料，不能证明同一实体；结合原文核查身份揭晓、假扮与否定，不得仅凭事件摘要合并。';
   const candidates = invocation.episodeCandidateResults.flatMap((result) => result.candidates);
   const tasks = buildRelatedMatchTasks(candidates, snapshot, maximumBytes,
-    independentNarrativeEvents(invocation.episodeCandidateResults));
+    narrativeEvents);
   const results = new Array(tasks.length);
   let cursor = 0;
   const metrics = { taskCount: tasks.length, candidateCount: candidates.length, inputBytes: 0, contextReads: 0, pendingCount: 0 };

@@ -7,6 +7,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
   scenes: "场景",
   props: "道具",
   creatures: "生物",
+  narrative: "剧情事件",
 }
 
 export const CONFLICT_LABELS: Record<string, string> = {

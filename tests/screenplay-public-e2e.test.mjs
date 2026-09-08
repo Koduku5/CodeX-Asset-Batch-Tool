@@ -99,6 +99,7 @@ test('public screenplay route completes the real short-script seam at Excel and 
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
   const activeTurns = new Set();
   const turnEvents = [];
+  const extractionTasks = [];
   let sequence = 0;
   const withTrackedTurn = async (kind, invocation, operation) => {
     sequence += 1;
@@ -118,6 +119,16 @@ test('public screenplay route completes the real short-script seam at Excel and 
     runEpisodeSession: null,
     runCategoryTurn: (invocation) => withTrackedTurn('candidate', invocation, async (identity) => {
       await invocation.recordAttemptIdentity(identity);
+      extractionTasks.push([invocation.episodeIndex, invocation.category]);
+      if (invocation.category === 'narrative') {
+        assert.equal(Object.hasOwn(invocation.outputSchema.properties, 'entities'), false);
+        assert.doesNotMatch(invocation.prompt, /同时返回 narrativeEvents|entityIndex 引用本次 entities|本次仅提取资产/u);
+        assert.match(invocation.prompt, /剧情事件/u);
+      } else {
+        assert.equal(Object.hasOwn(invocation.outputSchema.properties, 'narrativeEvents'), false);
+        assert.match(invocation.prompt, /本次仅提取资产|occurrenceFacts/u);
+        assert.doesNotMatch(invocation.prompt, /同时返回 narrativeEvents/u);
+      }
       const candidates = invocation.category === 'characters' ? [{
         proposedName: '林默',
         scriptSetting: '',
@@ -281,6 +292,9 @@ test('public screenplay route completes the real short-script seam at Excel and 
   assert.equal(rejectedPause.status, 409);
   assert.equal(rejectedPauseBody.error.code, 'SCREENPLAY_RUN_OPERATION_CONFLICT');
   assert.equal(activeTurns.size, 0);
+  assert.equal(extractionTasks.length, 18, 'three episodes each execute six extraction tasks exactly once');
+  assert.deepEqual(extractionTasks.filter(([, category]) => category === 'narrative')
+    .map(([episode]) => episode).sort(), [1, 2, 3]);
   assert.equal(turnEvents.filter(([event]) => event === 'started').length,
     turnEvents.filter(([event]) => event === 'settled').length);
   assert.deepEqual(await allFilesBelow(join(screenplayRoot, '.runtime', 'locks')), []);

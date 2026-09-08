@@ -122,7 +122,8 @@ export const createScreenplayPipelineSupervisor = ({
     prompt: await readScreenplayAgentPrompt({
       sharedAssetsRoot: workspace.sharedAssetsRoot,
       ...resource
-    }) + (resource.task === 'candidate' && invocation.outputSchema?.properties?.narrativeEvents
+    }) + (resource.task === 'candidate' && invocation.outputSchema?.properties?.entities
+      && invocation.outputSchema?.properties?.narrativeEvents
       ? '\n同时返回 narrativeEvents：记录改变行动、目标、信息或关系的剧情事件，包括铺垫、揭露、转折、结果和情感关键点。summary 简述事件，participants 的 entityIndex 引用本次 entities 的 1-based 位置并说明作用，evidence 逐字引用原文并标 sceneIndex。没有新增资产的后果事件仍记录，participants 可以为空。保留有明确剧情作用的普通对象供剧情重要性评估。每条事件必须有准确原文；事件依据不限于外观信息。' : '')
       + (resource.task === 'candidate' && invocation.outputSchema?.properties?.entities
         && invocation.schemaId?.endsWith('/v8')
