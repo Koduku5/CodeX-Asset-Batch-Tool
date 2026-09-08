@@ -14,7 +14,7 @@ const builder = join(repoRoot, 'engine', 'scripts', 'pipeline', 'build_image_que
 const imageAssets = join(repoRoot, 'engine', 'assets', '图片生成');
 const writeJson = (target, value) => writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 
-test('asset table queue builder reads the selected workbook conversion once then rebuilds only from queue JSON', async (context) => {
+test('new API queue uses current formal assets over a legacy temporary workbook queue', async (context) => {
   const project = await mkdtemp(join(tmpdir(), 'ka-selected-asset-table-builder-'));
   context.after(() => rm(project, { recursive: true, force: true }));
   const cache = join(project, 'cache', 'screenplay');
@@ -56,17 +56,28 @@ test('asset table queue builder reads the selected workbook conversion once then
     })
   ]);
 
-  await run(process.execPath, [builder, project, '--asset-table-source-env'], {
+  await assert.rejects(run(process.execPath, [builder, project, '--asset-table-source-env'], {
     env: { ...process.env, KA_ASSET_TABLE_QUEUE_SOURCE_PATH: sourcePath }, windowsHide: true
+  }), (error) => {
+    assert.match(error.stderr, /已取消临时资产表直建队列/u);
+    return true;
   });
   const queuePath = join(cache, '出图队列.json');
-  const first = JSON.parse(await readFile(queuePath, 'utf8'));
-  assert.equal(first.eligibilityFingerprint, `asset-table:${'c'.repeat(64)}`);
-  assert.equal(first.assetTableSource.source, 'selected-asset-workbook');
-  assert.deepEqual(first.items.map(({ key }) => key), ['角色:CHAR-001-EP1']);
-  await assert.rejects(access(join(cache, '正式资产.json')), { code: 'ENOENT' });
-  await assert.rejects(access(join(cache, '外部资产注册.json')), { code: 'ENOENT' });
-
+  await assert.rejects(access(queuePath), { code: 'ENOENT' });
+  const legacySource = JSON.parse(await readFile(sourcePath, 'utf8'));
+  const legacyQueue = {
+    version: 4,
+    eligibilityFingerprint: `asset-table:${'c'.repeat(64)}`,
+    assetTableSource: legacySource.binding,
+    items: [{ key: '角色:CHAR-001-EP1', sheetName: '角色', rowNumber: 2,
+      assetId: 'CHAR-001-EP1', assetName: '林舟', productionNotes: '旧临时表描述' }]
+  };
+  await writeJson(queuePath, legacyQueue);
+  await writeJson(join(cache, '正式资产.json'), createCurrentFormalAssetsDocument([{
+    assetId: 'CHAR-002-EP1', category: 'characters', assetName: '小明（校服）',
+    scriptSetting: '当前核对内容', appearanceCount: 2, sourceOrder: 1,
+    productionNotes: '人工核对后的白色校服'
+  }]));
   await rm(sourcePath);
   const templates = Object.fromEntries(['角色', '生物', '群演', '场景', '道具']
     .map((sheet) => [sheet, `${sheet}模板`]));
@@ -78,7 +89,8 @@ test('asset table queue builder reads the selected workbook conversion once then
     windowsHide: true
   });
   const rebuilt = JSON.parse(await readFile(queuePath, 'utf8'));
-  assert.equal(rebuilt.eligibilityFingerprint, first.eligibilityFingerprint);
-  assert.deepEqual(rebuilt.assetTableSource, first.assetTableSource);
-  assert.equal(rebuilt.items[0].prompt, '角色模板\n\n雨夜，半身像，冷色侧光');
+  assert.match(rebuilt.eligibilityFingerprint, /^formal:/u);
+  assert.equal(rebuilt.assetTableSource, undefined);
+  assert.deepEqual(rebuilt.items.map(({ assetId }) => assetId), ['CHAR-002-EP1']);
+  assert.equal(rebuilt.items[0].prompt, '角色模板\n\n人工核对后的白色校服');
 });

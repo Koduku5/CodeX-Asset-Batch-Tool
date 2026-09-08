@@ -392,8 +392,8 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   const generationDockStyles = await read('src/ui/features/workbench/workbench-generation-batch-workspace.css');
   const assetDashboard = await read('src/ui/features/workbench/workbench-asset-dashboard.tsx');
 
-  assert.match(generationWorkspace, /根据资产表建立批量队列/u);
-  assert.match(generationWorkspace, /generationProjectAdapter\.buildQueueFromAssetTable\(\{ projectId, file \}\)/u);
+  assert.doesNotMatch(generationWorkspace, /根据资产表建立批量队列|buildQueueFromAssetTable|type="file"/u);
+  assert.match(generationWorkspace, /GenerationToolbar/u);
   assert.doesNotMatch(generationWorkspace, /registerExternalAssetWorkbook/u);
 
   for (const text of [

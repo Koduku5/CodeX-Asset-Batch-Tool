@@ -1,6 +1,4 @@
 import {
-  assetTableQueueSourceFromQueue,
-  readAssetTableQueueSourceFile,
   readCurrentFormalAssetRecords,
 } from './image_queue_asset_source.mjs';
 
@@ -15,11 +13,14 @@ const ALLOWED_OPTIONS = new Set([
 export const parseImageQueueBuilderOptions = (argv) => {
   const args = argv.slice(2);
   const optionArgs = args.slice(1);
+  if (optionArgs.includes('--asset-table-source-env')) {
+    throw new Error('已取消临时资产表直建队列；请从监听页面导入外部资产表，或锁定核对后的出图队列，再配置出图');
+  }
   if (args.length < 1
     || optionArgs.some((value) => !ALLOWED_OPTIONS.has(value))
     || new Set(optionArgs).size !== optionArgs.length) {
     throw new Error(
-      '用法：node build_image_queue.mjs <skill-root> [--api-prompts-env|--asset-table-source-env] [--freeze-candidates-env|--scope-env] [--reference-redraw]',
+      '用法：node build_image_queue.mjs <skill-root> [--api-prompts-env] [--freeze-candidates-env|--scope-env] [--reference-redraw]',
     );
   }
   const options = Object.freeze({
@@ -40,30 +41,19 @@ export const parseImageQueueBuilderOptions = (argv) => {
     && (options.referenceRedrawMode || options.scopeEnvironmentMode)) {
     throw new Error('冻结候选发现不能与参考图重绘或范围建队同时执行');
   }
-  if (options.assetTableSourceMode && optionArgs.length !== 1) {
-    throw new Error('根据资产表建立批量队列不能与其他建队模式同时执行');
-  }
   return options;
 };
 
 export const resolveImageQueueAssetSource = async ({
   assetTableSourceMode,
-  apiPromptMode,
   cacheDir,
-  freezeCandidateMode,
-  previousQueue,
-  referenceRedrawMode,
-  scopeEnvironmentMode,
-  selectedAssetTableSourcePath,
   sheetOrder,
 }) => {
   if (assetTableSourceMode) {
-    return readAssetTableQueueSourceFile(selectedAssetTableSourcePath, sheetOrder);
+    throw new Error('已取消临时资产表直建队列；请从监听页面导入外部资产表，再配置出图');
   }
-  if (previousQueue?.assetTableSource
-    && (apiPromptMode || freezeCandidateMode || referenceRedrawMode || scopeEnvironmentMode)) {
-    return assetTableQueueSourceFromQueue(previousQueue, sheetOrder);
-  }
+  // New preparation always consumes the current publication. Legacy queue source
+  // readers remain available to execution/recovery of already frozen requests.
   return readCurrentFormalAssetRecords(cacheDir, sheetOrder);
 };
 

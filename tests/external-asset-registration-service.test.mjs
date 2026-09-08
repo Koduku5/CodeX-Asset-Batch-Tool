@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { screenplayPipelinePaths } from '../src/server/screenplay-pipeline/contracts.mjs';
+import { readPipelineLock } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -408,4 +411,55 @@ test('registration refuses to overwrite formal assets changed after its read sna
   );
   assert.deepEqual(await readJson(fixture.formalAssetsPath), concurrentFormal);
   assert.deepEqual(await readJson(fixture.registrationPath), beforeRegistration);
+});
+
+
+const writePublicationState = async (fixture, state) => {
+  const directory = join(fixture.cacheRoot, 'production-workbench');
+  await mkdir(directory, { recursive: true });
+  const value = { version: 1, lock: { state } };
+  await writeJson(join(directory, 'current.json'), {
+    ...value, hash: createHash('sha256').update(JSON.stringify(value)).digest('hex')
+  });
+};
+
+test('registration refuses publishing or failed publication before consuming the upload', async (context) => {
+  const fixture = await makeFixture(context);
+  const never = () => { throw new Error('must not read upload or materialize during publication'); };
+  const service = createService(fixture, { materializeProjectRuntime: never, parseWorkbook: never });
+  for (const state of ['publishing', 'failed']) {
+    await writePublicationState(fixture, state);
+    await assert.rejects(service.registerWorkbook({projectId:'project-1', filename:'valid.xlsx',
+      stream:{[Symbol.asyncIterator]:never}}), {code:'PRODUCTION_PUBLICATION_PENDING',status:409});
+    assert.equal(await exists(fixture.formalAssetsPath), false);
+  }
+});
+
+test('registration rechecks publication under the owner lock after parsing', async (context) => {
+  const fixture = await makeFixture(context);
+  const service = createService(fixture, {
+    parseWorkbook: async () => { await writePublicationState(fixture, 'publishing'); return registration; },
+    transactionalCommit: () => { throw new Error('must not commit during publication'); }
+  });
+  await assert.rejects(service.registerWorkbook({projectId:'project-1',filename:'valid.xlsx',stream:upload()}),
+    {code:'PRODUCTION_PUBLICATION_PENDING',status:409});
+  assert.equal(await exists(fixture.formalAssetsPath), false);
+  assert.equal(await exists(fixture.registrationPath), false);
+  assert.equal(await readPipelineLock(screenplayPipelinePaths(fixture.projectRoot).identityReviewOwnerLock), null);
+});
+
+test('registration holds the shared review owner throughout its formal publication transaction', async (context) => {
+  const fixture = await makeFixture(context);
+  const lockPath = screenplayPipelinePaths(fixture.projectRoot).identityReviewOwnerLock;
+  let ownerObserved = false;
+  const service = createService(fixture, {transactionalCommit: async (...args) => {
+    const owner = await readPipelineLock(lockPath);
+    assert.equal(owner.kind, 'screenplay_identity_review_owner');
+    assert.equal(owner.operationId, `external-import:${registration.sha256}`);
+    ownerObserved = true;
+    return transactionalCommitJson(...args);
+  }});
+  await service.registerWorkbook({projectId:'project-1',filename:'valid.xlsx',stream:upload()});
+  assert.equal(ownerObserved,true);
+  assert.equal(await readPipelineLock(lockPath),null);
 });

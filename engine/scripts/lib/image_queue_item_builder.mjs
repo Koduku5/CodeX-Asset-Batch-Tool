@@ -198,6 +198,8 @@ export async function buildImageQueueItems({
   externalAssetSource = false,
   frozenCandidateKeys = null,
   frozenReferenceItems = null,
+  completeFrozenInputs = false,
+  previousGenerationItems = null,
   promptTemplates,
   recordsBySheet,
   referenceRedrawMode,
@@ -210,19 +212,21 @@ export async function buildImageQueueItems({
   skillRoot,
 }) {
     const types = { 角色: 'characters', 生物: 'creatures', 群演: 'extras', 场景: 'scenes', 道具: 'props' };
-    const outputLayout = await readGalleryOutputLayout(skillRoot, [...recordsBySheet].flatMap(([sheet, records]) =>
+    const outputLayout = completeFrozenInputs ? { folders: new Map() } : await readGalleryOutputLayout(skillRoot, [...recordsBySheet].flatMap(([sheet, records]) =>
       records.map((asset) => ({ ...asset, category: types[sheet] }))));
     const scopedKeys = scopeItemKeys === null ? null : new Set(scopeItemKeys);
     const frozenKeys = frozenCandidateKeys === null ? null : new Set(frozenCandidateKeys);
     const frozenReferences = frozenReferenceItems === null ? null : new Map(frozenReferenceItems.map((item) => [item.key, item]));
+    const priorItems = new Map((previousGenerationItems ?? []).map((item) => [item.key, item]));
     const classificationFailures = conditionMatching?.classificationFailures ?? [];
     const classificationFailureByKey = new Map(
       classificationFailures.map((failure) => [failure.key, failure]),
     );
-    const rebuildEpoch = selectedBuiltinBatch?.completionPolicy === "rebuild"
+    const batchRebuildEpoch = selectedBuiltinBatch?.completionPolicy === "rebuild"
       ? sha256(String(selectedBuiltinBatch.confirmedAt)).slice(0, 16)
       : "";
-    const adoption = await readSeasonAdoptedImages(skillRoot, { validateReferences: frozenReferences === null });
+    const adoption = completeFrozenInputs ? { formal: new Map(), images: new Map() }
+      : await readSeasonAdoptedImages(skillRoot, { validateReferences: frozenReferences === null });
     const skippedAdopted = [];
     const skippedDerivations = [];
     const items = [];
@@ -260,6 +264,7 @@ export async function buildImageQueueItems({
         assetNames?.add(assetName);
         if (frozenKeys && builtinSheetIsEnabled(selectedBuiltinBatch, { sheetName }) && !frozenKeys.has(`${sheetName}:${assetId}`)) continue;
         const frozenItem = frozenReferences?.get(`${sheetName}:${assetId}`);
+        if (completeFrozenInputs && !frozenItem) continue;
         const formalState = adoption.formal.get(assetId);
         let formalReference = frozenItem ? frozenItem.formalReference ?? null : null;
         if (!referenceRedrawMode && !frozenItem && formalState) {
@@ -281,6 +286,13 @@ export async function buildImageQueueItems({
           }
         }
         if (formalReference && !validFormalReference(formalReference)) throw new Error(`正式造型参考快照无效：${assetId}`);
+        const previousItem = priorItems.get(`${sheetName}:${assetId}`);
+        const productionChanged = previousItem && (previousItem.assetName !== assetName
+          || previousItem.productionNotes !== productionNotes
+          || canonicalSha256(previousItem.formalReference ?? null) !== canonicalSha256(formalReference));
+        const rebuildEpoch = frozenItem?.generationEpoch ?? (batchRebuildEpoch
+          || (productionChanged ? canonicalSha256({ sheetName, assetId, assetName, productionNotes, formalReference }).slice(0, 16)
+            : previousItem?.generationEpoch ?? ''));
         if (!frozenKeys && !referenceRedrawMode && !rebuildEpoch && adoption.images.has(assetId)) {
           skippedAdopted.push({ assetId, imageId: adoption.images.get(assetId) });
           continue;
@@ -346,7 +358,7 @@ export async function buildImageQueueItems({
         }
   
         assetOrder += 1;
-        const relativeOutputPath = path
+        const relativeOutputPath = frozenItem?.outputPath ?? path
           .relative(
             skillRoot,
             path.join(targetOutputFolder, outputFileName),
@@ -515,7 +527,7 @@ export async function buildImageQueueItems({
       }
     }
   
-  await outputLayout.assertUnchanged();
-  await adoption.assertUnchanged();
+  if (!completeFrozenInputs) await outputLayout.assertUnchanged();
+  if (!completeFrozenInputs) await adoption.assertUnchanged();
   return { counts, items, skippedMissingSources, skippedPending, skippedAdopted, skippedDerivations };
 }

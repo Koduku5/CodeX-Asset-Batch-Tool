@@ -65,8 +65,10 @@ def plan_queue(
     queue: dict,
     store: ProgressStore,
     config: BatchWorkflowConfig,
+    *,
+    resumed_frozen_run: bool = False,
 ) -> BatchPlan:
-    freshness_errors = queue_freshness_errors(queue)
+    freshness_errors = queue_freshness_errors(queue, check_production_source=False) if resumed_frozen_run else queue_freshness_errors(queue)
     exit_code = 1 if freshness_errors else 0
     current_execution = api_execution_fingerprint()
     active_api_keys: set[str] = set()
@@ -220,7 +222,9 @@ def run_batch(config: BatchWorkflowConfig) -> None:
             api_execution_fingerprint=api_execution_fingerprint,
         )
         store.set_batch_configuration(queue)
-        plan = plan_queue(queue, store, config)
+        # Only a successfully adopted durable lock can continue the original
+        # production snapshot after restart. A fresh start still checks formal.
+        plan = plan_queue(queue, store, config, resumed_frozen_run=bool(lock.get("resumedAt")))
         exit_code = plan.exit_code
         canvas_skipped = bool(config.only_key) or config.directory_redraw_mode
         auth = (
@@ -228,7 +232,9 @@ def run_batch(config: BatchWorkflowConfig) -> None:
             if plan.resume_runnable or plan.new_runnable or not canvas_skipped
             else None
         )
-        submission_gate = SubmissionGate(lambda: queue_freshness_errors(queue))
+        # This process already admitted the immutable queue above. Later formal
+        # edits belong to the next batch; file references remain integrity checked.
+        submission_gate = SubmissionGate(lambda: queue_freshness_errors(queue, check_production_source=False))
         if plan.resume_runnable:
             resume_results, stopped, resume_deferred = execute_jobs(
                 plan.resume_runnable, auth, {}, store, submission_gate,

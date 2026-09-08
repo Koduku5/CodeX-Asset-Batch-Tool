@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { assertProductionPublicationReady } from '../../../engine/scripts/lib/production-publication-guard.mjs';
+import { withIdentityReviewOwner } from './merge-lock-execution.mjs';
 
 import {
   createCurrentFormalAssetsDocument,
@@ -136,7 +137,7 @@ export const withdrawIncompleteCurrentFormalAssets = async (projectRoot, {
   }
 };
 
-export const writeCurrentFormalAssets = async (projectRoot, {
+const writeCurrentFormalAssetsUnderOwner = async (projectRoot, {
   expectedSha256,
   operationId,
   assets
@@ -217,3 +218,7 @@ export const writeCurrentFormalAssets = async (projectRoot, {
   }
   return Object.freeze({ document: structuredClone(document), sha256: resultSha256 });
 };
+
+export const writeCurrentFormalAssets = (projectRoot, request) => withIdentityReviewOwner(
+  projectRoot, request.operationId, () => writeCurrentFormalAssetsUnderOwner(projectRoot, request)
+);

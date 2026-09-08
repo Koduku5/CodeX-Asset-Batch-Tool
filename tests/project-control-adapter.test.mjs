@@ -285,26 +285,10 @@ test('external workbook registration returns only the selected workbook registra
   assert.equal(decodeURIComponent(requests[0].init.headers['x-ka-filename']), 'final.xlsx');
 });
 
-test('asset table queue action uploads the selected workbook to its independent endpoint', async () => {
-  const requests = [];
-  const receipt = {
-    projectId: 'alpha',
-    queue: { filename: '本次出图.xlsx', sha256: 'c'.repeat(64), assetCount: 12 }
-  };
-  const adapter = new ProjectControlAdapter({
-    bridge: null,
-    fetchImpl: async (url, init) => {
-      requests.push({ url, init });
-      return { ok: true, json: async () => envelope(receipt) };
-    }
-  });
-  const file = { name: '本次出图.xlsx', size: 7, type: '' };
-
-  assert.deepEqual(await adapter.buildQueueFromAssetTable({ projectId: 'alpha', file }), receipt);
-  assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
-    ['/api/projects/alpha/asset-table-queue', 'PUT']
-  ]);
-  assert.equal(requests[0].init.body, file);
+test('project control exposes only the formal registration upload path', () => {
+  const adapter = new ProjectControlAdapter({ bridge: null });
+  assert.equal(typeof adapter.registerExternalAssetWorkbook, 'function');
+  assert.equal(adapter.buildQueueFromAssetTable, undefined);
 });
 
 test('invalid names, files, ids, actions, oversized input, and mismatched receipts fail closed', async () => {

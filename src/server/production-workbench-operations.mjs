@@ -7,7 +7,7 @@ import { assertProductionOperation, initialProductionContent, noteBinding, produ
 import { withIdentityReviewOwner } from './screenplay-pipeline/merge-lock-execution.mjs';
 import { ProductionNoteDraftStore } from './screenplay-pipeline/production-note-draft-store.mjs';
 import { WorldOverviewStore } from './screenplay-pipeline/world-overview-store.mjs';
-import { activeProductionPublications, productionContentFingerprint, publishReviewedProduction } from './production-workbench-publication.mjs';
+import { activeProductionPublications, productionContentFingerprint, publishReviewedProduction, synchronizeReviewedPublication } from './production-workbench-publication.mjs';
 
 const active = new Map();
 const unknownOutcome = (error) => error?.outcomeUnknown === true
@@ -56,6 +56,8 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         throw productionError('PRODUCTION_OPERATION_CONFLICT', '同一发布操作不能修改原请求');
       }
       if (retry && previous.state === 'published') {
+        await publishReviewedProduction({ project, workspace, snapshot: previous.snapshot,
+          operationId: request.operationId, ...publicationOptions });
         const view = await inspect(project);
         if (view.data.production.lock.state !== 'published') {
           throw productionError('PRODUCTION_PUBLICATION_SUPERSEDED', '内容已继续修改，请核对后重新锁定');
@@ -80,6 +82,7 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         state = await writeProductionContent(project.projectRoot, state);
         const result = await publishReviewedProduction({ project, workspace, snapshot: state.lock.snapshot,
           operationId: request.operationId, ...publicationOptions });
+        await synchronizeReviewedPublication({ workspace, project, snapshot: state.lock.snapshot });
         if (state.lock.snapshot.sourceKind === 'external') state.authority = `external:${result.formalAssetsSha256}`;
         state.lock = { ...state.lock, state: 'published', ownerPid: null, result };
         await writeProductionContent(project.projectRoot, state);

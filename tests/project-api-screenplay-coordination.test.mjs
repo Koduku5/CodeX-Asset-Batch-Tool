@@ -335,7 +335,7 @@ test('external asset registration uses its dedicated mutation admission', async 
   assert.equal(response.status, 201);
 });
 
-test('asset table queue endpoint uses batch mutation admission without external registration or gallery gates', async () => {
+test('retired asset table queue endpoint rejects before reading an upload or entering mutation admission', async () => {
   const events = [];
   const request = { method: 'PUT' };
   const response = {};
@@ -356,15 +356,16 @@ test('asset table queue endpoint uses batch mutation admission without external 
     }
   };
 
-  await makeHandler({ decodeUploadFilename: () => '本次出图.xlsx' })(
-    request, response, '/api/projects/project-a/asset-table-queue', services
-  );
-
-  assert.deepEqual(events, [
-    'batch-admit:project-a',
-    'build:project-a:本次出图.xlsx'
-  ]);
-  assert.equal(response.status, 201);
+  await assert.rejects(makeHandler({ decodeUploadFilename: () => {
+    throw new Error('retired route must not inspect an upload');
+  } })(request, response, '/api/projects/project-a/asset-table-queue', services), (error) => {
+    assert.equal(error.status, 410);
+    assert.equal(error.code, 'ASSET_TABLE_QUEUE_RETIRED');
+    assert.match(error.message, /监听页面导入外部资产表/u);
+    return true;
+  });
+  assert.deepEqual(events, []);
+  assert.equal(response.status, undefined);
 });
 
 test('registration route commits through the runner and coordinator then releases every guard', async (context) => {
