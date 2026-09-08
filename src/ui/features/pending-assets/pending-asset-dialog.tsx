@@ -347,11 +347,11 @@ export function PendingAssetDialog({
     : String(current?.proposedCategory ?? "")
   return (
     <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
-      <DialogContent className="grid h-[min(92dvh,56rem)] max-w-[min(96vw,80rem)] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:p-0">
+      <DialogContent className="studio-control-theme studio-workspace-theme studio-workspace-backdrop pending-review-workspace dark grid h-[94dvh] max-w-[96vw] grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-0 sm:p-0">
         <PendingDialogHeader ready={Boolean(state?.ready)} pendingCount={state?.pendingCount ?? 0} />
 
         <div className="grid min-h-0 grid-rows-[10rem_minmax(0,1fr)] overflow-hidden lg:grid-cols-[18rem_minmax(0,1fr)] lg:grid-rows-1">
-          <aside className="min-h-0 border-b bg-muted/15 lg:border-r lg:border-b-0" aria-label="待确认资产列表">
+          <aside className="flex min-h-0 flex-col border-b bg-muted/15 lg:border-r lg:border-b-0" aria-label="待确认资产列表">
             <div className="flex items-center justify-between gap-2 border-b px-4 py-3">
               <div>
                 <p className="text-xs font-semibold">处理进度</p>
@@ -361,7 +361,7 @@ export function PendingAssetDialog({
                 <RefreshCw className={cn(loading && "animate-spin")} />
               </Button>
             </div>
-            <ScrollArea className="h-40 lg:h-[calc(min(92dvh,56rem)-9.5rem)]">
+            <ScrollArea className="min-h-0 flex-1">
               <div className="space-y-1 p-2">
                 {items.map((item: JsonRecord, index: number) => (
                   <button
@@ -469,7 +469,7 @@ export function PendingAssetDialog({
                       <Label htmlFor="pending-shape-target">{decision === "merge" ? "复用形态目标" : "所属实体目标"}</Label>
                       <Select value={selectedTargetKey} onValueChange={changeTarget} disabled={submitting}>
                         <SelectTrigger id="pending-shape-target"><SelectValue placeholder="选择正式资产或待应用资产" /></SelectTrigger>
-                        <SelectContent>
+                        <SelectContent className="studio-control-theme studio-workspace-theme dark">
                           {targets.map((target: JsonRecord) => (
                             <SelectItem key={targetKey(target)} value={targetKey(target)}>
                               {targetKindLabel(target)} · {targetDisplayId(target)} · {target.assetName} · {CATEGORY_LABELS[target.category]}
@@ -481,10 +481,10 @@ export function PendingAssetDialog({
                   )}
 
                   {!reviewCase && finalRecord && (
-                    <div className="space-y-3 rounded-xl border-2 border-primary/35 bg-primary/5 p-3">
+                    <div className="studio-edit-surface space-y-3">
                       <div className="flex flex-wrap items-start justify-between gap-2 px-1">
                         <div>
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-primary">当前正在编辑</p>
+                          <p className="text-xs font-semibold text-foreground">当前正在编辑</p>
                           <h2 className="mt-1 text-base font-semibold">
                             {decision === "merge"
                               ? `复用结果：${selectedTarget?.assetName ?? "未选择正式资产"}`

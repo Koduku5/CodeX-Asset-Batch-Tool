@@ -54,7 +54,7 @@ export function WorkbenchProjectDialogs({ studio }: { studio: WorkbenchProjectDi
   return (
     <>
       <Dialog open={create.open} onOpenChange={create.setOpen}>
-        <DialogContent>
+        <DialogContent className="studio-control-theme studio-workspace-theme studio-modal-surface dark">
           <DialogHeader>
             <DialogTitle>新建独立项目</DialogTitle>
             <DialogDescription>软件会创建独立目录、Cache、输出、队列和锁。</DialogDescription>
@@ -71,7 +71,7 @@ export function WorkbenchProjectDialogs({ studio }: { studio: WorkbenchProjectDi
       </Dialog>
 
       <Dialog open={rename.open} onOpenChange={rename.setOpen}>
-        <DialogContent>
+        <DialogContent className="studio-control-theme studio-workspace-theme studio-modal-surface dark">
           <DialogHeader>
             <DialogTitle>重命名当前项目</DialogTitle>
             <DialogDescription>只修改项目显示名称，不改变项目唯一编号、目录、Cache、输出或队列位置。</DialogDescription>
@@ -97,7 +97,7 @@ export function WorkbenchProjectDialogs({ studio }: { studio: WorkbenchProjectDi
       </Dialog>
 
       <AlertDialog open={remove.open} onOpenChange={remove.setOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent className="studio-control-theme studio-workspace-theme studio-modal-surface dark">
           <AlertDialogHeader>
             <AlertDialogTitle>删除项目“{remove.projectName}”？</AlertDialogTitle>
             <AlertDialogDescription>

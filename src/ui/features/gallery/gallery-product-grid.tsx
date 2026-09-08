@@ -29,11 +29,11 @@ export function GalleryProductGrid({ groups, organized, thumbnailUrl, onPick }: 
   groups: readonly VersionGroup[]; organized: boolean; thumbnailUrl: (imageId: string) => string
   onPick: (imageId: string) => void
 }) {
-  const cards = (members: readonly VersionGroup[]) => <div className="grid grid-cols-2 items-start gap-3 sm:grid-cols-3">
+  const cards = (members: readonly VersionGroup[]) => <div className="gallery-product-grid grid items-start gap-4">
     {members.map((group) => <button key={group.id} data-product-id={group.id} type="button" onClick={() => onPick(group.currentVersionId)}
       className="min-w-0 overflow-hidden rounded-lg border bg-card text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-label={`查看${group.label}`}>
-      <img src={thumbnailUrl(group.currentVersionId)} alt={group.label} className="h-40 w-full object-contain" />
+      <img src={thumbnailUrl(group.currentVersionId)} alt={group.label} className="aspect-[3/4] w-full object-contain" />
       <span className="block px-2 pt-2 text-sm font-medium">{group.label}</span>
       <span className="block break-all px-2 pb-2 text-[10px] text-muted-foreground">{group.sourceImageId ? "由造型主图制作" : "本造型主图"}</span>
     </button>)}

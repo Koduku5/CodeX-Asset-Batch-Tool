@@ -58,10 +58,10 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     } catch { setDeleteError("删除未完成，请重试。当前确认窗口保持打开。") }
     finally { deletingRef.current = false; setDeleting(false) }
   }
-  return <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent md:flex-row">
+  return <div className="production-review-layout flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent md:flex-row">
     {review.cases.length > 1 && <ProductionReviewCaseList cases={review.cases} currentId={current.caseId} busy={busy || deleting} onSelect={setCaseId} />}
     <div ref={detailRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:p-6">
-    <div className="mx-auto max-w-7xl space-y-5">
+    <div className="w-full min-w-0 space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-3"><p className="text-xs font-medium text-muted-foreground" aria-live="polite">{review.cases.length === 1 ? "剩余 1 组" : `第 ${currentIndex + 1} 组 / 共 ${review.cases.length} 组`}</p>
       </div>

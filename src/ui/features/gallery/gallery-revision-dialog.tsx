@@ -176,7 +176,7 @@ export function GalleryRevisionDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
-      <DialogContent className="studio-control-theme studio-workspace-theme dark max-w-xl">
+      <DialogContent className="studio-control-theme studio-workspace-theme studio-modal-surface dark max-w-2xl">
         <DialogHeader>
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle>提交图片返修</DialogTitle>
@@ -204,14 +204,13 @@ export function GalleryRevisionDialog({
           </div>
           <div className="space-y-2">
             <Label>返修方式</Label>
-            <div className="grid grid-cols-2 gap-2">
-              <Button type="button" variant={mode === "image_edit" ? "default" : "outline"} onClick={() => { invalidateSubmitRequest(); setMode("image_edit") }} disabled={submitting} className="h-auto min-h-16 justify-start whitespace-normal text-left">
-                <span><span className="block font-medium">参考原图修改</span><span className="block pt-1 text-[10px] opacity-80">原图将直接交给 ImageGen，尽量保留人物、构图与结构。</span></span>
-              </Button>
-              <Button type="button" variant={mode === "prompt_redraw" ? "default" : "outline"} onClick={() => { invalidateSubmitRequest(); setMode("prompt_redraw") }} disabled={submitting} className="h-auto min-h-16 justify-start whitespace-normal text-left">
-                <span><span className="block font-medium">按 Prompt 重绘</span><span className="block pt-1 text-[10px] opacity-80">先分析原图并重建最终 Prompt；原图不会作为 ImageGen 输入。</span></span>
-              </Button>
+            <div className="grid grid-cols-2 gap-3" role="group" aria-label="返修方式">
+              <Button type="button" variant={mode === "image_edit" ? "default" : "outline"} aria-pressed={mode === "image_edit"} onClick={() => { invalidateSubmitRequest(); setMode("image_edit") }} disabled={submitting}>参考原图修改</Button>
+              <Button type="button" variant={mode === "prompt_redraw" ? "default" : "outline"} aria-pressed={mode === "prompt_redraw"} onClick={() => { invalidateSubmitRequest(); setMode("prompt_redraw") }} disabled={submitting}>按 Prompt 重绘</Button>
             </div>
+            <p className="text-sm leading-6 text-muted-foreground" aria-live="polite">{mode === "image_edit"
+              ? "以原图为参考修改，尽量保留人物、构图与结构。"
+              : "根据原图重新整理提示词后绘制；原图不作为出图参考。"}</p>
           </div>
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">

@@ -1,8 +1,8 @@
-.studio-control-theme .evidence-reader-kinds [data-slot="button"][aria-pressed="true"],
-.studio-control-theme .evidence-reader-kinds [data-slot="button"][aria-pressed="true"]:hover {
-  border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
-  background: color-mix(in oklab, var(--primary) 12%, var(--card));
-  color: var(--foreground);
+.studio-control-theme.studio-workspace-theme .evidence-reader-kinds [data-slot="button"][aria-pressed="true"],
+.studio-control-theme.studio-workspace-theme .evidence-reader-kinds [data-slot="button"][aria-pressed="true"]:hover {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 .evidence-reading-pane {
   position: fixed;

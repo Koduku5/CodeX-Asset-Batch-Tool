@@ -43,13 +43,6 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   React.useEffect(() => { setPairIds([]); setPairOpen(false); setCompareSelection(false) }, [projectId, open])
   const visible = assets.filter((asset) => (category === "all" || asset.category === category)
     && (!query.trim() || `${asset.assetName} ${asset.entityName} ${asset.assetId ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
-  const totals = new Map<string, number>()
-  for (const asset of assets) totals.set(asset.entityId, (totals.get(asset.entityId) ?? 0) + 1)
-  const groups = new Map<string, { name: string; assets: ProductionWorkbenchAsset[]; total: number }>()
-  for (const asset of visible) {
-    const group = groups.get(asset.entityId) ?? { name: asset.entityName, assets: [], total: totals.get(asset.entityId) ?? 0 }
-    group.assets.push(asset); groups.set(asset.entityId, group)
-  }
   const current = visible.find((asset) => asset.key === selected) ?? visible[0]
   const showPair = compareSelection && pairAssets.length === 2
   React.useEffect(() => { if (detailPane.current) detailPane.current.scrollTop = 0 }, [current?.key])
@@ -93,7 +86,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       return saved
     }} /> : undefined
   return <Dialog open={open} onOpenChange={changeOpen}>
-    <DialogContent className="studio-control-theme studio-workspace-theme studio-workspace-backdrop dark flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:p-0" showCloseButton={false}
+    <DialogContent className="studio-control-theme studio-workspace-theme studio-workspace-backdrop production-review-workspace dark flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:p-0" showCloseButton={false}
       onEscapeKeyDown={(event) => { if (event.target instanceof HTMLElement && (event.target.hasAttribute("data-queue-inline-edit") || event.target.closest(".evidence-reading-pane"))) event.preventDefault() }}
       onCloseAutoFocus={(event) => { if (returnFocusRef?.current) { event.preventDefault(); returnFocusRef.current.focus() } }}>
       <header className="studio-glass-panel flex shrink-0 flex-wrap items-center gap-x-6 gap-y-3 border-b bg-card/60 px-4 py-3 sm:px-6">
@@ -107,7 +100,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       {loading && <p role="status" className="shrink-0 px-4 py-2 text-sm text-muted-foreground">正在读取完整制作资料…</p>}
       {mode === "review" && review?.cases.length ? <ProductionReviewPanel review={review} assets={assets} busy={controlsDisabled} mutate={mutate}
         onEdit={(asset, initialIds, initialAction) => setEdit({ asset, initialIds, initialAction })} onQueue={() => setMode("queue")} /> :
-      <div className="grid min-h-0 flex-1 grid-rows-[13rem_minmax(0,1fr)] overflow-hidden md:grid-cols-[15.5rem_minmax(0,1fr)] md:grid-rows-1">
+      <div className="production-queue-layout grid min-h-0 flex-1 grid-rows-[13rem_minmax(0,1fr)] overflow-hidden md:grid-cols-[15.5rem_minmax(0,1fr)] md:grid-rows-1">
         <aside className="studio-glass-panel flex min-h-0 min-w-0 flex-col border-b bg-card/25 md:border-r md:border-b-0" aria-label="完整队列目录">
           <div className="shrink-0 space-y-2 border-b p-3">
             <div className="flex items-center justify-between text-xs"><h2 className="font-semibold">资产清单</h2><span className="text-muted-foreground">{visible.length} / {assets.length}</span></div>
@@ -115,8 +108,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
             <select aria-label="制作队列类别" className="h-8 w-full rounded-md border bg-background px-2 text-xs" value={category} onChange={(event) => setCategory(event.target.value)}><option value="all">全部类别</option>{Object.entries(categories).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
           </div>
           <nav className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2" aria-label="主体与造型制作清单">
-            {[...groups].map(([id, group]) => <section key={id}><h3 className="mb-1 flex items-center justify-between gap-2 px-2 text-xs font-semibold"><span className="min-w-0 break-words">{group.name}</span><span className="shrink-0 font-normal text-muted-foreground">{group.total} 种造型</span></h3>
-              <div className="space-y-1">{group.assets.map((asset) => <button key={asset.key} type="button"
+            {visible.map((asset) => <button key={asset.key} type="button"
                 aria-current={current?.key === asset.key ? "true" : undefined} aria-pressed={!!review?.canEdit && pairIds.includes(asset.key)}
                 onClick={(event) => selectQueueAsset(asset, event.shiftKey)} onKeyDown={(event) => {
                   if (event.shiftKey && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); selectQueueAsset(asset, true) }
@@ -124,12 +116,11 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
                 <span className="flex items-start justify-between gap-2"><strong className="min-w-0 break-words text-[13px] leading-5">{asset.assetName}</strong>{review?.canEdit && pairIds.includes(asset.key) && <span className="shrink-0 rounded bg-primary/10 px-1 text-[10px] leading-5 text-primary">已选</span>}</span>
                 <span className="mt-0.5 block break-all text-[11px] leading-4 text-muted-foreground">{asset.assetId ?? "待锁定编号"}{asset.isReuse ? " · 复用" : ""}</span>
                 {data?.production?.assetsByKey[asset.key] && data.production.assetsByKey[asset.key].state !== "ready" && <span className="mt-0.5 block text-[11px] text-muted-foreground">制作说明 · {productionContentStates[data.production.assetsByKey[asset.key].state]}</span>}
-              </button>)}</div>
-            </section>)}
+              </button>)}
             {!loading && !visible.length && <p className="px-2 py-4 text-xs leading-6 text-muted-foreground">{assets.length ? "当前筛选下没有资产。" : "暂无制作条目。"}</p>}
           </nav>
         </aside>
-        <section className="flex min-h-0 min-w-0 flex-col overflow-hidden" aria-label="完整队列工作区">
+        <section className="studio-glass-panel production-queue-main flex min-h-0 min-w-0 flex-col overflow-hidden" aria-label="完整队列工作区">
           {data?.sourceKind === "external" && <p className="shrink-0 border-b bg-muted/15 px-4 py-3 text-sm text-muted-foreground">外部资产表未提供剧本原文。本页核对表内资料与制作说明，保存并锁定后再配置出图。</p>}
         {data?.production && (data.sourceKind !== "external" || data.production.world.text) && <details className="shrink-0 border-b px-4 py-3 sm:px-6"><summary className="cursor-pointer text-sm font-semibold">世界观总览{contentDrafts.drafts.world && <span className="ml-2 text-xs font-normal text-amber-300">未保存修改</span>}</summary><div className="max-h-[40dvh] overflow-y-auto py-4"><ProductionContentEditor title="世界观" text={data.production.world.text} genre={data.production.world.genre} status={data.production.world} draft={contentDrafts.drafts.world} busy={busy}
           onChange={(change) => contentDrafts.update("world", data.production!.world, change)} onSave={saveWorld} onDiscard={() => contentDrafts.discard("world")} /></div></details>}

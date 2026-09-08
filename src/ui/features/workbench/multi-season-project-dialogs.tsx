@@ -32,7 +32,7 @@ export function MultiSeasonProjectDialogs({ dialog, setDialog, dialogTrigger, gr
     || Boolean(d?.kind === 'convert' && (!d.migrationPlan || d.migrationPlan.seasonNumber !== Number(d.seasonNumber)))
     || Boolean(deleteBusy) || Boolean(d?.kind === 'rename' && !d.name.trim())
   return <Dialog open={Boolean(d)} onOpenChange={(open) => { if (!open && !busy) setDialog(null) }}>
-    <DialogContent onCloseAutoFocus={(event) => {
+    <DialogContent className="studio-control-theme studio-workspace-theme studio-modal-surface dark" onCloseAutoFocus={(event) => {
       event.preventDefault()
       const trigger = dialogTrigger.current
       if (trigger?.isConnected && !trigger.matches(':disabled')) trigger.focus()
@@ -56,12 +56,12 @@ export function MultiSeasonProjectDialogs({ dialog, setDialog, dialogTrigger, gr
             <Select value={d.mode} disabled={busy || submitted} onValueChange={(mode: 'new' | 'existing') => {
               setDialog((current) => current && current.mode !== mode ? { ...current, mode, projectId: null } : current)
             }}>
-              <SelectTrigger id="season-mode"><SelectValue /></SelectTrigger><SelectContent>
+              <SelectTrigger id="season-mode"><SelectValue /></SelectTrigger><SelectContent className="studio-control-theme studio-workspace-theme dark">
                 <SelectItem value="new">新建空白季</SelectItem><SelectItem value="existing">并入已有项目</SelectItem>
               </SelectContent></Select></div>
           {d.mode === 'existing' && <div className="space-y-2"><Label htmlFor="season-source">普通项目</Label>
             <Select value={d.projectId ?? ''} disabled={busy || submitted} onValueChange={(projectId) => { if (projectId) change({ projectId }) }}>
-              <SelectTrigger id="season-source"><SelectValue placeholder="选择要并入的项目" /></SelectTrigger><SelectContent>
+              <SelectTrigger id="season-source"><SelectValue placeholder="选择要并入的项目" /></SelectTrigger><SelectContent className="studio-control-theme studio-workspace-theme dark">
                 {candidates.map((project) => <SelectItem key={project.projectId} value={project.projectId} disabled={seasonProjectBusy(project)}>
                   {project.displayName}{seasonProjectBusy(project) ? '（当前不可修改）' : ''}</SelectItem>)}
               </SelectContent></Select>

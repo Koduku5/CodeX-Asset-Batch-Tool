@@ -58,10 +58,16 @@ export function WorkbenchCommandSidebar({
   }, [])
   const activeSeriesId = multi.groups.find((group) => group.seasons.some((season) => season.projectId === activeProjectId))?.seriesId
   const activeSeason = multi.groups.flatMap((group) => group.seasons).find((season) => season.projectId === activeProjectId)
+  const activeSeasonIds = multi.groups.find((group) => group.seriesId === activeSeriesId)?.seasons.map((season) => season.projectId).join("\0") ?? ""
   React.useEffect(() => {
     scrollToSelection.current = multi.selectedGroupId ?? activeProjectId
-    setOpenNodes((current) => new Set([...current, ...[activeProjectId, activeSeriesId, multi.selectedGroupId].filter((id): id is string => Boolean(id))]))
-  }, [activeProjectId, activeSeriesId, multi.selectedGroupId])
+    setOpenNodes((current) => {
+      const next = new Set(current)
+      for (const id of activeSeasonIds.split("\0")) next.delete(id)
+      for (const id of [activeProjectId, activeSeriesId, multi.selectedGroupId]) if (id) next.add(id)
+      return next
+    })
+  }, [activeProjectId, activeSeriesId, activeSeasonIds, multi.selectedGroupId])
   React.useEffect(() => {
     const target = [...treeRef.current?.querySelectorAll<HTMLElement>('[data-node]') ?? []]
       .find((node) => node.dataset.node === scrollToSelection.current)
@@ -70,7 +76,13 @@ export function WorkbenchCommandSidebar({
   const toggle = (id: string) => setOpenNodes((current) => {
     const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next
   })
-  const openNode = (id: string) => setOpenNodes((current) => new Set([...current, id]))
+  const openNode = (id: string) => setOpenNodes((current) => {
+    const next = new Set(current)
+    const group = multi.groups.find((entry) => entry.seasons.some((season) => season.projectId === id))
+    for (const season of group?.seasons ?? []) next.delete(season.projectId)
+    next.add(id)
+    return next
+  })
   const keys = (event: React.KeyboardEvent<HTMLElement>) => {
     const target = event.target as HTMLElement
     if (target.getAttribute("role") !== "treeitem") return
@@ -126,7 +138,7 @@ export function WorkbenchCommandSidebar({
         disabled={!activeProjectId || renameDisabled || multi.busy}
         onClick={() => { if (multi.activeGroup) multi.rename(multi.activeGroup); else if (activeProjectId) onRename(activeProjectId) }} />
       {multi.activeGroup ? <Dialog open={deleteScopeOpen} onOpenChange={setDeleteScopeOpen}><DialogTrigger asChild>{deleteAction}</DialogTrigger>
-        <DialogContent className="studio-control-theme dark max-w-sm" onCloseAutoFocus={(event) => { const action = pendingDeleteChoice.current; pendingDeleteChoice.current = null; if (action) { event.preventDefault(); requestAnimationFrame(action) } }}>
+        <DialogContent className="studio-control-theme studio-workspace-theme studio-modal-surface dark max-w-sm" onCloseAutoFocus={(event) => { const action = pendingDeleteChoice.current; pendingDeleteChoice.current = null; if (action) { event.preventDefault(); requestAnimationFrame(action) } }}>
           <DialogTitle>删除范围</DialogTitle><DialogDescription>{multi.activeGroup.name} · 选择后查看删除确认。</DialogDescription>
           <Button variant="outline" disabled={!activeSeason || deleteDisabled} onClick={() => { const id = activeProjectId; if (id) chooseDeleteScope(() => onDelete(id)) }}>仅删除第 {activeSeason?.seasonNumber} 季</Button>
           <Button variant="outline" className="text-destructive" disabled={multi.activeGroup.seasons.some((season) => seasonProjectBusy(projects.find((project) => project.projectId === season.projectId)))} onClick={() => { const group = multi.activeGroup; if (group) chooseDeleteScope(() => multi.remove(group)) }}>删除整个项目（全部 {multi.activeGroup.seasons.length} 季）</Button>

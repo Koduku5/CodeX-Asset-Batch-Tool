@@ -1,7 +1,7 @@
 import { AlertTriangle, Ban, ChevronRight, LoaderCircle, Pause, Play, RefreshCw } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { ScreenplayReviewWorkspace } from "@/features/workbench/screenplay-review-workspace"
 import { allMergeBlocksCommitted } from "@/features/workbench/screenplay-pipeline-model"
 import type { ScreenplayPipelineActions } from "@/features/workbench/use-screenplay-pipeline-actions"
@@ -87,8 +87,9 @@ export function ScreenplayPipelineRuntime({
       )}
       <Dialog open={reviewDialogOpen} onOpenChange={(open) => !reviewBusy && !deliveryBusy && setReviewDialogOpen(open)}>
         {review && (
-          <DialogContent className="grid max-h-[min(92dvh,56rem)] max-w-[min(96vw,80rem)] overflow-y-auto p-0 sm:p-0">
-            <h2 className="sr-only">人工审核归并结果</h2>
+          <DialogContent className="studio-control-theme studio-workspace-theme studio-workspace-backdrop manual-review-dialog dark grid h-[94dvh] max-h-[94dvh] max-w-[96vw] overflow-y-auto p-0 sm:p-0">
+            <DialogTitle className="sr-only">人工审核归并结果</DialogTitle>
+            <DialogDescription className="sr-only">核对资产归并结果、来源证据及身份关系，然后确认审核。</DialogDescription>
             {content}
           </DialogContent>
         )}

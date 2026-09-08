@@ -170,7 +170,7 @@ export function ScreenplayReviewWorkspace({ controller }: {
   if (!review) return null
 
   return (
-    <div className="screenplay-review-workspace">
+    <div className="screenplay-review-workspace studio-control-theme studio-workspace-theme dark">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold">人工审核归并结果</h3>

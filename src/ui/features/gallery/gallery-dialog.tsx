@@ -3,10 +3,10 @@ import {
   ArrowLeft,
   ImagePlus,
   LoaderCircle,
-  Wrench,
   X,
 } from "lucide-react"
 
+import { Switch } from "@/components/ui/switch"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -245,6 +245,17 @@ export function GalleryDialog({
     })) void gallery.refresh()
   }, [gallery, open, terminalRevisionFingerprint])
 
+  const reviewToggle = (
+    <label className="gallery-review-toggle inline-flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium">
+      <Switch checked={reviewMode} onCheckedChange={(checked) => {
+        setReviewMode(checked)
+        gallery.clearSelection()
+        setDerivationOpen(false)
+      }} aria-label="返修审核" />
+      返修审核<span className="text-xs text-muted-foreground">{reviewMode ? "已开启" : "已关闭"}</span>
+    </label>
+  )
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange} modal={!workspace}>
@@ -322,7 +333,7 @@ export function GalleryDialog({
             )}
             {reviewMode && projectId ? (
               <>
-              <Button variant="default" className="mb-3" aria-pressed={reviewMode} onClick={() => setReviewMode(false)}><ArrowLeft />返回图库</Button>
+              <div className="mb-3">{reviewToggle}</div>
               <GalleryRevisionReview key={projectId} projectId={projectId} adapter={adapter} notify={notify}
                 query={gallery.query} types={[...gallery.enabledTypes]} refreshToken={gallery.state}
                 imageUrl={imageUrl} onChanged={gallery.refresh}
@@ -339,11 +350,7 @@ export function GalleryDialog({
             ) : (
               <GalleryStyleBrowser
                 key={projectId}
-                toolbar={<Button variant="default" aria-pressed={reviewMode} onClick={() => {
-                  setReviewMode(true)
-                  gallery.clearSelection()
-                  setDerivationOpen(false)
-                }}><Wrench />返修审核</Button>}
+                toolbar={reviewToggle}
                 styles={catalog.styles}
                 renderContext={seriesEnabled ? (style) => <GalleryStyleSourceButton style={style} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} /> : undefined}
                 organized={organized}

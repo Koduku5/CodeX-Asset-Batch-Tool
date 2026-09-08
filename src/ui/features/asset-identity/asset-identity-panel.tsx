@@ -51,7 +51,7 @@ function IdentityDialog({ projectId }: { projectId: string }) {
   }
   return <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (next) void load() }}>
     <DialogTrigger asChild><Button variant="outline" size="sm">主体与造型</Button></DialogTrigger>
-    <DialogContent className="max-w-2xl">
+    <DialogContent className="studio-control-theme studio-workspace-theme studio-modal-surface dark max-w-2xl">
       <DialogTitle>主体与造型</DialogTitle>
       <DialogDescription>按明确主体和造型分组，沿用上游确认的基础形态。造型名称保持不变，需要时可修正判断。</DialogDescription>
       <div aria-live="polite" role="status">{busy ? "正在读取或保存主体资料…" : notice}</div>

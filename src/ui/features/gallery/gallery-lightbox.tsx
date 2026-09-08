@@ -237,6 +237,14 @@ export function GalleryLightbox({
   const detailError = detailErrors.get(selectedVersion.imageId)
   const hasIntegrityFailure = selectedVersion.integrityStatus !== "available"
   const hasLineageFailure = !["root", "ok"].includes(selectedVersion.lineageStatus)
+  const copySelectedPrompt = async () => {
+    try {
+      const snapshot = detail ?? await loadImageDetail(selectedVersion.imageId)
+      if (!snapshot?.promptAvailable) { notify("该版本未记录生成提示词", "warning"); return }
+      await navigator.clipboard.writeText(snapshot.prompt)
+      notify("该版本的完整提示词已复制")
+    } catch { notify("提示词复制失败", "error") }
+  }
   const isCurrent = selectedVersion.imageId === activeGroup.currentVersionId
   const sourceId = selectedVersion.sourceImageId ?? activeGroup.sourceImageId
   const sourceVersion = versions.find((version) => version.imageId === sourceId)
@@ -245,7 +253,7 @@ export function GalleryLightbox({
   if (view === "group") {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} className="studio-control-theme studio-workspace-theme dark grid max-h-[min(92dvh,48rem)] max-w-[min(94vw,58rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
+        <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} className="studio-control-theme studio-workspace-theme studio-workspace-backdrop gallery-group-dialog dark grid h-[90dvh] max-h-[90dvh] max-w-[94vw] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
           <DialogHeader className="border-b px-5 py-4 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle className="min-w-0 break-words">{asset.assetName}</DialogTitle>
@@ -285,6 +293,7 @@ export function GalleryLightbox({
               <DialogTitle className="min-w-0 break-words text-base">{asset.assetName}</DialogTitle>
               {!asset.assetId.startsWith("style-") && <span className="break-all font-mono text-xs text-muted-foreground">{asset.assetId}</span>}
             </div>
+            <Button variant="outline" size="sm" className="ml-auto mr-8 shrink-0" onClick={() => void copySelectedPrompt()} disabled={detailLoading || !(detail?.promptAvailable ?? selectedVersion.promptAvailable)} title={(detail?.promptAvailable ?? selectedVersion.promptAvailable) ? "复制当前版本的完整生成提示词" : "该版本未记录生成提示词"}><ClipboardCopy />{detailLoading ? "读取提示词…" : "复制提示词"}</Button>
           </div>
           <DialogDescription className="sr-only">查看图片、切换历史版本或返修当前选中的图片。</DialogDescription>
         </DialogHeader>
