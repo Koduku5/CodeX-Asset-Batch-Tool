@@ -3,41 +3,34 @@ import { AlertTriangle, Copy, Download, Route, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { EmptyState } from "@/components/ui/feature-primitives"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { RoutePresetsPanel } from "@/features/prompt-studio/presets/route-presets-panel"
 import { RouteClassificationWorkspace } from "@/features/prompt-studio/routes/route-classification-workspace"
 import { RouteModuleList } from "@/features/prompt-studio/routes/route-module-list"
 import { RouteModuleSettings } from "@/features/prompt-studio/routes/route-module-settings"
 import { RouteOperationsWorkspace } from "@/features/prompt-studio/routes/route-operations-workspace"
 import { RouteStudioDialogs } from "@/features/prompt-studio/routes/route-studio-dialogs"
 import { useRouteStudio } from "@/features/prompt-studio/routes/use-route-studio"
-import type { FileSelectionRequest, Notify } from "@/lib/app-types"
+import type { Notify } from "@/lib/app-types"
 
 export function RouteStudio({
   active,
   notify,
-  presetImportRequest,
-  onPresetImportRequestHandled,
 }: {
   active: boolean
   notify: Notify
-  presetImportRequest?: FileSelectionRequest | null
-  onPresetImportRequestHandled?: (requestId: number) => void
 }) {
   const controller = useRouteStudio({
     active,
     notify,
-    presetImportRequest,
-    onPresetImportRequestHandled,
   })
   const {
     activeFormalConflict, busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
-    exportCurrentBranch, module, moduleListStudio, presetsPanelStudio, preview, resolvePreview,
+    exportCurrentBranch, module, moduleListStudio, preview, resolvePreview,
     resolveFormalConflict, saveFormal, setDeleteBranchOpen, targetFields,
   } = controller
 
   return (
     <div className="prompt-secondary-theme prompt-route-workspace relative h-full min-h-0 overflow-hidden">
-      <div className="prompt-route-layout grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] gap-3 px-3 pt-[4.1875rem] pb-[4.1875rem]">
+      <div className="prompt-route-layout grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] gap-3 px-3 pt-[4.1875rem] pb-3">
         <RouteModuleList
           enableBusy={busy}
           enableDisabled={busy || !module || !catalogStatus || catalogStatus.readOnly || Boolean(activeFormalConflict)}
@@ -92,7 +85,6 @@ export function RouteStudio({
           <Button variant="destructive" size="sm" aria-label="删除当前分支" onClick={() => setDeleteBranchOpen(true)}><Trash2 /><span className="hidden 2xl:inline">删除</span></Button>
         </div>
       )}
-      <RoutePresetsPanel studio={presetsPanelStudio} />
       <RouteStudioDialogs studio={dialogStudio} />
     </div>
   )

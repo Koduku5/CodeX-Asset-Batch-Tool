@@ -52,7 +52,7 @@ export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets,
     finally { inFlight.current = false; setSubmitting(null) }
   }
   return <aside aria-label="图库衍生生成抽屉" aria-hidden={!open} inert={!open}
-    className={cn("absolute inset-y-0 right-0 z-30 grid w-[min(92vw,28rem)] grid-rows-[auto_minmax(0,1fr)_auto] border-l bg-background text-foreground shadow-2xl transition-transform duration-200 motion-reduce:transition-none", open ? "translate-x-0" : "pointer-events-none translate-x-full")}>
+    className={cn("studio-glass-panel absolute inset-y-0 right-0 z-30 grid w-[min(92vw,28rem)] grid-rows-[auto_minmax(0,1fr)_auto] border-l bg-background text-foreground shadow-2xl transition-transform duration-200 motion-reduce:transition-none", open ? "translate-x-0" : "pointer-events-none translate-x-full")}>
     <header className="flex items-start justify-between gap-3 border-b px-5 py-4"><div><h2 className="font-semibold">应用预设</h2>
       <p className="mt-1 text-xs text-muted-foreground">对勾选的各自主图执行，结果保存在各自的补充图片里。</p></div>
       <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)} aria-label="收起衍生生成抽屉"><PanelRightClose /></Button></header>
@@ -68,7 +68,7 @@ export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets,
       <section aria-label="已保存预设" className="space-y-2"><h3 className="text-sm font-medium">点击预设批量执行</h3>
         {loading && <p role="status" className="text-xs">正在读取当前整套预设…</p>}
         {!loading && !presets.length && <p className="text-xs text-muted-foreground">当前整套预设还没有衍生预设，请在 Prompt Studio 的衍生预设中保存或添加模板。</p>}
-        {presets.map((preset) => <Button key={preset.id} variant="outline" className="h-auto w-full justify-start gap-3 whitespace-normal py-3 text-left"
+        {presets.map((preset) => <Button key={preset.id} variant="outline" className="studio-preset-choice h-auto w-full justify-start gap-3 whitespace-normal py-3 text-left"
           disabled={!valid || submitting !== null || loading} onClick={() => void submit(preset)}>
           {submitting === preset.id ? <LoaderCircle className="shrink-0 animate-spin" /> : <Sparkles className="shrink-0" />}
           <span className="min-w-0"><span className="block break-words font-medium">{preset.title}</span>

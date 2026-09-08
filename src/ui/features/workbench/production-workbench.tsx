@@ -93,10 +93,10 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       return saved
     }} /> : undefined
   return <Dialog open={open} onOpenChange={changeOpen}>
-    <DialogContent className="studio-control-theme dark flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:p-0" showCloseButton={false}
+    <DialogContent className="studio-control-theme studio-workspace-theme studio-workspace-backdrop dark flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:p-0" showCloseButton={false}
       onEscapeKeyDown={(event) => { if (event.target instanceof HTMLElement && (event.target.hasAttribute("data-queue-inline-edit") || event.target.closest(".evidence-reading-pane"))) event.preventDefault() }}
       onCloseAutoFocus={(event) => { if (returnFocusRef?.current) { event.preventDefault(); returnFocusRef.current.focus() } }}>
-      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-3 border-b bg-card/60 px-4 py-3 sm:px-6">
+      <header className="studio-glass-panel flex shrink-0 flex-wrap items-center gap-x-6 gap-y-3 border-b bg-card/60 px-4 py-3 sm:px-6">
         <div className="min-w-0"><DialogTitle className="text-base">出图队列检查编辑</DialogTitle><DialogDescription className="mt-1 text-xs">{projectName || "当前项目"} · {assets.length} 个资产</DialogDescription></div>
         {review && <nav className="flex items-center gap-1 rounded-xl bg-muted/50 p-1" aria-label="队列核对视图">{!!review.cases.length && <Button variant={mode === "review" ? "secondary" : "ghost"} size="sm" className="rounded-lg" aria-pressed={mode === "review"} onClick={() => setMode("review")}>待核对 <span className="ml-1 text-xs tabular-nums text-muted-foreground">{review.cases.length}</span></Button>}<Button variant={mode === "queue" ? "secondary" : "ghost"} size="sm" className="rounded-lg" aria-pressed={mode === "queue"} onClick={() => setMode("queue")}>完整队列 <span className="ml-1 text-xs tabular-nums text-muted-foreground">{assets.length}</span></Button></nav>}
         <div className="ml-auto flex flex-wrap items-center gap-1">{review?.canEdit && <Button variant="ghost" size="sm" disabled={controlsDisabled || !review.canUndo} onClick={() => void undo()}><Undo2 />撤销</Button>}<Button variant="ghost" size="sm" disabled={controlsDisabled} onClick={() => void refresh()}><RefreshCw />刷新</Button>
@@ -108,7 +108,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       {mode === "review" && review?.cases.length ? <ProductionReviewPanel review={review} assets={assets} busy={controlsDisabled} mutate={mutate}
         onEdit={(asset, initialIds, initialAction) => setEdit({ asset, initialIds, initialAction })} onQueue={() => setMode("queue")} /> :
       <div className="grid min-h-0 flex-1 grid-rows-[13rem_minmax(0,1fr)] overflow-hidden md:grid-cols-[15.5rem_minmax(0,1fr)] md:grid-rows-1">
-        <aside className="flex min-h-0 min-w-0 flex-col border-b bg-card/25 md:border-r md:border-b-0" aria-label="完整队列目录">
+        <aside className="studio-glass-panel flex min-h-0 min-w-0 flex-col border-b bg-card/25 md:border-r md:border-b-0" aria-label="完整队列目录">
           <div className="shrink-0 space-y-2 border-b p-3">
             <div className="flex items-center justify-between text-xs"><h2 className="font-semibold">资产清单</h2><span className="text-muted-foreground">{visible.length} / {assets.length}</span></div>
             <label className="relative block"><Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" /><Input aria-label="搜索制作队列" className="h-8 pl-8 text-xs" placeholder="名称或资产编号" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
@@ -158,7 +158,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
           onOpenChange(false)
           onPublished?.()
         }} />}
-      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}><AlertDialogContent className="studio-control-theme dark"><AlertDialogTitle>还有未保存的制作内容</AlertDialogTitle><AlertDialogDescription>返回后，这些未保存的世界观或制作说明修改会丢弃。可以先继续编辑并保存。</AlertDialogDescription><AlertDialogFooter><AlertDialogCancel>继续编辑</AlertDialogCancel><Button variant="destructive" onClick={() => { contentDrafts.discard(); setConfirmDiscard(false); onOpenChange(false) }}>放弃未保存修改并返回</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
+      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}><AlertDialogContent className="studio-control-theme studio-workspace-theme dark"><AlertDialogTitle>还有未保存的制作内容</AlertDialogTitle><AlertDialogDescription>返回后，这些未保存的世界观或制作说明修改会丢弃。可以先继续编辑并保存。</AlertDialogDescription><AlertDialogFooter><AlertDialogCancel>继续编辑</AlertDialogCancel><Button variant="destructive" onClick={() => { contentDrafts.discard(); setConfirmDiscard(false); onOpenChange(false) }}>放弃未保存修改并返回</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
       {edit && review?.canEdit && <ReviewActionDialog asset={edit.asset} assets={assets} review={review} initialIds={edit.initialIds} initialAction={edit.initialAction} selectable={edit.selectable} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setEdit(null)} />}
       {pairOpen && review?.canEdit && pairAssets.length === 2 && <QueuePairRelationDialog assets={[pairAssets[0], pairAssets[1]]} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setPairOpen(false)} onEditAsset={(asset) => { setPairOpen(false); setEdit({ asset, initialIds: [asset.draftAssetId!], selectable: true }) }} />}
     </DialogContent>

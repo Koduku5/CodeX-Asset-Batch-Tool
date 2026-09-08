@@ -264,7 +264,7 @@ export function GalleryDialog({
             setDerivationVisibility(false)
           }}
           className={cn(
-            "studio-control-theme dark grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0",
+            "studio-control-theme studio-workspace-theme studio-workspace-backdrop dark grid h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-none grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:p-0",
             workspace && "command-destination-surface !static !top-auto !left-auto !h-full !max-h-none !w-full !translate-x-0 !translate-y-0 !rounded-none !border-0 data-[state=closed]:animate-none data-[state=open]:animate-none",
             workspace && initialSurface === "trash" && "hidden",
           )}

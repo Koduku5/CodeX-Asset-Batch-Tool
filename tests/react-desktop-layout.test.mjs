@@ -554,7 +554,7 @@ test('prompt fields remain one continuous document with one aligned value start'
   assert.doesNotMatch(templateStudio, /<Label[^>]*>制作风格|<Label[^>]*>资产类型|<Label[^>]*>参考图方式/u);
   assert.match(templateStudio, /<PromptFieldList[\s\S]*physicsDockMotion[\s\S]*onReorder=\{reorderField\}/u);
   assert.match(templateStudio, /className="flex min-h-0 flex-1 flex-col"[\s\S]*containerClassName="prompt-template-inner min-h-0 flex-1 overflow-x-hidden overflow-y-auto/u);
-  assert.match(templateStudio, /className="flex h-full items-start justify-center px-4 pt-\[4\.1875rem\] pb-\[4\.1875rem\]"/u);
+  assert.match(templateStudio, /className="flex h-full items-start justify-center px-4 pt-\[4\.1875rem\] pb-3"/u);
   assert.doesNotMatch(templateStudio, /paddingTop:|100dvh/u);
   assert.match(templateStudio, /className="command-panel prompt-template-panel mx-auto h-full w-full max-w-6xl gap-2 !p-3/u);
   assert.match(templateStudio, /<CardHeader className="gap-2 px-0 pb-0">/u);
@@ -586,7 +586,7 @@ test('monitor exposes four peer import targets with zero-JS sibling blur', async
   const importFocus = await read('src/ui/features/workbench/workbench-import-focus.tsx');
   const primitives = await read('src/ui/features/workbench/workbench-primitives.tsx');
   const promptDrawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
-  const routeStudio = await read('src/ui/features/prompt-studio/routes/use-route-studio.ts');
+  const derivationStudio = await read('src/ui/features/prompt-studio/presets/derivation-presets-studio.tsx');
   const presetImportRequest = await read('src/ui/features/prompt-studio/presets/use-preset-import-request.ts');
   const shell = await read('src/ui/features/workbench/workbench-shell.tsx');
   const styles = await read('src/ui/styles/globals.css');
@@ -599,7 +599,7 @@ test('monitor exposes four peer import targets with zero-JS sibling blur', async
   assert.match(styles, /\.command-import-focus-group:has\(\.command-import-focus-target:hover\) \.command-import-focus-target:not\(:hover\)[\s\S]*filter: blur\(3px\)/u);
   assert.match(app, /onExternalWorkbook=\{openExternalAssetWorkbookPicker\}/u);
   assert.match(quickImports, /openPresetImportPicker:[\s\S]{0,100}presetInputRef\.current\?\.click\(\)/u);
-  assert.match(quickImports, /handlePresetSelection[\s\S]{0,520}setStudioOpen\(true, "routes", destinationButtonRefs\.current\.get\("prompt"\) \?\? null\)[\s\S]{0,160}setPresetImportRequest/u);
+  assert.match(quickImports, /handlePresetSelection[\s\S]{0,520}setStudioOpen\(true, "derivation-presets", destinationButtonRefs\.current\.get\("prompt"\) \?\? null\)[\s\S]{0,160}setPresetImportRequest/u);
   assert.match(quickImports, /openImageImportPicker:[\s\S]{0,100}imageInputRef\.current\?\.click\(\)/u);
   assert.match(quickImports, /handleImageSelection[\s\S]{0,320}openDestination\("gallery"\)[\s\S]{0,160}setImageImportRequest\(\{[^}]*projectId: activeProjectId/u);
   assert.match(quickImports, /accept="\.json,application\/json"[\s\S]*onChange=\{handlePresetSelection\}/u);
@@ -608,9 +608,9 @@ test('monitor exposes four peer import targets with zero-JS sibling blur', async
   assert.match(destinationSurfaces, /presetImportRequest=\{presetImportRequest\}/u);
   assert.match(shell, /setStudioOpen = React\.useCallback\(\([\s\S]{0,180}returnFocusTarget\?: HTMLElement \| null/u);
   assert.match(shell, /isVisibleFocusTarget[\s\S]*button:not\(:disabled\)[\s\S]*resolveDrawerReturnFocus[\s\S]*\.command-logo/u);
-  assert.match(promptDrawer, /if \(!open \|\| !presetImportRequest\) return[\s\S]{0,280}current\.routes[\s\S]{0,220}setTab\("routes"\)/u);
+  assert.match(promptDrawer, /if \(!open \|\| !presetImportRequest\) return[\s\S]{0,280}current\["derivation-presets"\][\s\S]{0,220}setTab\("derivation-presets"\)/u);
   assert.match(promptDrawer, /canConsumePresetImportRequest\(persistenceStatus\.kind\)[\s\S]*presetImportRequest=\{consumablePresetImportRequest\}[\s\S]*onPresetImportRequestHandled=\{onPresetImportRequestHandled\}/u);
-  assert.match(routeStudio, /usePresetImportRequest\(\{/u);
+  assert.match(derivationStudio, /usePresetImportRequest\(\{/u);
   assert.match(presetImportRequest, /importArtifacts\(request\.files, "preset"\)\.then\([\s\S]*mountedRef\.current[\s\S]*onHandled\?\.\(request\.id\)/u);
   assert.match(galleryDialog, /imageImportRequest\?\.projectId !== projectId[\s\S]*setImportOpen\(true\)/u);
   assert.match(galleryImportDialog, /addFiles\(fileSelectionRequest\.files\)[\s\S]*onFileSelectionRequestHandled/u);
@@ -739,6 +739,7 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   const app = await readUiSource();
   const routeSource = await readComponentSource('RouteStudio');
   const routeDialogs = await read('src/ui/features/prompt-studio/routes/route-studio-dialogs.tsx');
+  const derivationStudio = await read('src/ui/features/prompt-studio/presets/derivation-presets-studio.tsx');
   const routeImportPlanner = await read('src/ui/features/prompt-studio/presets/route-import-planner.ts');
   const portablePresetPlanner = await read('src/ui/services/portable-preset-import/planner.mjs');
   const routePresetImportOperation = await read('src/ui/services/route-preset-import-operation.mjs');
@@ -771,14 +772,14 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(app, /取消则整批不写入/u);
   assert.match(routePresetImportOperation, /modules: \[\.\.\.new Map\(\[[\s\S]{0,160}\.\.\.preset\.modules,[\s\S]{0,80}\.\.\.incoming\.modules/u);
   assert.match(routeSource, /<RouteStudioDialogs studio=\{dialogStudio\} \/>/u);
-  assert.match(routeSource, /<RoutePresetsPanel studio=\{presetsPanelStudio\} \/>/u);
+  assert.match(derivationStudio, /<RoutePresetsPanel studio=\{presetsPanelStudio\} \/>/u);
   assert.match(routeSource, /<RouteModuleList[\s\S]*studio=\{moduleListStudio\}[\s\S]*\/>/u);
   assert.match(routeSource, /<RouteModuleSettings module=\{module\} commitModule=\{commitModule\} \/>/u);
   assert.match(routeSource, /<RouteOperationsWorkspace/u);
   assert.match(routeSource, /<RouteClassificationWorkspace/u);
   assert.ok(routeSource.indexOf('<RouteModuleSettings') < routeSource.indexOf('<RouteOperationsWorkspace'));
   assert.match(routeSource, /relative h-full min-h-0 overflow-hidden/u);
-  assert.match(routeSource, /grid-cols-\[232px_minmax\(0,1fr\)\][^"]*pt-\[4\.1875rem\] pb-\[4\.1875rem\]/u);
+  assert.match(routeSource, /grid-cols-\[232px_minmax\(0,1fr\)\][^"]*pt-\[4\.1875rem\] pb-3/u);
   assert.match(routeSource, /aria-label="当前路由分支工作区"/u);
   assert.match(routeSource, /aria-label="当前路由分支工作区" className="min-w-0 overflow-hidden"/u);
   assert.doesNotMatch(routeSource, /aria-label="当前路由分支工作区"[^>]*rounded-\[20px\][^>]*border[^>]*bg-/u);
@@ -788,9 +789,9 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(routeSource, /hidden 2xl:inline/u);
   assert.doesNotMatch(routeSource, /唯一编号：\{module\.id\}|<h3 className="text-base font-semibold">\{module\.displayName\}/u);
   assert.doesNotMatch(routeSource, /校验分支|写入正式提示词库|sticky bottom-0/u);
-  assert.match(routeSource, /<\/div>[\s\S]*<RoutePresetsPanel studio=\{presetsPanelStudio\} \/>/u);
-  assert.match(routePresetsPanel, /absolute inset-x-0 bottom-3[\s\S]*当前预设/u);
-  assert.match(routePresetsPanel, /bottom-\[calc\(100%\+8px\)\]/u);
+  assert.doesNotMatch(routeSource, /RoutePresetsPanel|presetsPanelStudio/u);
+  assert.match(routePresetsPanel, /<aside aria-label="整套预设边栏"[\s\S]*overflow-y-auto[\s\S]*导出当前预设/u);
+  assert.doesNotMatch(routePresetsPanel, /presetsOpen|absolute inset-x-0 bottom/u);
   assert.doesNotMatch(routePresetsPanel, />路由预设</u);
   assert.match(routeModuleList, /aria-label="路由分支边栏"[\s\S]*rounded-\[20px\]/u);
   assert.match(routeModuleSettings, /command-panel gap-2 rounded-\[13px\] py-3 shadow-none/u);
@@ -813,7 +814,7 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.doesNotMatch(routeSource, /<Dialog open=/u);
   assert.doesNotMatch(routeSource, /id="route-presets-panel"/u);
   assert.doesNotMatch(routeSource, /formalModuleIds\.has\(entry\.id\)/u);
-  assert.match(routeSource, /const controller = useRouteStudio\(\{[\s\S]*active,[\s\S]*notify,[\s\S]*presetImportRequest,[\s\S]*onPresetImportRequestHandled,[\s\S]*\}\)/u);
+  assert.match(routeSource, /const controller = useRouteStudio\(\{[\s\S]*active,[\s\S]*notify,[\s\S]*\}\)/u);
   assert.match(routeController, /const presetActions = useRoutePresetActions/u);
   assert.match(routeController, /const classificationStudio = useRouteClassification/u);
   assert.doesNotMatch(routeController, /scopeFilteredModules/u);

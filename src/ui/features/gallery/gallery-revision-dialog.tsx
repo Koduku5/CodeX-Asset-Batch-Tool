@@ -176,7 +176,7 @@ export function GalleryRevisionDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !submitting && onOpenChange(next)}>
-      <DialogContent className="max-w-xl">
+      <DialogContent className="studio-control-theme studio-workspace-theme dark max-w-xl">
         <DialogHeader>
           <div className="flex flex-wrap items-center gap-2">
             <DialogTitle>提交图片返修</DialogTitle>

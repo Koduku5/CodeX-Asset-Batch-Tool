@@ -282,7 +282,7 @@ export function GalleryImportDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !running && onOpenChange(next)}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="studio-control-theme studio-workspace-theme dark max-w-3xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><ImagePlus />导入图片到当前项目</DialogTitle>
           <DialogDescription>
@@ -320,7 +320,7 @@ export function GalleryImportDialog({
               disabled={running}
             >
               <SelectTrigger><SelectValue placeholder="筛选资产类别" /></SelectTrigger>
-              <SelectContent>
+              <SelectContent className="studio-workspace-theme dark">
                 <SelectItem value="all">全部类别</SelectItem>
                 {targetTypeOptions.map((option) => (
                   <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
@@ -367,7 +367,7 @@ export function GalleryImportDialog({
                     disabled={running || loadingTargets}
                   >
                     <SelectTrigger><SelectValue placeholder="选择绑定资产" /></SelectTrigger>
-                    <SelectContent>
+                    <SelectContent className="studio-workspace-theme dark">
                       {selectedTargets[row.importId]
                         && !targets.some((target) => targetKey(target) === row.targetKey) && (
                         <SelectItem value={row.targetKey}>

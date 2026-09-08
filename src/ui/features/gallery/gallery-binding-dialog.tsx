@@ -131,7 +131,7 @@ export function GalleryBindingDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
-      <DialogContent>
+      <DialogContent className="studio-control-theme studio-workspace-theme dark">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Link2 />绑定外部资产</DialogTitle>
           <DialogDescription>
@@ -143,7 +143,7 @@ export function GalleryBindingDialog({
         {!selectExternal && <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索资产 ID 或名称" />}
         <Select value={selected} onValueChange={setSelected} disabled={saving || loading}>
           <SelectTrigger><SelectValue placeholder={loading ? "正在读取…" : selectExternal ? "选择外部资产" : "选择项目资产"} /></SelectTrigger>
-          <SelectContent>
+          <SelectContent className="studio-workspace-theme dark">
             {selectExternal
               ? availableExternalAssets.map((asset) => (
                 <SelectItem key={asset.assetId} value={asset.assetId}>{asset.assetName} · {asset.assetId}</SelectItem>

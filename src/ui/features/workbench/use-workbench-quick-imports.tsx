@@ -36,7 +36,7 @@ export function useWorkbenchQuickImports({
     if (!files.length) return
     setGenerationDockOpen(false)
     setDestination("prompt")
-    setStudioOpen(true, "routes", destinationButtonRefs.current.get("prompt") ?? null)
+    setStudioOpen(true, "derivation-presets", destinationButtonRefs.current.get("prompt") ?? null)
     setPresetImportRequest({ id: ++requestSequence.current, files })
   }, [destinationButtonRefs, setDestination, setGenerationDockOpen, setStudioOpen])
 

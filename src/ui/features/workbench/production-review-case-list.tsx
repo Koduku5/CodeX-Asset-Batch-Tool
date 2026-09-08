@@ -27,11 +27,11 @@ export function ProductionReviewCaseList({ cases, currentId, busy, onSelect }: {
     </nav>
   </>
   return <>
-    <aside className="hidden w-60 shrink-0 flex-col border-r bg-card/30 md:flex" aria-label="待核对列表">{contents}</aside>
+    <aside className="studio-glass-panel hidden w-60 shrink-0 flex-col border-r bg-card/30 md:flex" aria-label="待核对列表">{contents}</aside>
     <div className="shrink-0 border-b px-4 py-3 md:hidden">
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogTrigger asChild><Button variant="outline" size="sm"><ListFilter className="size-4" />待核对列表 · {cases.length}</Button></DialogTrigger>
-        <DialogContent className="studio-control-theme dark left-0 top-0 flex h-dvh max-h-dvh w-[min(20rem,calc(100vw-2rem))] max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 sm:p-0 data-[state=open]:animate-none data-[state=closed]:animate-none">
+        <DialogContent className="studio-control-theme studio-workspace-theme dark left-0 top-0 flex h-dvh max-h-dvh w-[min(20rem,calc(100vw-2rem))] max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 sm:p-0 data-[state=open]:animate-none data-[state=closed]:animate-none">
           <DialogTitle className="sr-only">选择待核对对象</DialogTitle><DialogDescription className="sr-only">搜索任一对象名称，选择需要处理的一组。</DialogDescription>
           {contents}
         </DialogContent>

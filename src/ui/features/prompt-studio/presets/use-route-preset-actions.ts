@@ -28,9 +28,9 @@ type UseRoutePresetActionsOptions = {
   notify: Notify
   presets: RoutePreset[]
   setActivePresetId: React.Dispatch<React.SetStateAction<string>>
-  setModule: React.Dispatch<React.SetStateAction<RouteModule | null>>
+  setModule?: React.Dispatch<React.SetStateAction<RouteModule | null>>
   setPresets: React.Dispatch<React.SetStateAction<RoutePreset[]>>
-  setSelectedModuleId: React.Dispatch<React.SetStateAction<string | null>>
+  setSelectedModuleId?: React.Dispatch<React.SetStateAction<string | null>>
 }
 
 export function useRoutePresetActions({
@@ -87,8 +87,8 @@ export function useRoutePresetActions({
     }
     updatePresets((items) => [...items, next])
     updateActivePresetId(next.id)
-    setSelectedModuleId(null)
-    setModule(null)
+    setSelectedModuleId?.(null)
+    setModule?.(null)
     setNewPresetOpen(false)
     setNewPresetValue("")
     notify(`已新建独立预设“${name}”`)
@@ -150,8 +150,8 @@ export function useRoutePresetActions({
       commitPresets: (nextPresets: RoutePreset[]) => updatePresets(nextPresets),
       commitActivePresetId: (presetId: string) => updateActivePresetId(presetId),
       selectModule: (selectedModule: RouteModule | null) => {
-        setSelectedModuleId(selectedModule?.id ?? null)
-        setModule(selectedModule)
+        setSelectedModuleId?.(selectedModule?.id ?? null)
+        setModule?.(selectedModule)
       },
       nowIso,
     })

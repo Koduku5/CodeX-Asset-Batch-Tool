@@ -57,7 +57,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
         const cover = collected ? (hasImage(defaultStyle) ? defaultStyle : entityStyles.find(hasImage)) : style
         const coverImageId = cover?.currentImageId ?? cover?.coverImageId
         const title = collected ? style.entity.name : `${style.entity.name === style.name ? "" : `${style.entity.name}·`}${style.name}`
-        return <article key={collected ? style.entityId : style.galleryStyleId} className="min-w-0 overflow-hidden rounded-lg border bg-card text-card-foreground">
+        return <article key={collected ? style.entityId : style.galleryStyleId} className="studio-glass-panel min-w-0 overflow-hidden rounded-lg border bg-card text-card-foreground">
           <button type="button" className="block w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             aria-label={`打开 ${title}${collected ? " 主体" : " 造型"}`} onClick={() => {
               if (collected) { setEntityId(style.entityId); setLimit(48) }
@@ -82,7 +82,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
     </div>
     {cards.length > limit && <div className="flex justify-center"><Button variant="outline" onClick={() => setLimit((n) => n + 48)}>加载更多（已显示 {Math.min(limit, cards.length)} / {cards.length}）</Button></div>}
     <Dialog open={Boolean(emptyStyle)} onOpenChange={(open) => { if (!open) setEmptyStyle(null) }}>
-      <DialogContent><DialogHeader><DialogTitle>{emptyStyle?.entity.name}·{emptyStyle?.name}</DialogTitle><DialogDescription>尚无主图</DialogDescription></DialogHeader>
+      <DialogContent className="studio-control-theme studio-workspace-theme dark"><DialogHeader><DialogTitle>{emptyStyle?.entity.name}·{emptyStyle?.name}</DialogTitle><DialogDescription>尚无主图</DialogDescription></DialogHeader>
         <p className="whitespace-pre-wrap break-words text-sm">{emptyStyle?.description || "尚无造型说明"}</p>
         <GalleryStyleProvenance style={emptyStyle} />
       </DialogContent>

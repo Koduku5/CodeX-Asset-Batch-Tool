@@ -216,7 +216,7 @@ export function GalleryLightbox({
   if (!primaryGroup || !selectedVersion || !activeGroup) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} className="max-w-md">
+        <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} className="studio-control-theme studio-workspace-theme dark max-w-md">
           <DialogHeader>
             <DialogTitle className="min-w-0 break-words">{asset.assetName}</DialogTitle>
             <DialogDescription>
@@ -245,7 +245,7 @@ export function GalleryLightbox({
   if (view === "group") {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} className="grid max-h-[min(92dvh,48rem)] max-w-[min(94vw,58rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
+        <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} className="studio-control-theme studio-workspace-theme dark grid max-h-[min(92dvh,48rem)] max-w-[min(94vw,58rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
           <DialogHeader className="border-b px-5 py-4 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle className="min-w-0 break-words">{asset.assetName}</DialogTitle>
@@ -277,7 +277,7 @@ export function GalleryLightbox({
         const expanded = focusedDisclosure ?? detailContentRef.current?.querySelector<HTMLDetailsElement>("details[open]")
         if (expanded) { expanded.open = false; expanded.querySelector("summary")?.focus(); return }
         setView("group")
-      }} className="grid h-[min(96dvh,64rem)] max-w-[min(98vw,96rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
+      }} className="studio-control-theme studio-workspace-theme dark grid h-[min(96dvh,64rem)] max-w-[min(98vw,96rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
         <DialogHeader className="border-b px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
             <Button variant="ghost" size="icon" className="shrink-0" aria-label="返回造型图片" onClick={() => setView("group")}><ArrowLeft /></Button>

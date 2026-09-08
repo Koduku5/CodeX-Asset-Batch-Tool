@@ -86,7 +86,7 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
     </div>
     {nextOffset !== null && <Button variant="outline" disabled={loading || !!busy} onClick={() => void load(nextOffset)}>{loading ? "读取中…" : "加载更多历史版本"}</Button>}
     <AlertDialog open={!!deleting} onOpenChange={(open) => { if (!open) setDeleting(null) }}>
-      <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>删除这一个版本？</AlertDialogTitle><AlertDialogDescription>将“{deleting && versionLabel(deleting)}”移入回收站，保留 7 天。这张图之后的返修结果、其他历史版本及当前图均保留。</AlertDialogDescription></AlertDialogHeader>
+      <AlertDialogContent className="studio-control-theme studio-workspace-theme dark"><AlertDialogHeader><AlertDialogTitle>删除这一个版本？</AlertDialogTitle><AlertDialogDescription>将“{deleting && versionLabel(deleting)}”移入回收站，保留 7 天。这张图之后的返修结果、其他历史版本及当前图均保留。</AlertDialogDescription></AlertDialogHeader>
         <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => { if (deleting) void act(deleting, "delete") }}>删除这个版本</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

@@ -191,7 +191,7 @@ test('prompt preset UI exposes failed writes and explicit damaged-state recovery
     readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'use-prompt-preset-state.ts'), 'utf8'),
     readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'prompt-studio-drawer.tsx'), 'utf8'),
     readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'prompt-preset-model.ts'), 'utf8'),
-    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'routes', 'route-studio-dialogs.tsx'), 'utf8')
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'preset-management-dialogs.tsx'), 'utf8')
   ]);
   assert.match(hook, /kind: "recovery-error"/u);
   assert.match(hook, /recoverPersistenceWithCurrentState/u);

@@ -30,7 +30,7 @@ export function QueuePairRelationDialog({ assets, busy, mutationError, mutate, o
       : { type: "merge_duplicate", draftAssetIds: assets.map((asset) => asset.draftAssetId!), keepDraftAssetId: kept.draftAssetId }
     try { if (await mutate(command)) onClose() } finally { setPending(false) }
   }
-  return <Dialog open onOpenChange={(open) => { if (!open && !busy && !pending) onClose() }}><DialogContent className="studio-control-theme dark max-w-2xl">
+  return <Dialog open onOpenChange={(open) => { if (!open && !busy && !pending) onClose() }}><DialogContent className="studio-control-theme studio-workspace-theme dark max-w-2xl">
     <DialogTitle>修正所选两项的关系</DialogTitle><DialogDescription>仅处理下方选中的两项。保存后可通过工作台撤销。</DialogDescription>
     <div className="grid gap-3 sm:grid-cols-2">{assets.map((asset) => <div key={asset.key} className="min-w-0 space-y-1 rounded-xl border bg-muted/20 p-3"><strong className="block break-words">{asset.assetName}</strong><p className="text-xs text-muted-foreground">主体：{asset.entityName}{asset.isReuse ? " · 复用" : ""}</p></div>)}</div>
     <label className="space-y-2 text-sm">关系操作<select aria-label="所选关系操作" className={selectClass} value={action} disabled={busy || pending} onChange={(event) => setAction(event.target.value as "assign" | "merge")}><option value="assign">归到同一实体，保留不同造型</option><option value="merge">合并为同一造型</option></select></label>
@@ -112,7 +112,7 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, initialA
     if (await mutate(command)) onClose()
   }
   return <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose() }}>
-    <DialogContent className="studio-control-theme dark max-w-2xl" onEscapeKeyDown={(event) => { if (busy) event.preventDefault() }}>
+    <DialogContent className="studio-control-theme studio-workspace-theme dark max-w-2xl" onEscapeKeyDown={(event) => { if (busy) event.preventDefault() }}>
       <DialogTitle>{selectable ? `修正关系 · ${asset.assetName}` : action === "merge" ? "合并为同一造型" : `${actionNames[action]} · ${asset.assetName}`}</DialogTitle>
       <DialogDescription>保存后立即更新本季审核清单，可撤销上一次操作。</DialogDescription>
       <form onSubmit={(event) => void submit(event)}><fieldset className="space-y-5" disabled={busy}>

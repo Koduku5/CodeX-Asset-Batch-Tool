@@ -90,7 +90,7 @@ function GalleryCard({
   return (
     <article
       className={cn(
-        "relative min-w-0 shrink-0 overflow-hidden rounded-lg border bg-card text-card-foreground shadow-sm transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:shadow-panel",
+        "studio-glass-panel relative min-w-0 shrink-0 overflow-hidden rounded-lg border bg-card text-card-foreground shadow-sm transition-[border-color,box-shadow,transform] hover:-translate-y-0.5 hover:shadow-panel",
         checked && "border-primary/65 ring-2 ring-primary/15",
       )}
       style={{

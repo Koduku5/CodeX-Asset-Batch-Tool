@@ -21,7 +21,7 @@ export function EvidenceDisclosure({ title, count, icon: Icon, children, onRead 
       {count !== undefined && <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">{count} 条</span>}
       <ChevronDown className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-180 motion-reduce:transition-none" />
     </summary>
-    <div className="space-y-3 pb-4 pl-6.5">{children}</div>
+    <div className="studio-work-surface space-y-3 pb-4 pl-6.5">{children}</div>
   </details>
 }
 

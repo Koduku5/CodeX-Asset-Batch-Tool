@@ -7,7 +7,6 @@ type PresetImportRequestOptions = {
   importArtifacts: (files: FileList | readonly File[], mode: "preset" | "branch") => Promise<void>
   onHandled?: (requestId: number) => void
   request: FileSelectionRequest | null
-  setPresetsOpen: React.Dispatch<React.SetStateAction<boolean>>
 }
 
 export function usePresetImportRequest({
@@ -15,7 +14,6 @@ export function usePresetImportRequest({
   importArtifacts,
   onHandled,
   request,
-  setPresetsOpen,
 }: PresetImportRequestOptions) {
   const handledRequestRef = React.useRef(0)
   const mountedRef = React.useRef(false)
@@ -28,10 +26,9 @@ export function usePresetImportRequest({
   React.useEffect(() => {
     if (!active || !request || handledRequestRef.current === request.id) return
     handledRequestRef.current = request.id
-    setPresetsOpen(true)
     void importArtifacts(request.files, "preset").then(
       () => { if (mountedRef.current) onHandled?.(request.id) },
       () => { if (mountedRef.current) onHandled?.(request.id) },
     )
-  }, [active, importArtifacts, onHandled, request, setPresetsOpen])
+  }, [active, importArtifacts, onHandled, request])
 }

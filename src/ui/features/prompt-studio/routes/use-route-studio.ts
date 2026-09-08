@@ -3,7 +3,6 @@ import * as React from "react"
 import { useRouteClassification } from "@/features/prompt-studio/routes/use-route-classification"
 import { useRouteFormalRegistry } from "@/features/prompt-studio/routes/use-route-formal-registry"
 import { useRoutePresetActions } from "@/features/prompt-studio/presets/use-route-preset-actions"
-import { usePresetImportRequest } from "@/features/prompt-studio/presets/use-preset-import-request"
 import { usePromptPresets } from "@/features/prompt-studio/presets/prompt-preset-context"
 import type { RouteModule } from "@/features/prompt-studio/presets/prompt-preset-model"
 import { promptCatalogAdapter } from "@/features/prompt-studio/prompt-studio-adapters"
@@ -21,7 +20,7 @@ import {
   routeTargetFieldsFromTemplateDrafts,
 } from "@/features/prompt-studio/templates/template-drafts.mjs"
 import { normalizeTemplateFieldOrder } from "@/features/prompt-studio/fields/template-field-order.mjs"
-import type { FileSelectionRequest, JsonRecord, Notify } from "@/lib/app-types"
+import type { JsonRecord, Notify } from "@/lib/app-types"
 import { safeMessage } from "@/lib/error-message"
 import { downloadJson } from "@/lib/json-download"
 import { clone, nowIso, uniqueId } from "@/lib/value-utils"
@@ -31,19 +30,14 @@ import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 type UseRouteStudioOptions = {
   active: boolean
   notify: Notify
-  presetImportRequest?: FileSelectionRequest | null
-  onPresetImportRequestHandled?: (requestId: number) => void
 }
 
 // Route Studio controller.
 export function useRouteStudio({
   active,
   notify,
-  presetImportRequest = null,
-  onPresetImportRequestHandled,
 }: UseRouteStudioOptions) {
   const { presets, setPresets, activePresetId, setActivePresetId, activePreset } = usePromptPresets()
-  const [presetsOpen, setPresetsOpen] = React.useState(false)
   const [selectedModuleId, setSelectedModuleId] = React.useState<string | null>(null)
   const [module, setModule] = React.useState<RouteModule | null>(null)
   const [preview, setPreview] = React.useState<JsonRecord | null>(null)
@@ -68,14 +62,11 @@ export function useRouteStudio({
   })
   const {
     applyImportedArtifacts, createPreset, deletePreset, deletePresetId, exportOpen, exportPreset,
-    exportValue, importArtifacts, newPresetOpen, newPresetValue, pendingImport, presetImportRef,
+    exportValue, importArtifacts, newPresetOpen, newPresetValue, pendingImport,
     renameOpen, renamePreset, renameValue, setDeletePresetId, setExportOpen, setExportValue,
     setNewPresetOpen, setNewPresetValue, setPendingImport, setRenameOpen, setRenameValue,
   } = presetActions
-  usePresetImportRequest({
-    active, importArtifacts, onHandled: onPresetImportRequestHandled,
-    request: presetImportRequest, setPresetsOpen,
-  })
+
 
   const modules = activePreset?.modules ?? []
   const moduleIdentityKey = React.useMemo(
@@ -256,11 +247,6 @@ export function useRouteStudio({
     setExportOpen, setExportValue, setNewPresetOpen, setNewPresetValue, setPendingImport,
     setRenameOpen, setRenameValue,
   }
-  const presetsPanelStudio = {
-    activePreset, activePresetId, importArtifacts, presetImportRef, presets, presetsOpen,
-    setActivePresetId, setDeletePresetId, setExportOpen, setExportValue, setNewPresetOpen,
-    setNewPresetValue, setPresetsOpen, setRenameOpen, setRenameValue,
-  }
   const moduleListStudio = {
     branchImportRef, filteredModules, formalModuleIds, importArtifacts, modules, newBranch,
     routeFilter, routePage, routePageCount, selectModule, selectedModuleId, setRouteFilter,
@@ -269,7 +255,7 @@ export function useRouteStudio({
 
   return {
     activeFormalConflict, busy, catalogStatus, classificationStudio, commitModule, dialogStudio, duplicateBranch,
-    exportCurrentBranch, module, moduleListStudio, presetsPanelStudio, preview, resolvePreview,
+    exportCurrentBranch, module, moduleListStudio, preview, resolvePreview,
     resolveFormalConflict, saveFormal, setDeleteBranchOpen, targetFields,
   }
 }

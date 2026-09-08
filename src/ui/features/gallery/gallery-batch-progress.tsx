@@ -13,7 +13,7 @@ function BatchDetail({ batch, derivations, retry, retrying }: {
 }) {
   const runtime = batch.runtime
   const message = batch.demand ? batch.demand.execution?.message : runtime?.recovery.message || runtime?.message
-  return <li className="space-y-2 rounded-md border bg-background p-3 text-xs">
+  return <li className="studio-work-surface space-y-2 rounded-md border bg-background p-3 text-xs">
     <div className="flex flex-wrap items-center gap-2">
       <strong>{batch.lane === 'gallery-derivation' ? '衍生' : runtime?.kind === 'prompt_redraw' ? 'Prompt 重绘' : '图片返修'}</strong>
       <span>{GALLERY_RUNTIME_LABELS[batch.status] ?? batch.status}</span>
@@ -37,7 +37,7 @@ export function GalleryBatchProgress({ batches, loading, derivations, retry, ret
 }) {
   const projected = React.useMemo(() => galleryProgressBatches(batches, derivations?.batches ?? []), [batches, derivations?.batches])
   const reading = loading || Boolean(derivations?.loading)
-  return <section aria-label="图库任务进度" aria-busy={reading} className="mb-4 rounded-lg border bg-card px-3 py-2 text-card-foreground">
+  return <section aria-label="图库任务进度" aria-busy={reading} className="studio-glass-panel mb-4 rounded-lg border bg-card px-3 py-2 text-card-foreground">
     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
       <h2 className="text-xs font-semibold">图库任务进度</h2>
       <p className="text-[10px] text-muted-foreground">返修与衍生分别排队，共享账号出图容量。</p>

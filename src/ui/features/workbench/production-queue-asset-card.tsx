@@ -8,7 +8,7 @@ import { levels, type ProductionWorkbenchAsset, type ReviewMutation } from "./pr
 export function ProductionQueueAssetCard({ asset, canEdit, busy, mutate, productionNotes, onRead }: {
   asset: ProductionWorkbenchAsset; canEdit: boolean; busy: boolean; mutate: ReviewMutation; productionNotes?: ReactNode; onRead?: (kind: EvidenceReadKind) => void
 }) {
-  return <div className="min-w-0 self-start overflow-hidden rounded-2xl border bg-card" aria-label={`${asset.assetName} 资料详情`}>
+  return <div className="studio-glass-panel min-w-0 self-start overflow-hidden rounded-2xl border bg-card" aria-label={`${asset.assetName} 资料详情`}>
     <IdentityReviewSide side={{ ...asset, candidateIds: asset.candidateIds ?? [] }} onRead={onRead}
       headerSlot={<ProductionQueueAssetHeader asset={asset} canEdit={canEdit} busy={busy} mutate={mutate} />}
       primaryEvidence={{ title: "主体与设定原文", items: asset.scriptEvidence, empty: "尚无已保存的设定原文。" }}>

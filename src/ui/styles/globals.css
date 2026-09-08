@@ -1217,9 +1217,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 }
 #prompt-studio-drawer:is([data-active-tab="templates"], [data-active-tab="routes"], [data-active-tab="derivation-presets"]) {
   background:
-    radial-gradient(ellipse 95% 85% at 60% 4%, rgb(82 39 255 / 16%), transparent 90%),
-    radial-gradient(ellipse 75% 72% at 100% 100%, rgb(255 159 252 / 6%), transparent 90%),
-    var(--command-shell-bg);
+    var(--studio-workspace-background);
 }
 :is(#prompt-studio-drawer, .prompt-studio-modal, .prompt-paper-menu) {
   --prompt-editor-surface: linear-gradient(125deg, #c6cde6 0%, #c9c8de 48%, #d3c2db 100%);
@@ -1334,6 +1332,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 }
 #prompt-studio-drawer .prompt-secondary-theme .command-panel,
 #prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"],
+#prompt-studio-drawer .prompt-secondary-theme [aria-label="整套预设边栏"],
 #prompt-studio-drawer .prompt-derivation-card,
 .prompt-studio-modal {
   background: linear-gradient(145deg, rgb(82 39 255 / 5%), transparent 36%), rgb(20 20 26 / 68%);
@@ -1631,10 +1630,6 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   field-sizing: fixed;
   height: clamp(14rem, 28dvh, 24rem);
 }
-#prompt-studio-drawer #route-presets-content {
-  background: #272733;
-  border-color: #505066;
-}
 #prompt-studio-drawer .prompt-route-preset-card {
   background: #3b3b4c;
   border-color: #56566d;
@@ -1915,4 +1910,104 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   .command-root *, .command-root *::before, .command-root *::after { transition-duration: .01ms !important; }
   .command-shimmer-text { animation: none !important; background: none; color: var(--command-text); }
   .command-stage-card::after { animation: none !important; }
+}
+
+/* Shared workspace hierarchy: ambient shell, glass panels, solid reading/editing surfaces. */
+:root {
+  --studio-workspace-background:
+    radial-gradient(ellipse 95% 85% at 60% 4%, rgb(82 39 255 / 16%), transparent 90%),
+    radial-gradient(ellipse 75% 72% at 100% 100%, rgb(255 159 252 / 6%), transparent 90%),
+    var(--command-shell-bg, #111116);
+}
+.studio-workspace-theme {
+  --background: #30303f;
+  --foreground: #e6e7ef;
+  --card: #414153;
+  --card-foreground: #e6e7ef;
+  --muted: #30303f;
+  --muted-foreground: #b6b8ca;
+  --accent: #4b4b60;
+  --accent-foreground: #f2f3fa;
+  --border: #56566d;
+  --input: #62627a;
+  --primary: #3266dc;
+  --primary-foreground: #fff;
+  --ring: #8ca8ec;
+  --popover: #414153;
+  --popover-foreground: #e6e7ef;
+  color: var(--foreground);
+  background: #30303f;
+}
+.studio-workspace-theme.studio-workspace-backdrop {
+  background: var(--studio-workspace-background);
+}
+.studio-workspace-theme .studio-glass-panel {
+  background: linear-gradient(145deg, rgb(82 39 255 / 5%), transparent 36%), rgb(20 20 26 / 68%);
+  border-color: rgb(255 255 255 / 13%);
+  -webkit-backdrop-filter: blur(20px) saturate(115%);
+  backdrop-filter: blur(20px) saturate(115%);
+}
+.studio-workspace-theme .studio-work-surface {
+  background: #30303f;
+  border: 1px solid #56566d;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 12px;
+}
+.studio-workspace-theme :is([data-slot="input"], [data-slot="textarea"]) {
+  background: #30303f;
+  border-color: #62627a;
+  color: #e6e7ef;
+}
+.studio-workspace-theme :is(input, textarea)::placeholder { color: #b6b8ca; }
+.studio-workspace-theme :is([data-slot="select-trigger"], select) {
+  background: #62627c;
+  color: #f2f3fa;
+  border-color: #85859c;
+}
+.studio-workspace-theme :is([data-slot="select-trigger"], select):hover {
+  background: #70708a;
+  border-color: #a0a0b8;
+}
+.studio-workspace-theme [data-slot="button"][data-variant="default"] {
+  background: #3266dc;
+  color: #fff;
+}
+.studio-workspace-theme [data-slot="button"][data-variant="default"]:hover { background: #2858c8; }
+.studio-workspace-theme [data-slot="button"]:is([data-variant="outline"], [data-variant="secondary"], [data-variant="ghost"]) {
+  background: #f6f7fb;
+  border-color: #d5d7e0;
+  color: #181c29;
+}
+.studio-workspace-theme [data-slot="button"]:is([data-variant="outline"], [data-variant="secondary"], [data-variant="ghost"]):hover {
+  background: #e5e6f0;
+  color: #181c29;
+}
+.studio-workspace-theme :is(.identity-review-case-list [data-slot="button"], .studio-preset-choice[data-slot="button"], .identity-review-decisions [data-slot="button"]) {
+  background: #414153;
+  border-color: #62627a;
+  border-radius: 12px;
+  color: #e6e7ef;
+}
+.studio-workspace-theme :is(.identity-review-case-list [data-slot="button"], .studio-preset-choice[data-slot="button"], .identity-review-decisions [data-slot="button"]):hover {
+  background: #4b4b60;
+  color: #f2f3fa;
+}
+.studio-workspace-theme :is([aria-label="主体与造型制作清单"], .identity-review-case-list) [aria-current="true"] {
+  background: #4b4b60;
+  border-color: #85859c;
+  color: #f2f3fa;
+}
+.studio-workspace-theme [aria-label="队列核对视图"] [aria-pressed="true"] {
+  background: #3266dc;
+  border-color: #3266dc;
+  color: #fff;
+}
+.studio-workspace-theme [aria-label="队列核对视图"] [aria-pressed="true"] .text-muted-foreground { color: #e6edff; }
+
+.studio-workspace-theme .studio-edit-surface {
+  background: #414153;
+  border: 1px solid #62627a;
+  border-radius: 12px;
+  padding: 16px;
 }

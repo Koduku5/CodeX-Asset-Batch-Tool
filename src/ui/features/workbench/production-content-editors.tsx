@@ -30,7 +30,7 @@ export function ProductionContentEditor({ title, text, genre, status, draft, bus
   const currentGenre = draft?.genre ?? genre ?? ""
   const changedOnServer = Boolean(draft && (draft.baseText !== text || draft.baseGenre !== (genre ?? "")))
   const save = async () => { setSaveError(false); if (!await onSave()) setSaveError(true) }
-  return <section className="space-y-3" aria-label={`${title}编辑区`}>
+  return <section className="studio-edit-surface space-y-3" aria-label={`${title}编辑区`}>
     <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{title}</h3><Badge variant="outline">{productionContentStates[status.state]}</Badge>{draft && <span className="text-xs text-amber-300">未保存修改</span>}</div>
     {status.error && <p role="status" className="text-sm text-destructive">{status.error}</p>}
     {status.state === "stale" && <p className="text-xs leading-5 text-muted-foreground">关系或来源资料已变化，下方已有内容仅供核对。缺失内容需由你明确补充，完成状态以服务器为准。</p>}

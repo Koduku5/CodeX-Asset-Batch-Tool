@@ -12,14 +12,27 @@ import { validatePromptPresetPersistence, type DerivationPreset } from "./prompt
 import { createDerivationPresetFile, DERIVATION_ASPECT_RATIOS, parseDerivationPresetFile, planDerivationPresetImport, validateDerivationPresets } from "../../../../shared/derivation-preset-contract.mjs"
 import { downloadJson } from "@/lib/json-download"
 import { nowIso, uniqueId } from "@/lib/value-utils"
-import type { Notify } from "@/lib/app-types"
+import type { FileSelectionRequest, Notify } from "@/lib/app-types"
+
+import { RoutePresetsPanel } from "./route-presets-panel"
+import { PresetManagementDialogs } from "./preset-management-dialogs"
+import { useRoutePresetActions } from "./use-route-preset-actions"
+import { usePresetImportRequest } from "./use-preset-import-request"
 
 type Snapshot = { id: string; revision: number; serialized: string }
 type Pending = { kind: "delete" | "import"; title: string; next: DerivationPreset[]; snapshot: Snapshot }
 const message = (error: unknown) => error instanceof Error ? error.message : "衍生预设操作失败"
 
-export function DerivationPresetsStudio({ notify }: { notify: Notify }) {
+export function DerivationPresetsStudio({ active, notify, presetImportRequest = null, onPresetImportRequestHandled }: {
+  active: boolean
+  notify: Notify
+  presetImportRequest?: FileSelectionRequest | null
+  onPresetImportRequestHandled?: (requestId: number) => void
+}) {
   const { activePreset, activePresetId, presets, setPresets, setActivePresetId } = usePromptPresets()
+  const presetActions = useRoutePresetActions({ activePreset, activePresetId, presets, setPresets, setActivePresetId, notify })
+  usePresetImportRequest({ active, importArtifacts: presetActions.importArtifacts, request: presetImportRequest, onHandled: onPresetImportRequestHandled })
+  const presetsPanelStudio = { ...presetActions, activePreset, activePresetId, presets, setActivePresetId }
   const currentRef = React.useRef({ presets, activePresetId })
   currentRef.current = { presets, activePresetId }
   const [editor, setEditor] = React.useState<{ value: DerivationPreset; snapshot: Snapshot; isNew: boolean } | null>(null)
@@ -77,11 +90,11 @@ export function DerivationPresetsStudio({ notify }: { notify: Notify }) {
     } catch (cause) { notify(message(cause), "error") }
   }
   return (
-    <section aria-label="衍生预设管理" className="prompt-secondary-theme prompt-derivation-workspace h-full overflow-y-auto px-3 pt-[4.1875rem] pb-3">
-      <div className="command-panel min-h-full space-y-4 rounded-[20px] border p-3">
+    <section aria-label="衍生预设管理" className="prompt-secondary-theme prompt-derivation-workspace relative grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] gap-3 overflow-hidden px-3 pt-[4.1875rem] pb-3">
+      <RoutePresetsPanel studio={presetsPanelStudio} />
+      <div aria-label="当前整套预设的衍生条目" className="command-panel min-h-0 min-w-0 space-y-4 overflow-y-auto rounded-[20px] border p-3">
         <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-2"><h2 className="text-xl font-semibold">衍生预设</h2><p className="max-w-xl text-sm text-muted-foreground">保存常用的图片处理方式。在图库勾选主图后使用；模型沿用配置出图设置。</p></div>
-          <div className="space-y-2"><Label htmlFor="derivation-owner">所属整套预设</Label><Select value={activePresetId} onValueChange={setActivePresetId}><SelectTrigger id="derivation-owner" className="w-60 max-w-full"><SelectValue /></SelectTrigger><SelectContent className="prompt-paper-menu">{presets.map((preset) => <SelectItem key={preset.id} value={preset.id}>{preset.name}</SelectItem>)}</SelectContent></Select></div>
+          <div className="space-y-2"><h2 className="text-xl font-semibold">衍生预设</h2><p className="text-sm font-medium">{activePreset?.name ?? "未选择整套预设"}</p><p className="max-w-xl text-sm text-muted-foreground">保存常用的图片处理方式。在图库勾选主图后使用；模型沿用配置出图设置。</p></div>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button ref={addRef} onClick={() => beginEdit()} disabled={!activePreset}><Plus />新建衍生预设</Button>
@@ -95,6 +108,7 @@ export function DerivationPresetsStudio({ notify }: { notify: Notify }) {
           <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => beginEdit(item)} aria-label={`编辑 ${item.title}`}><Pencil />编辑</Button><Button variant="ghost" size="sm" onClick={() => void exportFile(item)} aria-label={`导出 ${item.title}`}><Download />导出</Button><Button className="prompt-danger-button" variant="ghost" size="sm" onClick={() => setPending({ kind: "delete", title: item.title, next: list.filter((entry) => entry.id !== item.id), snapshot: snapshot() })} aria-label={`删除 ${item.title}`}><Trash2 />删除</Button></div>
         </li>)}</ul>}
       </div>
+      <PresetManagementDialogs studio={presetActions} />
       <Dialog open={Boolean(editor)} onOpenChange={(open) => { if (!open) setEditor(null) }}>
         <DialogContent className="prompt-studio-modal prompt-derivation-editor max-h-[90dvh] overflow-y-auto sm:max-w-[min(1000px,calc(100vw-48px))]" onCloseAutoFocus={(event) => { event.preventDefault(); addRef.current?.focus() }}>
           <DialogHeader><DialogTitle>{editor?.isNew ? "新建衍生预设" : "编辑衍生预设"}</DialogTitle><DialogDescription>保存后可在图库反复使用。处理指令与画幅由这条预设决定。</DialogDescription></DialogHeader>

@@ -58,7 +58,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     } catch { setDeleteError("删除未完成，请重试。当前确认窗口保持打开。") }
     finally { deletingRef.current = false; setDeleting(false) }
   }
-  return <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background md:flex-row">
+  return <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent md:flex-row">
     {review.cases.length > 1 && <ProductionReviewCaseList cases={review.cases} currentId={current.caseId} busy={busy || deleting} onSelect={setCaseId} />}
     <div ref={detailRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:p-6">
     <div className="mx-auto max-w-7xl space-y-5">
@@ -74,7 +74,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     <div className={`grid items-start gap-4 lg:gap-5 ${genuineComparison ? "md:grid-cols-2" : "grid-cols-1"}`} aria-label="疑点双方资料对照">
       {current.sides.map((side, sideIndex) => {
         const isSubject = Boolean(anchor && side.draftAssetId === anchor.draftAssetId)
-        return <ProductionEvidenceSide key={`${current.caseId}:${side.key}`} side={side} placement={sideIndex === 0 ? "left" : "right"}>{(onRead) => <section className={`min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
+        return <ProductionEvidenceSide key={`${current.caseId}:${side.key}`} side={side} placement={sideIndex === 0 ? "left" : "right"}>{(onRead) => <section className={`studio-glass-panel min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
           <div className={`h-0.5 ${isSubject ? "bg-primary/70" : "bg-transparent"}`} />
           <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} onRead={onRead} />
         </section>}</ProductionEvidenceSide>
@@ -92,7 +92,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     </div>
     </div>
     <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(next) => { if (!next && !busy && !deleting) setDeleteTarget(null) }}>
-      <AlertDialogContent className="studio-control-theme dark">
+      <AlertDialogContent className="studio-control-theme studio-workspace-theme dark">
         <AlertDialogTitle className="break-words">删除{deleteTarget?.name}？</AlertDialogTitle>
         <AlertDialogDescription>仅从当前出图队列移除此项。对照对象和剧本证据保留，删除后可以撤销。</AlertDialogDescription>
         {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}

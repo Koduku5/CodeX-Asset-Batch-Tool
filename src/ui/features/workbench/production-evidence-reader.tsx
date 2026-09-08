@@ -29,7 +29,7 @@ function ReadingPane({ side, initialKind, includeProduction, placement, scope, p
   const kinds: EvidenceReaderKind[] = includeProduction ? ["identity", "occurrences", "visual", "importance", "notes"] : ["identity", "occurrences", "visual"]
   const occurrences = episode ? side.occurrences.filter((item) => item.episodeIndex === Number(episode)) : side.occurrences
   const identities = side.identityEvidence ?? []
-  return <section className={`evidence-reading-pane evidence-reading-pane-${placement} evidence-reading-pane-${scope} ${paired ? "is-paired" : ""} studio-control-theme dark flex min-w-0 flex-col overflow-hidden border bg-card text-foreground`} aria-label={`${side.assetName} 阅读区`} onKeyDown={(event) => {
+  return <section className={`evidence-reading-pane evidence-reading-pane-${placement} evidence-reading-pane-${scope} ${paired ? "is-paired" : ""} studio-control-theme studio-workspace-theme dark flex min-w-0 flex-col overflow-hidden border bg-card text-foreground`} aria-label={`${side.assetName} 阅读区`} onKeyDown={(event) => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose() }
   }}>
     <header className="shrink-0 space-y-3 border-b bg-card/40 px-5 py-4">
@@ -37,7 +37,7 @@ function ReadingPane({ side, initialKind, includeProduction, placement, scope, p
       <nav className="evidence-reader-kinds flex flex-wrap gap-1" aria-label={`${side.assetName} 阅读内容`}>{kinds.map((value) => <Button key={value} variant="ghost" size="sm" aria-pressed={kind === value} onClick={() => setKind(value)}>{labels[value]}</Button>)}</nav>
       {kind === "occurrences" && <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground"><span>共 {side.occurrences.length} 条出场</span><label className="flex items-center gap-2">按集查看<input aria-label={`${side.assetName} 出场集数`} type="number" min="1" placeholder="全部" className="h-8 w-20 rounded-md border bg-background px-2 text-foreground" value={episode} onChange={(event) => setEpisode(event.target.value)} /></label>{episode && <Button size="sm" variant="ghost" onClick={() => setEpisode("")}>显示全部</Button>}</div>}
     </header>
-    <div ref={scroll} tabIndex={0} role="region" aria-label={`${side.assetName} ${labels[kind]}正文`} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6 focus-visible:outline-2 focus-visible:outline-ring sm:px-7">
+    <div ref={scroll} tabIndex={0} role="region" aria-label={`${side.assetName} ${labels[kind]}正文`} className="studio-work-surface min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-6 focus-visible:outline-2 focus-visible:outline-ring sm:px-7">
       <div className="mx-auto max-w-prose space-y-8 pb-8">
         {kind === "identity" && <>
           <ReadingPassages items={identities} empty={side.identityEvidenceUnavailableReason || "尚无已保存的身份与称呼原文。"} />

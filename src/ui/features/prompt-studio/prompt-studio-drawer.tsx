@@ -78,8 +78,8 @@ export function PromptStudioDrawer({
   }, [normalizedTab, setTab, tab])
   React.useEffect(() => {
     if (!open || !presetImportRequest) return
-    setVisitedTabs((current) => current.routes ? current : { ...current, routes: true })
-    if (normalizedTab !== "routes") setTab("routes")
+    setVisitedTabs((current) => current["derivation-presets"] ? current : { ...current, ["derivation-presets"]: true })
+    if (normalizedTab !== "derivation-presets") setTab("derivation-presets")
   }, [normalizedTab, open, presetImportRequest, setTab])
   const selectTab = React.useCallback((value: string) => {
     setVisitedTabs((current) => current[value] ? current : { ...current, [value]: true })
@@ -160,15 +160,18 @@ export function PromptStudioDrawer({
             {visitedTabs.routes && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyRouteStudio
               active={open && normalizedTab === "routes"}
               notify={notify}
-              presetImportRequest={consumablePresetImportRequest}
-              onPresetImportRequestHandled={onPresetImportRequestHandled}
             /></React.Suspense>}
           </TabsContent>
           <TabsContent value="validation" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
             {visitedTabs.validation && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyValidationStudio projectName={projectName} notify={notify} /></React.Suspense>}
           </TabsContent>
           <TabsContent value="derivation-presets" forceMount className="h-full min-h-0 overflow-hidden data-[state=inactive]:hidden">
-            {visitedTabs["derivation-presets"] && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyDerivationPresetsStudio notify={notify} /></React.Suspense>}
+            {visitedTabs["derivation-presets"] && <React.Suspense fallback={<FeaturePageSkeleton />}><LazyDerivationPresetsStudio
+              active={open && normalizedTab === "derivation-presets"}
+              notify={notify}
+              presetImportRequest={consumablePresetImportRequest}
+              onPresetImportRequestHandled={onPresetImportRequestHandled}
+            /></React.Suspense>}
           </TabsContent>
         </Tabs>
       </aside>

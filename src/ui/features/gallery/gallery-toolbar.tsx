@@ -38,7 +38,7 @@ export function GalleryToolbar({
     : "all"
 
   return (
-    <div className={cn("@container/gallery-toolbar flex shrink-0 flex-col gap-3 border-b px-4 py-4 transition-[margin] sm:px-5", derivationOpen && "md:mr-[28rem]")}>
+    <div className={cn("studio-glass-panel @container/gallery-toolbar flex shrink-0 flex-col gap-3 border-b px-4 py-4 transition-[margin] sm:px-5", derivationOpen && "md:mr-[28rem]")}>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2" aria-label="图库导航与操作">
         {navigation && <div className="flex min-w-0 flex-wrap items-center gap-2">{navigation}</div>}
         {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{actions}</div>}
