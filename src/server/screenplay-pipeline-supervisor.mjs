@@ -125,6 +125,9 @@ export const createScreenplayPipelineSupervisor = ({
     }) + (resource.task === 'candidate' && invocation.outputSchema?.properties?.narrativeEvents
       ? '\n同时返回 narrativeEvents：记录改变行动、目标、信息或关系的剧情事件，包括铺垫、揭露、转折、结果和情感关键点。summary 简述事件，participants 的 entityIndex 引用本次 entities 的 1-based 位置并说明作用，evidence 逐字引用原文并标 sceneIndex。没有新增资产的后果事件仍记录，participants 可以为空。保留有明确剧情作用的普通对象供剧情重要性评估。每条事件必须有准确原文；事件依据不限于外观信息。' : '')
       + (resource.task === 'candidate' && invocation.outputSchema?.properties?.entities
+        && invocation.schemaId?.endsWith('/v8')
+        ? '\n本次仅提取资产，不承担剧情事件提取或全季重要性评估。visualForms.occurrenceFacts 逐次记录该视觉在本集实际出场的连续原文及场次，重复出场也必须保留；evidence 另存少量身份与视觉关键证据。普通对象不能仅因本集尚未显示重要性就排除，保留明确可见且有独立指称或实际行动作用的候选，制作资格在后续判断。' : '')
+      + (resource.task === 'candidate' && invocation.outputSchema?.properties?.entities
         && ['characters', 'extras'].includes(invocation.category)
         ? `\n${ACTOR_CANDIDATE_PROMPT}` : '')
   });

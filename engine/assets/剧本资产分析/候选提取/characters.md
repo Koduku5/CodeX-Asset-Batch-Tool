@@ -3,5 +3,5 @@
 scriptSetting 只逐字摘录剧本明确给出的外观、身份、稳定性格或气质以及其他稳定视觉事实。不得概括、改写、补全或推演；不得写入走位、动作、当次表情、临时情绪等单次出场状态。多处不连续原文按出现顺序换行分隔；没有明确设定时输出空字符串。
 新协议输出 entities：每个实体包含 name、aliases、evidence 和 visualForms；同一实体的不同视觉放在 visualForms 下，不拆成不同实体。同名不同对象必须分开；别名只有本集有明确身份依据才纳入 aliases，并附原文证据。假扮、否定、传闻不能当作已确认别名。
 visualForms 的 proposedName 只命名实际视觉区别。受冻、濒死、醒来、临时动作及角色所在地点不独立命名视觉；服装、形态、瞳色等实际设计差异需要保留。同一默认形态反复出场只输出一次。
-evidence 的 sceneIndex 指向本集场景；text 逐字复制连续原文，保留主语、否定、假扮、梦境等限定，保证在该场中唯一定位。仅保留身份、别名揭晓、视觉设定、变化与反例所需的关键证据，不逐次记录重复出场，不编造字节位置。旧版 schema 若要求 candidates/occurrenceFacts，则仍按旧字段返回。
+evidence 的 sceneIndex 指向本集场景；text 逐字复制连续原文，保留主语、否定、假扮、梦境等限定，保证在该场中唯一定位。evidence 仅保留身份、别名揭晓、视觉设定、变化与反例所需的关键证据，不编造字节位置。若 visualForms 同时要求 occurrenceFacts，后者必须另外保留该视觉本集每次实际出场的原文与场次，同一造型重复出现也不省略。旧版 schema 若要求 candidates/occurrenceFacts，则仍按旧字段返回。
 只按随调用提供的 outputSchema 返回结果，不生成正式资产 ID，也不调用工具。

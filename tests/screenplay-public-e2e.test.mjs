@@ -129,10 +129,9 @@ test('public screenplay route completes the real short-script seam at Excel and 
           episodeIndex: invocation.episodeIndex,
           category: invocation.category,
           sourceFingerprint: invocation.sourceFingerprint,
-          narrativeEvents: [],
-          entities: candidates.map((candidate) => ({ name: candidate.proposedName, aliases: [],
+          ...(invocation.category === 'narrative' ? { narrativeEvents: [] } : { entities: candidates.map((candidate) => ({ name: candidate.proposedName, aliases: [],
             evidence: candidate.occurrenceFacts, visualForms: [{ proposedName: candidate.proposedName,
-              scriptSetting: candidate.scriptSetting, evidence: candidate.occurrenceFacts }] }))
+              scriptSetting: candidate.scriptSetting, evidence: candidate.occurrenceFacts, occurrenceFacts: candidate.occurrenceFacts }] })) })
         },
         toolCalls: []
       };

@@ -1,6 +1,6 @@
 import { fail } from './contracts.mjs';
 import {
-  EPISODE_CANDIDATE_CATEGORIES,
+  episodeExtractionTasks,
   episodeCandidateContext
 } from './episode-candidate-schema.mjs';
 import {
@@ -38,9 +38,12 @@ export const extractEpisodeCandidates = async ({
     fail('SCREENPLAY_SOURCE_NOT_FROZEN', '开始单集候选提取前必须冻结剧本来源');
   }
   const episode = document.episodes.find((item) => item.episodeIndex === episodeIndex);
-  const schemaVersion = (await readFirstMergeBlock(projectRoot, document))?.protocolVersion === 1 ? 4 : 7;
+  const legacy = (await readFirstMergeBlock(projectRoot, document))?.protocolVersion === 1;
   if (!episode) fail('EPISODE_NOT_FOUND', '内部 episodeIndex 不存在于规范化剧本');
   let state = await readEpisodeExtractionState(projectRoot, episodeIndex, document);
+  // Freeze the existing journal's contract when resuming, including the former mixed task.
+  const schemaVersion = legacy ? 4 : state?.protocolVersion === 1 ? 7 : 8;
+  const tasks = episodeExtractionTasks(schemaVersion);
   if (state && state.operationId !== operationId) {
     fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有不同 operation 的候选提取状态');
   }
@@ -78,7 +81,7 @@ export const extractEpisodeCandidates = async ({
   if (typeof runCategoryTurn !== 'function') {
     throw new TypeError('runCategoryTurn must be configured before episode extraction');
   }
-  state ??= createEpisodeExtractionState({ document, episodeIndex, operationId });
+  state ??= createEpisodeExtractionState({ document, episodeIndex, operationId, schemaVersion });
   await commit(() => writeEpisodeExtractionState(projectRoot, state, document));
   let persist = Promise.resolve();
   const updateState = (operation) => {
@@ -316,7 +319,7 @@ export const extractEpisodeCandidates = async ({
   };
   const runCategoryTurns = async (activeRunCategoryTurn) => {
     const settled = await Promise.allSettled(
-      EPISODE_CANDIDATE_CATEGORIES.map((category) => (
+      tasks.map((category) => (
         runWithRetries(category, activeRunCategoryTurn)
       ))
     );
@@ -344,7 +347,7 @@ export const extractEpisodeCandidates = async ({
     }));
   }
   const categoryResults = state.categories.filter(({ status }) => status === 'succeeded');
-  if (categoryResults.length !== EPISODE_CANDIDATE_CATEGORIES.length) {
+  if (categoryResults.length !== tasks.length) {
     return updateState((current) => transitionEpisodeAggregateState(current, {
       status: 'waiting_user_disposition', mergeReadiness: 'waiting_user_disposition'
     }));
