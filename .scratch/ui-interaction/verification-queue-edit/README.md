@@ -1,0 +1,25 @@
+# 完整队列交互隔离验收
+
+使用正式审核、制作内容 HTTP 路由与真实磁盘存储。`serve.mjs` 在临时目录创建四项隔离资产，含身份疑点与历史复用；世界观和说明是明确预写的展示资料，未调用模型。不会读取或修改用户项目。
+
+```powershell
+$env:KA_QUEUE_EDIT_PORT = '4241'
+node .scratch/ui-interaction/verification-queue-edit/serve.mjs
+node .scratch/ui-interaction/verification-queue-edit/check-final.mjs C:/Users/liuzhuonan/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs
+```
+
+浏览器入口保持 `/.scratch/ui-interaction/verification04/workbench.html`，因此协调者可在旧预览端口替换服务而保留地址。设 `KA_QUEUE_EDIT_URL` 可让测试连接其他隔离端口。每次完整测试使用新服务创建的全新夹具。
+
+已通过实际 headless Edge：
+
+- 普通点击只看详情；Shift 点击、Shift+Enter、Shift+Space 选择或取消；不显示复选框；最多两项，筛选后保留选择。
+- 单选也能修正关系并删除当前项；真实删除后连续撤销恢复删除、合并。
+- 双选归入与合并只带所选双方；未确认目标限制与后端一致，换合法方向即可保存。
+- 复用与新造型两个归入方向，以及合并保留复用项：真实命令成功，系列 `library.json` 字节未变。
+- 名称原位修改：Escape 不关闭工作台；注入 HTTP 409 后输入保留，重试真实保存。类别 409 后保持原值。
+- 资料卡沿用身份核对组件；各自制作说明通过真实 PUT 保存。复用名称、类别、制作说明只读。
+- 1291、1052、600 宽度无水平溢出，无浏览器 pageerror。截图为本次隔离服务，不代表真实模型输出。
+
+另外使用仍运行的 verification06 正式发布隔离项目实测：锁定后的界面没有关系选择入口、改名或改类控件；Shift 点击仍仅能查看。
+
+定向 `npm run typecheck` 与 `node --test tests/production-review-ui.test.mjs tests/production-content-ui.test.mjs` 通过。全文阅读器由另一个提交接入；本次结果不声称验收尚未接入的阅读器。
