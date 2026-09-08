@@ -1,13 +1,11 @@
 import * as React from "react"
 import "./production-review-panel.css"
-import { GitCompareArrows, GitMerge, Split, UserRoundCheck } from "lucide-react"
+import { GitCompareArrows, GitMerge, Split, Trash2, UserRoundCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog"
-import { Badge } from "@/components/ui/badge"
 import { IdentityReviewSide } from "./identity-review-side"
 import type { ProductionWorkbenchAsset, ProductionReview, ReviewMutation, ReviewCase } from "./production-workbench-types"
 
-const conflictNames: Record<string, string> = { identity: "身份待确认", visual: "造型待确认", visual_form: "造型待确认", name: "名称待确认", category: "类别待确认", entity: "实体归属待确认", alias: "别名待确认", duplicate: "可能重复", cross_season: "复用匹配待确认" }
 export function reviewCaseActions(review: ProductionReview, current: ReviewCase, assets: ProductionWorkbenchAsset[]) {
   const editable = current.draftAssetIds.map((id) => assets.find((asset) => asset.draftAssetId === id)).filter((asset): asset is ProductionWorkbenchAsset => Boolean(asset))
   const anchor = editable[0]
@@ -62,7 +60,6 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
       <div className="flex flex-wrap items-center gap-3"><p className="text-xs font-medium text-muted-foreground" aria-live="polite">{review.cases.length === 1 ? "剩余 1 组" : `第 ${currentIndex + 1} 组 / 共 ${review.cases.length} 组`}</p>
         {review.cases.length > 1 && <nav className="flex gap-2" aria-label="逐组核对疑点"><Button variant="outline" size="sm" disabled={busy || currentIndex === 0} onClick={() => setCaseId(review.cases[currentIndex - 1].caseId)}>上一组</Button><Button variant="outline" size="sm" disabled={busy || currentIndex === review.cases.length - 1} onClick={() => setCaseId(review.cases[currentIndex + 1].caseId)}>下一组</Button></nav>}
       </div>
-      <div className="flex flex-wrap gap-2">{current.conflictTypes.map((kind) => <Badge variant="outline" key={kind}>{conflictNames[kind] ?? "关系待核对"}</Badge>)}</div>
     </div>
     <p className="-mt-2 text-xs leading-5 text-muted-foreground">{current.reviewRationale || "原记录未保存具体疑点说明，可展开双方原文核对。"}</p>
     {!genuineComparison && <section className="space-y-3 rounded-xl border bg-muted/20 p-4" aria-label="补充明确对照对象">
@@ -74,12 +71,15 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
         const isSubject = Boolean(anchor && side.draftAssetId === anchor.draftAssetId)
         return <section key={side.key} className={`min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
           <div className={`h-0.5 ${isSubject ? "bg-primary/70" : "bg-transparent"}`} />
-          <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} busy={busy || deleting} onDelete={isSubject && review.canEdit && anchor?.draftAssetId ? () => { setDeleteError(""); setDeleteTarget({ id: anchor.draftAssetId!, name: anchor.assetName }) } : undefined} />
+          <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} />
         </section>
       })}
     </div>
-    {review.canEdit && <footer className="space-y-3 pb-4">
-      <div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-medium">确认这组关系</h3>{actions.disabledReason && <p className="text-xs text-muted-foreground">{actions.disabledReason}</p>}</div>
+    {review.canEdit && <footer className="space-y-3 pb-4" aria-label="审核处置">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 space-y-1"><h3 className="text-sm font-medium">确认这组关系</h3>{actions.disabledReason && <p className="text-xs text-muted-foreground">{actions.disabledReason}</p>}</div>
+        {anchor?.draftAssetId && <Button type="button" variant="ghost" size="sm" className="h-auto min-h-9 max-w-full gap-2 whitespace-normal text-destructive hover:text-destructive" disabled={busy || deleting} onClick={() => { setDeleteError(""); setDeleteTarget({ id: anchor.draftAssetId!, name: anchor.assetName }) }}><Trash2 className="size-4 shrink-0" /><span className="min-w-0 break-words text-left">删除「{anchor.assetName}」</span></Button>}
+      </div>
       <div className="identity-review-decisions grid gap-3 lg:grid-cols-3">
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.independent} onClick={() => { if (actions.independent) void mutate(actions.independent) }}><Split className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">不同实体</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}保留为独立实体</span></span></Button>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.assign} onClick={() => { if (actions.assign) void mutate(actions.assign) }}><UserRoundCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">同一实体，不同造型</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}归入{actions.targetName || "对照实体"}，各自造型保留</span></span></Button>
