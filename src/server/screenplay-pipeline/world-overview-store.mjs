@@ -20,6 +20,7 @@ import {
   worldIdentifierIsValid
 } from './world-overview-contracts.mjs';
 import { WorldOverviewTerminalStorage } from './world-overview-terminal-storage.mjs';
+import { readProductionPublication } from '../../../engine/scripts/lib/production-publication-guard.mjs';
 
 const REFERENCE_KEYS = ['worldHash', 'worldId'];
 const SEAL_REFERENCE_KEYS = ['sealHash', 'sealId'];
@@ -188,6 +189,7 @@ export class WorldOverviewStore {
   constructor(projectRoot, { maybeFault = async () => {} } = {}) {
     if (typeof maybeFault !== 'function') throw new TypeError('world maybeFault must be a function');
     const paths = screenplayPipelinePaths(projectRoot);
+    this.projectRoot = projectRoot;
     this.revisionsRoot = paths.worldOverviewRevisions;
     this.currentPath = paths.worldOverviewCurrent;
     this.overviewPath = paths.worldOverview;
@@ -241,6 +243,10 @@ export class WorldOverviewStore {
   }
 
   async #publishOverviewProjection(revision) {
+    const publication = await readProductionPublication(this.projectRoot);
+    // A generated revision remains an immutable Agent receipt. Once the user
+    // publishes reviewed prose, reading that receipt must not restore old prose.
+    if (publication && ['publishing', 'failed', 'published'].includes(publication.state)) return;
     await writeJsonFileAtomic(this.overviewPath, {
       genre: revision.genre,
       content: revision.content
