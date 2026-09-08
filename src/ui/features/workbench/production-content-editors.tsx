@@ -1,5 +1,5 @@
 import * as React from "react"
-import { AlertCircle, Check, LoaderCircle, Save } from "lucide-react"
+import { AlertCircle, Check, FileText, LoaderCircle, Save } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -20,7 +20,7 @@ export function useProductionDrafts(projectId: string | null) {
   }
 }
 
-const states = { missing: "尚未生成", generating: "正在生成", ready: "已就绪", failed: "生成失败", stale: "资料已变化，待补充" }
+export const productionContentStates = { missing: "尚未生成", generating: "正在生成", ready: "已就绪", failed: "生成失败", stale: "资料已变化，待补充" }
 export function ProductionContentEditor({ title, text, genre, status, draft, busy, readOnlyReason, onChange, onSave, onDiscard }: {
   title: string; text: string; genre?: string; status: ProductionContentStatus; draft?: ContentDraft; busy: boolean; readOnlyReason?: string
   onChange: (change: Partial<ContentDraft>) => void; onSave: () => Promise<boolean>; onDiscard: () => void
@@ -31,7 +31,7 @@ export function ProductionContentEditor({ title, text, genre, status, draft, bus
   const changedOnServer = Boolean(draft && (draft.baseText !== text || draft.baseGenre !== (genre ?? "")))
   const save = async () => { setSaveError(false); if (!await onSave()) setSaveError(true) }
   return <section className="space-y-3" aria-label={`${title}编辑区`}>
-    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{title}</h3><Badge variant="outline">{states[status.state]}</Badge>{draft && <span className="text-xs text-amber-300">未保存修改</span>}</div>
+    <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{title}</h3><Badge variant="outline">{productionContentStates[status.state]}</Badge>{draft && <span className="text-xs text-amber-300">未保存修改</span>}</div>
     {status.error && <p role="status" className="text-sm text-destructive">{status.error}</p>}
     {status.state === "stale" && <p className="text-xs leading-5 text-muted-foreground">关系或来源资料已变化，下方已有内容仅供核对。缺失内容需由你明确补充，完成状态以服务器为准。</p>}
     {!status.canEdit ? <>
@@ -55,7 +55,7 @@ export function ProductionStageControl({ production, busy, hasUnsaved, onGenerat
   const retry = production.phase !== "review"
   const canRun = retry ? production.canRetry : production.canGenerate
   return <section className="shrink-0 space-y-2 border-t bg-card/80 px-4 py-3 sm:px-6" aria-label="制作内容阶段">
-    <div className="flex flex-wrap items-center justify-between gap-3"><div className="space-y-1"><p className="flex items-center gap-2 text-sm font-medium">{running ? <LoaderCircle className="size-4 animate-spin" /> : production.progress.failed ? <AlertCircle className="size-4" /> : <Check className="size-4" />}{running ? "正在生成世界观与制作说明" : production.phase === "review" ? "核对完成后，生成制作内容" : "制作内容核对"}</p>
+    <div className="flex flex-wrap items-center justify-between gap-3"><div className="space-y-1"><p className="flex items-center gap-2 text-sm font-medium">{running ? <LoaderCircle className="size-4 animate-spin" /> : production.progress.failed ? <AlertCircle className="size-4" /> : production.phase === "review" ? <FileText className="size-4" /> : <Check className="size-4" />}{running ? "正在生成世界观与制作说明" : production.phase === "review" ? "核对完成后，生成制作内容" : "制作内容核对"}</p>
       <p className="text-xs text-muted-foreground">{production.phase === "review" ? "生成后继续查看和修改，当前不会锁定队列或导出资产表。" : `已完成 ${production.progress.completed} / ${production.progress.total}${production.progress.failed ? ` · 失败 ${production.progress.failed}` : ""}；已有成功内容和手动修改会保留。`}</p></div>
       {!running && (production.phase === "review" || canRun) && <Button disabled={busy || hasUnsaved || !canRun} onClick={onGenerate}>{retry ? production.progress.failed ? "重试失败及补充缺失内容" : "补充缺失制作内容" : "生成世界观及制作说明"}</Button>}
     </div>

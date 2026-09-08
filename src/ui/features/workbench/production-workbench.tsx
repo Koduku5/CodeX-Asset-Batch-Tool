@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 
 import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog"
-import { ProductionContentEditor, ProductionStageControl, useProductionDrafts } from "./production-content-editors"
+import { ProductionContentEditor, ProductionStageControl, productionContentStates, useProductionDrafts } from "./production-content-editors"
 import { AssetDetails } from "./production-workbench-evidence"
 import { categories, type ProductionWorkbenchAsset } from "./production-workbench-types"
 import { useProductionReview } from "./use-production-review"
@@ -103,6 +103,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
               <div className="space-y-1">{group.assets.map((asset) => <button key={asset.key} type="button" aria-pressed={current?.key === asset.key} onClick={() => setSelected(asset.key)} className="w-full rounded-lg border border-transparent p-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:border-border aria-pressed:bg-accent">
                 <span className="flex items-start justify-between gap-2"><strong className="min-w-0 break-words text-sm">{asset.assetName}</strong>{asset.isReuse && <span className="shrink-0 text-xs text-muted-foreground">复用</span>}</span>
                 <span className="mt-1 block break-all text-xs text-muted-foreground">{asset.assetId ?? "待锁定编号"}</span>
+                {data?.production?.assetsByKey[asset.key] && data.production.assetsByKey[asset.key].state !== "ready" && <span className="mt-1 block text-xs text-muted-foreground">制作说明 · {productionContentStates[data.production.assetsByKey[asset.key].state]}</span>}
               </button>)}</div>
             </section>)}
           </nav>
