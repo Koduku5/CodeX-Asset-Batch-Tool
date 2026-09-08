@@ -69,6 +69,8 @@ export async function readProductionWorkbench(inputProject) {
   // coexist with an abandoned, even invalid, internal analysis.
   const formal = await readCurrentFormalAssets(project.projectRoot);
   const external = await readIdentityJson(project.projectRoot, storage.externalAssetRegistration);
+  if (external.exists && !formal) throw Object.assign(new Error('外部资产表登记对应的正式清单缺失，请恢复该清单。'),
+    { code: 'FORMAL_ASSETS_STATE_INVALID', status: 409 });
   if (external.exists && formal) {
     const assets = await readExternal(project, formal);
     return { schemaVersion: 1, projectId: project.projectId, sourceKind: 'external',
