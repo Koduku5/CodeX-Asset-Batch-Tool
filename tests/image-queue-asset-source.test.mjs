@@ -13,6 +13,8 @@ import {
 } from '../engine/scripts/lib/image_queue_asset_source.mjs';
 import { CURRENT_FORMAL_ASSETS_VERSION, createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 
+import { resolveImageQueueAssetSource } from '../engine/scripts/lib/image_queue_build_source.mjs';
+
 const sheets = ['角色', '生物', '群演', '场景', '道具'];
 const registration = {
   version: 1,
@@ -146,4 +148,37 @@ test('selected asset workbook source is compacted into the queue and restored on
   assert.deepEqual(restored.recordsBySheet.get('角色'), [{
     assetId: 'CHAR-001-EP1', assetName: '林舟', productionNotes: '雨夜，半身像，冷色侧光', rowNumber: 2
   }]);
+});
+
+
+test('every new preparation mode reads current formal publication, never the previous temporary source', async (context) => {
+  const cache = await mkdtemp(path.join(os.tmpdir(), 'ka-current-formal-preparation-'));
+  context.after(() => rm(cache, { recursive: true, force: true }));
+  const previousQueue = { assetTableSource: { invalidOldBinding: true }, items: [] };
+  const modes = [{}, { apiPromptMode: true }, { freezeCandidateMode: true },
+    { scopeEnvironmentMode: true }, { referenceRedrawMode: true, apiPromptMode: true }];
+  for (const mode of modes) {
+    await assert.rejects(resolveImageQueueAssetSource({
+      ...mode, previousQueue, cacheDir: cache, sheetOrder: sheets
+    }));
+  }
+  await writeFormalAssets(cache, [{
+    assetId: 'CHAR-010-EP2', category: 'characters', assetName: '人工表已改名称',
+    scriptSetting: '', appearanceCount: 1, sourceOrder: 1, productionNotes: '手工核对后的制作说明'
+  }]);
+  await writeFile(path.join(cache, '外部资产注册.json'), JSON.stringify(externalAssetRegistrationBinding(registration)));
+  for (const mode of modes) {
+    const source = await resolveImageQueueAssetSource({
+      ...mode, previousQueue, cacheDir: cache, sheetOrder: sheets
+    });
+    assert.equal(source.assetTableSource, undefined);
+    assert.equal(source.assetRegistration.source, 'external-workbook');
+    assert.deepEqual(source.recordsBySheet.get('角色').map(({ assetId, assetName, productionNotes }) =>
+      ({ assetId, assetName, productionNotes })), [{
+      assetId: 'CHAR-010-EP2', assetName: '人工表已改名称', productionNotes: '手工核对后的制作说明'
+    }]);
+  }
+  await assert.rejects(resolveImageQueueAssetSource({
+    assetTableSourceMode: true, cacheDir: cache, sheetOrder: sheets
+  }), /已取消临时资产表直建队列/u);
 });
