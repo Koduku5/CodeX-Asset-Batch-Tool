@@ -60,7 +60,7 @@ test('ordinary narrative conversations do not force unrelated characters into on
   });
   const events = candidates.slice(1).map((candidate, index) => ({
     eventId: `event-${index}`, episodeIndex: 1, sourceFingerprint: 'a'.repeat(64), summary: '两人交谈', participants: [],
-    evidence: [{ sceneIndex: index + 1, sourceSpan: { startByte: 0, endByte: 60 },
+    evidence: [{ sceneIndex: index + 1, sourceSpan: { startByte: index * 2000, endByte: index * 2000 + 1000 },
       text: `${candidates[index].entity.name}与${candidate.entity.name}交谈，各自讨论自己的安排。` }]
   }));
   const tasks = buildRelatedMatchTasks(candidates, null, 64000, events);

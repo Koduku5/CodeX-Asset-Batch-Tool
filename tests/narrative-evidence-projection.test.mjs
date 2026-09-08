@@ -25,8 +25,9 @@ const longScript = () => {
       keyEvidence: [facts[0]], occurrenceFacts: facts };
     candidates.push(candidate);
     results.push({ episodeIndex: ep, candidates: [candidate], checkpoints: [{ category: 'narrative',
-      narrativeEvents: [{ eventId: `EVENT-${ep}`, episodeIndex: ep, sourceFingerprint: document.sourceFingerprint,
-        summary: '小明检查房屋', participants: [], evidence: [facts[0]] }] }] });
+      narrativeEvents: facts.map((fact, index) => ({ eventId: `EVENT-${ep}-${index}`, episodeIndex: ep,
+        sourceFingerprint: document.sourceFingerprint, summary: '小明检查房屋',
+        participants: [{ name: '小明', role: '检查房屋', evidence: [fact] }], evidence: [fact] })) }] });
   }
   const operation = { type: 'group', category: 'characters', identityCandidateId: 'C-1',
     candidateIds: candidates.map((candidate) => candidate.candidateId), referenceCandidateId: 'C-1',
@@ -54,10 +55,16 @@ test('long-series appearances stay complete while matching and importance carry 
   assert.equal(matching.metrics.pendingCount, 0);
   const data = buildNarrativeInput(document, results, [operation]);
   assert.equal(data.forms[0].evidenceIds.length, 30);
+  assert.equal(data.events.length, 150);
+  const assessedEvents = new Set();
+  let distantEventsCompared = false;
   let assessments = 0;
   const assessed = await assessNarrativeEntity({ ...data, evidence: [...data.evidence.values()],
     sourceFingerprint: document.sourceFingerprint, entityId: 'C-1', runTurn: async (input) => {
       assessments++;
+      input.events.forEach((event) => assessedEvents.add(event.eventId));
+      const pair = new Set([...input.directEvents, ...input.events].map((event) => event.eventId));
+      distantEventsCompared ||= pair.has('EVENT-1-0') && pair.has('EVENT-30-4');
       return { assessments: input.forms.map((form) => ({ formId: form.formId, status: 'assessed',
         level: 'general', reason: '原文支持日常行动', tags: [], focus: '', evidenceIds: [form.evidenceIds[0]] })),
       links: [], requestedSceneIds: [] };
@@ -65,6 +72,8 @@ test('long-series appearances stay complete while matching and importance carry 
   assert.ok(assessments > 0);
   assert.equal(assessed.assessments[0].importance.status, 'assessed');
   assert.deepEqual(assessed.failures, []);
+  assert.equal(assessedEvents.size, 150, 'importance must still receive every narrative event');
+  assert.ok(distantEventsCompared, 'early setup and late consequence must share a valid comparison request');
   assert.equal(Object.keys(packCandidateEvidence(candidates).evidence).length, 150, 'durable series evidence keeps all occurrences');
   const display = workbenchEvidence({ asset: { candidateIds: operation.candidateIds }, candidates, document, catalog: null });
   assert.equal(display.occurrences.length, 150);
@@ -89,4 +98,19 @@ test('workbench shows visual key evidence separately from actual appearances and
     candidates: [{ ...candidate, keyEvidence: [{ ...visualQuote, text: '不属于原文的造型设定' }] }] });
   assert.equal(altered.scriptEvidence.length, 1);
   assert.equal(altered.scriptEvidence[0].text, candidate.entity.evidence[0].text);
+});
+
+test('matching retains participant-only identity context and excludes name-only ordinary events', () => {
+  const { candidates } = longScript();
+  const candidate = candidates[0];
+  const event = { eventId: 'participant-context', episodeIndex: 1, sourceFingerprint: candidate.sourceFingerprint,
+    summary: '身份相关上下文', evidence: [candidate.occurrenceFacts[4]],
+    participants: [{ name: '另一称呼', role: '提供身份信息', evidence: [candidate.keyEvidence[0]] }] };
+  const ordinary = { ...event, eventId: 'name-only', participants: [
+    { name: '小明', role: '普通行动', evidence: [candidate.occurrenceFacts[4]] }] };
+  const wrongSource = { ...event, eventId: 'wrong-source', sourceFingerprint: 'b'.repeat(64) };
+  const input = buildRelatedMatchTasks([candidate], null, 64000, [event, ordinary, wrongSource])[0].input;
+  assert.deepEqual(input.narrativeEvents.map((item) => item.eventId), ['participant-context']);
+  const participant = input.narrativeEvents[0].participants[0];
+  assert.equal(input.texts[input.evidence[participant.evidenceIds[0]].textId], candidate.keyEvidence[0].text);
 });
