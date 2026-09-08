@@ -1,0 +1,13 @@
+{
+  "widths": [
+    1130,
+    1052,
+    600
+  ],
+  "noHorizontalOverflow": true,
+  "coverFallbacks": 3,
+  "shiftRangeCount": 3,
+  "emptyFooterAbsent": true,
+  "selectedActions": true,
+  "errors": []
+}
