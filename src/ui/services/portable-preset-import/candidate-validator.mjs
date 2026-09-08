@@ -11,6 +11,7 @@ import {
   validateRouteModule,
 } from '../route-module-workbench.mjs';
 import { routeTargetFieldsFromTemplateDrafts } from '../../features/prompt-studio/templates/template-drafts.mjs';
+import { validateDerivationPresets } from '../../../shared/derivation-preset-contract.mjs';
 import { PortablePresetImportError, portablePresetIssue } from './issues.mjs';
 import {
   createShapeInspector,
@@ -63,6 +64,8 @@ export function validatePortablePresetCandidate(raw, {
   inspectPresetScalars(raw, basePath, inspector);
   inspectPortableTemplates(raw.templates, `${basePath}.templates`, inspector);
   inspectPortableModules(raw.modules, `${basePath}.modules`, inspector);
+  try { validateDerivationPresets(raw.derivationPresets); }
+  catch (error) { issues.push(...semanticIssues(error, context, `${basePath}.derivationPresets`)); }
   if (issues.length !== before) return null;
 
   let templates;
@@ -111,5 +114,6 @@ export function validatePortablePresetCandidate(raw, {
     }
   }
   if (issues.length !== before) return null;
-  return { id: raw.id, name: raw.name, revision: raw.revision, source: raw.source, updatedAt: raw.updatedAt, templates, modules };
+  return { id: raw.id, name: raw.name, revision: raw.revision, source: raw.source, updatedAt: raw.updatedAt, templates, modules,
+    ...(Object.hasOwn(raw, 'derivationPresets') ? { derivationPresets: validateDerivationPresets(raw.derivationPresets) } : {}) };
 }

@@ -49,6 +49,7 @@ test("Prompt Studio loads each visited page once and suspends it behind a shared
     "@/features/prompt-studio/templates/template-studio",
     "@/features/prompt-studio/routes/route-studio",
     "@/features/prompt-studio/validation/validation-studio",
+    "@/features/prompt-studio/presets/derivation-presets-studio",
   ]
   assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, lazyEntries.length)
   for (const entry of lazyEntries) {
@@ -56,9 +57,9 @@ test("Prompt Studio loads each visited page once and suspends it behind a shared
   }
   assert.match(drawer, /const \[visitedTabs, setVisitedTabs\][\s\S]*setVisitedTabs\(\(current\) => current\[value\]/u)
   assert.match(drawer, /normalizedTab[\s\S]*setVisitedTabs\(\(current\) => current\[normalizedTab\]/u)
-  assert.equal((drawer.match(/<TabsContent[^>]*forceMount/gu) ?? []).length, 3)
-  assert.equal((drawer.match(/data-\[state=inactive\]:hidden/gu) ?? []).length, 3)
-  assert.equal((drawer.match(/fallback=\{<FeaturePageSkeleton \/>\}/gu) ?? []).length, 3)
+  assert.equal((drawer.match(/<TabsContent[^>]*forceMount/gu) ?? []).length, lazyEntries.length)
+  assert.equal((drawer.match(/data-\[state=inactive\]:hidden/gu) ?? []).length, lazyEntries.length)
+  assert.equal((drawer.match(/fallback=\{<FeaturePageSkeleton \/>\}/gu) ?? []).length, lazyEntries.length)
   assert.match(primitives, /export function FeaturePageSkeleton/u)
   assert.doesNotMatch(drawer, /本次批量|GenerationWorkspace|value="batch"/u)
   assert.match(drawer, /<LazyRouteStudio[\s\S]{0,160}active=\{open && normalizedTab === "routes"\}/u)

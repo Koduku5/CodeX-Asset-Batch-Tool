@@ -54,7 +54,7 @@ function decodeState(value, fileName, issues) {
     const basePath = `presets[${presetIndex}]`;
     const presetInspector = createShapeInspector(context, issues);
     const keys = version === 2 ? LEGACY_V2_PRESET_KEYS : CURRENT_PRESET_KEYS;
-    const optionalKeys = version === 2 ? ['templates'] : [];
+    const optionalKeys = version === 2 ? ['templates', 'derivationPresets'] : ['derivationPresets'];
     if (!presetInspector.exactObject(raw, keys, optionalKeys, basePath)) return;
     if (ids.has(raw.id)) {
       issues.push(portablePresetIssue({ ...context, code: 'DUPLICATE_PRESET_ID', path: `${basePath}.id`, message: `预设 ID ${raw.id} 重复` }));
@@ -95,7 +95,7 @@ function decodePackage(value, fileName, issues) {
   }
   const before = issues.length;
   const inspector = createShapeInspector(context, issues);
-  if (!inspector.exactObject(value, PACKAGE_KEYS, [], '$')) return [];
+  if (!inspector.exactObject(value, PACKAGE_KEYS, ['derivationPresets'], '$')) return [];
   if (value.kind !== ROUTE_PRESET_PACKAGE_KIND) inspector.add('INVALID_PACKAGE_KIND', 'kind', '不是 KA Prompt 整套预设包');
   if (value.formatVersion !== 1) inspector.add('UNSUPPORTED_PRESET_PACKAGE_VERSION', 'formatVersion', `不支持整套预设包版本 ${String(value.formatVersion)}`);
   inspector.exactObject(value.preset, ['id', 'name', 'revision'], [], 'preset');
@@ -117,6 +117,7 @@ function decodePackage(value, fileName, issues) {
     updatedAt: value.exportedAt,
     templates: clone(value.templates),
     modules: clone(value.modules),
+    ...(Object.hasOwn(value, 'derivationPresets') ? { derivationPresets: clone(value.derivationPresets) } : {}),
   } : null;
   if (!candidate) return [];
   const preset = validatePortablePresetCandidate(candidate, { basePath: 'preset', fileName, presetIndex: 0, presetId }, issues);

@@ -1,4 +1,5 @@
 import type { JsonRecord } from "@/lib/app-types"
+import { initialDerivationPresets, validateDerivationPresets } from "../../../../shared/derivation-preset-contract.mjs"
 import {
   normalizeRouteModule,
   routeModulesEqual,
@@ -25,6 +26,7 @@ export const ACTIVE_PRESET_STORAGE_KEY = "ka-prompt-studio.active-route-preset.v
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 export type RouteModule = JsonRecord
+export type DerivationPreset = { id: string; version: number; title: string; instruction: string; outputPurpose: string; aspectRatio: string }
 
 export type RoutePreset = {
   id: string
@@ -34,6 +36,7 @@ export type RoutePreset = {
   updatedAt: string
   templates: unknown
   modules: RouteModule[]
+  derivationPresets?: DerivationPreset[]
 }
 
 export type PendingPortablePresetImport = {
@@ -63,7 +66,7 @@ export function makeInitialPresets(
   updatedAt: string,
 ): RoutePreset[] {
   return [
-    { id: "workspace", name: "本机工作设置", revision: 1, source: "本机", updatedAt, templates: legacyTemplates, modules: clone(registered) },
+    { id: "workspace", name: "本机工作设置", revision: 1, source: "本机", updatedAt, templates: legacyTemplates, modules: clone(registered), derivationPresets: initialDerivationPresets() as DerivationPreset[] },
   ]
 }
 
@@ -96,6 +99,7 @@ export function validatePromptPresetPersistence(presets: RoutePreset[], activePr
     if (typeof preset.updatedAt !== "string" || preset.updatedAt.length > MAX_PROMPT_PRESET_UPDATED_AT_LENGTH) return "预设更新时间无效"
     if (!preset.templates || typeof preset.templates !== "object" || Array.isArray(preset.templates) || !Array.isArray(preset.modules)) return "预设内容结构无效"
     ids.add(preset.id)
+    try { validateDerivationPresets(preset.derivationPresets) } catch (error) { return error instanceof Error ? error.message : "衍生预设无效" }
   }
   try {
     const serialized = JSON.stringify({ version: 1, activePresetId, presets })
@@ -112,6 +116,7 @@ export function routePresetModulesEqual(left: RoutePreset, right: RoutePreset) {
   const rightModules = [...right.modules].sort((a, b) => String(a.id).localeCompare(String(b.id)))
   return leftModules.every((entry, index) => routeModulesEqual(entry, rightModules[index]))
     && JSON.stringify(canonicalJson(left.templates)) === JSON.stringify(canonicalJson(right.templates))
+    && JSON.stringify(canonicalJson(left.derivationPresets ?? [])) === JSON.stringify(canonicalJson(right.derivationPresets ?? []))
 }
 
 export function canonicalJson(value: any): any {
