@@ -53,11 +53,11 @@ export function ProductionStageControl({ production, busy, hasUnsaved, onGenerat
   const running = production.phase === "generating"
   const percentage = production.progress.total ? Math.min(100, 100 * production.progress.completed / production.progress.total) : 0
   const retry = production.phase !== "review"
-  const canRun = retry ? production.canRetry : production.canGenerate
+  const canRun = retry ? production.canGenerate || production.canRetry : production.canGenerate
   return <section className="shrink-0 space-y-2 border-t bg-card/80 px-4 py-3 sm:px-6" aria-label="制作内容阶段">
     <div className="flex flex-wrap items-center justify-between gap-3"><div className="space-y-1"><p className="flex items-center gap-2 text-sm font-medium">{running ? <LoaderCircle className="size-4 animate-spin" /> : production.progress.failed ? <AlertCircle className="size-4" /> : production.phase === "review" ? <FileText className="size-4" /> : <Check className="size-4" />}{running ? "正在生成世界观与制作说明" : production.phase === "review" ? "核对完成后，生成制作内容" : "制作内容核对"}</p>
       <p className="text-xs text-muted-foreground">{production.phase === "review" ? "生成后继续查看和修改，当前不会锁定队列或导出资产表。" : `已完成 ${production.progress.completed} / ${production.progress.total}${production.progress.failed ? ` · 失败 ${production.progress.failed}` : ""}；已有成功内容和手动修改会保留。`}</p></div>
-      {!running && (production.phase === "review" || canRun) && <Button disabled={busy || hasUnsaved || !canRun} onClick={onGenerate}>{retry ? production.progress.failed ? "重试失败及补充缺失内容" : "补充缺失制作内容" : "生成世界观及制作说明"}</Button>}
+      {!running && (production.phase === "review" || canRun) && <Button disabled={busy || hasUnsaved || !canRun} onClick={onGenerate}>{retry ? production.progress.failed ? "重试失败及补充缺失内容" : production.error ? "核对并重试制作内容" : "补充缺失制作内容" : "生成世界观及制作说明"}</Button>}
     </div>
     {running && <progress aria-label="制作内容生成进度" className="h-1.5 w-full accent-primary" max={100} value={percentage} />}
     {production.blockedReason && <p className="text-xs text-muted-foreground">{production.blockedReason}</p>}

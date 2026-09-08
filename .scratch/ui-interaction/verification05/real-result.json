@@ -1,0 +1,43 @@
+{
+  "passed": true,
+  "backend": "actual route, operations and disk stores; deterministic model runners",
+  "worldCalls": 1,
+  "noteCalls": 2,
+  "mergeRetainedManualNotes": true,
+  "reopenRetainedFullContent": true,
+  "reuseReadOnly": true,
+  "noSealOrFormalPublish": true,
+  "dimensions": [
+    {
+      "viewport": 1291,
+      "document": 1291,
+      "dialogs": [
+        {
+          "width": 1291,
+          "scroll": 1291
+        }
+      ]
+    },
+    {
+      "viewport": 1052,
+      "document": 1052,
+      "dialogs": [
+        {
+          "width": 1052,
+          "scroll": 1052
+        }
+      ]
+    },
+    {
+      "viewport": 600,
+      "document": 600,
+      "dialogs": [
+        {
+          "width": 600,
+          "scroll": 600
+        }
+      ]
+    }
+  ],
+  "errors": []
+}
