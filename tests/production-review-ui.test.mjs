@@ -36,7 +36,8 @@ test('review UI renders saved opposing evidence completely without guessing anot
     assert.equal(html.includes('无关同名角色'), false, 'only backend sides enter the comparison');
     assert.equal(html.includes('锁定出图队列'), false);
     assert.equal(html.includes('生成世界观'), false);
-    const candidateSide = { ...review.cases[0].sides[0], draftAssetId: null, key: 'unbound-side' };
+    const candidateSide = { ...review.cases[0].sides[0], draftAssetId: null, key: 'unbound-side', evidenceUnavailableReason: '来源尚无可定位原文' };
+    assert.equal(reviewSideAsset(candidateSide, assets).evidenceUnavailableReason, '来源尚无可定位原文');
     assert.equal(reviewSideAsset(candidateSide, assets).productionNotes, '', 'unbound counterpart does not inherit similarly named asset content');
 
     const single = structuredClone(review);

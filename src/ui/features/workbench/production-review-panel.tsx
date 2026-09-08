@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge"
 import { AssetDetails } from "./production-workbench-evidence"
 import type { ProductionWorkbenchAsset, ProductionReview, ReviewMutation, ReviewSide } from "./production-workbench-types"
 
-const conflictNames: Record<string, string> = { identity: "身份待确认", visual: "造型待确认", name: "名称待确认", category: "类别待确认", entity: "实体归属待确认", alias: "别名待确认", duplicate: "可能重复", cross_season: "复用匹配待确认" }
+const conflictNames: Record<string, string> = { identity: "身份待确认", visual: "造型待确认", visual_form: "造型待确认", name: "名称待确认", category: "类别待确认", entity: "实体归属待确认", alias: "别名待确认", duplicate: "可能重复", cross_season: "复用匹配待确认" }
 export function reviewSideAsset(side: ReviewSide, assets: ProductionWorkbenchAsset[]): ProductionWorkbenchAsset {
   const current = side.draftAssetId ? assets.find((asset) => asset.draftAssetId === side.draftAssetId) : null
   return { key: side.key, assetId: current?.assetId ?? null, draftAssetId: side.draftAssetId,
@@ -14,7 +14,7 @@ export function reviewSideAsset(side: ReviewSide, assets: ProductionWorkbenchAss
     isReuse: current?.isReuse ?? false, productionNotes: current?.productionNotes ?? "",
     scriptSetting: side.scriptSetting, occurrences: side.occurrences, scriptEvidence: side.scriptEvidence,
     importance: side.importance, importanceEvidence: side.importanceEvidence,
-    evidenceUnavailableReason: current?.evidenceUnavailableReason ?? null, candidateIds: side.candidateIds,
+    evidenceUnavailableReason: side.evidenceUnavailableReason ?? current?.evidenceUnavailableReason ?? null, candidateIds: side.candidateIds,
     identity: current?.identity, candidates: current?.candidates,
   }
 }
