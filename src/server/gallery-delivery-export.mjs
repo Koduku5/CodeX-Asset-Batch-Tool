@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, realpath, mkdir, writeFile, unlink, rmdir } from 'node:fs/promises';
+import { lstat, realpath, mkdir, open, unlink, rmdir } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fail } from './gallery/errors.mjs';
 
@@ -78,7 +78,8 @@ export async function exportGalleryDelivery({ projectId, projectName, gallerySer
       if (bytes.length !== file.size || hash(bytes) !== file.sha256) fail('GALLERY_EXPORT_SOURCE_CHANGED', `图库原图发生变化：${basename(file.relativePath)}`, { status: 409 });
       const path = join(target, file.relativePath);
       await assertDirectory(parent); await assertDirectory(target); await assertDirectory(dirname(path));
-      await writeFile(path, bytes, { flag: 'wx' }); createdFiles.push(path);
+      const handle = await open(path, 'wx'); createdFiles.push(path);
+      try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
     }
   } catch (error) {
     // Only remove this invocation's known files and empty directories; never recursively delete user content.
