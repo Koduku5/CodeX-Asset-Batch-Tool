@@ -23,7 +23,11 @@ export function assertReviewSeriesIdentity(identity, category, choices) {
     fail('SERIES_ENTITY_INVALID', '实体不属于当前已确认的系列来源');
   }
   if (identity.decision === 'reuse' && !choices.visuals.some((item) => item.visualId === identity.visualId
-    && item.version === identity.visualVersion && item.entityId === identity.entityId)) {
+    && item.version === identity.visualVersion && item.entityId === identity.entityId && !item.retired)) {
     fail('SERIES_VISUAL_INVALID', '复用视觉或版本不属于所选实体');
+  }
+  if (identity.referenceVisualId && !choices.visuals.some((item) => item.visualId === identity.referenceVisualId
+    && item.version === identity.referenceVisualVersion && item.entityId === identity.entityId && !item.retired)) {
+    fail('SERIES_REFERENCE_INVALID', '参考造型或版本不属于所选实体的已确认来源');
   }
 }

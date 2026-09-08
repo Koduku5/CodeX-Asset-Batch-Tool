@@ -12,6 +12,12 @@ const stableStyleId = (...parts) => `style-${createHash('sha256').update(JSON.st
 
 export const reviewedFormalReference = (identity, frozenSnapshot) => {
   if (identity?.decision !== 'new' || !identity.entityId) return {};
+  if (identity.referenceVisualId) {
+    const reference = (frozenSnapshot?.visuals ?? []).find((item) => item.visualId === identity.referenceVisualId
+      && item.version === identity.referenceVisualVersion && item.entityId === identity.entityId && !item.retired);
+    return reference ? { referenceVisualId: reference.visualId, referenceVisualVersion: reference.version, referenceUnresolved: false }
+      : { referenceVisualId: null, referenceUnresolved: true };
+  }
   const defaults = (frozenSnapshot?.visuals ?? []).filter((item) =>
     item.entityId === identity.entityId && item.isDefault === true && !item.retired);
   return { referenceVisualId: defaults.length === 1 ? defaults[0].visualId : null,

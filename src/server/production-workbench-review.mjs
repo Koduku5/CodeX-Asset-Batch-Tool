@@ -1,4 +1,5 @@
 import { workbenchEvidence } from './production-workbench-evidence.mjs';
+import { projectIdentityReviewCases } from './screenplay-pipeline/identity-review-service.mjs';
 
 export const unavailableWorkbenchReview = () => ({ canEdit: false, canInitialize: false, sourceRevision: null, canUndo: false,
   cases: [], entityTargets: [] });
@@ -8,10 +9,11 @@ export function projectWorkbenchReview({ draft, unsealed, source, assets, frozen
   const byId = new Map(source.candidates.map((candidate) => [candidate.candidateId, candidate]));
   const activeIds = new Set(unsealed.flatMap((asset) => asset.candidateIds));
   const resolved = new Set(draft?.resolvedConflictIds ?? []);
+  const sourceCases = projectIdentityReviewCases(source.partition, byId);
   const cases = unsealed.flatMap((asset) => {
     const groups = source.partition.groups.filter((group) => group.candidateIds.some((id) => asset.candidateIds.includes(id)));
-    const conflictTypes = [...new Set(groups.flatMap((group) => group.reviewReasons.filter((type) =>
-      !resolved.has(`review-${group.groupId}::${type}`)))
+    const conflictTypes = [...new Set(sourceCases.filter((item) => item.candidateIds.some((id) => asset.candidateIds.includes(id)))
+      .flatMap((item) => item.conflictTypes.filter((type) => !resolved.has(`${item.caseId}::${type}`)))
       .concat(asset.identity?.decision === 'pending' ? ['identity', 'visual_form'] : []))];
     if (!conflictTypes.length && !asset.comparisonCandidateIds?.length) return [];
     const ids = [...new Set([...asset.candidateIds, ...groups.flatMap((group) => group.candidateIds),
@@ -62,7 +64,8 @@ export function projectWorkbenchReview({ draft, unsealed, source, assets, frozen
       .map((visual) => ({ visualId: visual.visualId, visualVersion: visual.version, assetName: visual.name,
         scriptSetting: visual.scriptSetting ?? '', productionNotes: visual.productionNotes ?? '', isDefault: Boolean(visual.isDefault) })) }));
   return { canEdit: !sealed && Boolean(draft), canInitialize: !sealed && !draft
-      && source.episodeResultCount === source.document.episodes.length,
+      && source.episodeResultCount === source.document.episodes.length && activeIds.size === byId.size
+      && [...activeIds].every((id) => byId.has(id)),
     sourceRevision: draft ? { revisionId: draft.revisionId, draftHash: draft.draftHash } : null,
     canUndo: !sealed && Boolean(draft && (Object.hasOwn(draft, 'undoReference') ? draft.undoReference : draft.parentReference)),
     cases: sealed ? [] : cases, entityTargets: [...local.values(), ...historical] };

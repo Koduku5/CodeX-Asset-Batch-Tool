@@ -7,6 +7,7 @@ import { createWorkbenchFixture } from './fixtures/production-workbench.mjs';
 import { readProductionWorkbench } from '../src/server/production-workbench-service.mjs';
 import { applyIdentityReviewCommand } from '../src/server/screenplay-pipeline/identity-review-service.mjs';
 import { readScreenplayPipelineState } from '../src/server/screenplay-pipeline/state-store.mjs';
+import { reviewedFormalReference } from '../src/server/gallery/modern-formal-identity.mjs';
 
 test('review persists actual comparison targets and edits entity/form relationships with atomic undo and immutable sources', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-workbench-review-'));
@@ -77,6 +78,9 @@ test('review persists actual comparison targets and edits entity/form relationsh
   const compared = await apply({ type: 'compare', draftAssetId: black.draftAssetId, otherDraftAssetId: white.draftAssetId });
   assert.ok(compared.review.cases.some((item) => item.sides.some((side) => side.assetName === white.assetName)));
   assert.deepEqual((await read()).review.cases, compared.review.cases);
+  const comparisonDecided = await apply({ type: 'assign_entity', draftAssetId: black.draftAssetId, targetDraftAssetId: white.draftAssetId });
+  assert.equal(comparisonDecided.review.cases.some((item) => item.caseId === `workbench-${black.draftAssetId}`), false);
+  assert.deepEqual((await undo()).review.cases, compared.review.cases);
   assert.deepEqual((await undo()).assets, beforeCompare.assets);
 
   for (const command of [
@@ -96,6 +100,22 @@ test('review persists actual comparison targets and edits entity/form relationsh
   assert.equal(deleted.assets.some((asset) => asset.key === reused.key), false);
   const restored = await undo();
   assert.equal(restored.assets.find((asset) => asset.key === reused.key).isReuse, true);
+  const oldEntity = restored.review.entityTargets.find((target) => target.entityId === reused.identity.entityId && target.visuals.length);
+  const oldVisual = oldEntity.visuals[0];
+  await apply({ type: 'assign_entity', draftAssetId: white.draftAssetId, entityId: oldEntity.entityId });
+  const referenced = await apply({ type: 'set_reference', draftAssetId: white.draftAssetId,
+    visualId: oldVisual.visualId, visualVersion: oldVisual.visualVersion });
+  const explicit = referenced.assets.find((asset) => asset.key === white.key).identity;
+  assert.equal(explicit.referenceVisualId, oldVisual.visualId);
+  assert.equal(explicit.referenceVisualVersion, oldVisual.visualVersion);
+  assert.deepEqual(reviewedFormalReference(explicit, await library.read(series.seriesId)), {
+    referenceVisualId: oldVisual.visualId, referenceVisualVersion: oldVisual.visualVersion, referenceUnresolved: false });
+  await assert.rejects(applyIdentityReviewCommand({ projectRoot: project.projectRoot, document, sourceRevision: revision,
+    operationId: `wrong-reference-${++operation}`, command: { type: 'set_reference', draftAssetId: white.draftAssetId,
+      visualId: oldVisual.visualId, visualVersion: oldVisual.visualVersion + 1 } }), { code: 'SERIES_REFERENCE_INVALID' });
+  const cleared = await apply({ type: 'set_reference', draftAssetId: white.draftAssetId, visualId: '', visualVersion: 0 });
+  assert.equal(cleared.assets.find((asset) => asset.key === white.key).identity.referenceVisualId, undefined);
+  assert.deepEqual((await undo()).assets.find((asset) => asset.key === white.key).identity, explicit);
   assert.deepEqual(await readFile(join(await library.path(series.seriesId), 'library.json')), originalLibrary);
   if (process.env.KA_KEEP_REVIEW_FIXTURE) console.log(JSON.stringify({ reviewFixture: root, projectId: project.projectId,
     softwareRoot: fixture.workspace.softwareRoot, engineRoot: join(root, 'engine') }));

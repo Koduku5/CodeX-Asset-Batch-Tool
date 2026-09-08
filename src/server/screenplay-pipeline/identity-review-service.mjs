@@ -103,6 +103,7 @@ const unresolvedCases = (partition, candidateById) => {
 };
 
 const conflictId = (caseId, conflictType) => `${caseId}::${conflictType}`;
+export { unresolvedCases as projectIdentityReviewCases };
 
 const pendingBindings = (revision, partition, candidateById) => partition.groups.some((group) => group.identity)
   ? revision.assets.filter((asset) => !asset.identity || asset.identity.decision === 'pending').map((asset) => ({
@@ -197,6 +198,23 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
     }
     touchedCandidateIds = [...asset.candidateIds];
     resolvedConflictTypes = command.identity.decision === 'pending' ? [] : ['identity', 'visual_form'];
+  } else if (exactKeys(command, ['type', 'draftAssetId', 'visualId', 'visualVersion']) && command.type === 'set_reference') {
+    const asset = requireAsset(assets, command.draftAssetId);
+    if (asset.identity?.decision !== 'new' || !asset.identity.entityId) {
+      fail('IDENTITY_REVIEW_COMMAND_INVALID', '仅已确认历史实体的本季新造型可选择参考');
+    }
+    const identity = structuredClone(asset.identity);
+    delete identity.referenceVisualId;
+    delete identity.referenceVisualVersion;
+    if (command.visualId !== '' || command.visualVersion !== 0) {
+      identity.referenceVisualId = command.visualId;
+      identity.referenceVisualVersion = command.visualVersion;
+    }
+    if (!validAssetIdentity(identity)) fail('IDENTITY_REVIEW_COMMAND_INVALID', '参考造型关系字段无效');
+    assertReviewSeriesIdentity(identity, asset.category, choices);
+    asset.identity = identity;
+    touchedCandidateIds = [];
+    resolvedConflictTypes = [];
   } else if (exactKeys(command, ['assetName', 'draftAssetId', 'type']) && command.type === 'rename') {
     const asset = requireAsset(assets, command.draftAssetId);
     assertReuseWritable(asset);
@@ -349,6 +367,12 @@ export const applyIdentityReviewCommand = async ({
     assertCompleteOwnership(source, authority.candidateIds);
     const choices = await readReviewSeriesSource(projectRoot, document);
     const changed = applyCommand(source, command, operationId, authority.candidateById, choices);
+    if (changed.resolvedConflictTypes.some((type) => ['identity', 'visual_form'].includes(type))) {
+      for (const asset of changed.assets) {
+        if ([...asset.candidateIds, ...(asset.comparisonCandidateIds ?? [])]
+          .some((id) => changed.touchedCandidateIds.includes(id))) delete asset.comparisonCandidateIds;
+      }
+    }
     assertCompleteOwnership(changed, authority.candidateIds);
     const resolvedConflictIds = new Set(source.resolvedConflictIds);
     for (const reviewCase of unresolvedCases(authority.partition, authority.candidateById)) {
