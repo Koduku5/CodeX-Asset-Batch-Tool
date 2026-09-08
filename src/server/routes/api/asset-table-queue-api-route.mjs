@@ -1,38 +1,10 @@
-export const handleAssetTableQueueApiRoute = async ({
-  request,
-  response,
-  pathname,
-  services,
-  context,
-  withBatchConfigurationMutation
-}) => {
-  const match = pathname.match(/^\/api\/projects\/([^/]+)\/asset-table-queue$/u);
-  if (!match) return false;
-  const {
-    HttpError, PipelineTaskRunnerError, decodeUploadFilename, requireMethod,
-    sendJson, serviceHttpError, validateExternalAssetWorkbookUploadLength
-  } = context;
-  if (!services.assetTableQueueService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
-  requireMethod(request, 'PUT');
-  validateExternalAssetWorkbookUploadLength(request);
-  const projectId = match[1];
-  await services.ensureReady();
-  await services.projectIndex.resolveProject(projectId);
-  let result;
-  try {
-    result = await withBatchConfigurationMutation(projectId, () => (
-      services.assetTableQueueService.buildFromWorkbook({
-        projectId,
-        filename: decodeUploadFilename(request),
-        stream: request
-      })
-    ));
-  } catch (error) {
-    if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) {
-      throw error;
-    }
-    throw serviceHttpError(error);
-  }
-  sendJson(response, 201, { ok: true, data: result });
-  return true;
+// Keep a clear response for old clients without accepting a second production source.
+export const handleAssetTableQueueApiRoute = async ({ request, pathname, context }) => {
+  if (!/^\/api\/projects\/([^/]+)\/asset-table-queue$/u.test(pathname)) return false;
+  context.requireMethod(request, 'PUT');
+  throw new context.HttpError(
+    410,
+    'ASSET_TABLE_QUEUE_RETIRED',
+    '已取消临时资产表直建队列；请从监听页面导入外部资产表，或锁定核对后的出图队列，再配置出图'
+  );
 };

@@ -46,21 +46,12 @@ export const createProjectControlAssetTableClient = (dependencies) => {
       registration: Object.freeze({ ...result.value })
     });
   };
-  const queueDto = (value) => {
-    const result = commonQueueReceipt(value, 'queue', 'assetTableQueue', dependencies);
-    return Object.freeze({
-      projectId: result.projectId,
-      queue: Object.freeze({ ...result.value })
-    });
-  };
-  const upload = async ({ client, requestedProjectId, file, queue }) => {
+  const upload = async ({ client, requestedProjectId, file }) => {
     const id = projectId(requestedProjectId);
     const source = workbookInput(file, fail, maximumBytes);
-    const endpoint = queue ? 'asset-table-queue' : 'asset-queue-registration';
-    const label = queue ? 'buildQueueFromAssetTable' : 'registerExternalAssetWorkbook';
     try {
       const result = await client.requestJson(
-        `/api/projects/${encodeURIComponent(id)}/${endpoint}`,
+        `/api/projects/${encodeURIComponent(id)}/asset-queue-registration`,
         {
           method: 'PUT',
           headers: {
@@ -70,29 +61,24 @@ export const createProjectControlAssetTableClient = (dependencies) => {
           },
           body: source.file
         },
-        queue ? queueDto : registrationDto,
-        label
+        registrationDto,
+        'registerExternalAssetWorkbook'
       );
       if (result.projectId !== id) {
-        fail('PROJECT_MISMATCH', queue
-          ? '资产表批量队列结果不属于请求项目'
-          : '资产表注册结果不属于请求项目');
+        fail('PROJECT_MISMATCH', '资产表注册结果不属于请求项目');
       }
       return result;
     } catch (error) {
       throw asTransportError(
         error,
-        queue ? 'BUILD_QUEUE_FROM_ASSET_TABLE_FAILED' : 'REGISTER_EXTERNAL_ASSET_WORKBOOK_FAILED',
-        queue ? '根据资产表建立批量队列失败' : '注册资产表失败'
+        'REGISTER_EXTERNAL_ASSET_WORKBOOK_FAILED',
+        '注册资产表失败'
       );
     }
   };
   return Object.freeze({
     register: (client, input) => upload({
-      client, requestedProjectId: input.projectId, file: input.file, queue: false
-    }),
-    buildQueue: (client, input) => upload({
-      client, requestedProjectId: input.projectId, file: input.file, queue: true
+      client, requestedProjectId: input.projectId, file: input.file
     })
   });
 };
