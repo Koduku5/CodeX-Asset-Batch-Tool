@@ -1,0 +1,50 @@
+✔ base queue contract requires strict scope stages and all identity fingerprints (4.0309ms)
+✔ single-item classification schema binds exact candidates and Prompt placeholder coordinates (0.8797ms)
+✔ fixed queue builder binds the project Prompt Catalog into the child environment (1.091ms)
+✔ fixed queue builder waits for Windows process-tree termination before reporting cancellation (2.7776ms)
+✔ fixed queue builder inherits only the active project execution id (51.9779ms)
+✔ fixed queue builder does not restore execution context from ambient process state (37.5364ms)
+✔ fixed queue builder rejects an invalid inherited execution id (34.262ms)
+✔ classification commits strict matching and rebuilds the formal final queue (47.4147ms)
+✔ a page classification failure commits as an explicit non-cacheable XOR result (56.8842ms)
+✔ final classification rebuild reuses the transaction-start queue and progress baseline (55.8146ms)
+✔ each semantic queue item is isolated in its own Agent request (40.489ms)
+✔ validated single-item results survive interruption and resume only missing pages (100.6461ms)
+✔ a changed classification input invalidates only the corresponding persisted item (95.0934ms)
+✔ classification cache survives successful selected-category switches (335.839ms)
+✔ a new incremental batch revision reuses unchanged semantic classification results (172.6217ms)
+✔ one SHA reference set is visually analyzed once and its neutral observations are reused by multiple assets (205.6352ms)
+✔ an empty condition registry writes one empty selection for every queue key without Agent pages (132.9042ms)
+✔ an item without condition candidates still uses Agent for declared Prompt placeholders (116.2984ms)
+✔ a failed final queue build restores matching, queue and progress byte-for-byte (119.0187ms)
+✔ a failed rollback preserves its journal, snapshots, and lock for an idempotent retry (103.6761ms)
+✔ a stale concurrent classification reader cannot clean the active owner stage (28.6476ms)
+✔ a dead classification process restores its journaled snapshots before a new session (164.5181ms)
+✔ successful service run binds one exact project identity and returns a message-free summary (8.4224ms)
+✔ runner classification failures are passed unchanged to the authoritative commit (0.8759ms)
+✔ availability rejection happens before project lookup or state mutation (0.5807ms)
+✔ deterministic runner failure rolls back the classification transaction (0.6566ms)
+▶ protected recovery evidence is preserved without blind rollback
+  ✔ protectedRecovery (0.5321ms)
+  ✔ outcomeUnknown (0.2797ms)
+  ✔ classificationBusinessCommitted (0.3205ms)
+✔ protected recovery evidence is preserved without blind rollback (1.8533ms)
+✔ a resolved business commit with an invalid summary is never rolled back (0.4768ms)
+✔ project identity change during materialization fails closed before session creation (0.4373ms)
+✔ project identity change while freezing classification scope fails before session creation (0.4504ms)
+✔ scope and candidate reference mismatch is blocked before opening a transaction (0.4057ms)
+✔ candidate reference cursor outside the frozen scope is blocked before opening a transaction (0.3239ms)
+▶ invalid project records and runtime root mismatches fail closed
+  ✔ invalid project record (0.2484ms)
+  ✔ materialized runtime mismatch (0.2507ms)
+✔ invalid project records and runtime root mismatches fail closed (0.8307ms)
+✔ factory rejects missing dedicated SDK dependencies (0.1166ms)
+✔ non-App-Server environments expose a generic unavailable classification seam (0.2362ms)
+ℹ tests 40
+ℹ suites 0
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2063.4941

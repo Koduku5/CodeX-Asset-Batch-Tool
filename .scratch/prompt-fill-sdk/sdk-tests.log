@@ -1,0 +1,55 @@
+✔ application composition prewarms and closes one injected App Server manager (4.2751ms)
+✔ desktop composition rejects relative managed state roots and incomplete workspace injections (8.1002ms)
+✔ one service composition owns one thread-start coordinator across client epochs (0.3834ms)
+✔ desktop software composition enables one production coordinator and fails legacy lanes closed (20.2734ms)
+✔ production coordinator starts its retry loop after failed foundation prewarm (2.2018ms)
+✔ classification SDK is available without desktop App Server admission (2.0434ms)
+✔ native desktop refresh is token-gated and never returns candidate identities (33.7762ms)
+✔ browser and prototype composition cannot invoke the native runtime refresh path (10.8282ms)
+✔ SDK selects branches and fills fixed slots; host restores identity and compiles the final prompt (29.2765ms)
+✔ tool attempts are aborted and retried in a fresh SDK thread, never saved (17.3271ms)
+▶ malformed, extra, missing, unknown and incomplete outputs never become queue assignments
+  ✔ extra metadata (14.8634ms)
+  ✔ missing slot (18.535ms)
+  ✔ extra slot (12.5102ms)
+  ✔ unknown branch (11.8038ms)
+  ✔ invalid JSON (11.9769ms)
+  ✔ missing completed (10.7908ms)
+  ✔ empty turn (12.5303ms)
+  ✔ failed turn (14.8426ms)
+  ✔ multiple results (12.8201ms)
+✔ malformed, extra, missing, unknown and incomplete outputs never become queue assignments (123.1909ms)
+✔ caller cancellation drains all streams and saves no incomplete result (20.1006ms)
+✔ persistence failure aborts and drains siblings before service may roll back (21.9884ms)
+✔ completed events are drained before persistence; fatal process exit rejects the output (11.0613ms)
+✔ bounded concurrency preserves page order and only dispatches pending pages (59.4075ms)
+✔ reference images use a frozen SDK local_image copy; saved observations precede dependent filling (35.782ms)
+✔ oversized input and cancelled calls are rejected before any SDK thread starts (3.3787ms)
+✔ successful service run binds one exact project identity and returns a message-free summary (1.7341ms)
+✔ runner classification failures are passed unchanged to the authoritative commit (0.6592ms)
+✔ availability rejection happens before project lookup or state mutation (0.4109ms)
+✔ deterministic runner failure rolls back the classification transaction (0.5914ms)
+▶ protected recovery evidence is preserved without blind rollback
+  ✔ protectedRecovery (0.5461ms)
+  ✔ outcomeUnknown (0.3733ms)
+  ✔ classificationBusinessCommitted (0.2907ms)
+✔ protected recovery evidence is preserved without blind rollback (2.0377ms)
+✔ a resolved business commit with an invalid summary is never rolled back (0.4124ms)
+✔ project identity change during materialization fails closed before session creation (0.4252ms)
+✔ project identity change while freezing classification scope fails before session creation (0.4406ms)
+✔ scope and candidate reference mismatch is blocked before opening a transaction (0.3989ms)
+✔ candidate reference cursor outside the frozen scope is blocked before opening a transaction (0.3226ms)
+▶ invalid project records and runtime root mismatches fail closed
+  ✔ invalid project record (0.224ms)
+  ✔ materialized runtime mismatch (0.2666ms)
+✔ invalid project records and runtime root mismatches fail closed (0.8629ms)
+✔ factory rejects missing dedicated SDK dependencies (0.1689ms)
+✔ non-App-Server environments expose a generic unavailable classification seam (0.3558ms)
+ℹ tests 44
+ℹ suites 0
+ℹ pass 44
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1336.6343

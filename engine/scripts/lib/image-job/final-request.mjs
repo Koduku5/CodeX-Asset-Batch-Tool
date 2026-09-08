@@ -70,7 +70,9 @@ export const compileFinalBuiltinPrompt = (promptSpec, placeholderValues = []) =>
     value: normalizePromptText(source?.value),
   }));
   const fieldsByLabel = new Map(fields.map((field) => [field.label, field]));
-  for (const entry of expected) {
+  // Replacing an earlier occurrence removes its marker. Work from the end so
+  // repeated placeholders in one field keep their original occurrence number.
+  for (const entry of [...expected].sort((left, right) => right.occurrence - left.occurrence)) {
     const field = fieldsByLabel.get(entry.field);
     if (!field) throw new Error(`Agent 占位符字段不存在：${entry.field}`);
     let cursor = 0;

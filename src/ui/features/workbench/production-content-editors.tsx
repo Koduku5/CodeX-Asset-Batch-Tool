@@ -67,7 +67,7 @@ export function ProductionStageControl({ production, busy, hasUnsaved, onGenerat
     {production.blockedReason && <p className="text-xs text-muted-foreground">{production.blockedReason}</p>}
     {hasUnsaved && <p className="text-xs text-amber-300">有未保存修改，请先保存或放弃后再{showLock ? "生成或锁定" : "生成"}。</p>}
     {production.error && <p role="status" className="text-sm text-destructive">{production.error}</p>}
-    {showLock && lock.blockedReason && !canConfirmLock && <p className="text-xs text-muted-foreground">{lock.blockedReason}</p>}
+    {showLock && lock.blockedReason && lock.blockedReason !== production.blockedReason && !canConfirmLock && <p className="text-xs text-muted-foreground">{lock.blockedReason}</p>}
     {showLock && lock.error && <p role="status" className="text-sm text-destructive">{lock.error}</p>}
     {showLock && canConfirmLock && <p className="text-xs text-muted-foreground">服务器已记录本次发布，重试确认结果后返回监听。</p>}
   </section>

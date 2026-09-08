@@ -1,0 +1,24 @@
+{
+  "passed": true,
+  "searchAndCategoryInLeftDirectory": true,
+  "plainThirdViewPreservesPairSelection": true,
+  "actualCurrentAndSelectionStyles": {
+    "viewStyle": {
+      "bg": "oklab(0.235 -0.00353449 -0.0166285 / 0.4)",
+      "border": "oklab(0.94 -0.00232937 -0.00869333 / 0.7)"
+    },
+    "selectedStyle": {
+      "bg": "oklab(0.68 -0.0207177 -0.168733 / 0.1)",
+      "border": "oklab(0.68 -0.0207177 -0.168733 / 0.5)"
+    }
+  },
+  "readerConfinedToWorkspace": true,
+  "singleFullAndPairHalfWidth": true,
+  "sidebarAndRelationBarClickableWhileReading": true,
+  "widths": [
+    1291,
+    1052,
+    600
+  ],
+  "errors": []
+}
