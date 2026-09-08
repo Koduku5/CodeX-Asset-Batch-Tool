@@ -68,9 +68,9 @@ export function TemplateStudio({ notify }: TemplateStudioProps) {
 
   return (
     <ScrollArea className="h-full" viewportClassName="[&>div]:!block [&>div]:h-full"><div
-      className="flex h-full items-start justify-center px-4 pt-[4.1875rem] pb-[4.1875rem]"
+      className="flex h-full items-start justify-center px-3 pt-[4.1875rem] pb-3"
     >
-      <Card className="command-panel prompt-template-panel mx-auto h-full w-full max-w-6xl gap-2 !p-3">
+      <Card className="command-panel prompt-template-panel mx-auto h-full w-full gap-2 !p-3">
         <CardHeader className="gap-2 px-0 pb-0">
           <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <SectionHeading
