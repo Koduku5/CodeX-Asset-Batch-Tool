@@ -43,6 +43,7 @@ export type ScreenplayPipelinePanelProps = {
   stages?: JsonRecord[]
   notify: Notify
   onProjectRefresh: () => Promise<void>
+  onOpenProductionWorkbench?: () => void
   onTaskControlChange?: (control: ScreenplayPipelineTaskControl | null) => void
   onProgressChange?: (progress: CurrentBatchPresentation | null) => void
   headless?: boolean

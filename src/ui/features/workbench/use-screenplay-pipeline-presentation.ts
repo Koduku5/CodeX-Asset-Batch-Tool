@@ -59,12 +59,12 @@ export function useScreenplayPipelinePresentation({
       onProgressChange?.({
         phase: "attention-required",
         label: "等待人工审核",
-        message: cases.length > 0 ? `还有 ${cases.length} 个归并结果待确认` : "审核修改已完成，请确认人工审核结果",
+        message: cases.length > 0 ? `还有 ${cases.length} 个归并结果待确认` : "审核修改已完成，请在工作台核对队列后显式生成世界观及制作说明",
         completed: 0,
         failed: 0,
         progress: { mode: "determinate", done: 1, total: 1, percent: 100 },
         state: "paused",
-        statusLabel: cases.length > 0 ? "待审核" : "可继续",
+        statusLabel: cases.length > 0 ? "待审核" : "待核对",
       })
       return
     }
