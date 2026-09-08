@@ -353,6 +353,18 @@ def validate_new_api_queue_items(
             )
             if part
         )
+        formal_reference = item.get("formalReference")
+        if formal_reference is not None:
+            if (not isinstance(formal_reference, dict)
+                or not is_sha256(formal_reference.get("sha256"))
+                or formal_reference.get("path") != f"cache/内置参考图/正式造型/{formal_reference['sha256']}.png"
+                or not isinstance(formal_reference.get("size"), int)
+                or not 0 < formal_reference["size"] <= 20 * 1024 * 1024
+                or item.get("references") != [formal_reference["path"]]
+                or item.get("referenceSnapshots") != [{key: formal_reference[key] for key in ("path", "size", "sha256")}]
+                or operation != "generate"):
+                raise SystemExit("正式造型参考快照无效")
+            expected_prompt += "\n\n图像 1 是已确认参考造型：沿用同一实体的身份与基础形体，按本项制作说明制作目标造型。参考图不是目标成品，不得直接复制为输出。"
         if not expected_prompt or normalize_prompt_text(item.get("prompt")) != expected_prompt:
             raise SystemExit(f"API 队列 Prompt 与窗口模板快照不一致：{item.get('key', '未知任务')}")
 
@@ -386,5 +398,11 @@ def validate_new_api_queue_items(
                 }
             )
         expected_input_fingerprint = json_fingerprint(input_payload)
+        if formal_reference is not None:
+            saved_prompt = input_payload.pop("prompt")
+            input_payload.update({"formalReference": formal_reference,
+                                  "references": item["references"], "referenceSnapshots": item["referenceSnapshots"]})
+            input_payload["prompt"] = saved_prompt
+            expected_input_fingerprint = json_fingerprint(input_payload)
         if clean_text(item.get("inputFingerprint")) != expected_input_fingerprint:
             raise SystemExit(f"API 队列输入指纹无效：{item.get('key', '未知任务')}")

@@ -384,7 +384,7 @@ test('S01 primary is automatically used in S02/S03 without history; source chang
   assert.equal((await gallery.list({ projectId: 'season-4' })).assets.length, 0);
 });
 
-test('new visual waits for independent derivation without temporary main or ordinary revision task', async (t) => {
+test('formal new visual uses immutable reference in normal production without temporary main or revision task', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'season-new-visual-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const library = new SeriesAssetLibrary(root);
@@ -423,26 +423,35 @@ test('new visual waits for independent derivation without temporary main or ordi
   await writeUsage(2, { ...base, assetId: newId, assetName: '小明（礼服）', productionNotes: '保持面貌，换黑色礼服' },
     { decision: 'new', historicalEntityId: entityId, visualId: '', referenceVisualId: sourceVisual });
   await service.assertApiGenerationReady('s2');
+  await service.prepareGeneration('s2');
   const queueInput = { skillRoot: projects[1].projectRoot, externalAssetSource: true,
     config: { sheetOrder: ['角色'], routes: { 角色: { outputFolder: '角色' } } },
-    recordsBySheet: new Map([['角色', [{ ...base, assetId: newId }]]]),
+    recordsBySheet: new Map([['角色', [{ ...base, assetId: newId, assetName: '小明（礼服）', productionNotes: '保持面貌，换黑色礼服' }]]]),
     promptTemplates: { 角色: '' }, routeFingerprints: new Map([['角色', hash('route')]]), safeFilePart: (name) => name,
     resolveOutputFolder: (folder) => join(projects[1].projectRoot, '输出/资产图', folder) };
   for (const completionPolicy of ['missing', 'rebuild']) {
     const queue = await buildImageQueueItems({ ...queueInput,
       selectedBuiltinBatch: { enabledSheets: [], completionPolicy, confirmedAt: '2026-09-07T00:00:00.000Z' } });
-    assert.equal(queue.items.length, 0, 'ordinary generation cannot dispatch a target-style derivation');
-    assert.deepEqual(queue.skippedDerivations, [{ assetId: newId }]);
+    assert.equal(queue.items.length, 1);
+    assert.deepEqual(queue.skippedDerivations, []);
+    assert.equal(queue.items[0].formalReference.visualId, sourceVisual);
+    assert.equal(queue.items[0].formalReference.sha256, hash(PNG));
+    assert.deepEqual(queue.items[0].references, [queue.items[0].formalReference.path]);
+    assert.deepEqual(await readFile(join(projects[1].projectRoot, queue.items[0].references[0])), PNG);
+    assert.match(queue.items[0].prompt, /换黑色礼服[\s\S]*参考图不是目标成品/u);
   }
   const sharedPath = join(await library.path(series.seriesId), 'images', `${hash(PNG)}.png`);
   await rm(sharedPath);
   await service.prepareGeneration('s2');
   assert.equal((await service.sync('s2')).assets[0].missingImage, 'source');
+  const waiting = await buildImageQueueItems(queueInput);
+  assert.equal(waiting.items.length, 0);
+  assert.deepEqual(waiting.skippedMissingSources, [{ assetId: newId, reason: 'waiting_formal_reference' }]);
   assert.equal(calls.length, 0);
   assert.equal((await realGallery.list({ projectId: 's2' })).assets.length, 0);
   await writeFile(sharedPath, PNG);
   let state = (await service.sync('s2')).assets[0];
-  assert.equal(state.status, 'awaiting_derivation');
+  assert.equal(state.status, 'ready_for_generation');
   assert.equal((await library.read(series.seriesId)).visuals.find((v) => v.visualId === newVisual).currentImage, undefined);
   await service.prepareGeneration('s2');
   await service.prepareGeneration('s2');

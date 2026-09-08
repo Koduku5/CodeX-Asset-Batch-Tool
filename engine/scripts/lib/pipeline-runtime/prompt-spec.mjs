@@ -23,6 +23,7 @@ import {
   renderPromptFields,
 } from "./prompt-fields.mjs";
 import { cleanText, sha256 } from "./runtime-core.mjs";
+import { formalReferenceInstruction, validFormalReference } from '../formal-production-reference.mjs';
 
 export const makeBuiltinPromptSpec = (definition, batch, item) => {
   if (
@@ -165,6 +166,15 @@ export const makeBuiltinPromptSpec = (definition, batch, item) => {
       customFieldLabels,
       PROMPT_CATALOG.catalog.compilation.separator,
     );
+  }
+  if (item.formalReference) {
+    if (!validFormalReference(item.formalReference)) throw new Error('正式造型参考快照无效');
+    const { path, size, sha256: digest } = item.formalReference;
+    referenceImages.push({ path, size, sha256: digest, sourceName: '已确认参考造型' });
+    const referenceField = fields.some((field) => field.label === 'Input images') ? 'Input images' : 'Constraints';
+    fields = fields.map((field) => field.label === referenceField
+      ? { ...field, value: [field.value, formalReferenceInstruction(referenceImages.length)].filter(Boolean).join('\n') }
+      : field);
   }
   const liveStylePlaceholder = fields.some(
     (field) =>

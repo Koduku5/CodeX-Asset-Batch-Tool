@@ -114,10 +114,12 @@ def reference_freshness_errors(
     directory_redraw_source_root: Path | None,
     skill_root: Path,
 ) -> list[str]:
-    if queue_operation(queue) not in {"reference_redraw", "directory_redraw"}:
+    if queue_operation(queue) not in {"reference_redraw", "directory_redraw"} and not any(item.get("formalReference") for item in queue.get("items", [])):
         return []
     errors = []
     for item in queue.get("items", []):
+        if queue_operation(queue) == "generate" and not item.get("formalReference"):
+            continue
         key = clean_text(item.get("key")) or "未知任务"
         references = item.get("references", [])
         snapshots = item.get("referenceSnapshots", [])

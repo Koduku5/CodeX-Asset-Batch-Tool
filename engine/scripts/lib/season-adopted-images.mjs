@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { assertSafeOutputPath, readStableFileSnapshot, readValidatedPngInfo } from './pipeline_runtime.mjs';
+import { validFormalReference } from './formal-production-reference.mjs';
 
 // Conversion retires execution history. Existing production is represented by
 // verified gallery selection, never by a fabricated successful queue attempt.
-export async function readSeasonAdoptedImages(root) {
+export async function readSeasonAdoptedImages(root, { validateReferences = true } = {}) {
   const snapshots = [];
   const read = async (relative) => {
     const target = path.join(root, relative); await assertSafeOutputPath(root, target);
@@ -18,6 +19,24 @@ export async function readSeasonAdoptedImages(root) {
   const derivations = new Set((usage?.settings?.enabled ? usage.assets : [])?.filter((asset) =>
     asset.decision !== 'reuse' && asset.referenceVisualId).map((asset) => asset.assetId) ?? []);
   const images = new Map();
+  const production = await read('.ka/state/series/production.json');
+  const formal = new Map(Object.entries(production?.assets ?? {}));
+  for (const asset of usage?.settings?.enabled ? usage.assets ?? [] : []) {
+    if (!formal.has(asset.assetId) && (asset.decision === 'reuse' || asset.referenceVisualId)) {
+      formal.set(asset.assetId, { ...asset, status: 'waiting_source' });
+    }
+  }
+  for (const state of formal.values()) {
+    if (!validateReferences || !state.formalReference) continue;
+    if (!validFormalReference(state.formalReference)) throw new Error('正式造型参考快照无效，请重新准备生产');
+    const target = path.join(root, state.formalReference.path);
+    await assertSafeOutputPath(root, target);
+    const snapshot = await readValidatedPngInfo(target);
+    if (!snapshot || snapshot.sha256 !== state.formalReference.sha256 || snapshot.size !== state.formalReference.size) {
+      throw new Error('正式造型参考图片已损坏，请重新准备生产');
+    }
+    snapshots.push({ target, ...await readStableFileSnapshot(target) });
+  }
   if (migration && !migration.complete) throw new Error('项目转换尚未完成，请先恢复转换');
   if (migration?.version === 2 && migration.complete) {
     const current = await read('.ka/state/gallery/current.json');
@@ -46,7 +65,7 @@ export async function readSeasonAdoptedImages(root) {
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
   }
-  return { images, derivations, assertUnchanged: async () => {
+  return { images, derivations, formal, assertUnchanged: async () => {
     for (const before of snapshots) {
       const after = await readStableFileSnapshot(before.target);
       if (before.exists !== after.exists || before.sha256 !== after.sha256) throw new Error('图库采用状态在准备队列期间变化，请重试');
