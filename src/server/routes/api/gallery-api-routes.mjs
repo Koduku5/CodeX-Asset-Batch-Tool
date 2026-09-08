@@ -51,7 +51,7 @@ export const createGalleryApiRouteHandler = (context) => {
         sendJson(response, 200, { ok: true, data: { ...catalog, styles: catalog.styles.map((style) => ({
           galleryStyleId: style.galleryStyleId, entityId: style.entityId, entity: style.entity,
           name: style.name, description: style.description, assetType: style.assetType,
-          assetId: style.assetId, currentImageId: style.currentImageId,
+          assetId: style.assetId, imageAssetId: style.imageAssetId, currentImageId: style.currentImageId,
           creationSource: style.creationSource, firstFormalBinding: style.firstFormalBinding,
           sourceReference: style.sourceReference,
           currentImageSource: style.images.find((image) => image.imageId === style.currentImageId)?.crossSeasonSource ?? null,

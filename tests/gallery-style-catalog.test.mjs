@@ -6,6 +6,9 @@ import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
 import { validateStyleCatalog } from '../src/ui/services/gallery-style-contract.mjs';
+import { Readable } from 'node:stream';
+import { createGalleryApiRouteHandler } from '../src/server/routes/api/gallery-api-routes.mjs';
+import * as http from '../src/server/server-http.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -84,6 +87,17 @@ test('legacy formal versions and external families expose stable identities thro
   assert.equal(family.currentFormalBinding, null);
   const assertReadableFamily = async (service, style, expectedAssetId) => {
     assert.equal(style.imageAssetId, expectedAssetId);
+    const handler = createGalleryApiRouteHandler(http);
+    const url = '/api/projects/p/gallery/styles';
+    const request = Object.assign(Readable.from([]), { method: 'GET', url, headers: {} });
+    let status;
+    let body;
+    await handler(request, { writeHead: (value) => { status = value; }, end: (value) => { body = value; } },
+      url, { galleryService: service });
+    assert.equal(status, 200);
+    const published = validateStyleCatalog(JSON.parse(body).data).styles
+      .find((entry) => entry.galleryStyleId === style.galleryStyleId);
+    assert.equal(published.imageAssetId, expectedAssetId, 'the HTTP catalog must retain the image lookup identity');
     const catalog = { version: 1, projectId: 'p', styles: [style] };
     assert.equal(validateStyleCatalog(catalog).styles[0].imageAssetId, expectedAssetId);
     const { imageAssetId, ...legacyStyle } = style;
@@ -92,7 +106,7 @@ test('legacy formal versions and external families expose stable identities thro
       assert.throws(() => validateStyleCatalog({ ...catalog, styles: [{ ...style, imageAssetId: invalid }] }),
         { code: 'INVALID_RESPONSE' });
     }
-    const page = await service.listVersions({ projectId: 'p', assetId: style.imageAssetId });
+    const page = await service.listVersions({ projectId: 'p', assetId: published.imageAssetId });
     assert.equal(page.assetId, expectedAssetId);
     assert.ok(page.versions.some((version) => version.imageId === external.imageId));
     const groups = await service.listImageGroups({ projectId: 'p', assetId: style.imageAssetId });
