@@ -439,7 +439,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   padding: 18px 14px;
   overflow: hidden;
   color: var(--command-text);
-  background: #303030;
+  background: #222222;
   box-shadow: none;
   transition: background-color 260ms ease;
 }
