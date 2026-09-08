@@ -516,6 +516,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   gap: 5px;
   padding-top: 4px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .command-sidebar-footer { display: grid; gap: 8px; flex: 0 0 auto; padding-top: 12px; border-top: 1px solid var(--command-line); }
@@ -523,6 +524,10 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .season-tree-row > .command-project-button,
 .season-tree-row > .command-project-child { min-width: 0; flex: 1 1 0; }
 .season-count { flex: 0 0 auto; margin-left: auto; padding-left: 5px; color: var(--command-muted); font-size: 10px; white-space: nowrap; }
+.project-drawer-chevron { display: grid; flex: 0 0 16px; margin-left: auto; padding-left: 8px; place-items: center; color: var(--command-muted); }
+.season-count + .project-drawer-chevron { margin-left: 0; }
+.project-drawer-chevron svg { transition: transform 260ms ease; }
+.command-project-button:has(.project-drawer-chevron):hover .command-project-icon { width: 26px; margin-right: 9px; opacity: 1; transform: none; }
 .season-expand { display: grid; width: 28px; height: 32px; flex: 0 0 28px; place-items: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--command-muted); }
 .season-expand:hover { background: var(--command-panel-muted); color: var(--command-text); }
 .season-expand:disabled { opacity: .4; cursor: not-allowed; }

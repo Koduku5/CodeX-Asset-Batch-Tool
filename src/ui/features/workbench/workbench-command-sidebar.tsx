@@ -1,25 +1,15 @@
 import * as React from "react"
-import { CircleDot, FolderKanban, Layers, Pencil, Plus, Trash2, ChevronRight, FolderOpen, FileOutput, MoreHorizontal, Cloud, CloudUpload } from "lucide-react"
+import { CircleDot, FolderKanban, Layers, Pencil, Plus, Trash2, ChevronRight, FolderOpen, FileOutput, Cloud, CloudUpload } from "lucide-react"
 import * as m from "motion/react-m"
 import { Button } from "@/components/ui/button"
 import { AnimatedActionButton } from "@/components/ui/animated-action-button"
 import { SidebarProjectAction } from "./sidebar-project-action"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { preloadPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-loader"
 import type { WorkbenchDestination } from "./workbench-command-center-types"
 import { projectSelectionBlock } from "./project-selection-coordinator.mjs"
 import type { ProjectCard } from "./workbench-types"
 import { seasonLabel, seasonProjectBusy, type MultiSeasonNavigation } from "./multi-season-types"
 import { cn } from "@/lib/utils"
-
-function ProjectActions({ label, children }: { label: string; children: React.ReactNode }) {
-  return <Dialog><DialogTrigger asChild><button type="button" className="season-expand" aria-label={label + "管理"} title={label + "管理"}>
-    <MoreHorizontal className="size-4" /></button></DialogTrigger>
-    <DialogContent className="max-w-sm"><DialogHeader><DialogTitle>{label}</DialogTitle>
-      <DialogDescription>管理此项目，操作前可核对具体范围。</DialogDescription></DialogHeader>
-      <div className="grid gap-2">{children}</div>
-    </DialogContent></Dialog>
-}
 
 function ProjectDrawer({ open, children }: { open: boolean; children: React.ReactNode }) {
   return <div className="season-drawer" data-open={open} inert={!open} aria-hidden={!open}>
@@ -130,6 +120,8 @@ export function WorkbenchCommandSidebar({
       {expanded && <div className="command-sidebar-brand min-w-0 overflow-hidden whitespace-nowrap"><p className="command-kicker">Asset production</p><h1 className="text-base font-semibold">KA Batch</h1></div>}
     </div>
     <div className="command-project-actions mb-3 shrink-0">
+      <SidebarProjectAction label={multi.activeGroup ? "已设为多季项目" : "设为多季项目"} icon={Layers} expanded={expanded}
+        disabled={!activeProjectId || Boolean(multi.activeGroup) || renameDisabled || multi.busy || multi.loading || Boolean(multi.error)} onClick={multi.convert} />
       <SidebarProjectAction label="重命名当前项目" icon={Pencil} expanded={expanded}
         disabled={!activeProjectId || renameDisabled || multi.busy}
         onClick={() => { if (multi.activeGroup) multi.rename(multi.activeGroup); else if (activeProjectId) onRename(activeProjectId) }} />
@@ -152,21 +144,13 @@ export function WorkbenchCommandSidebar({
               aria-selected={selected} aria-expanded={open} aria-disabled={Boolean(blocked)}
               title={blocked ? project.displayName + "：" + blocked.message : project.displayName}
               aria-label={project.displayName}
-              onClick={() => { if (!blocked) { openNode(project.projectId); navigate(project.projectId) } }}
+              onClick={() => { if (!blocked) { if (!expanded) { manualLayout.current = true; setExpanded(true) } if (selected && open) toggle(project.projectId); else { openNode(project.projectId); navigate(project.projectId) } } }}
               onDoubleClick={() => { if (!blocked && !expanded) { manualLayout.current = true; setExpanded(true); openNode(project.projectId) } }}
               className={cn("command-project-button", selected && "is-selected", blocked && "is-unsupported")}>
               <span className="command-project-icon"><FolderKanban className="size-4" /></span>
               {expanded && <span className="min-w-0 truncate">{project.displayName}{blocked && <small className="block text-warning">{blocked.label}</small>}</span>}
-              {expanded && <span className="command-project-arrow"><ChevronRight className="size-4" /></span>}
+              {expanded && <span className="project-drawer-chevron"><ChevronRight className={cn("size-4", open && "rotate-90")} /></span>}
             </button>
-            {expanded && !blocked && <button type="button" className="season-expand" aria-label={(open ? "收起" : "展开") + project.displayName}
-              aria-expanded={open} onClick={() => toggle(project.projectId)}><ChevronRight className={cn("size-4", open && "rotate-90")} /></button>}
-            {expanded && <ProjectActions label={project.displayName}>
-              <Button variant="outline" disabled={seasonProjectBusy(project) || multi.busy} onClick={() => onRename(project.projectId)}><Pencil />重命名项目</Button>
-              {selected && <Button variant="outline" onClick={multi.convert} disabled={renameDisabled || multi.loading || Boolean(multi.error)}><Layers />设为多季项目</Button>}
-              {!selected && <p className="text-xs text-muted-foreground">进入此项目后可设为多季项目。</p>}
-              <Button variant="outline" className="text-destructive" disabled={seasonProjectBusy(project) || multi.busy || (selected && deleteDisabled)} onClick={() => onDelete(project.projectId)}><Trash2 />删除此项目</Button>
-            </ProjectActions>}
           </div>
           <ProjectDrawer open={open && !blocked}>{destinations(project.projectId, project.displayName, 2)}</ProjectDrawer>
         </div>
@@ -182,14 +166,8 @@ export function WorkbenchCommandSidebar({
               className={cn("command-project-button", activeSeriesId === group.seriesId && "is-selected")}>
               <span className="command-project-icon"><Layers className="size-4" /></span>
               {expanded && <><span className="min-w-0 truncate">{group.name}</span><small className="season-count">{group.deleting ? "删除未完成" : group.seasons.length + " 季"}</small></>}
+              {expanded && <span className="project-drawer-chevron"><ChevronRight className={cn("size-4", open && "rotate-90")} /></span>}
             </button>
-            {expanded && <button type="button" className="season-expand" aria-label={(open ? "收起" : "展开") + group.name}
-              aria-expanded={open} onClick={() => toggle(group.seriesId)}><ChevronRight className={cn("size-4", open && "rotate-90")} /></button>}
-            {expanded && <ProjectActions label={group.name}>
-              <Button variant="outline" disabled={multi.busy || group.deleting} onClick={() => multi.rename(group)}><Pencil />重命名多季项目</Button>
-              <Button variant="outline" disabled={multi.busy || group.deleting || Boolean(multi.error)} onClick={() => multi.add(group)}><Plus />添加季</Button>
-              <Button variant="outline" className="text-destructive" disabled={multi.busy || group.seasons.some((season) => seasonProjectBusy(projects.find((project) => project.projectId === season.projectId)))} onClick={() => multi.remove(group)}><Trash2 />删除整个多季项目</Button>
-            </ProjectActions>}
           </div>
           <ProjectDrawer open={open}><div className="season-children" role="group" aria-label={group.name + "各季"}>
             {group.seasons.map((season) => {
@@ -202,20 +180,18 @@ export function WorkbenchCommandSidebar({
                     aria-selected={!multi.selectedGroupId && season.projectId === activeProjectId}
                     aria-expanded={seasonOpen} aria-disabled={Boolean(blocked) || group.deleting}
                     className="command-project-child min-w-0 flex-1" title={blocked?.message ?? seasonLabel(season)}
-                    onClick={() => { if (!blocked && !group.deleting) { openNode(season.projectId); navigate(season.projectId) } }}>
+                    onClick={() => { if (!blocked && !group.deleting) { if (season.projectId === activeProjectId && seasonOpen) toggle(season.projectId); else { openNode(season.projectId); navigate(season.projectId) } } }}>
                     <span className={cn("truncate", season.conflict && "text-warning")}>{seasonLabel(season)}</span>
+                    <span className="project-drawer-chevron"><ChevronRight className={cn("size-3.5", seasonOpen && "rotate-90")} /></span>
                   </button>
-                  <button type="button" className="season-expand" aria-label={(seasonOpen ? "收起" : "展开") + seasonLabel(season)}
-                    aria-expanded={seasonOpen} onClick={() => toggle(season.projectId)}><ChevronRight className={cn("size-3.5", seasonOpen && "rotate-90")} /></button>
-                  <ProjectActions label={group.name + " / " + seasonLabel(season)}>
-                    <Button variant="outline" disabled={multi.busy || group.deleting || season.sealed || seasonProjectBusy(project)} onClick={() => multi.renumber(group, season)}><Pencil />修改季号</Button>
-                    {season.sealed && <p className="text-xs text-muted-foreground">本季已有跨季封板记录，不能修改季号。</p>}
-                    <Button variant="outline" className="text-destructive" disabled={multi.busy || group.deleting || seasonProjectBusy(project) || (season.projectId === activeProjectId && deleteDisabled)} onClick={() => onDelete(season.projectId)}><Trash2 />仅删除第 {season.seasonNumber} 季</Button>
-                  </ProjectActions>
                 </div>
-                <ProjectDrawer open={seasonOpen && !blocked && !group.deleting}>{destinations(season.projectId, seasonLabel(season), 3)}</ProjectDrawer>
+                <ProjectDrawer open={seasonOpen && !blocked && !group.deleting}>{destinations(season.projectId, seasonLabel(season), 3)}
+                  <Button variant="ghost" size="sm" className="w-full justify-start text-muted-foreground" disabled={multi.busy || season.sealed || seasonProjectBusy(project)} onClick={() => multi.renumber(group, season)}><Pencil />修改季号</Button>
+                </ProjectDrawer>
               </div>
             })}
+            <Button variant="ghost" size="sm" className="w-full justify-start text-muted-foreground" disabled={multi.busy || group.deleting || Boolean(multi.error)} onClick={() => multi.add(group)}><Plus />添加季</Button>
+            <Button variant="ghost" size="sm" className="w-full justify-start text-destructive" disabled={multi.busy || group.seasons.some((season) => seasonProjectBusy(projects.find((project) => project.projectId === season.projectId)))} onClick={() => multi.remove(group)}><Trash2 />删除整个多季项目</Button>
           </div></ProjectDrawer>
         </div>
       })}
