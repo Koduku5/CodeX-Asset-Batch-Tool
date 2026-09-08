@@ -356,10 +356,18 @@ public static class ExactNamespaceMove {
           expectedLastWriteMs, expectedChangeMs
         );
         AssertHandleAtExpectedRootPath(handle, root, source, rootHandle);
-        IntPtr disposition = Marshal.AllocHGlobal(1);
+        // A watcher may keep a delete-sharing directory handle open indefinitely.
+        // Legacy disposition leaves an inaccessible, delete-pending name until that
+        // observer closes. Retire the verified directory name when OUR handle closes.
+        // Keep ordinary file deletion semantics, access rights and identity checks.
+        uint dispositionSize = directory ? 4u : 1u;
+        IntPtr disposition = Marshal.AllocHGlobal((int)dispositionSize);
         try {
-          Marshal.WriteByte(disposition, 0, 1);
-          if (!SetFileInformationByHandle(handle, 4, disposition, 1)) {
+          if (directory) Marshal.WriteInt32(disposition, 0, 0x1 | 0x2); // DELETE | POSIX_SEMANTICS
+          else Marshal.WriteByte(disposition, 0, 1);
+          if (!SetFileInformationByHandle(handle, directory ? 21 : 4, disposition, dispositionSize)) {
+            // No legacy fallback: it could report success with the directory still
+            // present and inaccessible. Unsupported filesystems must fail safely.
             throw new Win32Exception(Marshal.GetLastWin32Error());
           }
         } finally {
@@ -409,6 +417,7 @@ try {
   if ($failure.GetType().Name -eq 'ExactTargetParentIdentityException') { exit 24 }
   if ($failure.GetType().Name -eq 'ExactNamespacePathException') { exit 23 }
   if ($failure -is [System.ComponentModel.Win32Exception]) {
+    if ($env:KA_EXACT_NAMESPACE_ACTION -eq 'delete-directory' -and ($failure.NativeErrorCode -eq 1 -or $failure.NativeErrorCode -eq 50 -or $failure.NativeErrorCode -eq 87 -or $failure.NativeErrorCode -eq 120)) { exit 25 }
     if ($failure.NativeErrorCode -eq 80 -or $failure.NativeErrorCode -eq 183) { exit 17 }
     if ($failure.NativeErrorCode -eq 2 -or $failure.NativeErrorCode -eq 3) { exit 19 }
     if ($failure.NativeErrorCode -eq 32 -or $failure.NativeErrorCode -eq 33) { exit 22 }
@@ -486,6 +495,7 @@ const runWindowsExactFileOperation = async ({
   else if (exitCode === 22) error.code = 'EBUSY';
   else if (exitCode === 23) error.code = 'ESAFEPATH';
   else if (exitCode === 24) error.code = 'ETARGETCHANGED';
+  else if (exitCode === 25) error.code = 'ENOTSUP';
   else if (exitCode === 13) error.code = 'EACCES';
   else error.code = 'EBUSY';
   throw error;

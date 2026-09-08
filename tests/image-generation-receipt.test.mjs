@@ -10,7 +10,6 @@ import {
   readFile,
   readdir,
   rename,
-  rm as removePath,
   stat,
   symlink,
   writeFile,
@@ -21,12 +20,7 @@ import { promisify } from "node:util";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const rm = (target, options = {}) => removePath(target, {
-  ...options,
-  ...(process.platform === 'win32' && options.recursive === true
-    ? { maxRetries: 10, retryDelay: 100 }
-    : {}),
-});
+import { removeTestTree as rm } from './fixtures/remove-test-tree.mjs';
 
 import {
   acquireProjectExecutionLease,
