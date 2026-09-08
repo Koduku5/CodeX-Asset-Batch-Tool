@@ -140,6 +140,7 @@ export function WorkbenchCommandSidebar({
         aria-label={expanded ? "收起项目栏" : "展开项目栏"} aria-expanded={expanded} className="command-logo"><CircleDot className="size-5" /></button>
       {expanded && <div className="command-sidebar-brand min-w-0 overflow-hidden whitespace-nowrap"><p className="command-kicker">Asset production</p><h1 className="text-base font-semibold">KA Batch</h1></div>}
     </div>
+    {expanded && projectActions}
     <nav ref={treeRef} className="command-project-list" role="tree" aria-label="项目列表" onKeyDown={keys}>
       {(projectsLoading || multi.loading) && !projects.length && <p role="status" className="p-2 text-xs">正在读取项目…</p>}
       {multi.error && expanded && <p role="alert" className="p-2 text-xs text-destructive">{multi.error}</p>}
@@ -161,7 +162,7 @@ export function WorkbenchCommandSidebar({
               {expanded && <span className="project-drawer-chevron"><ChevronRight className={cn("size-4", open && "rotate-90")} /></span>}
             </button>
           </div>
-          <ProjectDrawer open={open && !blocked}>{selected && projectActions}{destinations(project.projectId, project.displayName, 2)}</ProjectDrawer>
+          <ProjectDrawer open={open && !blocked}>{destinations(project.projectId, project.displayName, 2)}</ProjectDrawer>
         </div>
       })}
       {multi.groups.map((group) => {
@@ -178,7 +179,7 @@ export function WorkbenchCommandSidebar({
               {expanded && <span className="project-drawer-chevron"><ChevronRight className={cn("size-4", open && "rotate-90")} /></span>}
             </button>
           </div>
-          <ProjectDrawer open={open}>{activeSeriesId === group.seriesId && projectActions}<div className="season-children" role="group" aria-label={group.name + "各季"}>
+          <ProjectDrawer open={open}><div className="season-children" role="group" aria-label={group.name + "各季"}>
             {group.seasons.map((season) => {
               const project = projects.find((item) => item.projectId === season.projectId)
               const blocked = projectSelectionBlock(project)
