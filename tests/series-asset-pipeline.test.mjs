@@ -159,6 +159,9 @@ test('new project public pipeline extracts nested candidates, merges and publish
   assert.equal(data.entities.length, 1);
   assert.equal(data.visuals.length, 1);
   assert.equal(data.seasons.length, 1);
+  assert.equal(data.seasons[0].assets[0].assetId, 'CHAR-001-EP1-S01');
+  assert.equal(data.visuals[0].sourceSeasonNumber, 1);
+  assert.equal(data.visuals[0].sourceAssetId, 'CHAR-001-EP1-S01');
   await supervisor.sealReview({ projectId: project.projectId, operationId: 'seal-first', sourceRevision: review.draft.reference });
   assert.equal((await library.read(series.seriesId)).seasons.length, 1);
   const archived = await library.readSource(series.seriesId, result.sourceFingerprint);

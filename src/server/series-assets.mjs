@@ -263,6 +263,7 @@ export class SeriesAssetLibrary {
           if (!visual || visual.entityId !== entityId) fail('SERIES_VISUAL_INVALID', '复用视觉不属于该实体或版本不存在');
         } else if (asset.decision === 'new') {
           visual = { visualId: `visual-${randomUUID()}`, entityId, version: 1,
+            sourceProjectId: projectId, sourceSeasonNumber: settings.seasonNumber, sourceAssetId: asset.assetId,
             name: asset.assetName, scriptSetting: asset.scriptSetting, evidenceIds: asset.evidenceIds ?? [], images: [] };
           current.visuals.push(visual);
         } else fail('SERIES_DECISION_INVALID', '系列归属尚未确认');

@@ -30,6 +30,17 @@ export const readSeriesChoices = async (project) => {
   return { entities: frozen.snapshot.entities, visuals: frozen.snapshot.visuals };
 };
 
+export const readSeriesNumberingContext = async (project) => {
+  const settings = normalizeSeriesSettings(project.seriesAssets);
+  if (!settings.enabled) return {};
+  const frozen = await readOptional(join(rootFor(project), 'series-review-snapshot.json'))
+    ?? await readOptional(join(rootFor(project), 'series-snapshot.json'));
+  if (!frozen?.snapshot || jsonSha256(frozen.settings) !== jsonSha256(settings)) {
+    fail('SERIES_SNAPSHOT_INVALID', '本季封存编号需要一致的系列快照');
+  }
+  return { seasonNumber: settings.seasonNumber, snapshot: frozen.snapshot };
+};
+
 export const refreshSeriesReviewSnapshot = async (workspace, project) => {
   const settings = normalizeSeriesSettings(project.seriesAssets);
   if (!settings.enabled) fail('SERIES_DISABLED', '当前项目未开启跨季管理');

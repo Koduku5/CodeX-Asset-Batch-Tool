@@ -101,6 +101,7 @@ export const createScreenplayIdentityReviewController = ({
     return runReviewMutation({ projectId, operationId }, async ({ project, document }) => withSeal(project, async () => {
       await beforeSeal(project, sourceRevision);
       const result = await sealIdentityReview({
+        project,
         projectRoot: project.projectRoot,
         document,
         sourceRevision,

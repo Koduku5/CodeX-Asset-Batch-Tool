@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   allocateFormalAssetPublication,
+  sourceSeasonForIdentity,
   occurrenceFactsForCandidates
 } from '../src/server/screenplay-pipeline/asset-seal-projection.mjs';
 
@@ -67,4 +68,36 @@ test('asset ordinals remain category-local while each ID keeps its own first epi
     'PROP-001-EP2',
     'CHAR-002-EP6'
   ]);
+});
+
+test('season-local position and episode are independent of the reused visual origin', () => {
+  const visual = { visualId: 'visual-old', version: 1, entityId: 'entity-old',
+    sourceSeasonNumber: 1, sourceAssetId: 'CHAR-001-EP1-S01' };
+  const snapshot = { visuals: [visual], seasons: [] };
+  const before = structuredClone(snapshot);
+  const identity = { decision: 'reuse', visualId: visual.visualId, visualVersion: 1, entityId: visual.entityId };
+  const plan = Array.from({ length: 50 }, (_, offset) => ({
+    category: 'characters', firstEpisodeIndex: offset === 49 ? 30 : 1,
+    sourceSeasonNumber: sourceSeasonForIdentity(offset === 49 ? identity : { decision: 'new' }, { seasonNumber: 2, snapshot }),
+    sourceOrder: offset + 1, occurrenceFacts: [{ episodeIndex: offset === 49 ? 30 : 1, sceneIndex: 1, text: `出场 ${offset}` }]
+  }));
+  const result = allocateFormalAssetPublication(plan);
+  assert.equal(result.assets[0].assetId, 'CHAR-001-EP1-S02');
+  assert.equal(result.assets[49].assetId, 'CHAR-050-EP30-S01');
+  assert.equal(result.occurrenceFacts[49].assetId, result.assets[49].assetId);
+  assert.equal(result.occurrenceFacts[49].episodeIndex, 30);
+  assert.equal(Object.hasOwn(result.assets[49], 'sourceSeasonNumber'), false);
+  assert.deepEqual(snapshot, before, 'source identities and prior season IDs are never rewritten');
+});
+
+test('legacy series origins resolve through earliest visual usage, not a later reuse ID', () => {
+  const identity = { decision: 'reuse', visualId: 'v', visualVersion: 1, entityId: 'e' };
+  const snapshot = { visuals: [{ visualId: 'v', version: 1, entityId: 'e' }], seasons: [
+    { seasonNumber: 3, assets: [{ visualId: 'v', assetId: 'CHAR-090-EP40-S01' }] },
+    { seasonNumber: 1, assets: [{ visualId: 'v', assetId: 'legacy-external-id' }] }
+  ] };
+  assert.equal(sourceSeasonForIdentity(identity, { seasonNumber: 4, snapshot }), 1);
+  assert.throws(() => sourceSeasonForIdentity(identity, { seasonNumber: 4, snapshot: { ...snapshot, seasons: [] } }), { code: 'SERIES_VISUAL_INVALID' });
+  assert.throws(() => sourceSeasonForIdentity({ ...identity, visualVersion: 2 }, { seasonNumber: 4, snapshot }), { code: 'SERIES_VISUAL_INVALID' });
+  assert.equal(sourceSeasonForIdentity({ decision: 'new' }, {}), null, 'ordinary projects retain their existing numbering convention');
 });

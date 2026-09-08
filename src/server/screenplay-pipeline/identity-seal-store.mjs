@@ -98,7 +98,7 @@ const validateRevision = (value, expectedReference = null) => {
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || typeof asset.assetName !== 'string' || !asset.assetName.trim()
       || typeof asset.scriptSetting !== 'string'
-      || !token || !new RegExp(`^${token}-[0-9]{3,}-EP[1-9][0-9]*$`, 'u').test(asset.assetId ?? '')
+      || !token || !new RegExp(`^${token}-[0-9]{3,}-EP[1-9][0-9]*(?:-S(?:0[1-9]|[1-9][0-9]+))?$`, 'u').test(asset.assetId ?? '')
       || seenIds.has(asset.assetId)
       || asset.sourceOrder !== offset + 1
       || !Number.isSafeInteger(asset.appearanceCount) || asset.appearanceCount < 1

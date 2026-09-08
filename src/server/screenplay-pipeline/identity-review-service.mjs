@@ -8,6 +8,7 @@ import {
 } from './episode-candidate-schema.mjs';
 import {
   allocateFormalAssetPublication,
+  sourceSeasonForIdentity,
   occurrenceFactsForCandidates
 } from './asset-seal-projection.mjs';
 import { readMergeAttemptStates } from './merge-block-attempt-state.mjs';
@@ -18,6 +19,7 @@ import { assertPartitionChainForPlan } from './merge-block-runner.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
 import { withIdentityReviewOwner } from './merge-lock-execution.mjs';
+import { readSeriesNumberingContext } from './series-run.mjs';
 
 const ALL_REVIEW_CONFLICT_TYPES = MERGE_REVIEW_REASONS;
 
@@ -386,7 +388,7 @@ const publicApprovedAssetQueue = (revision) => Object.freeze({
 });
 
 const sealIdentityReviewUnderOwner = async ({
-  projectRoot, document, sourceRevision, operationId, reviewMaybeFault, sealMaybeFault
+  project, projectRoot, document, sourceRevision, operationId, reviewMaybeFault, sealMaybeFault
 }) => {
   const authority = await loadReviewAuthority({
     projectRoot, document, maybeFault: reviewMaybeFault
@@ -428,6 +430,7 @@ const sealIdentityReviewUnderOwner = async ({
   if (remainingCases.length > 0 || pendingBindings(source, authority.partition, authority.candidateById).length > 0) {
     fail('IDENTITY_REVIEW_UNRESOLVED', '仍有未解决的身份、视觉形态、制作资格、类别或名称冲突');
   }
+  const numbering = project ? await readSeriesNumberingContext(project) : {};
   const plan = source.assets.map((asset, offset) => {
     const candidates = asset.candidateIds.map((candidateId) => authority.candidateById.get(candidateId));
     const episodeIndexes = candidates.map(({ episodeIndex }) => episodeIndex);
@@ -441,9 +444,12 @@ const sealIdentityReviewUnderOwner = async ({
       appearanceCount: new Set(episodeIndexes).size,
       occurrenceFacts: occurrenceFactsForCandidates(candidates),
       firstEpisodeIndex,
+      sourceSeasonNumber: sourceSeasonForIdentity(asset.identity, numbering),
       sourceOrder: offset + 1
     };
-  });
+  }).sort((left, right) => left.firstEpisodeIndex - right.firstEpisodeIndex
+    || left.sourceOrder - right.sourceOrder)
+    .map((asset, offset) => ({ ...asset, sourceOrder: offset + 1 }));
   if (plan.some(({ appearanceCount, candidateIds }) => appearanceCount < 1 || candidateIds.length < 1)) {
     fail('IDENTITY_REVIEW_SOURCE_INVALID', '封存后的每个视觉资产必须关联至少一个已验证来源候选');
   }

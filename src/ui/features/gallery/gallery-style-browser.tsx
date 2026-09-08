@@ -67,7 +67,6 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
             <span className="block truncate px-2 pt-2 text-xs font-semibold" title={title}>{title}</span>
             <span className="block truncate px-2 pb-2 text-[10px] text-muted-foreground">{collected ? `${group.length} 个造型` : style.assetId ?? "自由造型"}</span>
           </button>
-          {!collected && <div className="px-2 pb-2"><GalleryStyleProvenance style={style} /></div>}
           {collected ? <Button variant="ghost" size="sm" className="w-full" onClick={() => { setEntityId(style.entityId); setLimit(48) }}><FolderOpen />查看造型</Button>
             : renderActions ? <div className="border-t p-2">{renderActions(style)}</div>
             : style.currentImageId && <div className="flex items-center justify-between border-t px-2 py-1">
