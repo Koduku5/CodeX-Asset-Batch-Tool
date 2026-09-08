@@ -1175,14 +1175,14 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 
 /* Prompt Studio surfaces only; project sidebar and monitor retain their colors. */
 #prompt-studio-drawer {
-  --card: #303030;
+  --card: #282828;
   background: #000;
 }
 #prompt-studio-drawer :is(.command-panel, [aria-label="路由分支边栏"]) {
-  background: #303030;
+  background: #282828;
 }
 #prompt-studio-drawer :is(.prompt-template-inner, details) {
-  background: #383838;
+  background: #303030;
 }
 
 /* Prompt Studio and Gallery share the same neutral pill controls as the monitor. */
