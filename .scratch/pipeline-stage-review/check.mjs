@@ -11,6 +11,7 @@ try {
   await page.goto('http://127.0.0.1:4251/.scratch/pipeline-stage-review/index.html');
   const card = () => page.getByRole('button', { name: /^核验 · 出图队列检查编辑/ });
   await page.getByRole('button', { name: '核验 · 出图队列检查编辑 · 待核验' }).waitFor();
+  assert.equal(await page.locator('.command-task-toggle-copy').evaluate(node => node.scrollWidth > node.clientWidth), false, 'the complete review entry label fits');
   assert.equal((await page.request.get('http://127.0.0.1:4251/fixture/admission').then(r => r.json())).allowed, false);
   await card().click();
   const dialog = page.getByRole('dialog', { name: '出图队列检查编辑', exact: true });
@@ -37,6 +38,7 @@ try {
   await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: '核验 · 出图队列检查编辑 · 待核验' }).waitFor();
   await page.getByRole('checkbox').uncheck();
+  await page.locator('.command-pipeline').getByRole('button', { name: '出图队列检查编辑', exact: true }).waitFor();
   for (const width of [1167, 600]) {
     await page.setViewportSize({ width, height: 920 });
     await page.screenshot({ path: `${import.meta.dirname}/monitor-${width}.png`, fullPage: true });
