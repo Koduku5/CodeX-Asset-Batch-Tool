@@ -56,21 +56,26 @@ export async function createOrReadFrozenProductionInputs({ builtinGenerationRoot
 export const frozenProductionSource = (snapshot) => ({ ...structuredClone(snapshot.source),
   recordsBySheet: new Map(snapshot.source.recordsBySheet) });
 
+export async function frozenProductionRunIsActive({ skillRoot, snapshot }) {
+  const target = path.join(projectOwnerPath(skillRoot, 'promptStudio'), 'builtin-generation-run.v1.json');
+  const info = await fs.lstat(target).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
+  if (!info) return false;
+  if (!info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024) fail('内置批次运行状态无效');
+  const run = JSON.parse(await fs.readFile(target, 'utf8'));
+  if (run.version !== 4 || !Number.isSafeInteger(run.controlRevision)
+    || run.runId !== snapshot.request.runId || run.desiredState !== 'running'
+    || !['preparing', 'classifying', 'queue-ready', 'dispatching', 'generating', 'recovering', 'recovering-output'].includes(run.phase)
+    || run.presetConfirmedAt !== snapshot.request.batchConfirmedAt) return false;
+  return true;
+}
+
 // A frozen file alone is not permission to restart an obsolete batch. Only the
 // durable supervisor's current, non-terminal run may keep consuming it.
 export async function activeFrozenProductionMatchesQueue({ skillRoot, builtinGenerationRoot, queue }) {
   const ref = queue.candidateSnapshot;
   if (!ref?.runId) return false;
   const snapshot = await readFrozenProductionInputs({ builtinGenerationRoot, runId: ref.runId });
-  if (!snapshot) return false;
-  const target = path.join(projectOwnerPath(skillRoot, 'promptStudio'), 'builtin-generation-run.v1.json');
-  const info = await fs.lstat(target).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
-  if (!info) return false;
-  if (!info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024) fail('内置批次运行状态无效');
-  const run = JSON.parse(await fs.readFile(target, 'utf8'));
-  if (run.runId !== ref.runId || run.desiredState !== 'running'
-    || !['preparing', 'classifying', 'queue-ready', 'dispatching', 'generating', 'recovering', 'recovering-output'].includes(run.phase)
-    || run.presetConfirmedAt !== snapshot.request.batchConfirmedAt) return false;
+  if (!snapshot || !await frozenProductionRunIsActive({ skillRoot, snapshot })) return false;
   if (ref.candidateFingerprint !== snapshot.candidateFingerprint
     || ref.batchFingerprint !== snapshot.request.batchFingerprint
     || queue.builtinPromptBatch?.confirmedAt !== snapshot.request.batchConfirmedAt

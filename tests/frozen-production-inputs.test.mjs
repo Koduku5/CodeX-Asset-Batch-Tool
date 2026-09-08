@@ -8,6 +8,7 @@ import { readFrozenProductionInputs } from '../engine/scripts/lib/frozen-product
 import { readValidatedPngInfo } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import { writeGenerationGalleryReceipt } from '../engine/scripts/lib/image-job/gallery-receipt.mjs';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
+import { writeProductionContent } from '../src/server/production-workbench-storage.mjs';
 
 test('a confirmed built-in run builds and claims its original full production inputs after formal publication; a new run reads new formal', async (t) => {
   const project = await mkdtemp(join(tmpdir(), 'frozen-production-'));
@@ -40,6 +41,25 @@ test('a confirmed built-in run builds and claims its original full production in
   assert.notEqual(nextFixed.items[0].assetInputFingerprint, fixed.items[0].assetInputFingerprint);
   const reread = await readFrozenProductionInputs({ builtinGenerationRoot: f.storage.builtinGeneration, runId: old.runId });
   assert.deepEqual(reread, fixed);
+});
+
+test('an unfinished production publication blocks fresh queue preparation while its prior admitted snapshot still prepares', async (t) => {
+  const project = await mkdtemp(join(tmpdir(), 'frozen-production-publication-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const f = await frozenProductionFixture(project);
+  const old = await f.freeze('5');
+  await f.active(old.runId);
+  for (const state of ['publishing', 'failed']) {
+    await writeProductionContent(project, { version: 1, authority: 'screenplay:test', notes: {}, operations: {},
+      generations: [], lock: { state, operationId: 'lock-before-new-batch' } });
+    await assert.rejects(f.build(['--api-prompts-env']), /资产表发布尚未完成/u);
+    await assert.rejects(f.freeze('6'), /资产表发布尚未完成/u);
+    const queue = await f.finalize(old);
+    assert.equal(queue.items[0].productionNotes, '旧版黑色校服说明');
+  }
+  await writeProductionContent(project, { version: 1, authority: 'screenplay:test', notes: {}, operations: {},
+    generations: [], lock: { state: 'published', operationId: 'lock-before-new-batch' } });
+  assert.equal((await f.freeze('6')).snapshot.candidates.length, 2);
 });
 
 test('a changed production input gets a fresh output target without deleting the existing image or its gallery receipt', async (t) => {

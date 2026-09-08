@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import sys
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -13,7 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine/scripts/lib"))
 import api_batch.batch_workflow as workflow
-from api_batch.queue_freshness import queue_freshness_errors
+from api_batch.queue_freshness import production_publication_errors, queue_freshness_errors
 from api_batch.remote_client import SubmissionsStopped
 
 
@@ -116,6 +117,24 @@ class ApiBatchFrozenInputTest(unittest.TestCase):
 
     def test_frozen_production_does_not_disable_reference_integrity_checks(self):
         self.exercise(change_reference=True)
+
+    def test_publication_guard_reads_the_actual_node_written_state_and_checks_its_hash(self):
+        with tempfile.TemporaryDirectory(prefix="api-publication-guard-") as directory:
+            root = Path(directory)
+            module = (ROOT / "src/server/production-workbench-storage.mjs").as_uri()
+            script = f'import {{writeProductionContent}} from {json.dumps(module)};' + '''
+await writeProductionContent(process.argv[1], {version:1,authority:'screenplay:test',notes:{},operations:{},
+generations:[],world:{genre:'校园',text:'核对后的世界观😀'},lock:{state:process.argv[2],operationId:'lock'}});
+'''
+            for state in ("publishing", "failed", "published"):
+                subprocess.run(["node", "--input-type=module", "-e", script, str(root), state], check=True,
+                               capture_output=True)
+                errors = production_publication_errors(root)
+                if state == "published":
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn("资产表发布尚未完成", errors[0])
 
 
 if __name__ == "__main__":

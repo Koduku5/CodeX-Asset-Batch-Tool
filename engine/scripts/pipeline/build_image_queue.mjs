@@ -1,6 +1,7 @@
 import { hasOnlyKeys, validateFreezeCandidateRequest, validateCandidateSnapshotReference } from '../lib/image-queue/candidate-snapshot-contracts.mjs';
-import { createOrReadFrozenProductionInputs, frozenProductionSource, readFrozenProductionInputs }
+import { createOrReadFrozenProductionInputs, frozenProductionSource, frozenProductionRunIsActive, readFrozenProductionInputs }
   from '../lib/frozen-production-inputs.mjs';
+import { assertProductionPublicationReady } from '../lib/production-publication-guard.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder } from "node:util";
@@ -330,6 +331,10 @@ try {
   const frozenProduction = (freezeCandidateMode || scopeEnvironmentMode)
     ? await readFrozenProductionInputs({ builtinGenerationRoot: storage.builtinGeneration,
       runId: candidateSnapshotContext?.runId }) : null;
+  const continuesFrozenInputs = frozenProduction && await frozenProductionRunIsActive({ skillRoot, snapshot: frozenProduction });
+  if (!continuesFrozenInputs) {
+    await assertProductionPublicationReady(skillRoot);
+  }
   const formalAssetSource = frozenProduction ? frozenProductionSource(frozenProduction) : await resolveImageQueueAssetSource({
     assetTableSourceMode,
     apiPromptMode,
@@ -617,6 +622,7 @@ try {
     });
     // Persist the complete source before publishing the candidate reference.
     // Retrying an interrupted freeze reuses these same records and references.
+    if (!continuesFrozenInputs) await assertProductionPublicationReady(skillRoot);
     await createOrReadFrozenProductionInputs({ builtinGenerationRoot: storage.builtinGeneration,
       request, source: formalAssetSource, items, candidates });
     frozenCandidateSnapshot = await createOrReadFrozenCandidateSnapshot({
@@ -841,6 +847,7 @@ try {
         });
       }),
     );
+    if (!continuesFrozenInputs) await assertProductionPublicationReady(skillRoot);
     await writeJsonAtomic(queuePath, queue);
     try {
       await writeJsonAtomic(progressPath, progress);

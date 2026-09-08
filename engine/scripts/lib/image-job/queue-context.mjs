@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { activeFrozenProductionMatchesQueue } from '../frozen-production-inputs.mjs';
 import { screenplayStoragePaths } from '../project-storage-layout.mjs';
+import { assertProductionPublicationReady } from '../production-publication-guard.mjs';
 import {
   assertConditionMatchingQueueCurrent,
   assertSafeOutputPath,
@@ -147,6 +148,7 @@ export async function loadImageJobQueueContext({
     skillRoot, builtinGenerationRoot: screenplayStoragePaths(cacheDir).builtinGeneration, queue
   });
   if (usesCurrentFormalAssets && !continuesFrozenRun) {
+    await assertProductionPublicationReady(skillRoot);
     const currentFormal = await readCurrentFormalAssetRecords(cacheDir, [
       '角色', '生物', '群演', '场景', '道具'
     ]);
