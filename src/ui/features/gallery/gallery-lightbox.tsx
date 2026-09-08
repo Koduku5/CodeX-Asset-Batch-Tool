@@ -49,25 +49,26 @@ function PromptPanel({ version, detail, loading, error, load, notify }: {
   version: GalleryVersion; detail: GalleryImageDetail | undefined; loading: boolean
   error: string | undefined; load: () => void; notify: GalleryNotify
 }) {
-  if (!version.promptAvailable) return null
   const copy = async () => {
     if (!detail?.promptAvailable) return
     try { await navigator.clipboard.writeText(detail.prompt); notify("该版本的完整提示词已复制") }
     catch { notify("提示词复制失败", "error") }
   }
-  return <details className="rounded-xl border bg-muted/10 text-xs">
-    <summary className="cursor-pointer px-3 py-3 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">生成提示词</summary>
-    <div className="space-y-3 border-t p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[10px] text-muted-foreground">{GALLERY_PROMPT_SOURCE_LABELS[version.promptSource]}</span>
-        {detail?.promptAvailable && <Button variant="outline" size="sm" onClick={() => void copy()}><ClipboardCopy />复制</Button>}
-      </div>
-      {error ? <div role="alert"><p>{error}</p><Button variant="outline" size="sm" onClick={load}><RefreshCw />重试读取提示词</Button></div>
-        : loading && !detail ? <Skeleton className="h-16 w-full" aria-label="正在读取提示词" />
-        : detail?.promptAvailable ? <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words font-sans text-xs leading-relaxed">{detail.prompt}</pre>
-        : <p className="text-muted-foreground">未能读取提示词，请重新读取。</p>}
+  const hasPrompt = detail?.promptAvailable ?? version.promptAvailable
+  return <section aria-label="生成提示词" className="space-y-3 text-xs">
+    <div className="flex items-center justify-between gap-2">
+      <h3 className="text-sm font-semibold">生成提示词</h3>
+      {detail?.promptAvailable && <Button variant="outline" size="sm" onClick={() => void copy()}><ClipboardCopy />复制完整提示词</Button>}
     </div>
-  </details>
+    {hasPrompt && <p className="text-[10px] text-muted-foreground">{GALLERY_PROMPT_SOURCE_LABELS[detail?.promptSource ?? version.promptSource]}</p>}
+    <div className="rounded-xl border bg-muted/10 p-3">
+      {error ? <div role="alert"><p>{error}</p><Button variant="outline" size="sm" onClick={load}><RefreshCw />重试读取提示词</Button></div>
+        : loading && !detail && hasPrompt ? <Skeleton className="h-40 w-full" aria-label="正在读取提示词" />
+        : detail?.promptAvailable ? <pre tabIndex={0} aria-label="完整生成提示词" className="max-h-[55dvh] overflow-auto whitespace-pre-wrap break-words font-sans text-xs leading-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{detail.prompt}</pre>
+        : hasPrompt ? <div><p className="text-muted-foreground">提示词尚未读取。</p><Button variant="outline" size="sm" onClick={load}><RefreshCw />读取提示词</Button></div>
+        : <p className="leading-relaxed text-muted-foreground">{['external_import', 'historical_import'].includes(version.originKind) ? '这张导入图片未附带提示词。' : '该版本未记录生成提示词。'}</p>}
+    </div>
+  </section>
 }
 
 export function GalleryLightbox({

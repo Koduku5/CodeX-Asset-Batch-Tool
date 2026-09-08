@@ -40,10 +40,10 @@ export function GalleryStyleSourceButton({ style, catalog, busy, localImageUrl }
   const [open, setOpen] = React.useState(false)
   const shared = catalog.styles.find((entry) => entry.localStyleId === style.galleryStyleId
     || entry.galleryStyleId === style.creationSource?.galleryStyleId && entry.creationSource?.projectId === style.creationSource?.projectId)
-  if (!shared) return null
+  if (!shared?.sourceUpdated) return null
   return <Dialog open={open} onOpenChange={(value) => { setOpen(value); if (value) void catalog.load() }}>
-    <DialogTrigger asChild><Button variant="ghost" size="sm" className={shared.sourceUpdated ? 'w-full text-info' : 'w-full text-muted-foreground'}>
-      {shared.sourceUpdated ? '来源有更新' : '来源与使用季'}</Button></DialogTrigger>
+    <DialogTrigger asChild><Button variant="ghost" size="sm" className="w-full text-info">
+      来源有更新</Button></DialogTrigger>
     <DialogContent className="sm:max-w-2xl"><DialogHeader><DialogTitle>{style.entity.name} · {style.name}</DialogTitle>
       <DialogDescription>核对本季图片与系列来源。</DialogDescription></DialogHeader>
       <SeriesStyleDetails style={shared} catalog={catalog} busy={busy} localImageUrl={localImageUrl} />
