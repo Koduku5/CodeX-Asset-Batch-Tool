@@ -1,6 +1,7 @@
 type DesktopBridgeRecord = Record<string, any>
 
 type KaDesktopBridge = {
+  exportGallery?: (input: { projectId: string }) => Promise<DesktopBridgeRecord>
   setStudioDrawerOpen?: (input: { open: boolean; width?: number }) => Promise<DesktopBridgeRecord>
   openProjectDirectory?: (input: { projectId: string; kind: "project" | "output" }) => Promise<unknown>
   openApiBatchSettings?: (input: {

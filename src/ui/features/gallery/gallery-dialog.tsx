@@ -37,6 +37,7 @@ import { GalleryBindingDialog } from "@/features/gallery/gallery-binding-dialog"
 import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
 import { GalleryToolRail } from "@/features/gallery/gallery-tool-rail"
 import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
+import { GalleryExportButton } from "@/features/gallery/gallery-export-button"
 import { SeriesGalleryDialog } from '@/features/series/series-gallery-dialog'
 import { useSeriesGallery } from '@/features/series/use-series-gallery'
 import { GalleryStyleSourceButton } from '@/features/series/series-style-source'
@@ -281,6 +282,7 @@ export function GalleryDialog({
                   setDerivationOpen(false)
                 }}>{reviewMode ? "返回图库" : "返修审核"}</Button>
                 {seriesEnabled && projectId && <SeriesGalleryDialog key={projectId} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} />}
+                <GalleryExportButton projectId={projectId} notify={notify} />
                 <Button variant="outline" size="sm" onClick={() => {
                   setImportBoundAsset(null)
                   setImportOpen(true)

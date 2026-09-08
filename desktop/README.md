@@ -36,6 +36,7 @@ WebView2 加载的是 React 19 + Vite 8 构建产物，样式使用 Tailwind CSS
 - `authorizeCodex()`
 - `setStudioDrawerOpen({ open, width? })`，`width` 是期望的水平舞台增量（DIP），实际尺寸始终受当前显示器工作区约束
 - `saveJsonFile({ suggestedName, jsonText })`，只通过保存对话框执行同目录原子 JSON 导出
+- `exportGallery({ projectId })`，在原生目录选择器选择交付位置，将本季图库已采用主图及补充图片按项目／类别浅目录导出；取消不写入，已有项目文件夹拒绝覆盖，完成后打开交付目录。网页不接受或传递任意目标路径。
 
 内置出图由 `BuiltinGenerationCoordinator` 在宿主后台轮询项目级 Supervisor，并只通过 native token 领取一次性派发票据。普通网页和 JSON-RPC 桥不会获得完整交接文本；派发失败也不会复制到剪贴板或被误报为已接管。`setStudioDrawerOpen` 只能调整当前宿主窗口，不提供任意窗口句柄或系统命令能力。打开成功会返回 `{ open, originalWidth, originalHeight, windowWidth, windowHeight, expandedBy, expandedHeight }`，全部尺寸均为 WebView 客户区 DIP；关闭结果额外包含 `restored`。
 
