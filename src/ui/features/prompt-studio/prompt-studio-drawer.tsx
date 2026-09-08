@@ -100,6 +100,7 @@ export function PromptStudioDrawer({
     <PromptPresetContext.Provider value={presetContext}>
       <aside
         id="prompt-studio-drawer"
+        data-active-tab={normalizedTab}
         role={embedded ? "region" : "dialog"}
         aria-modal={embedded ? false : open}
         aria-hidden={!open}

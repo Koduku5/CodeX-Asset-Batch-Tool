@@ -1215,6 +1215,32 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 #prompt-studio-drawer :is(.prompt-template-inner, details) {
   background: #303030;
 }
+#prompt-studio-drawer[data-active-tab="templates"] {
+  background: #e4e8ef;
+}
+#prompt-studio-drawer .prompt-template-panel {
+  --background: #fff;
+  --foreground: #1e293b;
+  --card-foreground: #1e293b;
+  --muted: #e4e9f0;
+  --muted-foreground: #657185;
+  --accent: #e4eaf4;
+  --command-text: #1e293b;
+  --command-muted: #657185;
+  --command-line: #d9dfe9;
+  --command-line-strong: #b9c4d3;
+  --command-panel-soft: #eef1f6;
+  --command-panel-muted: #e3e9f2;
+  --command-panel-strong: #fff;
+  background: #f2f4f8;
+  box-shadow: 0 4px 20px rgb(30 41 59 / 5%);
+}
+#prompt-studio-drawer .prompt-template-panel details {
+  background: #e7ebf1;
+}
+#prompt-studio-drawer .prompt-template-panel [data-slot="badge"] {
+  color: #48566a;
+}
 #prompt-studio-drawer .prompt-template-fields > .prompt-template-inner {
   background: #fff;
   color: #111;
@@ -1224,13 +1250,13 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   color: #111;
 }
 #prompt-studio-drawer .prompt-template-panel .template-action-light {
-  border-color: #fff;
+  border-color: #d4dbe5;
   background: #fff;
   color: #111;
 }
 #prompt-studio-drawer .prompt-template-panel .template-action-light:hover {
-  border-color: #ededed;
-  background: #ededed;
+  border-color: #b9c4d3;
+  background: #f8fafc;
 }
 #prompt-studio-drawer .prompt-template-panel .template-action-primary {
   border-color: #2563eb;
