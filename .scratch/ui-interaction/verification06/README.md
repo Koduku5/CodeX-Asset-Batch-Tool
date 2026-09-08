@@ -1,6 +1,16 @@
-# Ticket06 工作台锁定 UI 验证
+# Ticket06 锁定发布、批次冻结与工作台验证
 
 这里包含模拟 DTO 故障验证，以及正式 HTTP／发布服务／真实 Excel 的隔离浏览器验证；均不操作用户项目。
+
+## 后端与恢复边界
+
+- `production-workbench-publication.test.mjs`：内部与外部人工表实际 XLSX、正式编号与出场事实，保留复用说明，保存草稿不立即发布；渲染失败、跨文件提交回滚、写成但响应失败及同操作恢复；失败前不向其他季暴露空说明新造型。
+- `frozen-production-inputs.test.mjs`：真实 Node builder 和 claim 读取同一批次原正文，取消后拒领旧队列，下一批读取新内容；受影响资产改用新版本路径，旧图和收据字节保留。
+- `test_api_batch_frozen_inputs.py`：实际 workflow、freshness 和 SubmissionGate 两次派发之间修改正式资料，继续原批次；新启动拒绝旧队列，精确恢复保留原输入；校验 Node 写入的中文／emoji 发布状态。远端执行回调替换为本地记录器。
+- `legacy-production-entry-guard.test.mjs`：编辑中、发布失败、已发布三个状态下，旧公开 world／notes／excel／finish 返回明确 409，Agent 调用为零；现代工作台生成与原发布恢复保留。
+- 正式资料、世界观投影、XLSX、范围记录及回执共用有恢复能力的跨文件事务；最终提交与原队列准备／Excel 写入共用 pipeline 锁。系列可消费定义推迟到本地交付后，并一次带上最终正文。
+
+定向验证包括：发布＋系列生产 13 项，正式资料／事务／UI 29 项，旧入口及工作台／交付／旧世界观恢复 32 项，Python API 批次全组 21 项通过；这些组有重叠，不累计为独立测试总数。共享修改另通过 typecheck、服务 import 与 renderer build。全轮回归单列记录，不将本票夹具误称为真实模型出图。
 
 ## 真实服务与 Excel
 
