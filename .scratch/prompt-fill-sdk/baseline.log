@@ -1,0 +1,53 @@
+✔ classification failure reason codes are bounded and malformed values downgrade safely (1.64ms)
+✔ v5 active scope enforces assignment XOR classificationFailure and exact window binding (2.8388ms)
+✔ classification failures become terminal progress and remain unclaimable (2.1797ms)
+✔ successful service run binds one exact project identity and returns a message-free summary (2.1286ms)
+✔ runner classification failures are passed unchanged to the authoritative commit (0.6737ms)
+✔ availability rejection happens before project lookup or state mutation (0.3364ms)
+✔ deterministic runner failure rolls back the classification transaction (0.6112ms)
+▶ protected recovery evidence is preserved without blind rollback
+  ✔ protectedRecovery (0.5439ms)
+  ✔ outcomeUnknown (0.4229ms)
+  ✔ classificationBusinessCommitted (0.4316ms)
+✔ protected recovery evidence is preserved without blind rollback (2.2264ms)
+✔ a resolved business commit with an invalid summary is never rolled back (0.4524ms)
+✔ project identity change during materialization fails closed before session creation (0.3732ms)
+✔ project identity change while freezing classification scope fails before session creation (0.3826ms)
+✔ scope and candidate reference mismatch is blocked before opening a transaction (0.4219ms)
+✔ candidate reference cursor outside the frozen scope is blocked before opening a transaction (0.3734ms)
+▶ invalid project records and runtime root mismatches fail closed
+  ✔ invalid project record (0.2279ms)
+  ✔ materialized runtime mismatch (0.2286ms)
+✔ invalid project records and runtime root mismatches fail closed (0.7353ms)
+✔ factory rejects missing dedicated App Server dependencies (0.1016ms)
+✔ non-App-Server environments expose a generic unavailable classification seam (0.2127ms)
+✔ base queue contract requires strict scope stages and all identity fingerprints (1.6933ms)
+✔ single-item classification schema binds exact candidates and Prompt placeholder coordinates (0.2826ms)
+✔ fixed queue builder binds the project Prompt Catalog into the child environment (1.0426ms)
+✔ fixed queue builder waits for Windows process-tree termination before reporting cancellation (2.6893ms)
+✔ fixed queue builder inherits only the active project execution id (46.3734ms)
+✔ fixed queue builder does not restore execution context from ambient process state (34.2076ms)
+✔ fixed queue builder rejects an invalid inherited execution id (37.347ms)
+✔ classification commits strict matching and rebuilds the formal final queue (47.7457ms)
+✔ a page classification failure commits as an explicit non-cacheable XOR result (46.9915ms)
+✔ final classification rebuild reuses the transaction-start queue and progress baseline (42.1376ms)
+✔ each semantic queue item is isolated in its own Agent request (37.1696ms)
+✔ validated single-item results survive interruption and resume only missing pages (89.7899ms)
+✔ a changed classification input invalidates only the corresponding persisted item (160.845ms)
+✔ classification cache survives successful selected-category switches (291.1438ms)
+✔ a new incremental batch revision reuses unchanged semantic classification results (164.607ms)
+✔ one SHA reference set is visually analyzed once and its neutral observations are reused by multiple assets (93.5999ms)
+✔ an empty condition registry writes one empty selection for every queue key without Agent pages (51.9263ms)
+✔ an item without condition candidates still uses Agent for declared Prompt placeholders (53.7876ms)
+✔ a failed final queue build restores matching, queue and progress byte-for-byte (55.0466ms)
+✔ a failed rollback preserves its journal, snapshots, and lock for an idempotent retry (50.4835ms)
+✔ a stale concurrent classification reader cannot clean the active owner stage (6.832ms)
+✔ a dead classification process restores its journaled snapshots before a new session (59.8747ms)
+ℹ tests 43
+ℹ suites 0
+ℹ pass 43
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1535.523

@@ -20,7 +20,7 @@ export function createClassificationTaskCoordinator({
   if (!classificationService
     || typeof classificationService.assertAvailable !== 'function'
     || typeof classificationService.run !== 'function') {
-    throw new TypeError('dedicated App Server classification service is required');
+    throw new TypeError('dedicated SDK classification service is required');
   }
   if (typeof hasActiveProjectTask !== 'function'
     || typeof acquirePipelineTask !== 'function'
@@ -150,7 +150,7 @@ export function createClassificationTaskCoordinator({
         status: 'running',
         startedAt: now().toISOString(),
         endedAt: null,
-        logText: '正在通过 Codex App Server 判断提示词分支',
+        logText: '正在判断提示词分支并装填生成要求',
         errorCode: null,
         errorMessage: '',
         runContext,
@@ -187,10 +187,10 @@ export function createClassificationTaskCoordinator({
           operationError = operationError
             ? new AggregateError(
                 [operationError, releaseError],
-                '提示词分支 App Server 任务失败且项目执行租约待释放'
+                '提示词装填任务失败且项目执行租约待释放'
               )
             : Object.assign(
-                new Error('提示词分支 App Server 任务已结束，但项目执行租约待释放', {
+                new Error('提示词装填任务已结束，但项目执行租约待释放', {
                   cause: releaseError
                 }),
                 { code: 'CLASSIFICATION_LEASE_RELEASE_FAILED' }

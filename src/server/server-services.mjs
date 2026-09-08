@@ -42,7 +42,6 @@ import { createGalleryImportService } from './gallery-import-service.mjs';
 import { createManagedCodexWorkspace } from './managed-codex-workspace.mjs';
 import {
   createManagedCodexThreadStartCoordinator,
-  createUnsupportedThreadPinAdapter,
   isManagedCodexThreadStartCoordinator
 } from './managed-codex-thread-lifecycle.mjs';
 import { createPipelineTaskRunner } from './pipeline-task-runner.mjs';
@@ -60,15 +59,8 @@ import { createProjectRootIndex } from './project-root-index.mjs';
 import { assertCurrentProjectLayoutV4 } from './project-storage/current-project-layout.mjs';
 import { createPromptRegistryService } from './prompt-registry-service.mjs';
 import { createPromptPresetStateStore } from './prompt-preset-state-store.mjs';
-import {
-  createPromptBranchAppServerClassificationService,
-  createUnavailablePromptBranchAppServerClassificationService,
-  PromptBranchAppServerClassificationServiceError
-} from './prompt-branch-classification/app-server-service.mjs';
-import { createPromptBranchAppServerRunner } from './prompt-branch-classification/app-server-runner.mjs';
-import {
-  createPromptBranchClassificationAttemptStore
-} from './prompt-branch-classification/attempt-store.mjs';
+import { createPromptBranchClassificationService } from './prompt-branch-classification/service.mjs';
+import { createPromptBranchSdkRunner } from './prompt-branch-classification/sdk-runner.mjs';
 import { createReferenceImageStore } from './reference-image-store.mjs';
 import { createSoftwareWorkspace } from './software-workspace.mjs';
 import { createProjectReaderResolver, createScreenplayServerServices, createServerReadyGate } from './server-service-foundation.mjs';
@@ -303,137 +295,23 @@ export const createServerServices = (options = {}) => {
     resolvePromptTemplate,
     compileLegacyDefinition
   }) : null;
-  let promptBranchAppServerClassificationService = null;
+  let promptBranchClassificationService = null;
   if (softwareWorkspace) {
-    promptBranchAppServerClassificationService =
-      options.promptBranchAppServerClassificationService ?? null;
-    if (promptBranchAppServerClassificationService === null
-      && options.desktopMode === true
-      && codexAppServerManager
-      && managedCodexWorkspace
-      && managedCodexThreadStartCoordinator
-      && typeof options.managedCodexApplicationStateRoot === 'string') {
-      if (typeof codexAppServerManager.withClientAdmission !== 'function') {
-        throw new TypeError('production classification requires App Server client admission');
-      }
-      const attemptStore = createPromptBranchClassificationAttemptStore({
-        stateFile: join(
-          options.managedCodexApplicationStateRoot,
-          'prompt-branch-classification-attempts.v1.json'
-        )
-      });
-      let attemptStoreReady = null;
-      let startupActiveAttemptCount = null;
-      let startupAttemptRecovery = null;
-      const ensureAttemptStore = () => {
-        if (attemptStoreReady === null) {
-          attemptStoreReady = attemptStore.initialize()
-            .then((snapshot) => {
-              startupActiveAttemptCount ??= snapshot.activeClaimIds.length;
-              return snapshot;
-            })
-            .catch((error) => {
-              attemptStoreReady = null;
-              throw error;
-            });
-        }
-        return attemptStoreReady;
-      };
-      const assertNoStartupAttempts = () => {
-        if (startupActiveAttemptCount === 0) return;
-        const error = new PromptBranchAppServerClassificationServiceError(
-          'CODEX_CLASSIFICATION_RECOVERY_REQUIRED',
-          '检测到上次进程遗留的活动分类 attempt；恢复完成前禁止创建新 claim'
-        );
-        error.protectedRecovery = true;
-        throw error;
-      };
-      const recoverInterruptedStartupAttempts = async () => {
-        await ensureAttemptStore();
-        if (startupActiveAttemptCount === 0) return;
-        if (startupAttemptRecovery === null) {
-          startupAttemptRecovery = (async () => {
-            const snapshot = await attemptStore.readSnapshot();
-            const activeClaims = new Set(snapshot.activeClaimIds);
-            const recoverable = snapshot.attempts.filter((attempt) => (
-              activeClaims.has(attempt.identity.claimId)
-              && attempt.settlement === null
-              && attempt.turnOutcome === 'started'
-              && typeof attempt.threadId === 'string'
-              && typeof attempt.turnId === 'string'
-            ));
-            if (recoverable.length === 0) return;
-            await codexAppServerManager.withClientAdmission(async (client) => {
-              if (!client || typeof client.readThread !== 'function') return;
-              for (const attempt of recoverable) {
-                const response = await client.readThread(attempt.threadId, { includeTurns: true });
-                const thread = response?.thread;
-                if (!thread || thread.id !== attempt.threadId || !Array.isArray(thread.turns)) continue;
-                const exactTurns = thread.turns.filter(({ id }) => id === attempt.turnId);
-                if (exactTurns.length !== 1
-                  || !['failed', 'interrupted'].includes(exactTurns[0].status)) continue;
-                const terminalError = new PromptBranchAppServerClassificationServiceError(
-                  'CODEX_CLASSIFICATION_TURN_TERMINATED_DURING_RESTART',
-                  `分类 turn 已在应用重启期间进入 ${exactTurns[0].status} 终态`
-                );
-                await attemptStore.settleAttempt(Object.freeze({
-                  attemptIdentity: attempt.identity,
-                  outcome: 'classification_failed',
-                  threadId: attempt.threadId,
-                  turnId: attempt.turnId,
-                  unit: Object.freeze({
-                    kind: attempt.identity.unitKind,
-                    key: attempt.identity.unitKey
-                  }),
-                  retryIndex: attempt.identity.retryIndex,
-                  businessCommitted: false,
-                  error: terminalError
-                }));
-              }
-            });
-            const recovered = await attemptStore.readSnapshot();
-            startupActiveAttemptCount = recovered.activeClaimIds.length;
-          })().finally(() => {
-            startupAttemptRecovery = null;
-          });
-        }
-        await startupAttemptRecovery;
-        assertNoStartupAttempts();
-      };
-      const useAttemptStore = (method) => async (...args) => {
-        await ensureAttemptStore();
-        assertNoStartupAttempts();
-        return attemptStore[method](...args);
-      };
-      const appServerRunner = createPromptBranchAppServerRunner({
-        withClientAdmission: codexAppServerManager.withClientAdmission,
-        managedCwd: managedCodexWorkspace.workspaceRoot,
-        managedWorkspace: managedCodexWorkspace,
-        threadStartCoordinator: managedCodexThreadStartCoordinator,
-        pinAdapter: createUnsupportedThreadPinAdapter(),
-        attemptIdentityFactory: useAttemptStore('attemptIdentityFactory'),
-        attemptLedgerFactory: useAttemptStore('attemptLedgerFactory'),
-        settleAttempt: useAttemptStore('settleAttempt')
-      });
-      promptBranchAppServerClassificationService = createPromptBranchAppServerClassificationService({
-        assertAppServerAvailable: async () => {
-          await managedCodexWorkspace.prepare();
-          await recoverInterruptedStartupAttempts();
-          return codexAppServerManager.withClientAdmission(async () => true);
-        },
+    const runner = createPromptBranchSdkRunner({
+      ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})
+    });
+    promptBranchClassificationService = options.promptBranchClassificationService
+      ?? createPromptBranchClassificationService({
+        assertRuntimeAvailable: runner.assertAvailable,
         resolveProjectRecord,
         materializeProjectRuntime,
-        appServerRunner,
+        runner,
         resolveClassificationScope: builtinBatchService.prepareClassificationScope
       });
+    if (typeof promptBranchClassificationService.assertAvailable !== 'function'
+      || typeof promptBranchClassificationService.run !== 'function') {
+      throw new TypeError('promptBranchClassificationService has an invalid contract');
     }
-    promptBranchAppServerClassificationService ??=
-      createUnavailablePromptBranchAppServerClassificationService();
-  }
-  if (promptBranchAppServerClassificationService !== null
-    && (typeof promptBranchAppServerClassificationService.assertAvailable !== 'function'
-      || typeof promptBranchAppServerClassificationService.run !== 'function')) {
-    throw new TypeError('promptBranchAppServerClassificationService has an invalid contract');
   }
   const promptRegistryService = softwareWorkspace ? createPromptRegistryService({
     sharedAssetsRoot: softwareWorkspace.paths.sharedAssetsRoot,
@@ -459,7 +337,7 @@ export const createServerServices = (options = {}) => {
     scanProjects: projectIndex.scanResolvedProjects,
     builtinBatchService,
     imagegenHandoffService,
-    classificationService: promptBranchAppServerClassificationService,
+    classificationService: promptBranchClassificationService,
     recoveryPort: imagegenProductionRuntimeBridge?.recoveryPort ?? null,
     resolveGenerationControl: imagegenProductionRuntimeBridge?.resolveGenerationControl ?? null,
     projectIntegrityGate: imagegenProjectIntegrityGate,
@@ -613,7 +491,7 @@ export const createServerServices = (options = {}) => {
     codexStatusService,
     referenceStore,
     builtinBatchService,
-    promptBranchAppServerClassificationService,
+    promptBranchClassificationService,
     promptRegistryService,
     imagegenHandoffService,
     builtinGenerationSupervisor,

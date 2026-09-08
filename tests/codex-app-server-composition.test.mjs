@@ -8,9 +8,7 @@ import test from 'node:test';
 import { createApplicationServer } from '../src/server/server.mjs';
 import { createServerServices } from '../src/server/server-services.mjs';
 import { createManagedCodexThreadStartCoordinator } from '../src/server/managed-codex-thread-lifecycle.mjs';
-import {
-  createPromptBranchClassificationAttemptStore
-} from '../src/server/prompt-branch-classification/attempt-store.mjs';
+
 
 const STATUS = Object.freeze({
   version: 2,
@@ -111,8 +109,8 @@ test('desktop composition rejects relative managed state roots and incomplete wo
   assert.throws(() => createServerServices({
     softwareMode: true,
     softwareRoot: join(process.cwd(), '.invalid-classification-service-test'),
-    promptBranchAppServerClassificationService: false
-  }), /promptBranchAppServerClassificationService has an invalid contract/u);
+    promptBranchClassificationService: false
+  }), /promptBranchClassificationService has an invalid contract/u);
 });
 
 test('one service composition owns one thread-start coordinator across client epochs', () => {
@@ -200,14 +198,8 @@ test('desktop software composition enables one production coordinator and fails 
     assert.equal(services.imagegenProductionEnabled, true);
     assert.strictEqual(services.imagegenProductionCoordinator, coordinator);
     assert.deepEqual(await services.codexStatusService.getStatus(), STATUS);
-    assert.equal(await services.promptBranchAppServerClassificationService.assertAvailable(), true);
-    assert.equal(
-      JSON.parse(await readFile(
-        join(root, 'app-state', 'prompt-branch-classification-attempts.v1.json'),
-        'utf8'
-      )).version,
-      1
-    );
+    assert.equal(await services.promptBranchClassificationService.assertAvailable(), true);
+    assert.equal(calls.includes('classification-admission'), false);
     assert.deepEqual(services.imagegenProductionLanePorts.map((port) => port.lane), [
       'generation', 'gallery-revision', 'gallery-derivation'
     ]);
@@ -338,48 +330,20 @@ test('production coordinator starts its retry loop after failed foundation prewa
   }
 });
 
-test('desktop classification blocks new claims when startup finds an active persisted attempt', async (t) => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'ka-classification-recovery-gate-')));
+test('classification SDK is available without desktop App Server admission', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ka-sdk-classification-composition-')));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const applicationStateRoot = join(root, 'app-state');
-  await mkdir(applicationStateRoot, { recursive: true });
-  const store = createPromptBranchClassificationAttemptStore({
-    stateFile: join(applicationStateRoot, 'prompt-branch-classification-attempts.v1.json'),
-    createClaimId: () => 'classification-startup-active'
-  });
-  await store.initialize();
-  await store.attemptIdentityFactory({
-    version: 1,
-    projectId: 'project-0001',
-    lane: 'generation',
-    executionId: 'execution-0001',
-    unitKind: 'page',
-    unitKey: '角色:CHAR-001',
-    retryIndex: 0,
-    runtimeGeneration: STATUS.runtimeGeneration
-  });
   let admissions = 0;
-  const manager = {
-    getStatus: async () => STATUS,
-    startLogin: async () => ({ started: false, alreadyConnected: true }),
-    withClientAdmission: async (operation) => {
-      admissions += 1;
-      return operation({}, { runtimeGeneration: STATUS.runtimeGeneration });
-    }
-  };
   const services = createServerServices({
-    desktopMode: true,
-    softwareMode: true,
-    softwareRoot: join(root, 'software'),
-    managedCodexApplicationStateRoot: applicationStateRoot,
-    codexAppServerManager: manager,
-    imagegenProductionEnabled: false
+    desktopMode: false, softwareMode: true, softwareRoot: root,
+    imagegenProductionEnabled: false,
+    codexAppServerManager: {
+      getStatus: async () => STATUS,
+      startLogin: async () => ({ started: false, alreadyConnected: true }),
+      withClientAdmission: async () => { admissions += 1; throw new Error('App Server must not run classification'); }
+    }
   });
-  await assert.rejects(
-    services.promptBranchAppServerClassificationService.assertAvailable(),
-    (error) => error?.code === 'CODEX_CLASSIFICATION_RECOVERY_REQUIRED'
-      && error.protectedRecovery === true
-  );
+  assert.equal(await services.promptBranchClassificationService.assertAvailable(), true);
   assert.equal(admissions, 0);
 });
 
