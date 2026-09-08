@@ -28,6 +28,8 @@ test('content controls respect server stage, preserve conflicting input, and exp
     assert.ok(blocked.match(/<button[^>]*disabled=""[^>]*>生成世界观及制作说明/));
     const retry = render(ProductionStageControl, { production: { ...production, phase: 'editing', canRetry: true, progress: { total: 3, completed: 2, failed: 1 }, blockedReason: null }, busy: false, hasUnsaved: false, onGenerate() {} });
     assert.ok(retry.includes('重试失败及补充缺失内容'));
+    const missing = render(ProductionStageControl, { production: { ...production, phase: 'editing', canGenerate: true, canRetry: false, blockedReason: null }, busy: false, hasUnsaved: false, onGenerate() {} });
+    assert.ok(missing.includes('补充缺失制作内容'), 'newly split missing items can be generated without a failure retry');
     assert.equal(retry.includes('生成世界观及制作说明'), false);
     assert.equal(retry.includes('锁定出图队列'), false);
   } finally { await server.close(); }
