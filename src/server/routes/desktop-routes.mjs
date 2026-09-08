@@ -1,4 +1,5 @@
 import { win32 } from 'node:path';
+import { exportGalleryDelivery } from '../gallery-delivery-export.mjs';
 
 import { normalizeCanvasBaseUrl } from '../intinify-canvas-service.mjs';
 import {
@@ -77,6 +78,26 @@ export function createDesktopRouteHandler(context) {
   };
 
   return async (request, response, pathname, services, security) => {
+    const galleryExportMatch = pathname.match(/^\/desktop\/projects\/([^/]+)\/export-gallery$/u);
+    if (galleryExportMatch) {
+      requireMethod(request, 'POST');
+      requireNativeDesktopCapability(request, security);
+      await services.ensureReady();
+      const projectId = galleryExportMatch[1];
+      const project = await services.projectIndex.resolveProject(projectId);
+      const input = exactRequestKeys(await readJsonBody(request), ['destinationRoot'], '图库交付导出');
+      const operation = () => exportGalleryDelivery({ projectId, projectName: project.metadata.displayName,
+        galleryService: services.galleryService, destinationRoot: input.destinationRoot });
+      let result;
+      try {
+        result = services.projectExecutionCoordinator?.withGalleryMutationAdmission
+          ? await services.projectExecutionCoordinator.withGalleryMutationAdmission(projectId, operation) : await operation();
+      } catch (error) { throw serviceHttpError(error); }
+      let opened = false;
+      try { await security.openDirectory(result.directory); opened = true; } catch { /* Export succeeded; opening is a separate outcome. */ }
+      sendJson(response, 200, { ok: true, data: { projectId, directory: result.directory, fileCount: result.fileCount, opened } });
+      return;
+    }
     if (await handlePromptPresetState(request, response, pathname, services)) return;
     if (await handleCodexRuntime(
       request,
