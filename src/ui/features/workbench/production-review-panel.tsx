@@ -1,4 +1,5 @@
 import * as React from "react"
+import "./production-review-panel.css"
 import { GitCompareArrows, GitMerge, Split, UserRoundCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -65,7 +66,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     </div>
     {review.canEdit && <footer className="space-y-3 pb-4">
       <div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-medium">确认这组关系</h3>{actions.disabledReason && <p className="text-xs text-muted-foreground">{actions.disabledReason}</p>}</div>
-      <div className="grid gap-3 lg:grid-cols-3">
+      <div className="identity-review-decisions grid gap-3 lg:grid-cols-3">
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.independent} onClick={() => { if (actions.independent) void mutate(actions.independent) }}><Split className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">不同实体</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}保留为独立实体</span></span></Button>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.assign} onClick={() => { if (actions.assign) void mutate(actions.assign) }}><UserRoundCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">同一实体，不同造型</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}归入{actions.targetName || "对照实体"}，各自造型保留</span></span></Button>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.pairEditable} onClick={() => { if (anchor) onEdit(anchor, current.draftAssetIds, "merge") }}><GitMerge className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">同一造型，合并</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}与{actions.otherName || "对照条目"}合并，选择保留项</span></span></Button>

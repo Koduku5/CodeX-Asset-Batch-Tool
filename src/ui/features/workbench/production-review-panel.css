@@ -1,0 +1,11 @@
+.studio-control-theme .identity-review-decisions [data-slot="button"][data-variant="outline"] {
+  border-radius: 1rem;
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--foreground);
+}
+
+.studio-control-theme .identity-review-decisions [data-slot="button"][data-variant="outline"]:hover:not(:disabled) {
+  background: var(--muted);
+  border-color: color-mix(in oklab, var(--primary) 45%, var(--border));
+}
