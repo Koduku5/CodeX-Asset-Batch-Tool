@@ -90,7 +90,7 @@ test('ordinary preparation serializes reference synchronization without publishi
   release();
   await Promise.all([preparation, concurrentSync]);
   const state = (await service.sync('s2')).assets.find((asset) => asset.assetName === 'B');
-  assert.equal(state.status, 'awaiting_derivation');
+  assert.equal(state.status, 'ready_for_generation');
   assert.equal(state.temporaryImageId, undefined);
   assert.equal(state.referenceImageId, `img-${hash('B')}`);
   assert.equal((await gallery.list({ projectId: 's2' })).assets.length, 0);

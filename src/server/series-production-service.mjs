@@ -9,6 +9,7 @@ import { readCurrentFormalAssets } from './screenplay-pipeline/current-formal-as
 import { runProjectPipelineScript } from './codex-agent/pipeline-bridge.mjs';
 import { createSeriesGalleryService } from './series-gallery-service.mjs';
 import { readGalleryOutputLayout } from '../../engine/scripts/lib/gallery-output-layout.mjs';
+import { formalProductionFingerprint } from '../../engine/scripts/lib/formal-production-reference.mjs';
 import { readReviewedSeriesProductionUsage, validateReviewedSeriesProduction } from './series-production-reviewed-usage.mjs';
 const canonical = (value) => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
@@ -215,6 +216,13 @@ export function createSeriesProductionService({ workspace, galleryService,
     for (const [assetId, old] of Object.entries(document.assets)) {
       const replacement = usage.assets.find((asset) => asset.assetId === assetId);
       if (replacement && old.decision === replacement.decision && old.referenceVisualId === (replacement.referenceVisualId || null)) continue;
+      // Choosing a production reference does not redefine or erase the target's
+      // already produced image history. In particular, upgrading the modern
+      // projection must not delete images merely because it now exposes a base.
+      if (replacement?.decision === 'new' && old.decision === 'new') {
+        old.referenceVisualId = replacement.referenceVisualId || null;
+        continue;
+      }
       const displayed = gallery.assets.find((asset) => asset.assetId === assetId);
       if (displayed?.currentImageId) await galleryService.deleteImages({ projectId, imageId: displayed.currentImageId, scope: 'asset' });
       delete document.assets[assetId];
@@ -233,6 +241,9 @@ export function createSeriesProductionService({ workspace, galleryService,
         category: asset.category, status: 'unpictured', decision: asset.decision,
         referenceVisualId: asset.referenceVisualId || null };
       state.assetName = asset.assetName;
+      state.formalFingerprint = formalProductionFingerprint(asset);
+      state.referenceUnresolved = Boolean(asset.referenceUnresolved);
+      state.formalReference = null;
       if (state.temporaryImageId || state.pendingImport?.temporary) {
         state.legacyReferenceImageId = state.temporaryImageId ?? state.pendingImport.imageId;
         if (state.imageId === state.legacyReferenceImageId) delete state.imageId;
@@ -302,6 +313,20 @@ export function createSeriesProductionService({ workspace, galleryService,
       const source = asset.decision === 'reuse' ? visual
         : data.visuals.find((v) => v.visualId === asset.referenceVisualId);
       const image = source?.currentImageMissing ? null : source?.currentImage;
+      if (asset.decision !== 'reuse' && source && image) {
+        const bytes = await library.readImage(project.seriesAssets.seriesId, image.imageId)
+          .catch((error) => { if (['ENOENT', 'SERIES_IMAGE_INVALID'].includes(error.code)) return null; throw error; });
+        if (bytes && bytes.length <= 20 * 1024 * 1024) {
+          const sha256 = hash(bytes);
+          const relative = `cache/内置参考图/正式造型/${sha256}.png`;
+          await publishSeriesImage(project.projectRoot, join(project.projectRoot, relative), bytes);
+          state.formalReference = { visualId: source.visualId, imageId: image.galleryImageId,
+            path: relative, size: bytes.length, sha256 };
+        }
+      }
+      if (asset.referenceUnresolved || asset.referenceVisualId && !state.formalReference) {
+        if (!current) Object.assign(state, { status: 'waiting_source', missingImage: 'source' });
+      }
       if (!usage.reviewedSeal && asset.decision === 'reuse' && !asset.productionNotes && source?.productionNotes) {
         asset.productionNotes = source.productionNotes;
         await writeJsonFileAtomic(join(project.projectRoot, 'cache/screenplay/series-usage.json'), usage);
@@ -324,9 +349,8 @@ export function createSeriesProductionService({ workspace, galleryService,
         state.sourceAssetId = source.sourceAssetId;
         state.referenceImageId = image?.galleryImageId ?? null;
         if (asset.decision !== 'reuse') {
-          const available = image && await library.readImage(project.seriesAssets.seriesId, image.imageId)
-            .then(() => true, (error) => { if (['ENOENT', 'SERIES_IMAGE_INVALID'].includes(error.code)) return false; throw error; });
-          state.status = available ? 'awaiting_derivation' : 'waiting_source';
+          const available = Boolean(state.formalReference);
+          state.status = available ? 'ready_for_generation' : 'waiting_source';
           state.missingImage = available ? null : 'source';
         } else if (!image) {
           state.status = 'waiting_source'; state.missingImage = 'source';
@@ -358,8 +382,8 @@ export function createSeriesProductionService({ workspace, galleryService,
     if (!(await workspace.getProject(projectId)).seriesAssets?.enabled) return { assets: [], pending: [] };
     return withSeriesOperation(projectId, () => synchronize(projectId, options));
   };
-  // Ordinary production only synchronizes reuse. Target-style derivation is
-  // started explicitly through the independent gallery derivation batch.
+  // Prepare immutable reference pixels without registering a target image or
+  // altering any already-frozen generation/legacy derivation task.
   const prepareGeneration = async (projectId) => {
     if (!(await workspace.getProject(projectId)).seriesAssets?.enabled) return;
     return withSeriesOperation(projectId, () => synchronize(projectId));

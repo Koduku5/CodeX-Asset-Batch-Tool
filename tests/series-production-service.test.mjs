@@ -13,6 +13,7 @@ import { migrateSeasonProject } from '../src/server/season-migration.mjs';
 import { preflightSeasonMigration } from '../src/server/season-migration-preflight.mjs';
 import { readSeasonAdoptedImages } from '../engine/scripts/lib/season-adopted-images.mjs';
 import { buildImageQueueItems } from '../engine/scripts/lib/image_queue_item_builder.mjs';
+import { makeGenerationGalleryReceipt } from '../engine/scripts/lib/image-job/gallery-receipt.mjs';
 import { resolve } from 'node:path';
 import { deriveWorkbenchAssetCompletion, loadWorkbenchGallerySelection } from '../src/ui/services/workbench-asset-completion.mjs';
 
@@ -384,7 +385,7 @@ test('S01 primary is automatically used in S02/S03 without history; source chang
   assert.equal((await gallery.list({ projectId: 'season-4' })).assets.length, 0);
 });
 
-test('new visual waits for independent derivation without temporary main or ordinary revision task', async (t) => {
+test('formal new visual uses immutable reference in normal production without temporary main or revision task', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'season-new-visual-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const library = new SeriesAssetLibrary(root);
@@ -423,26 +424,35 @@ test('new visual waits for independent derivation without temporary main or ordi
   await writeUsage(2, { ...base, assetId: newId, assetName: '小明（礼服）', productionNotes: '保持面貌，换黑色礼服' },
     { decision: 'new', historicalEntityId: entityId, visualId: '', referenceVisualId: sourceVisual });
   await service.assertApiGenerationReady('s2');
+  await service.prepareGeneration('s2');
   const queueInput = { skillRoot: projects[1].projectRoot, externalAssetSource: true,
     config: { sheetOrder: ['角色'], routes: { 角色: { outputFolder: '角色' } } },
-    recordsBySheet: new Map([['角色', [{ ...base, assetId: newId }]]]),
+    recordsBySheet: new Map([['角色', [{ ...base, assetId: newId, assetName: '小明（礼服）', productionNotes: '保持面貌，换黑色礼服' }]]]),
     promptTemplates: { 角色: '' }, routeFingerprints: new Map([['角色', hash('route')]]), safeFilePart: (name) => name,
     resolveOutputFolder: (folder) => join(projects[1].projectRoot, '输出/资产图', folder) };
   for (const completionPolicy of ['missing', 'rebuild']) {
     const queue = await buildImageQueueItems({ ...queueInput,
       selectedBuiltinBatch: { enabledSheets: [], completionPolicy, confirmedAt: '2026-09-07T00:00:00.000Z' } });
-    assert.equal(queue.items.length, 0, 'ordinary generation cannot dispatch a target-style derivation');
-    assert.deepEqual(queue.skippedDerivations, [{ assetId: newId }]);
+    assert.equal(queue.items.length, 1);
+    assert.deepEqual(queue.skippedDerivations, []);
+    assert.equal(queue.items[0].formalReference.visualId, sourceVisual);
+    assert.equal(queue.items[0].formalReference.sha256, hash(PNG));
+    assert.deepEqual(queue.items[0].references, [queue.items[0].formalReference.path]);
+    assert.deepEqual(await readFile(join(projects[1].projectRoot, queue.items[0].references[0])), PNG);
+    assert.match(queue.items[0].prompt, /换黑色礼服[\s\S]*参考图不是目标成品/u);
   }
   const sharedPath = join(await library.path(series.seriesId), 'images', `${hash(PNG)}.png`);
   await rm(sharedPath);
   await service.prepareGeneration('s2');
   assert.equal((await service.sync('s2')).assets[0].missingImage, 'source');
+  const waiting = await buildImageQueueItems(queueInput);
+  assert.equal(waiting.items.length, 0);
+  assert.deepEqual(waiting.skippedMissingSources, [{ assetId: newId, reason: 'waiting_formal_reference' }]);
   assert.equal(calls.length, 0);
   assert.equal((await realGallery.list({ projectId: 's2' })).assets.length, 0);
   await writeFile(sharedPath, PNG);
   let state = (await service.sync('s2')).assets[0];
-  assert.equal(state.status, 'awaiting_derivation');
+  assert.equal(state.status, 'ready_for_generation');
   assert.equal((await library.read(series.seriesId)).visuals.find((v) => v.visualId === newVisual).currentImage, undefined);
   await service.prepareGeneration('s2');
   await service.prepareGeneration('s2');
@@ -458,6 +468,26 @@ test('new visual waits for independent derivation without temporary main or ordi
   assert.equal((await service.sync('s2')).assets[0].status, 'final');
   await service.assertApiGenerationReady('s2');
   assert.equal((await library.read(series.seriesId)).visuals.find((v) => v.visualId === newVisual).provisional, false);
+  const originalMain = (await realGallery.list({ projectId: 's2' })).assets[0].currentImageId;
+  const remake = (await buildImageQueueItems({ ...queueInput,
+    selectedBuiltinBatch: { enabledSheets: [], completionPolicy: 'rebuild', confirmedAt: '2026-09-08T00:00:00.000Z' } })).items[0];
+  assert.match(remake.outputPath, /重建版本/u);
+  await mkdir(join(projects[1].projectRoot, remake.outputPath, '..'), { recursive: true });
+  await writeFile(join(projects[1].projectRoot, remake.outputPath), PNG);
+  const remakeReceipt = makeGenerationGalleryReceipt({ item: remake,
+    outputSnapshot: { path: remake.outputPath, size: PNG.length, sha256: hash(PNG), width: 1, height: 1, mtimeMs: Date.now() },
+    usedPrompt: remake.prompt, backend: 'builtin', generationIdentity: '44444444-4444-4444-8444-444444444444' });
+  await realGallery.registerReceipt({ projectId: 's2', receipt: remakeReceipt });
+  const remade = (await realGallery.list({ projectId: 's2' })).assets[0];
+  assert.equal(remade.currentImageId, originalMain, 'an existing adopted primary is retained until candidate adoption');
+  assert.equal(remade.versions.length, 2);
+  // A new reference resolution must preserve both current and candidate history.
+  const usagePath = join(projects[1].projectRoot, 'cache/screenplay/series-usage.json');
+  const editedUsage = JSON.parse(await readFile(usagePath, 'utf8'));
+  editedUsage.assets[0].referenceVisualId = '';
+  await writeJson(usagePath, editedUsage);
+  await service.sync('s2');
+  assert.equal((await realGallery.list({ projectId: 's2' })).assets[0].versions.length, 2);
   await writeUsage(3, { ...base, assetId: newId, assetName: '小明（礼服）' },
     { decision: 'reuse', historicalEntityId: entityId, visualId: newVisual, referenceVisualId: '' });
   const third = (await service.sync('s3')).assets[0];

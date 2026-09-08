@@ -35,6 +35,7 @@ import {
   getConditionModuleRegistryFingerprint,
   makeAssetFingerprint,
   makeBuiltinRouteFingerprintsBySheet,
+  makeBuiltinPromptSpec,
   readProjectExecutionLease,
   sha256,
 } from "../engine/scripts/lib/pipeline_runtime.mjs";
@@ -42,6 +43,11 @@ import {
   loadPromptCatalogSync,
   resolvePromptTemplate,
 } from "../engine/scripts/lib/prompt_catalog.mjs";
+import { COMPILED_LEGACY_PROMPT_DEFINITION } from '../engine/scripts/lib/pipeline-runtime/prompt-context.mjs';
+import { compileFinalBuiltinPrompt } from '../engine/scripts/lib/image-job/final-request.mjs';
+import { buildImageQueueItems } from '../engine/scripts/lib/image_queue_item_builder.mjs';
+import { formalProductionFingerprint } from '../engine/scripts/lib/formal-production-reference.mjs';
+import { createGalleryService } from '../src/server/gallery-service.mjs';
 import {
   getImageGenerationReceiptPaths,
   makeImageGenerationWorkerReceipt,
@@ -500,6 +506,55 @@ const writeGeneratedEvent = async ({ projectRoot, prompt, directory = "late-code
   })}\n`, "utf8");
   return { generatedImageRoot, generatedPath, sessionRoots: [sessionRoot] };
 };
+
+test('formal reference reaches a claimed ImageGen request and its completed result is the target primary', async (t) => {
+  const project = await makeProject();
+  t.after(() => rm(project.root, { recursive: true, force: true }));
+  const executionId = `execution-${'6'.repeat(32)}`;
+  const reference = { visualId: `visual-${'a'.repeat(64)}`, imageId: `img-${'b'.repeat(64)}`,
+    path: `cache/内置参考图/正式造型/${sha256(PNG_DIFFERENT)}.png`, size: PNG_DIFFERENT.length, sha256: sha256(PNG_DIFFERENT) };
+  await mkdir(path.dirname(path.join(project.root, reference.path)), { recursive: true });
+  await writeFile(path.join(project.root, reference.path), PNG_DIFFERENT);
+  await mkdir(path.join(project.root, '.ka/state/series'), { recursive: true });
+  await writeJson(path.join(project.root, '.ka/state/series/production.json'), { assets: { [project.item.assetId]: {
+    ...project.item, formalFingerprint: formalProductionFingerprint(project.item), decision: 'new',
+    referenceVisualId: reference.visualId, formalReference: reference,
+  } } });
+  const { queue, queuePath } = await preparePooledProject({ project, executionId, finalPrompt: 'prepared' });
+  const built = await buildImageQueueItems({ skillRoot: project.root, externalAssetSource: true,
+    config: { sheetOrder: ['角色'], routes: { 角色: { outputFolder: '角色' } } },
+    recordsBySheet: new Map([['角色', [project.item]]]), promptTemplates: { 角色: '' },
+    routeFingerprints: new Map([['角色', 'a'.repeat(64)]]), safeFilePart: (name) => name,
+    resolveOutputFolder: (folder) => path.join(project.root, '输出/资产图', folder),
+  });
+  const item = built.items[0];
+  item.selectedConditionModuleIds = [];
+  const spec = makeBuiltinPromptSpec(COMPILED_LEGACY_PROMPT_DEFINITION, queue.builtinPromptBatch, item);
+  const finalRequest = compileFinalBuiltinPrompt(spec, spec.agentPlaceholderContract.items.map((entry) => ({
+    field: entry.field, occurrence: entry.occurrence, marker: entry.marker, value: '已根据制作说明完成核对',
+  })));
+  item.builtinRequest = { ...finalRequest, referenceSnapshots: spec.referenceImages };
+  queue.items = [item];
+  await writeJson(queuePath, queue);
+  const claimFence = makeClaimFence({ executionId, slot: 1 });
+  const claim = await startManagedGeneration({ root: project.root, executionId, slot: 1, claimFence });
+  assert.equal(claim.done, false);
+  assert.equal(claim.inputs.referencedImagePaths.length, 1);
+  assert.deepEqual(await readFile(claim.inputs.referencedImagePaths[0]), PNG_DIFFERENT);
+  assert.match(claim.imagegenRequest.prompt, /参考图不是目标成品/u);
+  assert.match(claim.imagegenRequest.execScript, /referenced_image_paths/u);
+  await assert.rejects(stat(project.outputAbsolute), { code: 'ENOENT' });
+  const generated = await writeGeneratedEvent({ projectRoot: project.root, prompt: claim.imagegenRequest.prompt });
+  await generationCoordinatorCapability.settleCompleted({ root: project.root, executionId, slot: 1, claimFence, ...generated });
+  const gallery = createGalleryService({ resolveProjectRoot: async () => project.root });
+  const view = await gallery.list({ projectId: 'target-project' });
+  assert.equal(view.assets.length, 1);
+  assert.equal(view.assets[0].assetId, item.assetId);
+  const version = view.assets[0].versions.find((image) => image.imageId === view.assets[0].currentImageId);
+  assert.equal(version.outputPurpose ?? 'primary', 'primary');
+  assert.deepEqual((await gallery.readImage({ projectId: 'target-project', imageId: version.imageId })).bytes, PNG);
+  assert.notDeepEqual(await readFile(project.outputAbsolute), PNG_DIFFERENT);
+});
 
 test("built-in queue loading accepts seasonal IDs from current formal fields and rejects stale fields", async (t) => {
   const project = await makeProject();
