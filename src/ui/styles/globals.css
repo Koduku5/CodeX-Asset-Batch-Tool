@@ -579,7 +579,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .command-project-button.is-unsupported:active { transform: none; }
 .command-project-button.is-selected {
   border-color: transparent;
-  background: linear-gradient(90deg, var(--command-primary-soft), color-mix(in srgb, var(--command-panel-muted) 68%, transparent));
+  background: #303030;
 }
 
 .command-project-icon {
