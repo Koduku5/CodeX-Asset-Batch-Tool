@@ -78,6 +78,7 @@ export async function readProductionWorkbenchSource(inputProject, { workspaceRoo
   if (external.exists && formal) {
     const assets = await readExternal(project, formal);
     return { schemaVersion: 1, projectId: project.projectId, sourceKind: 'external',
+      externalRegistration: external.value,
       revision: formal.sha256, formalRevision: formal.sha256, sourceFingerprint: null,
       assets, worldOverview: null, review: unavailableWorkbenchReview() };
   }

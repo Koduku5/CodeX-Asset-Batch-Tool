@@ -148,7 +148,7 @@ export async function loadImageJobQueueContext({
     skillRoot, builtinGenerationRoot: screenplayStoragePaths(cacheDir).builtinGeneration, queue
   });
   if (usesCurrentFormalAssets && !continuesFrozenRun) {
-    await assertProductionPublicationReady(skillRoot);
+    await assertProductionPublicationReady(skillRoot, { requireExternalReview: true });
     const currentFormal = await readCurrentFormalAssetRecords(cacheDir, [
       '角色', '生物', '群演', '场景', '道具'
     ]);

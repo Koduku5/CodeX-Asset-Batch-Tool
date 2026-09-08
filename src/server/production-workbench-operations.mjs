@@ -87,7 +87,8 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
           await synchronizeReviewedPublication({ workspace, project, snapshot: state.lock.snapshot });
           return published;
         });
-        if (state.lock.snapshot.sourceKind === 'external') state.authority = `external:${result.formalAssetsSha256}`;
+        if (state.lock.snapshot.sourceKind === 'external') state.authority = productionAuthority({
+          ...state.lock.snapshot, formalRevision: result.formalAssetsSha256 });
         state.lock = { ...state.lock, state: 'published', ownerPid: null, result };
         await writeProductionContent(project.projectRoot, state);
         return (await inspect(project)).data;
