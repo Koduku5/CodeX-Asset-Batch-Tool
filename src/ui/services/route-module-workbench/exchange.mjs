@@ -17,6 +17,7 @@ import {
   PROMPT_PRESET_ID_PATTERN,
 } from '../../../shared/prompt-preset-state-contract.mjs';
 import { routeTargetFieldsFromTemplateDrafts } from '../../features/prompt-studio/templates/template-drafts.mjs';
+import { validateDerivationPresets } from '../../../shared/derivation-preset-contract.mjs';
 
 export const ROUTE_MODULE_PACKAGE_KIND = 'ka-prompt-route-module-package';
 export const ROUTE_MODULE_PACKAGE_VERSION = 1;
@@ -171,7 +172,7 @@ export function parseRouteBranchFile(input) {
   return { ...clone(value), module };
 }
 
-export function createRoutePresetPackage({ preset, modules, templates = {}, source = {}, exportedAt = new Date().toISOString(), author = '' }) {
+export function createRoutePresetPackage({ preset, modules, templates = {}, derivationPresets = /** @type {object[]} */ ([]), source = {}, exportedAt = new Date().toISOString(), author = '' }) {
   const id = String(preset?.id || '').trim();
   const name = String(preset?.name || '').trim();
   const revision = Math.max(1, Number.parseInt(preset?.revision || '1', 10) || 1);
@@ -193,6 +194,7 @@ export function createRoutePresetPackage({ preset, modules, templates = {}, sour
     author: String(author || '').trim(),
     source: exchangeSource(source),
     templates: normalizedTemplates,
+    derivationPresets: validateDerivationPresets(derivationPresets),
     modules: validatedModules(modules, '整套预设中没有分支', true, resolveAllowedTargetFields)
   };
 }
@@ -222,6 +224,7 @@ export function parseRoutePresetPackage(input) {
     ...clone(value),
     preset,
     templates: normalizedTemplates,
+    derivationPresets: validateDerivationPresets(value.derivationPresets),
     modules: validatedModules(value.modules, '整套预设中没有分支', true, resolveAllowedTargetFields)
   };
 }
@@ -242,7 +245,8 @@ export function routePresetContentsEqual(left, right) {
   const rightModules = sortedPresetModules(rightPackage);
   return leftModules.length === rightModules.length
     && leftModules.every((module, index) => routeModulesEqual(module, rightModules[index]))
-    && JSON.stringify(canonicalJson(leftPackage.templates)) === JSON.stringify(canonicalJson(rightPackage.templates));
+    && JSON.stringify(canonicalJson(leftPackage.templates)) === JSON.stringify(canonicalJson(rightPackage.templates))
+    && JSON.stringify(canonicalJson(leftPackage.derivationPresets)) === JSON.stringify(canonicalJson(rightPackage.derivationPresets));
 }
 
 export function comparePresetIdentity(left, right) {

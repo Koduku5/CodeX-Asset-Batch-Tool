@@ -2,6 +2,7 @@ import { lstat, mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
+import { validateDerivationPresets } from '../shared/derivation-preset-contract.mjs';
 
 import {
   MAX_PROMPT_PRESET_COUNT,
@@ -42,7 +43,7 @@ export function validatePromptPresetState(value) {
   const ids = new Set();
   for (const preset of value.presets) {
     if (!isRecord(preset)
-      || !exactKeys(preset, ['id', 'name', 'revision', 'source', 'updatedAt', 'templates', 'modules'])
+      || !exactKeys(preset, ['id', 'name', 'revision', 'source', 'updatedAt', 'templates', 'modules', 'derivationPresets'])
       || !PROMPT_PRESET_ID_PATTERN.test(String(preset.id || ''))
       || typeof preset.name !== 'string'
       || !preset.name.trim()
@@ -59,6 +60,8 @@ export function validatePromptPresetState(value) {
       throw new PromptPresetStateStoreError('INVALID_PRESET_STATE', '预设状态包含无效预设', 400);
     }
     ids.add(preset.id);
+    try { validateDerivationPresets(preset.derivationPresets); }
+    catch (error) { throw new PromptPresetStateStoreError('INVALID_PRESET_STATE', error.message, 400); }
   }
   if (!ids.has(value.activePresetId)) {
     throw new PromptPresetStateStoreError('INVALID_PRESET_STATE', '当前预设编号不在预设列表中', 400);

@@ -83,6 +83,7 @@ export function useRoutePresetActions({
       updatedAt: nowIso(),
       templates: {},
       modules: [],
+      derivationPresets: [],
     }
     updatePresets((items) => [...items, next])
     updateActivePresetId(next.id)
@@ -127,6 +128,7 @@ export function useRoutePresetActions({
         preset: { id: activePreset.id, name, revision: activePreset.revision },
         modules: activePreset.modules,
         templates: activePreset.templates as any,
+        derivationPresets: activePreset.derivationPresets,
         source: { app: "KA Prompt Studio" },
       })
       const result = await downloadJson(`${name}.ka-prompt-preset.json`, artifact)
