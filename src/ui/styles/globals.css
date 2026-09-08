@@ -1333,6 +1333,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   color: var(--foreground);
 }
 #prompt-studio-drawer .prompt-secondary-theme .command-panel,
+#prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"],
 #prompt-studio-drawer .prompt-derivation-card,
 .prompt-studio-modal {
   background: linear-gradient(145deg, rgb(82 39 255 / 5%), transparent 36%), rgb(20 20 26 / 68%);
@@ -1395,9 +1396,6 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   background: #30303f;
   color: #e6e7ef;
 }
-#prompt-studio-drawer .prompt-secondary-theme .prompt-preview-surface {
-  background: #363646;
-}
 #prompt-studio-drawer .prompt-secondary-theme .prompt-support-surface details {
   background: #414153;
 }
@@ -1423,6 +1421,9 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 }
 #prompt-studio-drawer .prompt-route-workspace .prompt-support-surface {
   background: #414153;
+}
+#prompt-studio-drawer .prompt-route-workspace .prompt-route-operation-list {
+  background: #30303f;
 }
 #prompt-studio-drawer .prompt-route-workspace .prompt-support-surface :is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"], details) {
   background: #30303f;
@@ -1520,18 +1521,27 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   color: inherit;
 }
 #prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] [aria-pressed="true"] {
-  border-color: #fff;
-  background: #fff;
-  color: #111;
+  border-color: #62627a;
+  background: #4b4b60;
+  color: #e6e7ef;
 }
 #prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] [aria-pressed="true"] .text-muted-foreground {
-  color: #626d7e;
+  color: #c4c6d8;
+}
+#prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] [data-slot="input"] {
+  color-scheme: dark;
+  background: #30303f;
+  border-color: #505066;
+  color: #e6e7ef;
+}
+#prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] input::placeholder {
+  color: #b6b8ca;
 }
 #prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] .bg-success {
   background: #16a34a;
 }
 #prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] [aria-pressed="true"] .text-success {
-  color: #15803d;
+  color: #80d7a4;
 }
 :is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) [data-slot="button"]:is(.prompt-danger-button, [data-variant="destructive"]) {
   border-color: #efb0bb;
@@ -1576,6 +1586,33 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 }
 .prompt-route-editor {
   container: route-editor / inline-size;
+}
+#prompt-studio-drawer .prompt-route-preview {
+  --border: #62627a;
+  --muted-foreground: #c4c6d8;
+  --accent: #4b4b60;
+  container: route-preview / inline-size;
+  margin-inline: 12px;
+  padding: 0;
+  color: #e6e7ef;
+}
+#prompt-studio-drawer .prompt-route-preview details {
+  background: #414153;
+}
+.prompt-preview-comparison > div + div {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+@container route-preview (min-width: 600px) {
+  .prompt-preview-comparison {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .prompt-preview-comparison > div + div {
+    border-top: 0;
+    border-left: 1px solid var(--border);
+    padding-top: 0;
+    padding-left: 12px;
+  }
 }
 #prompt-studio-drawer .prompt-route-operations textarea {
   field-sizing: fixed;

@@ -42,14 +42,14 @@ export function RouteFieldPreview({ module, preview }: { module: RouteModule; pr
             </summary>
             <div className="border-t p-3">
               {diff ? (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="rounded-md bg-muted/35 p-3"><p className="mb-1 text-[10px] text-muted-foreground">修改前</p><p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">{diff.before || "（空）"}</p></div>
-                  <div className="rounded-md bg-primary/5 p-3"><p className="mb-1 text-[10px] text-primary">修改后</p><p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{diff.after || "（空）"}</p></div>
+                <div className="prompt-preview-comparison grid gap-3">
+                  <div className="min-w-0"><p className="mb-1 text-[10px] text-muted-foreground">修改前</p><p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{diff.before || "（空）"}</p></div>
+                  <div className="min-w-0"><p className="mb-1 text-[10px] font-medium text-muted-foreground">修改后</p><p className="whitespace-pre-wrap break-words text-xs leading-relaxed">{diff.after || "（空）"}</p></div>
                 </div>
               ) : (
                 <div className="space-y-2">
                   {fieldOperations.map((operation: JsonRecord, index: number) => (
-                    <div key={`${field}-${index}`} className="rounded-md bg-muted/35 p-3">
+                    <div key={`${field}-${index}`} className="py-1">
                       <Badge variant="outline">{OPERATION_LABELS[operation.op] || operation.op}</Badge>
                       <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed">{operation.value || "（尚未填写内容）"}</p>
                     </div>
