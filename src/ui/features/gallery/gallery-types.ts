@@ -54,6 +54,31 @@ export type GalleryVersion = {
   readonly derivationTitle: string | null
 }
 
+export type GalleryRevisionHistoryItem = {
+  readonly imageId: string
+  readonly assetId: string
+  readonly assetName: string
+  readonly assetType: GalleryAssetType
+  readonly groupId: string
+  readonly currentImageId: string | null
+  readonly purpose: string
+  readonly purposeTitle: string | null
+  readonly revisionNumber: number
+  readonly createdAt: string
+  readonly parentImageId: string | null
+  readonly parentDeleted: boolean
+  readonly integrityStatus: GalleryIntegrityStatus
+  readonly lineageStatus: string
+}
+
+export type GalleryRevisionHistory = {
+  readonly version: 1
+  readonly projectId: string
+  readonly total: number
+  readonly nextOffset: number | null
+  readonly items: readonly GalleryRevisionHistoryItem[]
+}
+
 export type GalleryAsset = {
   readonly series?: { readonly status: string; readonly sourceAssetId: string | null; readonly sourceUpdated: boolean; readonly missingImage?: 'source' | 'local' | null }
   readonly assetId: string
@@ -233,7 +258,7 @@ export type GalleryImportTargets = {
 
 export type GalleryTrashEntry = {
   readonly deletionId: string
-  readonly scope: "branch" | "asset"
+  readonly scope: "single" | "branch" | "asset"
   readonly imageIds: readonly string[]
   readonly previewImageId: string | null
   readonly assetId: string
@@ -419,6 +444,7 @@ export type GalleryOperationPolicy = {
 
 
 export type GalleryAdapterLike = {
+  listRevisionHistory(input: { projectId: string; types?: readonly GalleryAssetType[]; query?: string; offset?: number; limit?: number }): Promise<GalleryRevisionHistory>
   listStyles(input: { projectId: string }): Promise<{ version: 1; projectId: string; styles: readonly GalleryStyle[] }>
   imageUrl(input: { projectId: string; imageId: string }): string
   thumbnailUrl(input: { projectId: string; imageId: string }): string
@@ -478,7 +504,7 @@ export type GalleryAdapterLike = {
   deleteGalleryImages(input: {
     projectId: string
     imageId: string
-    scope: "branch" | "asset"
+    scope: "single" | "branch" | "asset"
   }): Promise<unknown>
   listTrash(input: { projectId: string }): Promise<GalleryTrashState>
   restoreTrash(input: { projectId: string; deletionId: string }): Promise<unknown>

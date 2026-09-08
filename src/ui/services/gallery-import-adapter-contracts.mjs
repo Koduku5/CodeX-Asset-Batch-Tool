@@ -73,7 +73,7 @@ export const validateTrashState = (value) => {
       'deletionId', 'scope', 'imageIds', 'previewImageId', 'assetId', 'assetName', 'assetType',
       'originKinds', 'versionCount', 'descendantCount', 'deletedAt', 'purgeAt', 'canRestore',
       'versions'
-    ]) || !DELETION_ID.test(entry.deletionId) || !['branch', 'asset'].includes(entry.scope)
+    ]) || !DELETION_ID.test(entry.deletionId) || !['single', 'branch', 'asset'].includes(entry.scope)
       || !Array.isArray(entry.imageIds) || !entry.imageIds.length
       || entry.imageIds.some((imageId) => !IMAGE_ID.test(imageId))
       || !(entry.previewImageId === null || IMAGE_ID.test(entry.previewImageId))

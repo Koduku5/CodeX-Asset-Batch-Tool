@@ -26,6 +26,7 @@ import { useGalleryStyles } from "@/features/gallery/use-gallery-styles"
 import { GalleryDerivationDrawer } from "@/features/gallery/gallery-derivation-drawer"
 import { GalleryDerivationBatches } from "@/features/gallery/gallery-derivation-batches"
 import { GalleryLightbox } from "@/features/gallery/gallery-lightbox"
+import { GalleryRevisionReview } from "@/features/gallery/gallery-revision-review"
 import {
   galleryTerminalRevisionFingerprint,
   shouldRefreshGalleryForRevisionSnapshot,
@@ -86,6 +87,7 @@ export function GalleryDialog({
   const gallery = useGallery({ adapter, notify, open, projectId })
   const catalog = useGalleryStyles(adapter, projectId, open, gallery.state)
   const [organized, setOrganized] = React.useState(false)
+  const [reviewMode, setReviewMode] = React.useState(false)
   const [derivationRefresh, setDerivationRefresh] = React.useState(0)
   React.useEffect(() => {
     try { setOrganized(localStorage.getItem(`gallery-organized:${projectId}`) === "true") }
@@ -101,6 +103,7 @@ export function GalleryDialog({
   const [revisionTarget, setRevisionTarget] = React.useState<{
     asset: (typeof gallery.selectedAssets)[number]
     imageId: string
+    label?: string
   } | null>(null)
   const [derivationOpen, setDerivationOpen] = React.useState(false)
   const [derivationTarget, setDerivationTarget] = React.useState<{ asset: GalleryAsset; imageId: string } | null>(null)
@@ -138,6 +141,7 @@ export function GalleryDialog({
   React.useEffect(() => {
     setRevisionOpen(false)
     setRevisionTarget(null)
+    setReviewMode(false)
     setDerivationOpen(false)
     setDerivationTarget(null)
     setImportOpen(false)
@@ -266,6 +270,11 @@ export function GalleryDialog({
           <GalleryToolbar
             actions={(
               <div className="flex items-center gap-2">
+                <Button variant={reviewMode ? "default" : "outline"} size="sm" aria-pressed={reviewMode} onClick={() => {
+                  setReviewMode((value) => !value)
+                  gallery.clearSelection()
+                  setDerivationOpen(false)
+                }}>{reviewMode ? "返回图库" : "返修审核"}</Button>
                 {seriesEnabled && projectId && <SeriesReuseDialog projectId={projectId} busy={projectBusy} onChanged={async () => {
                   if (activeProjectId.current !== projectId) return
                   gallery.clearSelection()
@@ -328,7 +337,16 @@ export function GalleryDialog({
                 <Button variant="outline" size="sm" onClick={() => void gallery.refresh()}>重试</Button>
               </div>
             )}
-            {catalog.loading && !catalog.styles.length ? (
+            {reviewMode && projectId ? (
+              <GalleryRevisionReview key={projectId} projectId={projectId} adapter={adapter} notify={notify}
+                query={gallery.query} types={[...gallery.enabledTypes]} refreshToken={gallery.state}
+                imageUrl={imageUrl} onChanged={gallery.refresh}
+                onRevise={async (item) => {
+                  const asset = await gallery.ensureAsset(item.assetId)
+                  setRevisionTarget({ asset, imageId: item.imageId, label: `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}` })
+                  setRevisionOpen(true)
+                }} />
+            ) : catalog.loading && !catalog.styles.length ? (
               <GalleryGridSkeleton />
             ) : catalog.error ? (
               <div role="alert"><p>{catalog.error}</p><Button variant="outline" onClick={catalog.retry}>重新读取造型</Button></div>
@@ -359,7 +377,7 @@ export function GalleryDialog({
             )}
           </main>
 
-          <footer className={cn("flex min-h-14 flex-wrap items-center justify-between gap-3 border-t bg-background px-5 py-3 text-foreground transition-[margin] sm:px-6", derivationOpen && "md:mr-[28rem]")}>
+          {!reviewMode && <footer className={cn("flex min-h-14 flex-wrap items-center justify-between gap-3 border-t bg-background px-5 py-3 text-foreground transition-[margin] sm:px-6", derivationOpen && "md:mr-[28rem]")}>
             <div className="min-w-0 text-xs" aria-live="polite">
               {orderedSelectedImageIds.length ? (
                 <span><strong>已选择 {orderedSelectedImageIds.length} 张</strong><span className="ml-2 text-muted-foreground">可批量返修，或把角色加入衍生生成</span></span>
@@ -376,14 +394,14 @@ export function GalleryDialog({
                 <Sparkles />返修所选{orderedSelectedImageIds.length ? `（${orderedSelectedImageIds.length}）` : ""}
               </Button>
             </div>
-          </footer>
+          </footer>}
 
-          <GalleryToolRail
+          {!reviewMode && <GalleryToolRail
             ref={derivationTriggerRef}
             open={derivationOpen}
             selectedCount={selectedCharacterCount}
             onOpen={() => { setDerivationTarget(null); setDerivationVisibility(true) }}
-          />
+          />}
           <GalleryDerivationDrawer
             open={derivationOpen}
             onOpenChange={setDerivationVisibility}
@@ -462,6 +480,7 @@ export function GalleryDialog({
       />
 
       <GalleryRevisionDialog
+        sourceLabel={revisionTarget?.label}
         open={open && revisionOpen}
         onOpenChange={(next) => {
           setRevisionOpen(next)

@@ -29,8 +29,16 @@ import {
 } from './gallery-adapter-contracts.mjs';
 import { GalleryLifecycleAdapterBase } from './gallery-lifecycle-adapter.mjs';
 import { validateStyleCatalog } from './gallery-style-contract.mjs';
+import { validateRevisionHistory } from './gallery-revision-history-contract.mjs';
 export { GalleryAdapterError } from './gallery-adapter-contracts.mjs';
 export class GalleryAdapter extends GalleryLifecycleAdapterBase {
+  async listRevisionHistory({ projectId: requestedProjectId, types, query = '', offset = 0, limit = 48 }) {
+    const id = projectId(requestedProjectId);
+    const search = new URLSearchParams({ query, offset: String(offset), limit: String(limit), ...(types ? { types: types.join(',') } : {}) });
+    const result = await this.request(`/api/projects/${encodeURIComponent(id)}/gallery/revision-history?${search}`, { method: 'GET' }, validateRevisionHistory, '读取返修历史');
+    if (result.projectId !== id) fail('PROJECT_MISMATCH', '返修历史不属于当前项目');
+    return result;
+  }
   constructor({
     bridge = globalThis.kaDesktopBridge ?? null,
     fetchImpl = globalThis.fetch?.bind(globalThis),
