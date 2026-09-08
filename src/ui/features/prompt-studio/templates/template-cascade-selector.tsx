@@ -73,7 +73,7 @@ export function TemplateCascadeSelector({
           aria-label={`选择基础提示词组合，当前 ${labels}`}
           aria-haspopup="menu"
           aria-expanded={open}
-          className="group inline-flex h-12 w-fit max-w-full items-center gap-3 rounded-full border border-[var(--command-line)] bg-[var(--command-panel-strong)] px-4 text-sm font-semibold text-[var(--command-text)] shadow-none outline-none transition-[background-color,border-color] hover:border-[var(--command-line-strong)] hover:bg-[var(--command-panel-muted)] focus-visible:ring-2 focus-visible:ring-ring"
+          className="template-action-primary group inline-flex h-12 w-fit max-w-full items-center gap-3 rounded-full border border-[var(--command-line)] bg-[var(--command-panel-strong)] px-4 text-sm font-semibold text-[var(--command-text)] shadow-none outline-none transition-[background-color,border-color] hover:border-[var(--command-line-strong)] hover:bg-[var(--command-panel-muted)] focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => {
             setDraft(value)
             setOpen((current) => !current)
@@ -90,7 +90,7 @@ export function TemplateCascadeSelector({
           </span>
           <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform duration-200", open && "rotate-180")} />
         </button>
-        <Badge className="h-8 shrink-0 rounded-full px-3" variant={value.referenceMode === "none" ? "muted" : "info"}>
+        <Badge className="template-field-count h-8 shrink-0 rounded-full px-3" variant={value.referenceMode === "none" ? "muted" : "info"}>
           {fieldCount} 字段{customFieldCount ? ` · ${customFieldCount} 自定义` : ""}
         </Badge>
       </div>

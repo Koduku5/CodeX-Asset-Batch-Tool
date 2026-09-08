@@ -48,6 +48,7 @@ export function TemplateCustomFieldDialog({ customFieldCount, disabled, fields, 
             icon={Pen}
             hoverIcon={Check}
             label="添加字段"
+            className="template-action-light"
             disabled={disabled || customFieldCount >= MAX_CUSTOM_TEMPLATE_FIELDS}
           />
         </DialogTrigger>

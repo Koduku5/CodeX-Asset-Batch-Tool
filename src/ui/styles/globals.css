@@ -1216,8 +1216,36 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   background: #303030;
 }
 #prompt-studio-drawer .prompt-template-panel textarea {
-  background: #141414;
+  background: transparent;
   color: #e8e8e6;
+}
+#prompt-studio-drawer .prompt-template-panel .template-action-light {
+  border-color: #fff;
+  background: #fff;
+  color: #111;
+}
+#prompt-studio-drawer .prompt-template-panel .template-action-light:hover {
+  border-color: #ededed;
+  background: #ededed;
+}
+#prompt-studio-drawer .prompt-template-panel .template-action-primary {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #fff;
+}
+#prompt-studio-drawer .prompt-template-panel .template-action-primary:hover {
+  border-color: #1d4ed8;
+  background: #1d4ed8;
+}
+#prompt-studio-drawer .prompt-template-panel .template-action-primary svg {
+  color: inherit;
+}
+#prompt-studio-drawer .template-field-count {
+  border-color: #fff;
+}
+#prompt-studio-drawer .prompt-template-fields label > span:first-child {
+  -webkit-text-stroke: .5px #fff;
+  paint-order: stroke fill;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radiogroup"] {
   border-color: #404040;

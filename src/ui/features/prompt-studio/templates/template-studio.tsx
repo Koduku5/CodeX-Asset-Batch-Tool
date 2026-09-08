@@ -118,6 +118,7 @@ export function TemplateStudio({ notify }: TemplateStudioProps) {
               interaction="rotate"
               icon={RefreshCw}
               label="恢复默认配置"
+              className="template-action-light"
               onClick={restoreFormal}
               disabled={!result}
             />
@@ -125,6 +126,7 @@ export function TemplateStudio({ notify }: TemplateStudioProps) {
               icon={Copy}
               hoverIcon={Check}
               label="复制当前字段"
+              className="template-action-light"
               onClick={() => navigator.clipboard.writeText(draftFields.map(({ label, value }) => `${label}: ${value}`).join("\n")).then(() => notify("当前字段已复制")).catch(() => notify("复制失败", "error"))}
               disabled={!draftFields.length}
             />
@@ -132,6 +134,7 @@ export function TemplateStudio({ notify }: TemplateStudioProps) {
               icon={Download}
               hoverIcon={Check}
               label="保存当前配置"
+              className="template-action-primary"
               onClick={saveDraft}
               disabled={!result || loading}
             />
