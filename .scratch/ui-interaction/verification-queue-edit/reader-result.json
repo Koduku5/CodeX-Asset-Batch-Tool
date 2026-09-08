@@ -1,8 +1,14 @@
 {
   "passed": true,
-  "pairedSourcePassages": true,
-  "mobileSideSwitch": true,
+  "fullHeightDrawersNoNewModal": true,
+  "singleRightDrawerKeepsDirectoryClickable": true,
+  "unchangedOtherCardGeometry": true,
+  "independentOpenClose": true,
+  "preservedOriginalCard": true,
+  "plainViewShiftSelection": true,
   "closePreservesSelectionAndDraft": true,
   "readerNoWrites": true,
-  "exactAssetNoteSaved": true
+  "exactAssetNoteSaved": true,
+  "mobileFullWindow": true,
+  "errors": []
 }
