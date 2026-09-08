@@ -1,0 +1,45 @@
+import { emptyImportance } from '../../engine/scripts/lib/asset-importance.mjs';
+import { narrativeBinding } from './screenplay-pipeline/narrative-project.mjs';
+
+const unique = (values) => [...new Map(values.map((value) => [
+  `${value.episodeIndex}:${value.sceneIndex}:${value.sourceSpan.startByte}:${value.sourceSpan.endByte}`, value
+])).values()].sort((left, right) => left.episodeIndex - right.episodeIndex
+  || left.sourceSpan.startByte - right.sourceSpan.startByte);
+
+// Narrative catalogs validate their envelope on read. Recheck each quote
+// against the current normalized source before presenting it as evidence.
+export function workbenchQuote(document, quote, episodeIndex = quote.episodeIndex) {
+  const episode = document?.episodes.find((item) => item.episodeIndex === episodeIndex);
+  const scene = episode?.scenes.find((item) => item.sceneIndex === quote.sceneIndex);
+  const span = quote.sourceSpan;
+  if (!scene || !span || !Number.isSafeInteger(span.startByte) || !Number.isSafeInteger(span.endByte)
+    || span.startByte < scene.sourceSpan.startByte || span.endByte > scene.sourceSpan.endByte
+    || span.startByte >= span.endByte || quote.sourceFingerprint && quote.sourceFingerprint !== document.sourceFingerprint
+    || Buffer.from(document.normalizedText).subarray(span.startByte, span.endByte).toString('utf8') !== quote.text) return null;
+  return { episodeIndex, sceneIndex: scene.sceneIndex, text: quote.text, sourceSpan: { ...span },
+    sourceFingerprint: document.sourceFingerprint,
+    location: `第 ${episodeIndex} 集 · ${scene.originalLabel?.trim() || `本集第 ${episode.scenes.indexOf(scene) + 1} 场`}` };
+}
+
+export function workbenchEvidence({ asset, candidates, document, catalog, unavailableReason = null }) {
+  if (unavailableReason) return { occurrences: [], scriptEvidence: [], importanceEvidence: [],
+    importance: { ...(asset.importance ?? emptyImportance()), stale: Boolean(asset.importance) },
+    evidenceUnavailableReason: unavailableReason };
+  const occurrences = unique(candidates.flatMap((candidate) => candidate.occurrenceFacts
+    .map((quote) => workbenchQuote(document, quote, candidate.episodeIndex))).filter(Boolean));
+  const scriptEvidence = unique(candidates.flatMap((candidate) => (candidate.entity?.evidence ?? [])
+    .map((quote) => workbenchQuote(document, quote, candidate.episodeIndex))).filter(Boolean));
+  const record = catalog?.assets[narrativeBinding(asset.candidateIds)];
+  const currentSource = catalog?.sourceFingerprint === document.sourceFingerprint;
+  const importance = { ...(asset.importance ?? record?.importance ?? emptyImportance()) };
+  const matchesAssessment = !asset.importance || asset.importance.assessmentId === record?.importance.assessmentId;
+  const quotes = currentSource && matchesAssessment ? (catalog?.evidence ?? [])
+    .filter((quote) => record?.evidenceIds.includes(quote.evidenceId)) : [];
+  const checked = quotes.map((quote) => workbenchQuote(document, quote));
+  const valid = checked.every(Boolean);
+  importance.stale ||= Boolean((record && !currentSource) || !matchesAssessment || !valid);
+  return { occurrences, scriptEvidence, importance, importanceEvidence: valid ? unique(checked) : [],
+    evidenceUnavailableReason: !valid ? '重要性依据与当前原文位置不一致，暂不显示这些片段。'
+      : record && !currentSource ? '重要性评估属于其他剧本版本，暂不显示旧依据。'
+        : !occurrences.length ? '当前条目没有可核验的出场事实。' : null };
+}
