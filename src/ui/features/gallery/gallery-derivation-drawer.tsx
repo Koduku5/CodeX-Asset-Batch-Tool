@@ -46,7 +46,7 @@ export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets,
       if (version !== generation.current) return
       notify(`已提交 ${batch.total} 张主图 · ${preset.outputPurpose}`)
       retry.current = null
-      await onCreated()
+      try { await onCreated() } catch (cause) { notify(safeMessage(cause, "任务已提交，图库刷新失败"), "warning") }
       onOpenChange(false)
     } catch (cause) { if (version === generation.current) setError(safeMessage(cause, "预设执行失败")) }
     finally { inFlight.current = false; setSubmitting(null) }
@@ -77,6 +77,6 @@ export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets,
       </section>
       {error && <div role="alert" className="space-y-2 text-xs text-destructive"><p>{error}</p><Button variant="outline" size="sm" disabled={submitting !== null} onClick={() => void refresh()}>刷新预设</Button></div>}
     </div></ScrollArea>
-    <footer className="border-t p-4 text-xs text-muted-foreground">模型沿用监听页出图配置。同一预设再次执行会保留在同一补充图片项的历史中。</footer>
+    <footer className="border-t p-4 text-xs text-muted-foreground">同一预设再次执行会保留在同一补充图片项的历史中，每次都使用当时的主图。</footer>
   </aside>
 }

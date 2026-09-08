@@ -4,7 +4,7 @@ import { cleanText, hasExactKeys, isObject } from "../../pipeline_runtime.mjs";
 // snapshots continue resolving through the registered historical templates.
 export const validateSavedPresetSnapshot = (value) => {
   if (!hasExactKeys(value, ['id', 'version', 'title', 'instruction', 'outputPurpose', 'aspectRatio', 'kind'])
-    || value.kind !== 'saved-preset' || !/^[a-z0-9][a-z0-9._-]{0,159}$/u.test(value.id)
+    || value.kind !== 'saved-preset' || typeof value.id !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,159}$/u.test(value.id)
     || !Number.isSafeInteger(value.version) || value.version < 1
     || !['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'].includes(value.aspectRatio)) throw new Error('保存预设快照无效');
   for (const [key, limit] of [['title', 160], ['instruction', 30000], ['outputPurpose', 80]]) {
