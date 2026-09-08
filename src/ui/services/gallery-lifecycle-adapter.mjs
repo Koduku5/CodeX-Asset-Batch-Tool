@@ -134,7 +134,7 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
   }) {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
-    if (!['branch', 'asset'].includes(scope)) fail('INVALID_GALLERY_DELETION', '图库删除范围无效');
+    if (!['single', 'branch', 'asset'].includes(scope)) fail('INVALID_GALLERY_DELETION', '图库删除范围无效');
     return this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/deletions`,
       { method: 'POST', body: JSON.stringify({ imageId, scope }) },
