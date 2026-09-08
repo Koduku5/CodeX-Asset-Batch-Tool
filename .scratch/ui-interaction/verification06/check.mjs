@@ -23,6 +23,7 @@ try {
   await page.getByRole('alert').filter({ hasText: '模拟 Excel 写入失败' }).waitFor();
   assert.equal(await notes.inputValue(), '手工核实后的完整说明。');
   assert.equal(await page.getByLabel('项目刷新次数').textContent(), '0');
+  await page.reload(); await trigger.click(); await lock.waitFor();
   await page.route('**/production/lock', async (route) => { await route.fetch(); await route.abort('connectionreset'); }, { times: 1 });
   await lock.click();
   await page.getByText('服务器已记录本次发布，重试确认结果后返回监听。', { exact: true }).waitFor();
