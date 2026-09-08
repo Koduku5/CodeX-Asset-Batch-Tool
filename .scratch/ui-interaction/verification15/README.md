@@ -85,3 +85,17 @@ node --test --test-timeout=60000 --test-name-pattern='new production queue separ
 ```
 
 这 45 项定向通过不能替代原全量失败，也不消除 Ticket 14 原生目录选择/取消的验收缺口。本目录不更新任何 ticket 为 done。
+
+## 模块上限的有界修正
+
+根代理明确授权处理三处行数超限后，按 `code-quality-workflow` 执行三个独立的 Local Fix / Staged Refactor：证据是原全量的明确上限失败，前置基线为 `3c88557`；每阶段仅原模块和一个独立职责文件，预算 2 文件、200 行以内。不改变导出合同、返回值、错误、队列互斥顺序、DTO、持久化格式、功能入口或测试上限。新文件保留原代码，原入口保留导出；回滚可逐项 revert 对应提交。没有删除功能，未扩展到其他热点模块。
+
+| 提交 | 提取职责 | 范围检查 | 定向验证 |
+| --- | --- | --- | --- |
+| `93d9060` | 托管线程的 clone / control-safe 字符串校验到 `managed-codex-workspace/thread-input-validation.mjs` | 2 文件，54 行变更 | `managed-codex-thread-lifecycle.test.mjs`，49/49 |
+| `22d4263` | 项目修改的内置出图与 task runner 嵌套准入到 `builtin-generation-mutation-admissions.mjs`，原服务入口 re-export | 2 文件，59 行变更 | 项目 API 协调、运行中项目删除、服务恢复 3 文件，26/26 |
+| `e7f9718` | 图库批次运行状态 DTO 到 `gallery-batch-types.ts`，原类型入口 re-export | 2 文件，194 行变更 | gallery adapter + modular architecture，27/27 |
+
+每阶段执行 `check_patch_scope.py --preset staged-refactor --staged --fail-on-warning`，均无范围警告。暂存范围只含本阶段文件，未纳入另一代理的 reader 验证文件。类型检查 `npm run typecheck` 和 `npm run check:server:imports` 通过；三处模块上限现均通过。日志为 `.local/ui-lifecycle-extraction.log`、`.local/ui-admissions-extraction.log`、`.local/ui-module-extractions-retest.log`、`.local/ui-gallery-types-typecheck.log`。没有重复全量。
+
+为核对 sidecar 500 的并发假设，另外以 4 个独立 Node 进程、同长度工作树临时根并行执行那两条原测试，共 8 项全过，日志 `.local/ui-sidecar-stress-{1..4}.log`。临时 diagnostic logger 与其导出已移除。这只能说明定向与该并发条件下未复现，仍不能替原全量 500 指定未经证明的原因。
