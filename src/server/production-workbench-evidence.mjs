@@ -32,14 +32,16 @@ export function workbenchEvidence({ asset, candidates, document, catalog, unavai
   const record = catalog?.assets[narrativeBinding(asset.candidateIds)];
   const currentSource = catalog?.sourceFingerprint === document.sourceFingerprint;
   const importance = { ...(asset.importance ?? record?.importance ?? emptyImportance()) };
+  const relationshipChanged = Boolean(asset.importanceStale);
   const matchesAssessment = !asset.importance || asset.importance.assessmentId === record?.importance.assessmentId;
-  const quotes = currentSource && matchesAssessment ? (catalog?.evidence ?? [])
+  const quotes = currentSource && matchesAssessment && !relationshipChanged ? (catalog?.evidence ?? [])
     .filter((quote) => record?.evidenceIds.includes(quote.evidenceId)) : [];
   const checked = quotes.map((quote) => workbenchQuote(document, quote));
   const valid = checked.every(Boolean);
-  importance.stale ||= Boolean((record && !currentSource) || !matchesAssessment || !valid);
+  importance.stale ||= Boolean((record && !currentSource) || !matchesAssessment || !valid || relationshipChanged);
   return { occurrences, scriptEvidence, importance, importanceEvidence: valid ? unique(checked) : [],
-    evidenceUnavailableReason: !valid ? '重要性依据与当前原文位置不一致，暂不显示这些片段。'
+    evidenceUnavailableReason: relationshipChanged ? '实体或造型关系已经修改，原重要性结论需重新核实。'
+      : !valid ? '重要性依据与当前原文位置不一致，暂不显示这些片段。'
       : record && !currentSource ? '重要性评估属于其他剧本版本，暂不显示旧依据。'
         : !occurrences.length ? '当前条目没有可核验的出场事实。' : null };
 }
