@@ -17,7 +17,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
 }) {
   const { data, error, loading, busy, notice, refresh, mutate, undo, initialize } = useProductionReview(projectId, open)
   const [mode, setMode] = React.useState<"review" | "queue">("queue")
-  const [edit, setEdit] = React.useState<{ asset: ProductionWorkbenchAsset; initialIds: string[] } | null>(null)
+  const [edit, setEdit] = React.useState<{ asset: ProductionWorkbenchAsset; initialIds: string[]; initialAction?: "merge" } | null>(null)
   const initialView = React.useRef(true)
   const [selected, setSelected] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState("")
@@ -57,7 +57,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       {error && <p role="alert" className="shrink-0 border-b px-4 py-3 text-sm text-destructive">{error}</p>}
       {loading && <p role="status" className="shrink-0 px-4 py-2 text-sm text-muted-foreground">正在读取完整制作资料…</p>}
       {mode === "review" && review?.cases.length ? <ProductionReviewPanel review={review} assets={assets} busy={controlsDisabled} mutate={mutate}
-        onEdit={(asset, initialIds) => setEdit({ asset, initialIds })} onQueue={() => setMode("queue")} /> :
+        onEdit={(asset, initialIds, initialAction) => setEdit({ asset, initialIds, initialAction })} onQueue={() => setMode("queue")} /> :
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {data?.worldOverview?.text && <details className="border-b px-4 py-3"><summary className="cursor-pointer font-semibold">世界观总览</summary><p className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-words text-sm leading-7">{data.worldOverview.text}</p></details>}
         <div className="flex shrink-0 flex-wrap items-center gap-3 border-b p-3">
@@ -77,7 +77,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
           <div ref={detailPane} className="min-w-0 overflow-y-auto">{current && <>{review?.canEdit && current.draftAssetId && <div className="sticky top-0 z-10 flex justify-end border-b bg-background px-4 py-2"><Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => setEdit({ asset: current, initialIds: [] })}><Settings2 />修正关系</Button></div>}<AssetDetails asset={current} /></>}</div>
         </div>}
       </div>}
-      {edit && review?.canEdit && <ReviewActionDialog asset={edit.asset} assets={assets} review={review} initialIds={edit.initialIds} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setEdit(null)} />}
+      {edit && review?.canEdit && <ReviewActionDialog asset={edit.asset} assets={assets} review={review} initialIds={edit.initialIds} initialAction={edit.initialAction} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setEdit(null)} />}
     </DialogContent>
   </Dialog>
 }

@@ -39,7 +39,8 @@ const fixture = { name: 'review-service-fixture', configureServer(server) {
     }
   });
 } };
+const port = Number(process.env.KA_REVIEW_PORT || 4234);
 const server = await createServer({ configFile: false, root, plugins: [fixture, react(), tailwindcss()],
-  resolve: { alias: { '@': resolve(root, 'src/ui') } }, server: { host: '127.0.0.1', port: 4234, strictPort: true } });
+  resolve: { alias: { '@': resolve(root, 'src/ui') } }, server: { host: '127.0.0.1', port, strictPort: true } });
 await server.listen();
-console.log(JSON.stringify({ url: 'http://127.0.0.1:4234/.scratch/ui-interaction/verification04/workbench.html', temporaryRoot, projectId: project.projectId }));
+console.log(JSON.stringify({ url: `http://127.0.0.1:${port}/.scratch/ui-interaction/verification04/workbench.html`, temporaryRoot, projectId: project.projectId }));
