@@ -541,7 +541,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .season-destinations { position: relative; display: grid; gap: 3px; margin: 3px 0 8px 13px; padding-left: 10px; border-left: 1px solid var(--command-line-strong); }
 .season-destinations .command-project-indicator { top: 0; left: 10px; }
 .season-destinations .command-project-child { height: 32px; white-space: nowrap; }
-.season-tree-row > .command-project-child[aria-selected="true"] { background: #353535; color: var(--command-text); }
+.season-tree-row > .command-project-child[aria-selected="true"] { background: #333333; color: var(--command-text); }
 .command-sidebar button:focus-visible { outline: 2px solid var(--command-primary); outline-offset: -2px; }
 @media (prefers-reduced-motion: reduce) {
   .season-drawer, .season-expand svg, .command-project-indicator, .command-project-icon, .command-project-arrow { transition: none; }
@@ -579,7 +579,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .command-project-button.is-unsupported:active { transform: none; }
 .command-project-button.is-selected {
   border-color: transparent;
-  background: #353535;
+  background: #333333;
 }
 
 .command-project-icon {
@@ -598,7 +598,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   transition: width 260ms cubic-bezier(.18,.9,.28,1.18), margin 260ms cubic-bezier(.18,.9,.28,1.18), opacity 180ms ease, transform 260ms cubic-bezier(.18,.9,.28,1.18);
 }
 
-.command-project-button.is-selected .command-project-icon { background: #353535; color: var(--command-primary); }
+.command-project-button.is-selected .command-project-icon { background: #333333; color: var(--command-primary); }
 
 .command-project-arrow {
   display: grid;
@@ -666,7 +666,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   width: auto;
   height: 32px;
   border-radius: 8px;
-  background: #353535;
+  background: #333333;
   box-shadow: none;
   pointer-events: none;
   transition: transform 350ms cubic-bezier(.18,.9,.28,1.18), height 250ms ease;
