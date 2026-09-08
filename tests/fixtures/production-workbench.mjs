@@ -13,7 +13,7 @@ export const WORKBENCH_SOURCE = [
   '第三集 揭晓', '第1场 城门', '小明再穿黑色校服，银线成为通关凭证。'
 ].join('\n');
 
-export async function createWorkbenchFixture(root) {
+export async function createWorkbenchFixture(root, { ambiguous = false } = {}) {
   const engineRoot = join(root, 'engine');
   await installScreenplayAgentPromptFixtures(engineRoot);
   await writeFile(join(engineRoot, 'assets/catalog.json'), '{}\n');
@@ -52,9 +52,11 @@ export async function createWorkbenchFixture(root) {
       const quote = (text) => ({ sceneIndex: input.episode.scenes[0].sceneIndex, text });
       const black = input.episodeIndex !== 2;
       const text = input.episodeIndex === 1 ? '小明穿黑色校服，袖口有银线。'
-        : input.episodeIndex === 2 ? '小明换上白色礼服。' : '小明再穿黑色校服，银线成为通关凭证。';
-      const entities = input.category !== 'characters' ? [] : [{ name: '小明', aliases: [], evidence: [quote(text)],
-        visualForms: [{ proposedName: black ? '小明（黑色校服）' : '小明（白色礼服）',
+        : input.episodeIndex === 2 ? '小明换上白色礼服。' : ambiguous
+          ? '黑帽男子穿黑色校服，银线与小明袖口相同。' : '小明再穿黑色校服，银线成为通关凭证。';
+      const subject = ambiguous && input.episodeIndex === 3 ? '黑帽男子' : '小明';
+      const entities = input.category !== 'characters' ? [] : [{ name: subject, aliases: [], evidence: [quote(text)],
+        visualForms: [{ proposedName: black ? `${subject}（黑色校服）` : '小明（白色礼服）',
           scriptSetting: text, evidence: input.episodeIndex === 1 ? [quote(text), quote('小明取出密函，银线显露他的身份。')] : [quote(text)] }] },
       ...(input.episodeIndex === 1 ? [{ name: '老王', aliases: [], evidence: [quote('老王穿灰色常服，认出密函上的印记。')],
         visualForms: [{ proposedName: '老王（灰色常服）', scriptSetting: '老王穿灰色常服，认出密函上的印记。',
@@ -83,17 +85,19 @@ export async function createWorkbenchFixture(root) {
       return { operations: [...groups.values()].map((candidates) => {
         const representative = candidates[0];
         const old = representative.entity.name === '老王';
-        const identity = input.candidates.find((item) => item.entity.name === representative.entity.name);
+        const uncertain = ambiguous && representative.entity.name === '黑帽男子';
+        const identity = input.candidates.find((item) => item.entity.name === (uncertain ? '小明' : representative.entity.name));
         return { type: 'group', category: representative.category, candidateIds: candidates.map((item) => item.candidateId),
           referenceCandidateId: representative.candidateId, identityCandidateId: identity.candidateId,
           entityId: old ? season.assets[0].entityId : '', visualId: old ? season.assets[0].visualId : '',
-          visualVersion: old ? 1 : 0, decision: old ? 'reuse' : 'new', reviewReasons: [],
+          visualVersion: old ? 1 : 0, decision: uncertain ? 'pending' : old ? 'reuse' : 'new', reviewReasons: uncertain ? ['identity'] : [],
           inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint };
       }) };
     }
   });
   const created = await supervisor.createProject({ displayName: '工作台内部完整样例',
-    screenplay: { filename: '工作台核对.txt', buffer: Buffer.from(WORKBENCH_SOURCE) } });
+    screenplay: { filename: '工作台核对.txt', buffer: Buffer.from(ambiguous ? WORKBENCH_SOURCE
+      .replace('小明再穿黑色校服，银线成为通关凭证。', '黑帽男子穿黑色校服，银线与小明袖口相同。') : WORKBENCH_SOURCE) } });
   await workspace.configureSeriesAssets(created.projectId, { enabled: true, seriesId: series.seriesId, seasonNumber: 2 });
   await supervisor.start({ projectId: created.projectId });
   await supervisor.runScheduler({ projectId: created.projectId, operationId: 'fixture-schedule' });

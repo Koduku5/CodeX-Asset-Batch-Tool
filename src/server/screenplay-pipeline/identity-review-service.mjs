@@ -20,6 +20,8 @@ import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
 import { withIdentityReviewOwner } from './merge-lock-execution.mjs';
 import { readSeriesNumberingContext } from './series-run.mjs';
+import { applyReviewRelationshipCommand, assertReuseWritable, detachReviewEntity } from './identity-review-relations.mjs';
+import { readReviewSeriesSource, assertReviewSeriesIdentity } from './identity-review-series-source.mjs';
 
 const ALL_REVIEW_CONFLICT_TYPES = MERGE_REVIEW_REASONS;
 
@@ -101,6 +103,7 @@ const unresolvedCases = (partition, candidateById) => {
 };
 
 const conflictId = (caseId, conflictType) => `${caseId}::${conflictType}`;
+export { unresolvedCases as projectIdentityReviewCases };
 
 const pendingBindings = (revision, partition, candidateById) => partition.groups.some((group) => group.identity)
   ? revision.assets.filter((asset) => !asset.identity || asset.identity.decision === 'pending').map((asset) => ({
@@ -168,7 +171,9 @@ const generatedDraftAssetId = (operationId, offset, candidateIds) => (
   `draft-${jsonSha256({ operationId, offset, candidateIds }).slice(0, 24)}`
 );
 
-const applyCommand = (revision, command, operationId, candidateById) => {
+const applyCommand = (revision, command, operationId, candidateById, choices) => {
+  const relationship = applyReviewRelationshipCommand(revision, command, candidateById, choices);
+  if (relationship) return relationship;
   const assets = structuredClone(revision.assets);
   const deletedCandidateIds = [...revision.deletedCandidateIds];
   let touchedCandidateIds;
@@ -181,11 +186,38 @@ const applyCommand = (revision, command, operationId, candidateById) => {
         ...asset.candidateIds.map((id) => candidateById.get(id))])) {
       fail('IDENTITY_REVIEW_COMMAND_INVALID', '实体或视觉归属无效');
     }
+    assertReviewSeriesIdentity(command.identity, asset.category, choices);
+    if (asset.identity && (asset.identity.identityCandidateId !== command.identity.identityCandidateId
+      || asset.identity.entityId !== command.identity.entityId)) detachReviewEntity(assets, asset);
     asset.identity = structuredClone(command.identity);
+    asset.importanceStale = true;
+    if (command.identity.decision === 'reuse') {
+      const visual = choices.visuals.find((item) => item.visualId === command.identity.visualId && item.version === command.identity.visualVersion);
+      asset.assetName = visual.name;
+      asset.scriptSetting = visual.scriptSetting ?? '';
+    }
     touchedCandidateIds = [...asset.candidateIds];
     resolvedConflictTypes = command.identity.decision === 'pending' ? [] : ['identity', 'visual_form'];
+  } else if (exactKeys(command, ['type', 'draftAssetId', 'visualId', 'visualVersion']) && command.type === 'set_reference') {
+    const asset = requireAsset(assets, command.draftAssetId);
+    if (asset.identity?.decision !== 'new' || !asset.identity.entityId) {
+      fail('IDENTITY_REVIEW_COMMAND_INVALID', '仅已确认历史实体的本季新造型可选择参考');
+    }
+    const identity = structuredClone(asset.identity);
+    delete identity.referenceVisualId;
+    delete identity.referenceVisualVersion;
+    if (command.visualId !== '' || command.visualVersion !== 0) {
+      identity.referenceVisualId = command.visualId;
+      identity.referenceVisualVersion = command.visualVersion;
+    }
+    if (!validAssetIdentity(identity)) fail('IDENTITY_REVIEW_COMMAND_INVALID', '参考造型关系字段无效');
+    assertReviewSeriesIdentity(identity, asset.category, choices);
+    asset.identity = identity;
+    touchedCandidateIds = [];
+    resolvedConflictTypes = [];
   } else if (exactKeys(command, ['assetName', 'draftAssetId', 'type']) && command.type === 'rename') {
     const asset = requireAsset(assets, command.draftAssetId);
+    assertReuseWritable(asset);
     if (typeof command.assetName !== 'string' || !command.assetName.trim()) {
       fail('IDENTITY_REVIEW_COMMAND_INVALID', '视觉资产名称不能为空');
     }
@@ -195,6 +227,7 @@ const applyCommand = (revision, command, operationId, candidateById) => {
   } else if (exactKeys(command, ['category', 'draftAssetId', 'type'])
     && command.type === 'change_category') {
     const asset = requireAsset(assets, command.draftAssetId);
+    assertReuseWritable(asset);
     if (!EPISODE_CANDIDATE_CATEGORIES.includes(command.category)) {
       fail('IDENTITY_REVIEW_COMMAND_INVALID', '视觉资产类别无效');
     }
@@ -209,6 +242,7 @@ const applyCommand = (revision, command, operationId, candidateById) => {
       fail('IDENTITY_REVIEW_COMMAND_INVALID', '合并命令字段无效');
     }
     const selected = command.draftAssetIds.map((draftAssetId) => requireAsset(assets, draftAssetId));
+    selected.forEach(assertReuseWritable);
     touchedCandidateIds = selected.flatMap(({ candidateIds }) => candidateIds);
     resolvedConflictTypes = ALL_REVIEW_CONFLICT_TYPES;
     if (new Set(selected.map(({ category }) => category)).size !== 1) {
@@ -221,6 +255,8 @@ const applyCommand = (revision, command, operationId, candidateById) => {
       draftAssetId: selected[0].draftAssetId,
       category: selected[0].category,
       assetName: command.assetName.trim(),
+      ...(selected[0].identity ? { identity: structuredClone(selected[0].identity) } : {}),
+      importanceStale: true,
       scriptSetting: combinedScriptSetting(
         touchedCandidateIds.map((candidateId) => candidateById.get(candidateId))
       ),
@@ -228,6 +264,7 @@ const applyCommand = (revision, command, operationId, candidateById) => {
     });
   } else if (exactKeys(command, ['assets', 'draftAssetId', 'type']) && command.type === 'split') {
     const source = requireAsset(assets, command.draftAssetId);
+    assertReuseWritable(source);
     touchedCandidateIds = [...source.candidateIds];
     resolvedConflictTypes = ALL_REVIEW_CONFLICT_TYPES;
     if (!Array.isArray(command.assets) || command.assets.length < 2) {
@@ -246,6 +283,9 @@ const applyCommand = (revision, command, operationId, candidateById) => {
         draftAssetId: generatedDraftAssetId(operationId, offset, asset.candidateIds),
         category: asset.category,
         assetName: asset.assetName.trim(),
+        ...(source.identity ? { identity: { ...source.identity,
+          decision: source.identity.decision === 'pending' ? 'pending' : 'new', visualId: '', visualVersion: 0 } } : {}),
+        importanceStale: true,
         scriptSetting: combinedScriptSetting(
           asset.candidateIds.map((candidateId) => candidateById.get(candidateId))
         ),
@@ -261,6 +301,7 @@ const applyCommand = (revision, command, operationId, candidateById) => {
     assets.splice(index, 1, ...replacements);
   } else if (exactKeys(command, ['draftAssetId', 'type']) && command.type === 'delete') {
     const asset = requireAsset(assets, command.draftAssetId);
+    detachReviewEntity(assets, asset);
     touchedCandidateIds = [...asset.candidateIds];
     resolvedConflictTypes = ALL_REVIEW_CONFLICT_TYPES;
     assets.splice(assets.indexOf(asset), 1);
@@ -324,7 +365,14 @@ export const applyIdentityReviewCommand = async ({
       fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核命令来源 draft 不属于当前最终 partition');
     }
     assertCompleteOwnership(source, authority.candidateIds);
-    const changed = applyCommand(source, command, operationId, authority.candidateById);
+    const choices = await readReviewSeriesSource(projectRoot, document);
+    const changed = applyCommand(source, command, operationId, authority.candidateById, choices);
+    if (changed.resolvedConflictTypes.some((type) => ['identity', 'visual_form'].includes(type))) {
+      for (const asset of changed.assets) {
+        if ([...asset.candidateIds, ...(asset.comparisonCandidateIds ?? [])]
+          .some((id) => changed.touchedCandidateIds.includes(id))) delete asset.comparisonCandidateIds;
+      }
+    }
     assertCompleteOwnership(changed, authority.candidateIds);
     const resolvedConflictIds = new Set(source.resolvedConflictIds);
     for (const reviewCase of unresolvedCases(authority.partition, authority.candidateById)) {
@@ -361,10 +409,11 @@ export const undoIdentityReview = async ({
     await assertReviewIsMutable(projectRoot);
     const authority = await loadReviewAuthority({ projectRoot, document, maybeFault });
     const source = await authority.store.readRevision(sourceRevision);
-    if (source.parentReference === null) {
+    const undoReference = Object.hasOwn(source, 'undoReference') ? source.undoReference : source.parentReference;
+    if (undoReference === null) {
       fail('IDENTITY_REVIEW_UNDO_UNAVAILABLE', '首个审核 draft revision 不能撤销');
     }
-    const parent = await authority.store.readRevision(source.parentReference);
+    const parent = await authority.store.readRevision(undoReference);
     assertCompleteOwnership(parent, authority.candidateIds);
     const operationHash = jsonSha256({ type: 'undo', sourceRevision });
     const revision = await authority.store.publish({
@@ -372,6 +421,7 @@ export const undoIdentityReview = async ({
       expectedCurrentRef: sourceRevision,
       operationId,
       operationHash,
+      undoReference: Object.hasOwn(parent, 'undoReference') ? parent.undoReference : parent.parentReference,
       assets: parent.assets,
       deletedCandidateIds: parent.deletedCandidateIds,
       resolvedConflictIds: parent.resolvedConflictIds

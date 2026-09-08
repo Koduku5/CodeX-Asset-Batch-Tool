@@ -37,6 +37,7 @@ const revisionPayload = (value) => ({
   revisionId: value.revisionId,
   sourcePartition: value.sourcePartition,
   parentReference: value.parentReference,
+  ...(Object.hasOwn(value, 'undoReference') ? { undoReference: value.undoReference } : {}),
   operationId: value.operationId,
   operationHash: value.operationHash,
   assets: value.assets,
@@ -67,7 +68,13 @@ const validateAssets = (assets, deletedCandidateIds) => {
   const owned = new Set();
   const draftIds = new Set();
   for (const asset of assets) {
-    if (!exactKeys(asset, [...ASSET_KEYS, ...(asset.identity ? ['identity'] : [])])
+    if (!exactKeys(asset, [...ASSET_KEYS, ...(asset.identity ? ['identity'] : []),
+      ...(Object.hasOwn(asset, 'comparisonCandidateIds') ? ['comparisonCandidateIds'] : []),
+      ...(Object.hasOwn(asset, 'importanceStale') ? ['importanceStale'] : [])])
+      || (Object.hasOwn(asset, 'comparisonCandidateIds') && (!Array.isArray(asset.comparisonCandidateIds)
+        || asset.comparisonCandidateIds.some((id) => typeof id !== 'string' || !id)
+        || new Set(asset.comparisonCandidateIds).size !== asset.comparisonCandidateIds.length))
+      || (Object.hasOwn(asset, 'importanceStale') && typeof asset.importanceStale !== 'boolean')
       || (asset.identity && !validAssetIdentity(asset.identity))
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || draftIds.has(asset.draftAssetId)
@@ -105,7 +112,7 @@ const validateResolvedConflicts = (resolvedConflictIds) => {
 };
 
 const validateRevision = (value, expectedReference = null) => {
-  if (!exactKeys(value, REVISION_KEYS)
+  if (!exactKeys(value, [...REVISION_KEYS, ...(Object.hasOwn(value, 'undoReference') ? ['undoReference'] : [])])
     || value.version !== 1 || value.kind !== 'screenplay-identity-review-draft'
     || !UUID_PATTERN.test(value.revisionId ?? '') || !SHA256_PATTERN.test(value.draftHash ?? '')
     || typeof value.operationId !== 'string' || !value.operationId
@@ -115,6 +122,7 @@ const validateRevision = (value, expectedReference = null) => {
   }
   validateSourcePartition(value.sourcePartition);
   if (value.parentReference !== null) validateReference(value.parentReference);
+  if (Object.hasOwn(value, 'undoReference') && value.undoReference !== null) validateReference(value.undoReference);
   validateAssets(value.assets, value.deletedCandidateIds);
   validateResolvedConflicts(value.resolvedConflictIds);
   if (value.draftHash !== jsonSha256(revisionPayload(value))) {
@@ -303,6 +311,9 @@ export class IdentityReviewDraftStore {
         revisionId: randomUUID(),
         sourcePartition: validateSourcePartition(request.sourcePartition),
         parentReference: request.expectedCurrentRef === null ? null : validateReference(request.expectedCurrentRef),
+        ...(Object.hasOwn(request, 'undoReference') ? {
+          undoReference: request.undoReference === null ? null : validateReference(request.undoReference)
+        } : {}),
         operationId: request.operationId,
         operationHash: request.operationHash,
         assets: structuredClone(request.assets),
