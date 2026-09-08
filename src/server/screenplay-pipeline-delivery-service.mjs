@@ -1,4 +1,5 @@
 import { productionNoteAssetsWithDraft, runProductionNoteDraftWorkers } from './screenplay-pipeline/production-note-draft-runner.mjs';
+import { assertLegacyProductionEntryAllowed } from './screenplay-pipeline/legacy-production-entry-guard.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { attachNarrativeImportance } from './screenplay-pipeline/narrative-project.mjs';
 
@@ -315,6 +316,7 @@ export const createScreenplayPipelineDeliveryService = ({
 
   const generateProductionNotes = async ({ projectId, operationId } = {}) => {
     validateStageInput({ projectId, operationId });
+    await assertLegacyProductionEntryAllowed((await workspace.getProject(projectId)).projectRoot);
     const existingStatus = await supervisor.getStatus({ projectId });
     if (existingStatus.run?.lifecycle === 'completed') {
       const published = await readPublishedProductionNotes(projectId);
@@ -378,6 +380,7 @@ export const createScreenplayPipelineDeliveryService = ({
 
   const finish = async ({ projectId, operationId } = {}) => {
     validateStageInput({ projectId, operationId });
+    await assertLegacyProductionEntryAllowed((await workspace.getProject(projectId)).projectRoot);
     const world = await readReusableWorldOverview(projectId)
       ?? await supervisor.generateWorldOverview({
         projectId,

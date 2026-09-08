@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { ScreenplayPipelineError } from './contracts.mjs';
+import { assertLegacyProductionEntryAllowed } from './legacy-production-entry-guard.mjs';
 
 export const createScreenplayExcelDelivery = ({
   supervisor,
@@ -12,6 +13,7 @@ export const createScreenplayExcelDelivery = ({
   validateStageInput
 }) => async function generateExcel({ projectId, operationId } = {}) {
   validateStageInput({ projectId, operationId });
+  await assertLegacyProductionEntryAllowed((await workspace.getProject(projectId)).projectRoot);
   const existingStatus = await supervisor.getStatus({ projectId });
   if (existingStatus.run?.lifecycle === 'completed') {
     return withWorkbookRepairAdmission(projectId, async () => {
