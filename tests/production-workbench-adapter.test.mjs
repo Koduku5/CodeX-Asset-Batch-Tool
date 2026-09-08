@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { writeWorkbenchProduction } from '../src/ui/services/production-workbench-adapter.mjs';
+
+test('production adapter sends explicit generation and isolated complete text saves with optimistic revision', async () => {
+  const requests = [];
+  const data = { production: { phase: 'editing', revision: 'next' } };
+  const options = { operationId: 'operation-1', fetchImpl: async (url, request) => {
+    requests.push({ url, method: request.method, body: JSON.parse(request.body) });
+    return { ok: true, json: async () => ({ ok: true, data }) };
+  } };
+  assert.equal(await writeWorkbenchProduction('project/a', 'generate', { expectedRevision: 'r1', text: 'not a generation option' }, options), data);
+  await writeWorkbenchProduction('project/a', 'world', { expectedRevision: 'r2', genre: '校园', text: '完整世界观\n最后一段' }, options);
+  await writeWorkbenchProduction('project/a', 'asset', { expectedRevision: 'r3', assetKey: 'draft:1', text: '完整说明\n末段' }, options);
+  assert.deepEqual(requests, [
+    { url: '/api/projects/project%2Fa/production-workbench/production/generate', method: 'POST', body: { expectedRevision: 'r1', operationId: 'operation-1' } },
+    { url: '/api/projects/project%2Fa/production-workbench/production/world', method: 'PUT', body: { expectedRevision: 'r2', operationId: 'operation-1', genre: '校园', text: '完整世界观\n最后一段' } },
+    { url: '/api/projects/project%2Fa/production-workbench/production/asset', method: 'PUT', body: { expectedRevision: 'r3', operationId: 'operation-1', assetKey: 'draft:1', text: '完整说明\n末段' } },
+  ]);
+});
+
+test('a content conflict stays a failed write with its status and message', async () => {
+  await assert.rejects(writeWorkbenchProduction('p', 'asset', { expectedRevision: 'old', assetKey: 'a', text: '手写内容' }, {
+    fetchImpl: async () => ({ ok: false, status: 409, json: async () => ({ error: { message: '内容已经变化' } }) }),
+  }), { message: '内容已经变化', status: 409 });
+});

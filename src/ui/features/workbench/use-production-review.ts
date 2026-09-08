@@ -1,5 +1,6 @@
 import * as React from "react"
-import type { ProductionWorkbenchData, ReviewCommand } from "./production-workbench-types"
+import { writeWorkbenchProduction } from "@/services/production-workbench-adapter.mjs"
+import type { ProductionWorkbenchData, ReviewCommand, ProductionWrite } from "./production-workbench-types"
 
 export function useProductionReview(projectId: string | null, open: boolean) {
   const [data, setData] = React.useState<ProductionWorkbenchData | null>(null)
@@ -11,11 +12,11 @@ export function useProductionReview(projectId: string | null, open: boolean) {
   projectRef.current = projectId
   const requestVersion = React.useRef(0)
   const busyRef = React.useRef(false)
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async ({ quiet = false } = {}) => {
     if (!projectId) return false
     const version = ++requestVersion.current
     const isCurrent = () => projectRef.current === projectId && version === requestVersion.current
-    setLoading(true); setError("")
+    if (!quiet) { setLoading(true); setError("") }
     try {
       const base = `/api/projects/${encodeURIComponent(projectId)}`
       const read = async () => {
@@ -49,6 +50,35 @@ export function useProductionReview(projectId: string | null, open: boolean) {
     if (open) void refresh()
     return () => { requestVersion.current++ }
   }, [projectId, open, refresh])
+  React.useEffect(() => {
+    if (!open || data?.production?.phase !== "generating") return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async () => {
+      if (!busyRef.current) await refresh({ quiet: true })
+      if (!cancelled) timer = setTimeout(() => void poll(), 1500)
+    }
+    timer = setTimeout(() => void poll(), 1500)
+    return () => { cancelled = true; clearTimeout(timer) }
+  }, [open, data?.production?.phase, refresh])
+  const writeProduction: ProductionWrite = async (operation, payload = {}) => {
+    if (!projectId || busyRef.current || !data?.production?.revision) return false
+    busyRef.current = true; setBusy(true); setError(""); setNotice("")
+    try {
+      const next = await writeWorkbenchProduction(projectId, operation, { ...payload, expectedRevision: data.production.revision })
+      if (projectRef.current !== projectId) return false
+      requestVersion.current++
+      setData(next); setLoading(false)
+      setNotice(operation === "generate" ? "已提交制作内容生成，可关闭工作台，稍后返回查看实际进度。" : "已保存制作内容。")
+      return true
+    } catch (cause) {
+      if (projectRef.current === projectId) {
+        if ((cause as { status?: number })?.status === 409) await refresh({ quiet: true })
+        setError(cause instanceof Error ? cause.message : "制作内容保存失败，输入内容已保留。")
+      }
+      return false
+    } finally { busyRef.current = false; setBusy(false) }
+  }
   const write = async (kind: "command" | "undo", command?: ReviewCommand) => {
     if (!projectId || busyRef.current) return false
     if (!data?.review?.sourceRevision) { setError("核对资料尚未准备完成，请刷新重试。"); return false }
@@ -69,5 +99,5 @@ export function useProductionReview(projectId: string | null, open: boolean) {
       return false
     } finally { busyRef.current = false; setBusy(false) }
   }
-  return { data, loading, busy, error, notice, refresh, mutate: (command: ReviewCommand) => write("command", command), undo: () => write("undo") }
+  return { data, loading, busy, error, notice, refresh, writeProduction, mutate: (command: ReviewCommand) => write("command", command), undo: () => write("undo") }
 }

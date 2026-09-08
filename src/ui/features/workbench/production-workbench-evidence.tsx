@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import { Badge } from "@/components/ui/badge"
 import { categories, levels, type Evidence, type ProductionWorkbenchAsset } from "./production-workbench-types"
 
@@ -13,7 +14,7 @@ export function EvidenceList({ title, items, empty }: { title: string; items: Ev
   </details>
 }
 
-export function AssetDetails({ asset }: { asset: ProductionWorkbenchAsset }) {
+export function AssetDetails({ asset, productionNotesSlot }: { asset: ProductionWorkbenchAsset; productionNotesSlot?: ReactNode }) {
   return <article className="min-w-0 space-y-6 p-4 sm:p-5" aria-label={`${asset.assetName} 资料详情`}>
     <header><div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-semibold">{asset.assetName}</h2>
       <Badge variant="secondary">{categories[asset.category] ?? "未分类"}</Badge>{asset.isReuse && <Badge variant="outline">复用 · 生产资料只读</Badge>}</div>
@@ -31,6 +32,6 @@ export function AssetDetails({ asset }: { asset: ProductionWorkbenchAsset }) {
       <h4 className="text-sm font-semibold">制作关注点</h4><p className="whitespace-pre-wrap text-sm leading-7">{asset.importance.focus || "尚无已保存的制作关注点。"}</p>
       <EvidenceList title="重要性支撑原文" items={asset.importanceEvidence} empty="尚无可核对的重要性原文片段。" />
     </section>
-    <section className="space-y-2"><h3 className="font-semibold">制作说明</h3><p className="whitespace-pre-wrap break-words rounded-lg border p-3 text-sm leading-7">{asset.productionNotes || "尚未生成制作说明。"}</p></section>
+    {productionNotesSlot ?? <section className="space-y-2"><h3 className="font-semibold">制作说明</h3><p className="whitespace-pre-wrap break-words rounded-lg border p-3 text-sm leading-7">{asset.productionNotes || "尚未生成制作说明。"}</p></section>}
   </article>
 }
