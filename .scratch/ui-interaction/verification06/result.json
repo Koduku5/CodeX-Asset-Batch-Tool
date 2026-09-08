@@ -1,0 +1,11 @@
+{
+  "passed": true,
+  "fixture": "simulated lock DTO and transport failures; no actual Excel publication",
+  "sameAttemptRetries": 3,
+  "dirtyBlocks": true,
+  "failureRetainsText": true,
+  "callbackOnce": true,
+  "returnFocus": true,
+  "oldPublishedReopens": true,
+  "errors": []
+}
