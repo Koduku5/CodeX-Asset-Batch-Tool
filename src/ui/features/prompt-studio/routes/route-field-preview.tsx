@@ -34,7 +34,7 @@ export function RouteFieldPreview({ module, preview }: { module: RouteModule; pr
         const diff = diffByField.get(field)
         const fieldOperations = module.operations.filter((operation: JsonRecord) => operation.op !== "replaceWith" && operation.field === field)
         return (
-          <details key={field} className="group overflow-hidden rounded-lg border bg-background">
+          <details key={field} open className="group overflow-hidden rounded-lg border bg-background">
             <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 px-3 py-2.5 outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
               <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
               <span className="min-w-0 flex-1 truncate text-xs font-medium">{field}</span>

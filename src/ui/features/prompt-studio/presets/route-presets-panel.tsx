@@ -51,7 +51,7 @@ export function RoutePresetsPanel({ studio }: { studio: RoutePresetsPanelStudio 
           {presets.map((preset) => {
             const active = preset.id === activePresetId
             return (
-              <div key={preset.id} className={cn("group relative min-w-52 rounded-[16px] border bg-card p-3 text-left transition-all hover:-translate-y-0.5 hover:shadow-panel", active && "border-primary/55 bg-primary/5 ring-2 ring-primary/10")}>
+              <div key={preset.id} data-active={active} className={cn("prompt-route-preset-card group relative min-w-52 rounded-[16px] border bg-card p-3 text-left transition-all hover:-translate-y-0.5 hover:shadow-panel", active && "border-primary/55 bg-primary/5 ring-2 ring-primary/10")}>
                 <button type="button" className="absolute inset-0 z-0 rounded-[16px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" onClick={() => setActivePresetId(preset.id)} aria-label={`使用预设 ${preset.name}`} aria-pressed={active} />
                 <div className="pointer-events-none relative z-[1] flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-semibold">{preset.name}</p><p className="mt-1 text-[11px] text-muted-foreground">{preset.modules.length} 个分支 · {Object.keys(templateDraftRecords(preset.templates)).length} 套基础字段 · {preset.source}</p></div>{active && <Badge variant="success">使用中</Badge>}</div>
                 <div className="relative z-[2] mt-3 flex justify-end gap-1 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">

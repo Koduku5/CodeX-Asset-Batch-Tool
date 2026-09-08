@@ -36,14 +36,14 @@ export function RouteClassificationWorkspace({ busy, module, notify, studio }: {
   return (
     <Card className="command-panel gap-3 rounded-[13px] py-4 shadow-none">
       <CardHeader className="pb-3"><SectionHeading title="用制作说明测试分支" description="这是单项、只读的开发调试工作台；不会启动项目级批量判断，也不会改写正式队列。" action={<Badge variant="info">{availableForScope.length} 个候选分支</Badge>} /></CardHeader>
-      <CardContent className="prompt-paper space-y-4">
+      <CardContent className="prompt-support-surface space-y-4">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <div className="space-y-2"><Label>制作风格</Label><Select value={testStyle} onValueChange={(value) => { setTestStyle(value); invalidateClassification() }}><SelectTrigger aria-label="制作风格"><SelectValue /></SelectTrigger><SelectContent className="prompt-paper-menu">{STYLES.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>
           <div className="space-y-2"><Label>资产类型</Label><Select value={testAsset} onValueChange={(value) => { setTestAsset(value); invalidateClassification() }}><SelectTrigger aria-label="资产类型"><SelectValue /></SelectTrigger><SelectContent className="prompt-paper-menu">{ASSETS.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>
           <div className="space-y-2"><Label>参考图方式</Label><Select value={testReferenceMode} onValueChange={(value) => { setTestReferenceMode(value); invalidateClassification() }}><SelectTrigger aria-label="参考图方式"><SelectValue /></SelectTrigger><SelectContent className="prompt-paper-menu">{REFERENCE_MODES.map((item) => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent></Select></div>
           <div className="space-y-2"><Label>资产 ID / 名称</Label><Input aria-label="测试资产 ID 或名称" value={testAssetId} onChange={(event) => { setTestAssetId(event.target.value); invalidateClassification() }} placeholder="SCENE-014 · 雨林遗迹" /></div>
         </div>
-        <div className="space-y-2"><Label>完整制作说明</Label><Textarea aria-label="测试完整制作说明" rows={5} value={testNotes} onChange={(event) => { setTestNotes(event.target.value); invalidateClassification() }} placeholder="例如：巨型板根与湿润树冠控制主要空间，林间道路延伸至遗迹入口……" /></div>
+        <div className="prompt-paper space-y-2"><Label>完整制作说明</Label><Textarea aria-label="测试完整制作说明" rows={5} value={testNotes} onChange={(event) => { setTestNotes(event.target.value); invalidateClassification() }} placeholder="例如：巨型板根与湿润树冠控制主要空间，林间道路延伸至遗迹入口……" /></div>
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-3">
           <div className="min-w-0"><p className="text-[10px] text-muted-foreground">Agent 判断结果</p><p className="mt-1 truncate text-sm font-semibold">{classificationMessage}</p></div>
           <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={saveClassificationTest} disabled={!classificationReceipt || classificationReceipt.selectedId !== module.id}><Save />保存为测试样例</Button><Button onClick={() => void startClassification()} disabled={busy || !testNotes.trim() || !availableForScope.length}>{busy ? <LoaderCircle className="animate-spin" /> : <Sparkles />}开始智能判断</Button></div>

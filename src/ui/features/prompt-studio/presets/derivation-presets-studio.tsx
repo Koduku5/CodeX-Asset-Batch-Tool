@@ -77,8 +77,8 @@ export function DerivationPresetsStudio({ notify }: { notify: Notify }) {
     } catch (cause) { notify(message(cause), "error") }
   }
   return (
-    <section aria-label="衍生预设管理" className="prompt-secondary-theme prompt-derivation-workspace h-full overflow-y-auto px-4 pt-20 pb-8 sm:px-6">
-      <div className="mx-auto max-w-5xl space-y-6">
+    <section aria-label="衍生预设管理" className="prompt-secondary-theme prompt-derivation-workspace h-full overflow-y-auto px-3 pt-[4.1875rem] pb-3">
+      <div className="command-panel min-h-full space-y-4 rounded-[20px] border p-3">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-2"><h2 className="text-xl font-semibold">衍生预设</h2><p className="max-w-xl text-sm text-muted-foreground">保存常用的图片处理方式。在图库勾选主图后使用；模型沿用配置出图设置。</p></div>
           <div className="space-y-2"><Label htmlFor="derivation-owner">所属整套预设</Label><Select value={activePresetId} onValueChange={setActivePresetId}><SelectTrigger id="derivation-owner" className="w-60 max-w-full"><SelectValue /></SelectTrigger><SelectContent className="prompt-paper-menu">{presets.map((preset) => <SelectItem key={preset.id} value={preset.id}>{preset.name}</SelectItem>)}</SelectContent></Select></div>
@@ -90,19 +90,19 @@ export function DerivationPresetsStudio({ notify }: { notify: Notify }) {
           <input ref={inputRef} type="file" accept=".json" className="sr-only" aria-label="导入单条衍生预设文件" onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void importFile(file) }} />
         </div>
         <p className="text-xs text-muted-foreground">这些条目随整套预设保存、切换和导入导出。修改或删除预设不会删除已生成图片。</p>
-        {list.length === 0 ? <div className="rounded-xl border border-dashed p-8 text-center text-muted-foreground">当前整套还没有衍生预设。新建一条，或添加角色三视图模板。</div> : <ul className="grid gap-3 md:grid-cols-2">{list.map((item) => <li key={item.id} className="prompt-derivation-card min-w-0 space-y-3 rounded-xl border bg-card p-4">
+        {list.length === 0 ? <div className="rounded-xl border border-dashed p-8 text-center text-muted-foreground">当前整套还没有衍生预设。新建一条，或添加角色三视图模板。</div> : <ul className="prompt-derivation-grid grid gap-3">{list.map((item) => <li key={item.id} className="prompt-derivation-card flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-3">
           <div><h3 className="break-words font-semibold">{item.title}</h3><p className="mt-1 text-xs text-muted-foreground">用途：{item.outputPurpose} · 画幅：{item.aspectRatio === "auto" ? "沿用配置" : item.aspectRatio}</p></div>
-          <div className="prompt-paper"><p className="line-clamp-3 whitespace-pre-wrap break-words text-sm">{item.instruction}</p></div>
+          <div className="prompt-support-surface min-h-40 flex-1"><p className="line-clamp-6 whitespace-pre-wrap break-words text-sm leading-relaxed">{item.instruction}</p></div>
           <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => beginEdit(item)} aria-label={`编辑 ${item.title}`}><Pencil />编辑</Button><Button variant="ghost" size="sm" onClick={() => void exportFile(item)} aria-label={`导出 ${item.title}`}><Download />导出</Button><Button className="prompt-danger-button" variant="ghost" size="sm" onClick={() => setPending({ kind: "delete", title: item.title, next: list.filter((entry) => entry.id !== item.id), snapshot: snapshot() })} aria-label={`删除 ${item.title}`}><Trash2 />删除</Button></div>
         </li>)}</ul>}
       </div>
       <Dialog open={Boolean(editor)} onOpenChange={(open) => { if (!open) setEditor(null) }}>
-        <DialogContent className="prompt-studio-modal max-h-[85dvh] overflow-y-auto sm:max-w-2xl" onCloseAutoFocus={(event) => { event.preventDefault(); addRef.current?.focus() }}>
+        <DialogContent className="prompt-studio-modal prompt-derivation-editor max-h-[90dvh] overflow-y-auto sm:max-w-[min(1000px,calc(100vw-48px))]" onCloseAutoFocus={(event) => { event.preventDefault(); addRef.current?.focus() }}>
           <DialogHeader><DialogTitle>{editor?.isNew ? "新建衍生预设" : "编辑衍生预设"}</DialogTitle><DialogDescription>保存后可在图库反复使用。处理指令与画幅由这条预设决定。</DialogDescription></DialogHeader>
           {editor && <form id="derivation-preset-form" className="prompt-paper space-y-4" onSubmit={(event) => { event.preventDefault(); save() }}>
             <div className="space-y-2"><Label htmlFor="derivation-title">预设名称</Label><Input id="derivation-title" required maxLength={160} value={editor.value.title} onChange={(event) => setEditor({ ...editor, value: { ...editor.value, title: event.target.value } })} /></div>
             <div className="grid gap-4 sm:grid-cols-2"><div className="space-y-2"><Label htmlFor="derivation-purpose">输出用途</Label><Input id="derivation-purpose" placeholder="例如：三视图" required maxLength={80} value={editor.value.outputPurpose} onChange={(event) => setEditor({ ...editor, value: { ...editor.value, outputPurpose: event.target.value } })} /></div><div className="space-y-2"><Label htmlFor="derivation-aspect">画幅</Label><Select value={editor.value.aspectRatio} onValueChange={(value) => setEditor({ ...editor, value: { ...editor.value, aspectRatio: value } })}><SelectTrigger id="derivation-aspect" className="w-full"><SelectValue /></SelectTrigger><SelectContent className="prompt-paper-menu">{DERIVATION_ASPECT_RATIOS.map((value) => <SelectItem key={value} value={value}>{value === "auto" ? "沿用配置" : value}</SelectItem>)}</SelectContent></Select></div></div>
-            <div className="space-y-2"><Label htmlFor="derivation-instruction">处理指令</Label><Textarea id="derivation-instruction" required maxLength={30000} className="min-h-40" value={editor.value.instruction} onChange={(event) => setEditor({ ...editor, value: { ...editor.value, instruction: event.target.value } })} /></div>
+            <div className="space-y-2"><Label htmlFor="derivation-instruction">处理指令</Label><Textarea id="derivation-instruction" required maxLength={30000} className="min-h-[clamp(12rem,32dvh,28rem)]" value={editor.value.instruction} onChange={(event) => setEditor({ ...editor, value: { ...editor.value, instruction: event.target.value } })} /></div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           </form>}
           <DialogFooter><Button variant="outline" onClick={() => setEditor(null)}>取消</Button><Button type="submit" form="derivation-preset-form">保存衍生预设</Button></DialogFooter>
