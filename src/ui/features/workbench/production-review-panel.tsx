@@ -1,5 +1,5 @@
 import * as React from "react"
-import { GitCompareArrows } from "lucide-react"
+import { GitCompareArrows, GitMerge, Split, UserRoundCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { IdentityReviewSide } from "./identity-review-side"
@@ -41,35 +41,36 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
   const actions = reviewCaseActions(review, current, assets)
   const anchor = actions.anchor
   const genuineComparison = current.sides.length >= 2
-  return <div className="flex min-h-0 flex-1 flex-col">
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b p-4">
-      <div className="flex flex-wrap items-center gap-3"><p className="text-sm font-medium" aria-live="polite">{review.cases.length === 1 ? "剩余 1 组" : `第 ${currentIndex + 1} 组 / 共 ${review.cases.length} 组`}</p>
+  return <div className="min-h-0 flex-1 overflow-y-auto bg-background px-4 py-5 sm:p-6">
+    <div className="mx-auto max-w-7xl space-y-5">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center gap-3"><p className="text-xs font-medium text-muted-foreground" aria-live="polite">{review.cases.length === 1 ? "剩余 1 组" : `第 ${currentIndex + 1} 组 / 共 ${review.cases.length} 组`}</p>
         {review.cases.length > 1 && <nav className="flex gap-2" aria-label="逐组核对疑点"><Button variant="outline" size="sm" disabled={busy || currentIndex === 0} onClick={() => setCaseId(review.cases[currentIndex - 1].caseId)}>上一组</Button><Button variant="outline" size="sm" disabled={busy || currentIndex === review.cases.length - 1} onClick={() => setCaseId(review.cases[currentIndex + 1].caseId)}>下一组</Button></nav>}
       </div>
       <div className="flex flex-wrap gap-2">{current.conflictTypes.map((kind) => <Badge variant="outline" key={kind}>{conflictNames[kind] ?? "关系待核对"}</Badge>)}</div>
     </div>
-    <p className="shrink-0 border-b px-4 py-2 text-sm text-muted-foreground">{current.reviewRationale || "原记录未保存具体疑点说明，可展开双方原文核对。"}</p>
-    {!genuineComparison && <section className="space-y-3 border-b bg-muted/20 p-4" aria-label="补充明确对照对象">
+    <p className="-mt-2 text-xs leading-5 text-muted-foreground">{current.reviewRationale || "原记录未保存具体疑点说明，可展开双方原文核对。"}</p>
+    {!genuineComparison && <section className="space-y-3 rounded-xl border bg-muted/20 p-4" aria-label="补充明确对照对象">
       <p className="text-sm leading-6">{current.comparisonUnavailableReason || "这条疑点尚未保存另一方的真实对照资料。请选择需要比较的条目后再判断。"}</p>
       {review.canEdit && anchor && <div className="flex flex-wrap gap-2"><select aria-label="选择对照条目" className="min-h-10 min-w-0 flex-1 rounded-lg border bg-background px-3 text-sm" value={counterpart} onChange={(event) => setCounterpart(event.target.value)} disabled={busy}><option value="">从完整清单选择对照对象</option>{assets.filter((asset) => asset.draftAssetId && !current.draftAssetIds.includes(asset.draftAssetId)).map((asset) => <option key={asset.key} value={asset.draftAssetId!}>{asset.assetName} · {asset.entityName}</option>)}</select><Button variant="outline" disabled={busy || !counterpart} onClick={() => void mutate({ type: "compare", draftAssetId: anchor.draftAssetId, otherDraftAssetId: counterpart })}><GitCompareArrows />保存对照</Button></div>}
     </section>}
-    <div className={`grid min-h-0 flex-1 overflow-y-auto ${genuineComparison ? "md:grid-cols-2" : "grid-cols-1"}`} aria-label="疑点双方资料对照">
+    <div className={`grid items-start gap-4 lg:gap-5 ${genuineComparison ? "md:grid-cols-2" : "grid-cols-1"}`} aria-label="疑点双方资料对照">
       {current.sides.map((side) => {
         const isSubject = Boolean(anchor && side.draftAssetId === anchor.draftAssetId)
-        return <div key={side.key} className={`min-h-0 min-w-0 border-b md:overflow-y-auto md:border-r md:last:border-r-0 ${isSubject ? "ring-2 ring-inset ring-primary/60" : ""}`}>
-          <header className={`sticky top-0 z-10 border-b px-4 py-3 ${isSubject ? "bg-accent" : "bg-background"}`}><p className="whitespace-normal break-words text-sm font-semibold">{isSubject ? `正在处理：${anchor!.assetName}` : `对照对象：${side.assetName}`}</p>{!isSubject && !side.draftAssetId && <p className="mt-1 text-xs text-muted-foreground">历史来源 · 不修改来源资料</p>}</header>
-          <IdentityReviewSide side={side} />
-        </div>
+        return <section key={side.key} className={`min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
+          <div className={`h-0.5 ${isSubject ? "bg-primary/70" : "bg-transparent"}`} />
+          <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} />
+        </section>
       })}
     </div>
-    {review.canEdit && <footer className="shrink-0 space-y-2 border-t bg-background p-3">
-      {actions.assign && anchor && <p className="text-xs text-muted-foreground">认定同一实体后，“{anchor.assetName}”归入“{actions.targetName}”，各自造型保留。</p>}
-      {actions.disabledReason && <p className="text-xs text-muted-foreground">{actions.disabledReason}</p>}
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal break-words text-left" disabled={busy || !actions.independent} onClick={() => { if (actions.independent) void mutate(actions.independent) }}>将{anchor?.assetName ?? "当前条目"}保留为独立实体</Button>
-        <Button variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal break-words text-left" disabled={busy || !actions.assign} onClick={() => { if (actions.assign) void mutate(actions.assign) }}>将{anchor?.assetName ?? "当前条目"}归入{actions.targetName || "对照实体"}</Button>
-        <Button className="h-auto min-h-9 max-w-full whitespace-normal break-words text-left" disabled={busy || !actions.pairEditable} onClick={() => { if (anchor) onEdit(anchor, current.draftAssetIds, "merge") }}>将{anchor?.assetName ?? "当前条目"}与{actions.otherName || "对照条目"}合并</Button>
+    {review.canEdit && <footer className="space-y-3 pb-4">
+      <div className="flex flex-wrap items-center gap-2"><h3 className="text-sm font-medium">确认这组关系</h3>{actions.disabledReason && <p className="text-xs text-muted-foreground">{actions.disabledReason}</p>}</div>
+      <div className="grid gap-3 lg:grid-cols-3">
+        <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.independent} onClick={() => { if (actions.independent) void mutate(actions.independent) }}><Split className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">不同实体</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}保留为独立实体</span></span></Button>
+        <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.assign} onClick={() => { if (actions.assign) void mutate(actions.assign) }}><UserRoundCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">同一实体，不同造型</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}归入{actions.targetName || "对照实体"}，各自造型保留</span></span></Button>
+        <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.pairEditable} onClick={() => { if (anchor) onEdit(anchor, current.draftAssetIds, "merge") }}><GitMerge className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">同一造型，合并</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}与{actions.otherName || "对照条目"}合并，选择保留项</span></span></Button>
       </div>
     </footer>}
+    </div>
   </div>
 }
