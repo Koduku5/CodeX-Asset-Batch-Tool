@@ -440,7 +440,8 @@ export function createGalleryRevisionService({
     galleryService, fail, supervisor, submitItem: derivationSubmitItem,
     resolveProject: async (projectId) => {
       requireProjectId(projectId);
-      await materializeProjectRuntime({ projectId });
+      // Reads and frozen-task replay need only the verified root. New inputs
+      // materialize through prepareDerivation -> resolveSelection before freezing.
       return resolveRoot(projectId);
     },
     prepareItem: async (request, identity) => {
