@@ -1,4 +1,5 @@
 import { ProductionNoteDraftStore } from './screenplay-pipeline/production-note-draft-store.mjs';
+import { projectProductionLock } from './production-workbench-publication.mjs';
 import { WorldOverviewStore } from './screenplay-pipeline/world-overview-store.mjs';
 import { noteFitsAsset, productionAuthority, productionBasisRoot, productionDigest,
   readProductionBasis, readProductionContent } from './production-workbench-storage.mjs';
@@ -12,7 +13,8 @@ export function productionJobIsRunning(job) {
 
 export async function readProductionContentView(project, data) {
   const saved = await readProductionContent(project.projectRoot);
-  const state = saved?.authority === productionAuthority(data) ? saved : null;
+  const publishing = saved?.lock && ['publishing', 'failed'].includes(saved.lock.state);
+  const state = saved?.authority === productionAuthority(data) || publishing ? saved : null;
   const job = state?.job;
   let basis = null; let notes = null; let generatedWorld = null;
   if (job) {
@@ -70,8 +72,14 @@ export async function readProductionContentView(project, data) {
       : !assets.length ? '当前没有需要制作的资产。' : !missing && !needsRecovery ? '制作内容已齐全，可继续核对和修改。' : null;
   production.canGenerate = !production.blockedReason;
   production.canRetry = production.canGenerate && Boolean(job && error);
+  production.lock = projectProductionLock({ ...data, assets, production }, state, { running, needsRecovery, unresolved });
+  if (publishing) {
+    production.canGenerate = false; production.canRetry = false;
+    production.world.canEdit = false;
+    for (const item of Object.values(assetsByKey)) item.canEdit = false;
+  }
   return { data: { ...data, assets,
-    review: running || needsRecovery ? { ...data.review, canEdit: false } : data.review,
+    review: running || needsRecovery || publishing ? { ...data.review, canEdit: false } : data.review,
     worldOverview: world.text ? { text: world.text, genre: world.genre, revision: production.revision } : null,
     production }, state, basis, notes, generatedWorld };
 }

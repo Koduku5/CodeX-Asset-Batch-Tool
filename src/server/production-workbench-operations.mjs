@@ -7,6 +7,7 @@ import { assertProductionOperation, initialProductionContent, noteBinding, produ
 import { withIdentityReviewOwner } from './screenplay-pipeline/merge-lock-execution.mjs';
 import { ProductionNoteDraftStore } from './screenplay-pipeline/production-note-draft-store.mjs';
 import { WorldOverviewStore } from './screenplay-pipeline/world-overview-store.mjs';
+import { activeProductionPublications, productionContentFingerprint, publishReviewedProduction } from './production-workbench-publication.mjs';
 
 const active = new Map();
 const unknownOutcome = (error) => error?.outcomeUnknown === true
@@ -19,7 +20,7 @@ const requiredText = (value, label) => {
   return value.replace(/\r\n?/gu, '\n').trim();
 };
 
-export function createProductionWorkbenchOperations({ workspace, supervisor, delivery }) {
+export function createProductionWorkbenchOperations({ workspace, supervisor, delivery, publicationOptions = {} }) {
   const inspect = async (project) => readProductionContentView(project,
     await readProductionWorkbenchSource(project, { workspaceRoot: workspace.workspaceRoot }));
   const mutate = async (projectId, request, action, onCommitted = null) => {
@@ -33,11 +34,61 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         throw productionError('PRODUCTION_CONTENT_CONFLICT', '内容或资产关系已经变化，请核对最新内容后重新保存');
       }
       if (productionJobIsRunning(state.job)) throw productionError('PRODUCTION_CONTENT_BUSY', '正在生成制作内容，请等待本次生成结束');
+      if (state.lock && ['publishing', 'failed'].includes(state.lock.state)) {
+        throw productionError('PRODUCTION_PUBLICATION_PENDING', '请先完成原资产表发布重试，再修改制作内容');
+      }
       const next = await action({ project, view, state });
       next.operations[operation.key] = operation.fingerprint;
       await writeProductionContent(project.projectRoot, next);
       onCommitted?.();
       return (await inspect(project)).data;
+    });
+  };
+
+  const lock = async ({ projectId, ...request }) => {
+    const project = await workspace.getProject(projectId);
+    assertProductionOperation(null, request.operationId, request);
+    return withIdentityReviewOwner(project.projectRoot, request.operationId, async () => {
+      let state = await readProductionContent(project.projectRoot);
+      const previous = state?.lock;
+      const retry = previous?.operationId === request.operationId;
+      if (retry && previous.requestHash !== productionDigest(request)) {
+        throw productionError('PRODUCTION_OPERATION_CONFLICT', '同一发布操作不能修改原请求');
+      }
+      if (retry && previous.state === 'published') {
+        const view = await inspect(project);
+        if (view.data.production.lock.state !== 'published') {
+          throw productionError('PRODUCTION_PUBLICATION_SUPERSEDED', '内容已继续修改，请核对后重新锁定');
+        }
+        return view.data;
+      }
+      if (!retry) {
+        const view = await inspect(project);
+        if (request.expectedRevision !== view.data.production.revision) {
+          throw productionError('PRODUCTION_CONTENT_CONFLICT', '内容或资产关系已改变，请核对最新内容后锁定');
+        }
+        if (!view.data.production.lock.canLock || previous && ['publishing', 'failed'].includes(previous.state)) {
+          throw productionError('PRODUCTION_LOCK_BLOCKED', view.data.production.lock.blockedReason);
+        }
+        state = view.state ?? initialProductionContent(view.data);
+        state.lock = { operationId: request.operationId, requestHash: productionDigest(request),
+          snapshot: structuredClone(view.data), contentFingerprint: productionContentFingerprint(view.data) };
+      }
+      state.lock = { ...state.lock, state: 'publishing', ownerPid: process.pid, error: null, result: null };
+      activeProductionPublications.add(request.operationId);
+      try {
+        state = await writeProductionContent(project.projectRoot, state);
+        const result = await publishReviewedProduction({ project, workspace, snapshot: state.lock.snapshot,
+          operationId: request.operationId, ...publicationOptions });
+        if (state.lock.snapshot.sourceKind === 'external') state.authority = `external:${result.formalAssetsSha256}`;
+        state.lock = { ...state.lock, state: 'published', ownerPid: null, result };
+        await writeProductionContent(project.projectRoot, state);
+        return (await inspect(project)).data;
+      } catch (error) {
+        state.lock = { ...state.lock, state: 'failed', ownerPid: null, error: error.message };
+        await writeProductionContent(project.projectRoot, state);
+        throw error;
+      } finally { activeProductionPublications.delete(request.operationId); }
     });
   };
 
@@ -147,6 +198,6 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
     });
     return result;
   };
-  return { generate, saveWorld, saveAsset,
+  return { generate, saveWorld, saveAsset, lock,
     wait: async (projectId) => { const project = await workspace.getProject(projectId); await active.get(project.projectRoot); } };
 }

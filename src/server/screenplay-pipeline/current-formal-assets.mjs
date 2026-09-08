@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { assertProductionPublicationReady } from '../../../engine/scripts/lib/production-publication-guard.mjs';
 
 import {
   createCurrentFormalAssetsDocument,
@@ -140,6 +141,7 @@ export const writeCurrentFormalAssets = async (projectRoot, {
   operationId,
   assets
 }) => {
+  await assertProductionPublicationReady(projectRoot);
   if (expectedSha256 !== null && !SHA256_PATTERN.test(expectedSha256 ?? '')) {
     fail('FORMAL_ASSETS_CURRENT_MISMATCH', '正式资产 expectedSha256 无效');
   }
