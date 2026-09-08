@@ -36,8 +36,9 @@ import { GalleryBindingDialog } from "@/features/gallery/gallery-binding-dialog"
 import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
 import { GalleryToolRail } from "@/features/gallery/gallery-tool-rail"
 import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
-import { SeriesReuseDialog } from "@/features/series/series-reuse-dialog"
 import { SeriesGalleryDialog } from '@/features/series/series-gallery-dialog'
+import { useSeriesGallery } from '@/features/series/use-series-gallery'
+import { GalleryStyleSourceButton } from '@/features/series/series-style-source'
 import type {
   GalleryAdapterLike,
   GalleryAsset,
@@ -85,6 +86,7 @@ export function GalleryDialog({
   const workspace = presentation === "workspace"
   const gallery = useGallery({ adapter, notify, open, projectId })
   const catalog = useGalleryStyles(adapter, projectId, open, gallery.state)
+  const seriesCatalog = useSeriesGallery({ projectId, enabled: seriesEnabled && open, onChanged: gallery.refresh })
   const [organized, setOrganized] = React.useState(false)
   const [reviewMode, setReviewMode] = React.useState(false)
   const [derivationRefresh, setDerivationRefresh] = React.useState(0)
@@ -268,19 +270,13 @@ export function GalleryDialog({
 
           <GalleryToolbar
             actions={(
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 <Button variant={reviewMode ? "default" : "outline"} size="sm" aria-pressed={reviewMode} onClick={() => {
                   setReviewMode((value) => !value)
                   gallery.clearSelection()
                   setDerivationOpen(false)
                 }}>{reviewMode ? "返回图库" : "返修审核"}</Button>
-                {seriesEnabled && projectId && <SeriesReuseDialog projectId={projectId} busy={projectBusy} onChanged={async () => {
-                  if (activeProjectId.current !== projectId) return
-                  gallery.clearSelection()
-                  gallery.setLightboxOpen(false)
-                  await gallery.refresh()
-                }} />}
-                {seriesEnabled && projectId && <SeriesGalleryDialog key={projectId} projectId={projectId} busy={projectBusy} onChanged={gallery.refresh} />}
+                {seriesEnabled && projectId && <SeriesGalleryDialog key={projectId} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} />}
                 <Button variant="outline" size="sm" onClick={() => {
                   setImportBoundAsset(null)
                   setImportOpen(true)
@@ -306,7 +302,8 @@ export function GalleryDialog({
             setOrganized={chooseOrganized}
           />
           <main className={cn("min-h-0 overflow-y-auto p-4 transition-[margin] sm:p-5", derivationOpen && "md:mr-[28rem]")} aria-busy={gallery.loading || gallery.refreshing}>
-            {seriesEnabled && <p className="mb-3 text-sm text-muted-foreground">{projectName}</p>}
+            {seriesEnabled && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted-foreground"><p>本季图库 · {projectName}</p>
+              {seriesCatalog.error && <Button variant="ghost" size="sm" onClick={() => void seriesCatalog.load()}>来源信息读取失败，重试</Button>}</div>}
             <GalleryBatchProgress batches={revisions.batches} loading={revisions.loading} derivations={derivations}
               error={revisions.error} retrying={revisions.dispatchingIds} retry={(batch) => void revisions.retryBatch(batch)} />
             {gallery.error && gallery.state && (
@@ -332,6 +329,7 @@ export function GalleryDialog({
               <GalleryStyleBrowser
                 key={projectId}
                 styles={catalog.styles}
+                renderContext={seriesEnabled ? (style) => <GalleryStyleSourceButton style={style} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} /> : undefined}
                 organized={organized}
                 query={gallery.query}
                 enabledTypes={gallery.enabledTypes}

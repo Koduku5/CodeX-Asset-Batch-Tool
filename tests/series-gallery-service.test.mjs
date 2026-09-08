@@ -43,6 +43,23 @@ test('free styles publish without formal usage; missing sources wait and ingest 
   assert.equal(shared.seasons.length, 0);
   assert.equal(shared.visuals.length, 1);
   assert.equal(validateSeriesStyleCatalog(await f.service.list('s2')).styles.length, 1);
+  const catalog = validateSeriesStyleCatalog(await f.service.list('s1'));
+  assert.deepEqual(catalog.styles[0].usedSeasons, [{projectId:'s1',seasonNumber:1},{projectId:'s2',seasonNumber:2}]);
+});
+
+test('reading both series scopes reports usage without taking a style or changing local identity', async (t) => {
+  const f = await fixture(t);
+  await f.service.sync('s1');
+  const before = await f.gallery.listStyles({projectId:'s2'});
+  for (const projectId of ['s1', 's2']) {
+    const styles = (await f.service.list(projectId)).styles;
+    assert.deepEqual(styles[0].usedSeasons, [{projectId:'s1',seasonNumber:1}]);
+    assert.equal(styles[0].owned, projectId === 's1');
+    if (projectId === 's2') assert.equal(styles[0].localStyleId, null);
+  }
+  assert.deepEqual(await f.gallery.listStyles({projectId:'s2'}), before);
+  const valid = await f.service.list('s2');
+  assert.throws(() => validateSeriesStyleCatalog({...valid,styles:[{...valid.styles[0],usedSeasons:[{projectId:'s1',seasonNumber:-1}]}]}), /系列使用季无效/u);
 });
 
 test('an older pending series intake keeps its original delivery path through recovery', async (t) => {
