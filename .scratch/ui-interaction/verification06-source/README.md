@@ -25,3 +25,5 @@ node .scratch/ui-interaction/verification06-source/check.mjs <playwright/index.m
 补跑现有 `react-desktop-layout.test.mjs` 为 15/21；六项失败仍断言旧侧栏图库、旧流水线动作、旧 API catalog 接口等本轮前序已调整结构。该测试文件只更新本子任务涉及的旧传表入口断言，未扩大修改其它断言；不能将其记为全绿。整票锁定发布、Excel 与冻结批次验收由主任务汇总，本文不标记 Ticket 06 完成。
 
 更新：上述五组加 external-asset-registration-service.test.mjs、external-asset-workbook-registration-operation.test.mjs 共 58 / 58 通过；含旧已完成队列字节不变、外部表注册后仅打开配置一次、项目切换 fencing。
+
+发布互斥补充：外部资产表注册在接收上传前检查 publication guard，提交前在 shared identity-review owner 锁内再次检查并执行正式资料事务。publishing/failed 返回 409；上传解析后才开始发布也不写任何目标；实际事务期间观测到同一 owner 锁，成功或拒绝后均释放。external-asset-registration-service 与 project-api-screenplay-coordination 共 32 / 32 通过。此补充依赖主任务提供的 production-publication-guard.mjs，不包含该共享模块的独立作者提交。

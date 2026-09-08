@@ -18,6 +18,8 @@ import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { assertGalleryEmptyForExternalAssetImport } from './external-asset-gallery-admission.mjs';
 import { readIdentityJson, createAssetIdentityOperations } from './asset-identity-storage.mjs';
+import { assertProductionPublicationReady } from '../../engine/scripts/lib/production-publication-guard.mjs';
+import { withIdentityReviewOwner } from './screenplay-pipeline/merge-lock-execution.mjs';
 import { buildImportedIdentity, validateIdentityLedger } from './asset-identity-ledger.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
@@ -243,6 +245,7 @@ export const createExternalAssetRegistrationService = ({
       throw new TypeError('now must return a valid Date');
     }
     const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(id));
+    await assertProductionPublicationReady(projectRoot);
     await materializeProjectRuntime({ projectId: id, projectRoot });
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目缓存目录不安全', { status: 409 });
@@ -306,32 +309,35 @@ export const createExternalAssetRegistrationService = ({
       const storedRegistration = storedRegistrationFor(registration);
       const identity = buildImportedIdentity({ projectId: id, registration, formal: formalAssets, previous: previousIdentity.value });
       validateIdentityLedger(identity, { projectId: id, formal: formalAssets, registration: storedRegistration });
-      try {
-        await transactionalCommit(cacheRoot, 'external_asset_registration', new Map(), {
-          operations: [
-            {
-              action: 'write-json',
-              target: storage.formalAssets,
-              value: formalAssets,
-              expectedBeforeExists: previousFormalAssets.exists,
-              expectedBeforeSha256: previousFormalAssets.sha256
-            },
-            {
-              action: 'write-json',
-              target: storage.externalAssetRegistration,
-              value: storedRegistration,
-              expectedBeforeExists: previousRegistration.exists,
-              expectedBeforeSha256: previousRegistration.sha256
-            },
-            {
-              action: 'write-json', target: storage.externalAssetIdentity, value: identity,
-              expectedBeforeExists: previousIdentity.exists, expectedBeforeSha256: previousIdentity.sha256
-            }
-          ]
-        });
-      } catch (error) {
-        transactionFailure('commit', error);
-      }
+      await withIdentityReviewOwner(projectRoot, `external-import:${registration.sha256}`, async () => {
+        await assertProductionPublicationReady(projectRoot);
+        try {
+          await transactionalCommit(cacheRoot, 'external_asset_registration', new Map(), {
+            operations: [
+              {
+                action: 'write-json',
+                target: storage.formalAssets,
+                value: formalAssets,
+                expectedBeforeExists: previousFormalAssets.exists,
+                expectedBeforeSha256: previousFormalAssets.sha256
+              },
+              {
+                action: 'write-json',
+                target: storage.externalAssetRegistration,
+                value: storedRegistration,
+                expectedBeforeExists: previousRegistration.exists,
+                expectedBeforeSha256: previousRegistration.sha256
+              },
+              {
+                action: 'write-json', target: storage.externalAssetIdentity, value: identity,
+                expectedBeforeExists: previousIdentity.exists, expectedBeforeSha256: previousIdentity.sha256
+              }
+            ]
+          });
+        } catch (error) {
+          transactionFailure('commit', error);
+        }
+      });
       return Object.freeze({
         projectId: id,
         registration: publicRegistration(registration)
