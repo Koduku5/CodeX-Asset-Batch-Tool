@@ -14,7 +14,7 @@ export const waitUntil = async (predicate, label, timeout = 20_000) => {
   throw new Error(`Timeout: ${label}`);
 };
 
-export async function localProvider() {
+export async function localProvider({ onRequest = () => {} } = {}) {
   const requests = [];
   const pending = new Set();
   const server = createServer(async (req, res) => {
@@ -25,6 +25,7 @@ export async function localProvider() {
       return;
     }
     const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    onRequest(input);
     requests.push({ path: req.url, model: input.model, time: Date.now() });
     const hold = JSON.stringify(input.input).includes('HOLD_LOCAL_PROBE');
     if (hold) {
@@ -114,6 +115,9 @@ export function spawnAppServer(executable, environment) {
   });
   return {
     events, diagnostics,
+    notify(method, params = {}) {
+      child.stdin.write(JSON.stringify({ method, params }) + '\n');
+    },
     request(method, params = {}) {
       const id = ++nextId;
       return new Promise((resolve, reject) => {
