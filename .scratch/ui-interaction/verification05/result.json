@@ -1,0 +1,11 @@
+{
+  "passed": true,
+  "fixture": "simulated DTO, not actual model service",
+  "explicitGenerations": 2,
+  "dirtyPreserved": true,
+  "conflictPreserved": true,
+  "readOnlyReuse": true,
+  "externalManualSave": true,
+  "mergePreservedNotes": true,
+  "errors": []
+}

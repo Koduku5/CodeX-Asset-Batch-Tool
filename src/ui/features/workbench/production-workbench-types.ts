@@ -16,9 +16,18 @@ export type ReviewVisual = { visualId: string; visualVersion: number; assetName:
 export type ReviewEntity = { key: string; entityId: string | null; identityCandidateId: string | null; entityName: string; category: string; draftAssetIds: string[]; visuals: ReviewVisual[] }
 export type ReviewRevision = { revisionId: string; draftHash: string }
 export type ProductionReview = { canEdit: boolean; canInitialize?: boolean; sourceRevision: ReviewRevision | null; canUndo: boolean; cases: ReviewCase[]; entityTargets: ReviewEntity[] }
+export type ProductionContentState = "missing" | "generating" | "ready" | "failed" | "stale"
+export type ProductionContentStatus = { state: ProductionContentState; canEdit: boolean; error: string | null }
+export type WorkbenchProduction = {
+  phase: "review" | "generating" | "editing"; revision: string; canGenerate: boolean; canRetry: boolean
+  blockedReason: string | null; progress: { total: number; completed: number; failed: number }; error: string | null
+  world: ProductionContentStatus & { text: string; genre: string }
+  assetsByKey: Record<string, ProductionContentStatus>
+}
+export type ProductionWrite = (operation: "generate" | "world" | "asset", payload?: { genre?: string; text?: string; assetKey?: string }) => Promise<boolean>
 export type ProductionWorkbenchData = {
   schemaVersion: 1; projectId: string; sourceKind: string; revision: string | null
-  assets: ProductionWorkbenchAsset[]; worldOverview: { text: string; revision: unknown } | null; review?: ProductionReview
+  assets: ProductionWorkbenchAsset[]; worldOverview: { text: string; revision: unknown } | null; review?: ProductionReview; production?: WorkbenchProduction
 }
 export type ReviewCommand = { type: string; [key: string]: unknown }
 export type ReviewMutation = (command: ReviewCommand) => Promise<boolean>

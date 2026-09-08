@@ -4,6 +4,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 
+import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog"
+import { ProductionContentEditor, ProductionStageControl, productionContentStates, useProductionDrafts } from "./production-content-editors"
 import { AssetDetails } from "./production-workbench-evidence"
 import { categories, type ProductionWorkbenchAsset } from "./production-workbench-types"
 import { useProductionReview } from "./use-production-review"
@@ -15,7 +17,9 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   projectId: string | null; projectName: string | null; open: boolean; onOpenChange: (open: boolean) => void
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>
 }) {
-  const { data, error, loading, busy, notice, refresh, mutate, undo } = useProductionReview(projectId, open)
+  const { data, error, loading, busy, notice, refresh, mutate, undo, writeProduction } = useProductionReview(projectId, open)
+  const contentDrafts = useProductionDrafts(projectId)
+  const [confirmDiscard, setConfirmDiscard] = React.useState(false)
   const [mode, setMode] = React.useState<"review" | "queue">("queue")
   const [edit, setEdit] = React.useState<{ asset: ProductionWorkbenchAsset; initialIds: string[]; initialAction?: "merge" } | null>(null)
   const initialView = React.useRef(true)
@@ -43,14 +47,41 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   React.useEffect(() => { if (detailPane.current) detailPane.current.scrollTop = 0 }, [current?.key])
   const review = data?.review
   const controlsDisabled = loading || busy
-  return <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next) }}>
+  const changeOpen = (next: boolean) => {
+    if (busy) return
+    if (!next && contentDrafts.hasUnsaved) { setConfirmDiscard(true); return }
+    onOpenChange(next)
+  }
+  const saveWorld = async () => {
+    const draft = contentDrafts.drafts.world
+    if (!draft) return false
+    const saved = await writeProduction("world", { text: draft.text, genre: draft.genre })
+    if (saved) contentDrafts.discard("world")
+    return saved
+  }
+  const assetEditor = current && data?.production ? <ProductionContentEditor
+    key={current.key} title="制作说明" text={current.productionNotes}
+    status={{ ...(data.production.assetsByKey[current.key] ?? { state: "missing", canEdit: false, error: null }), ...(current.isReuse ? { canEdit: false } : {}) }}
+    readOnlyReason={current.isReuse ? "复用资产沿用来源制作说明，当前季不能改写。" : undefined}
+    draft={contentDrafts.drafts[`asset:${current.key}`]} busy={busy}
+    onChange={(change) => contentDrafts.update(`asset:${current.key}`, { text: current.productionNotes }, change)}
+    onDiscard={() => contentDrafts.discard(`asset:${current.key}`)}
+    onSave={async () => {
+      const key = `asset:${current.key}`
+      const draft = contentDrafts.drafts[key]
+      if (!draft) return false
+      const saved = await writeProduction("asset", { assetKey: current.key, text: draft.text })
+      if (saved) contentDrafts.discard(key)
+      return saved
+    }} /> : undefined
+  return <Dialog open={open} onOpenChange={changeOpen}>
     <DialogContent className="studio-control-theme dark flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:p-0" showCloseButton={false}
       onCloseAutoFocus={(event) => { if (returnFocusRef?.current) { event.preventDefault(); returnFocusRef.current.focus() } }}>
       <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-3 border-b bg-card/60 px-4 py-3 sm:px-6">
         <div className="min-w-0"><DialogTitle className="text-base">出图队列检查编辑</DialogTitle><DialogDescription className="mt-1 text-xs">{projectName || "当前项目"} · {assets.length} 个资产</DialogDescription></div>
         {review && <nav className="flex items-center gap-1 rounded-xl bg-muted/50 p-1" aria-label="队列核对视图">{!!review.cases.length && <Button variant={mode === "review" ? "secondary" : "ghost"} size="sm" className="rounded-lg" aria-pressed={mode === "review"} onClick={() => setMode("review")}>待核对 <span className="ml-1 text-xs tabular-nums text-muted-foreground">{review.cases.length}</span></Button>}<Button variant={mode === "queue" ? "secondary" : "ghost"} size="sm" className="rounded-lg" aria-pressed={mode === "queue"} onClick={() => setMode("queue")}>完整队列 <span className="ml-1 text-xs tabular-nums text-muted-foreground">{assets.length}</span></Button></nav>}
         <div className="ml-auto flex flex-wrap items-center gap-1">{review?.canEdit && <Button variant="ghost" size="sm" disabled={controlsDisabled || !review.canUndo} onClick={() => void undo()}><Undo2 />撤销</Button>}<Button variant="ghost" size="sm" disabled={controlsDisabled} onClick={() => void refresh()}><RefreshCw />刷新</Button>
-          <Button variant="outline" size="sm" className="ml-2 rounded-lg" disabled={busy} onClick={() => onOpenChange(false)}><ArrowLeft />返回监听</Button></div>
+          <Button variant="outline" size="sm" className="ml-2 rounded-lg" disabled={busy} onClick={() => changeOpen(false)}><ArrowLeft />返回监听</Button></div>
       </header>
       {notice && <p role="status" className="shrink-0 border-b px-4 py-2 text-sm text-muted-foreground">{notice}</p>}
       {error && <p role="alert" className="shrink-0 border-b px-4 py-3 text-sm text-destructive">{error}</p>}
@@ -58,7 +89,9 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       {mode === "review" && review?.cases.length ? <ProductionReviewPanel review={review} assets={assets} busy={controlsDisabled} mutate={mutate}
         onEdit={(asset, initialIds, initialAction) => setEdit({ asset, initialIds, initialAction })} onQueue={() => setMode("queue")} /> :
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        {data?.worldOverview?.text && <details className="border-b px-4 py-3"><summary className="cursor-pointer font-semibold">世界观总览</summary><p className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-words text-sm leading-7">{data.worldOverview.text}</p></details>}
+        {data?.production && <details className="shrink-0 border-b px-4 py-3 sm:px-6"><summary className="cursor-pointer text-sm font-semibold">世界观总览{contentDrafts.drafts.world && <span className="ml-2 text-xs font-normal text-amber-300">未保存修改</span>}</summary><div className="py-4"><ProductionContentEditor title="世界观" text={data.production.world.text} genre={data.production.world.genre} status={data.production.world} draft={contentDrafts.drafts.world} busy={busy}
+          onChange={(change) => contentDrafts.update("world", data.production!.world, change)} onSave={saveWorld} onDiscard={() => contentDrafts.discard("world")} /></div></details>}
+        {!data?.production && data?.worldOverview?.text && <details className="border-b px-4 py-3"><summary className="cursor-pointer font-semibold">世界观总览</summary><p className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-words text-sm leading-7">{data.worldOverview.text}</p></details>}
         <div className="flex shrink-0 flex-wrap items-center gap-3 border-b p-3">
           <label className="flex min-w-0 flex-1 items-center gap-2"><Search className="size-4 shrink-0 text-muted-foreground" /><Input aria-label="搜索制作队列" placeholder="搜索主体、造型或资产编号" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
           <select aria-label="制作队列类别" className="h-9 rounded-md border bg-background px-2 text-sm" value={category} onChange={(event) => setCategory(event.target.value)}><option value="all">全部类别</option>{Object.entries(categories).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
@@ -70,12 +103,15 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
               <div className="space-y-1">{group.assets.map((asset) => <button key={asset.key} type="button" aria-pressed={current?.key === asset.key} onClick={() => setSelected(asset.key)} className="w-full rounded-lg border border-transparent p-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:border-border aria-pressed:bg-accent">
                 <span className="flex items-start justify-between gap-2"><strong className="min-w-0 break-words text-sm">{asset.assetName}</strong>{asset.isReuse && <span className="shrink-0 text-xs text-muted-foreground">复用</span>}</span>
                 <span className="mt-1 block break-all text-xs text-muted-foreground">{asset.assetId ?? "待锁定编号"}</span>
+                {data?.production?.assetsByKey[asset.key] && data.production.assetsByKey[asset.key].state !== "ready" && <span className="mt-1 block text-xs text-muted-foreground">制作说明 · {productionContentStates[data.production.assetsByKey[asset.key].state]}</span>}
               </button>)}</div>
             </section>)}
           </nav>
-          <div ref={detailPane} className="min-w-0 overflow-y-auto">{current && <>{review?.canEdit && current.draftAssetId && <div className="sticky top-0 z-10 flex justify-end border-b bg-background px-4 py-2"><Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => setEdit({ asset: current, initialIds: [] })}><Settings2 />修正关系</Button></div>}<AssetDetails asset={current} /></>}</div>
+          <div ref={detailPane} className="min-w-0 overflow-y-auto">{current && <>{review?.canEdit && current.draftAssetId && <div className="sticky top-0 z-10 flex justify-end border-b bg-background px-4 py-2"><Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => setEdit({ asset: current, initialIds: [] })}><Settings2 />修正关系</Button></div>}<AssetDetails asset={current} productionNotesSlot={assetEditor} /></>}</div>
         </div>}
       </div>}
+      {mode === "queue" && data?.production && <ProductionStageControl production={data.production} busy={controlsDisabled} hasUnsaved={contentDrafts.hasUnsaved} onGenerate={() => void writeProduction("generate")} />}
+      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}><AlertDialogContent className="studio-control-theme dark"><AlertDialogTitle>还有未保存的制作内容</AlertDialogTitle><AlertDialogDescription>返回后，这些未保存的世界观或制作说明修改会丢弃。可以先继续编辑并保存。</AlertDialogDescription><AlertDialogFooter><AlertDialogCancel>继续编辑</AlertDialogCancel><Button variant="destructive" onClick={() => { contentDrafts.discard(); setConfirmDiscard(false); onOpenChange(false) }}>放弃未保存修改并返回</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
       {edit && review?.canEdit && <ReviewActionDialog asset={edit.asset} assets={assets} review={review} initialIds={edit.initialIds} initialAction={edit.initialAction} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setEdit(null)} />}
     </DialogContent>
   </Dialog>
