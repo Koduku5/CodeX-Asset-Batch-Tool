@@ -47,6 +47,6 @@ export function productionPipelineStages(stages, workbench, { unavailable = fals
 export const stageOpensProductionWorkbench = (stage) => stage?.interaction === 'review-production' || stage?.id === 'excel';
 
 export const stageInteractionDisabled = (stage, { projectBusy, busyAction }) => (
-  stageOpensProductionWorkbench(stage) ? false
+  stageOpensProductionWorkbench(stage) || stage.interaction === 'configure-generation' ? false
     : Boolean(projectBusy || busyAction || ['complete', 'skipped', 'registered'].includes(stage.state))
 );

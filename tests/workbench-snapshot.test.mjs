@@ -420,7 +420,7 @@ test('external asset registration marks unrun pipeline stages as skipped and wai
     ['analysis', 'skipped'],
     ['world-overview', 'skipped'],
     ['asset-visual-specs', 'skipped'],
-    ['excel', 'registered'],
+    ['excel', 'waiting'],
     ['generation', 'waiting']
   ]);
   assert.deepEqual(snapshot.pipeline.externalAssetRegistration, {

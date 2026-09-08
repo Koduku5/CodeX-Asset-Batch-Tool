@@ -1,0 +1,57 @@
+✔ new built-in queues require external review while an already frozen batch continues (1616.0609ms)
+✔ a confirmed built-in run builds and claims its original full production inputs after formal publication; a new run reads new formal (1740.3451ms)
+✔ an unfinished production publication blocks fresh queue preparation while its prior admitted snapshot still prepares (2230.967ms)
+✔ a changed production input gets a fresh output target without deleting the existing image or its gallery receipt (1017.0274ms)
+✔ content controls respect server stage, preserve conflicting input, and expose full read-only source text (722.49ms)
+✔ real active batch shape may omit scope while pipeline.currentTask still requires it (7.2232ms)
+✔ snapshot v2 keeps execution stage separate from durable phase and rejects semantic drift (1.6813ms)
+✔ screenplay snapshot exposes only bounded safe source names and rejects inconsistent metadata (1.1497ms)
+✔ bridge methods take priority and all adapter results are validated envelopes (2.331ms)
+✔ HTTP fallback only performs the two documented GET requests and never emulates writes or directory access (1.2259ms)
+✔ IDs, DTOs, envelopes, project binding, revision results, and directory kinds reject invalid input (1.306ms)
+✔ the workspace module has no persistence, queue, prompt, credential, path, or object-URL storage channel (10.0366ms)
+✔ batch status counts only the frozen preparation or active window (3.7455ms)
+✔ finite Workbench status treats a terminal failure as finished instead of phantom pending work (0.8615ms)
+✔ v5 builtin locks outside the active scope are blocked instead of published (0.9674ms)
+✔ empty project produces an explicit unknown snapshot without invented counts (29.9958ms)
+✔ external asset registration marks unrun pipeline stages as skipped and waits for output configuration (45.8632ms)
+✔ reimported external Excel hides the older generated queue and waits for rebuilding (32.5158ms)
+✔ external v5 queue projects registered asset counts and the configured generation quota (37.5135ms)
+✔ screenplay source lists only direct TXT, Markdown, and DOCX names and follows safe reading-source order (34.1788ms)
+﹣ screenplay source rejects an escaping symlink without reading its target (5.1231ms) # symbolic links unavailable: EPERM
+✔ analysis snapshot reports real episode and registry counts without a fabricated per-item percentage (35.4291ms)
+✔ active asset-engine run exposes its run-bound candidate counts ahead of formal records (36.69ms)
+✔ stale candidate projection is rejected without exposing a previous formal run (37.519ms)
+✔ invalid current-run projections fail closed instead of exposing previous formal counts (34.3122ms)
+✔ missing current formal assets cannot fall back to cumulative records (34.2113ms)
+✔ damaged current formal assets fail closed instead of reading cumulative records (76.8589ms)
+✔ parallel analysis snapshot exposes readable candidate and coreference progress (156.923ms)
+✔ a live pipeline lease is distinct from resumable progress and supplies server controls (50.4375ms)
+✔ visual specification progress exposes only the current asset identity below total progress (37.542ms)
+✔ generation progress remains visible without inventing a live project execution (35.8122ms)
+✔ generation transition markers remain active while claim or pause is settling (52.7025ms)
+✔ legal image locks project active generation while other lock kinds do not (93.6721ms)
+✔ unexpired builtin execution lease supplies stable task identity without changing the DTO (92.6827ms)
+✔ invalid JSON is retried, redacted, and downgraded to a warning (35.7893ms)
+✔ an unreadable execution lease fails controls closed instead of guessing liveness (35.1357ms)
+✔ directory and semantically invalid execution leases fail liveness closed (50.5175ms)
+﹣ a rejected execution lease symlink cannot be treated as a missing lease (5.057ms) # symbolic links unavailable: EPERM
+✔ an expired but valid execution lease is known and stopped (24.0564ms)
+✔ server operation execution exposes no pipeline stage or execution id (34.0085ms)
+✔ external registration mutation admission never appears as a pipeline current task (39.0725ms)
+✔ only a full receipt matching the workbook SHA completes the Excel stage (139.5419ms)
+✔ current screenplay-pipeline files drive the original six workbench stage cards after restart (251.6102ms)
+✔ unrelated or legacy-named JSON files cannot mark screenplay split complete (54.9848ms)
+✔ a truncated episode document cannot mark the screenplay split stage complete (56.0084ms)
+✔ internal screenplay authority ignores external workbook residue until production notes publish current formal assets (62.5003ms)
+✔ an approved asset queue unlocks world overview but is not current formal JSON (257.3954ms)
+✔ workbook digest cache is invalidated when source metadata changes (75.9018ms)
+✔ reader never writes fixture files and reuses stable source state (74.0721ms)
+ℹ tests 49
+ℹ suites 0
+ℹ pass 47
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 6813.2179

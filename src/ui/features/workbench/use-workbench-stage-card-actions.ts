@@ -49,6 +49,10 @@ export function useWorkbenchStageCardActions({
       openProductionWorkbench()
       return
     }
+    if (stage.interaction === "configure-generation" || stage.id === "generation") {
+      openGenerationDock()
+      return
+    }
     if (projectBusy) {
       notify("当前项目已有任务运行，请先暂停或等待完成后再操作", "warning")
       return
@@ -63,10 +67,6 @@ export function useWorkbenchStageCardActions({
     }
     if (upstreamPipelineStageIsDisabled(stage)) {
       notify("请先导入内部剧本，再从制作流程开始处理", "warning")
-      return
-    }
-    if (stage.interaction === "configure-generation" || stage.id === "generation") {
-      openGenerationDock()
       return
     }
     if (typeof stage.action === "string") void runTask(stage.action)

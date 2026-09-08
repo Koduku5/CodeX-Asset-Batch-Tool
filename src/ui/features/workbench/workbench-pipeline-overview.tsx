@@ -114,7 +114,7 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
       </div>
 
       <div className="command-stages">
-        <div className="grid grid-cols-3 gap-[10px] xl:grid-cols-6">
+        <div className="grid grid-cols-3 gap-[10px] lg:grid-cols-6">
           {showVisualSpecsCard && (
             <div className="col-span-6 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs" aria-live="polite">
               <p className="font-semibold text-foreground">当前阶段：制作说明生成中</p>

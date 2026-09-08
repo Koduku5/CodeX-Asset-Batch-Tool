@@ -36,7 +36,7 @@ export function WorkbenchStageCard({
   const isRunning = stage.id === activePipelineStageId
     && stage.state === "active"
     && pipelineActuallyRunning
-  const displayedElapsedSeconds = isRunning
+  const displayedElapsedSeconds = isReview ? null : isRunning
     ? activeStageElapsedSeconds ?? 0
     : stage.state === "complete" ? completedElapsedSeconds : null
   const isSettled = stage.state === "complete"
@@ -55,7 +55,7 @@ export function WorkbenchStageCard({
           onActivate(stage)
         }}
         className={cn(
-          "command-stage-card flex min-h-[108px] w-full min-w-0 flex-col rounded-xl border bg-muted/20 px-3 py-3 text-left focus-visible:ring-[3px] focus-visible:ring-ring/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-55",
+          "command-stage-card flex min-h-[108px] h-full w-full min-w-0 flex-col rounded-xl border bg-muted/20 px-3 py-3 text-left focus-visible:ring-[3px] focus-visible:ring-ring/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-55",
           isReview && "is-review",
           isSettled && "is-settled",
           interactionDisabled && !isSettled && "cursor-wait",

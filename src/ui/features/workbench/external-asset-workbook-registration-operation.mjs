@@ -28,7 +28,7 @@ export function createExternalAssetRegistrationTargetGuard({
  * Complete the externally visible registration handoff in a strict sequence.
  *
  * Keeping this orchestration outside React makes the commit boundary explicit:
- * the Prompt configuration may open only after both registration and the
+ * the production review workbench may open only after both registration and the
  * project refresh have succeeded.
  *
  * @template T
@@ -38,7 +38,7 @@ export function createExternalAssetRegistrationTargetGuard({
  *   onRegistered: () => void,
  *   isProjectCurrent: () => boolean,
  * }} dependencies
- * @returns {Promise<{ result: T, configurationOpened: boolean }>}
+ * @returns {Promise<{ result: T, reviewOpened: boolean }>}
  */
 export async function executeExternalAssetWorkbookRegistration({
   registerWorkbook,
@@ -49,15 +49,15 @@ export async function executeExternalAssetWorkbookRegistration({
   const result = await registerWorkbook();
 
   if (!isProjectCurrent()) {
-    return { result, configurationOpened: false };
+    return { result, reviewOpened: false };
   }
 
   await refreshProject();
 
   if (!isProjectCurrent()) {
-    return { result, configurationOpened: false };
+    return { result, reviewOpened: false };
   }
 
   onRegistered();
-  return { result, configurationOpened: true };
+  return { result, reviewOpened: true };
 }
