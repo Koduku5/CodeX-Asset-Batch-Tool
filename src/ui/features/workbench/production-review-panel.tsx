@@ -2,6 +2,7 @@ import * as React from "react"
 import "./production-review-panel.css"
 import { GitCompareArrows, GitMerge, Split, UserRoundCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { IdentityReviewSide } from "./identity-review-side"
 import type { ProductionWorkbenchAsset, ProductionReview, ReviewMutation, ReviewCase } from "./production-workbench-types"
@@ -28,6 +29,10 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
   onEdit: (asset: ProductionWorkbenchAsset, draftAssetIds: string[], initialAction?: "merge") => void; onQueue: () => void
 }) {
   const [caseId, setCaseId] = React.useState(review.cases[0]?.caseId ?? "")
+  const [deleteTarget, setDeleteTarget] = React.useState<{ id: string; name: string } | null>(null)
+  const [deleting, setDeleting] = React.useState(false)
+  const deletingRef = React.useRef(false)
+  const [deleteError, setDeleteError] = React.useState("")
   const [counterpart, setCounterpart] = React.useState("")
   const previousIndex = React.useRef(0)
   const matchedIndex = review.cases.findIndex((item) => item.caseId === caseId)
@@ -42,6 +47,15 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
   const actions = reviewCaseActions(review, current, assets)
   const anchor = actions.anchor
   const genuineComparison = current.sides.length >= 2
+  const deleteCurrent = async () => {
+    if (!deleteTarget || busy || deletingRef.current) return
+    deletingRef.current = true; setDeleting(true); setDeleteError("")
+    try {
+      if (await mutate({ type: "delete", draftAssetId: deleteTarget.id })) setDeleteTarget(null)
+      else setDeleteError("删除未完成，请重试。当前确认窗口保持打开。")
+    } catch { setDeleteError("删除未完成，请重试。当前确认窗口保持打开。") }
+    finally { deletingRef.current = false; setDeleting(false) }
+  }
   return <div className="min-h-0 flex-1 overflow-y-auto bg-background px-4 py-5 sm:p-6">
     <div className="mx-auto max-w-7xl space-y-5">
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -60,7 +74,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
         const isSubject = Boolean(anchor && side.draftAssetId === anchor.draftAssetId)
         return <section key={side.key} className={`min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
           <div className={`h-0.5 ${isSubject ? "bg-primary/70" : "bg-transparent"}`} />
-          <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} />
+          <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} busy={busy || deleting} onDelete={isSubject && review.canEdit && anchor?.draftAssetId ? () => { setDeleteError(""); setDeleteTarget({ id: anchor.draftAssetId!, name: anchor.assetName }) } : undefined} />
         </section>
       })}
     </div>
@@ -73,5 +87,13 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
       </div>
     </footer>}
     </div>
+    <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(next) => { if (!next && !busy && !deleting) setDeleteTarget(null) }}>
+      <AlertDialogContent className="studio-control-theme dark">
+        <AlertDialogTitle className="break-words">删除{deleteTarget?.name}？</AlertDialogTitle>
+        <AlertDialogDescription>仅从当前出图队列移除此项。对照对象和剧本证据保留，删除后可以撤销。</AlertDialogDescription>
+        {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
+        <AlertDialogFooter><AlertDialogCancel disabled={busy || deleting}>取消</AlertDialogCancel><Button variant="destructive" disabled={busy || deleting} onClick={() => void deleteCurrent()}>{deleting ? "正在删除…" : "确认删除"}</Button></AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </div>
 }
