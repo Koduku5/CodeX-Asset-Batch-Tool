@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
+import { validateStyleCatalog } from '../src/ui/services/gallery-style-contract.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
@@ -81,6 +82,26 @@ test('legacy formal versions and external families expose stable identities thro
   assert.equal(formal.images.find((image) => image.imageId === revisionId).parentImageId, primaryId);
   assert.equal(family.firstFormalBinding, null);
   assert.equal(family.currentFormalBinding, null);
+  const assertReadableFamily = async (service, style, expectedAssetId) => {
+    assert.equal(style.imageAssetId, expectedAssetId);
+    const catalog = { version: 1, projectId: 'p', styles: [style] };
+    assert.equal(validateStyleCatalog(catalog).styles[0].imageAssetId, expectedAssetId);
+    const { imageAssetId, ...legacyStyle } = style;
+    assert.equal(validateStyleCatalog({ ...catalog, styles: [legacyStyle] }).styles[0].imageAssetId, undefined);
+    for (const invalid of [null, '', 42, 'bad\0id']) {
+      assert.throws(() => validateStyleCatalog({ ...catalog, styles: [{ ...style, imageAssetId: invalid }] }),
+        { code: 'INVALID_RESPONSE' });
+    }
+    const page = await service.listVersions({ projectId: 'p', assetId: style.imageAssetId });
+    assert.equal(page.assetId, expectedAssetId);
+    assert.ok(page.versions.some((version) => version.imageId === external.imageId));
+    const groups = await service.listImageGroups({ projectId: 'p', assetId: style.imageAssetId });
+    assert.ok(groups.groups.some((group) => group.currentVersionId === external.imageId));
+  };
+  assert.equal(family.assetId, null);
+  await assert.rejects(f.gallery.listVersions({ projectId: 'p', assetId: family.galleryStyleId }),
+    { code: 'GALLERY_ASSET_NOT_FOUND' });
+  await assertReadableFamily(f.gallery, family, externalAssetId);
   for (const assetId of ['CHAR-002-EP1', 'CHAR-003-EP1']) {
     await f.gallery.bindExternalAsset({ projectId: 'p', externalAssetId,
       target: { assetId, assetKey: `characters:${assetId}`, assetType: 'characters', assetName: '绑定角色' } });
@@ -88,11 +109,13 @@ test('legacy formal versions and external families expose stable identities thro
     assert.equal(bound.currentFormalBinding.assetId, assetId);
     assert.deepEqual(bound.creationSource, family.creationSource);
     assert.equal(bound.firstFormalBinding, null);
+    await assertReadableFamily(f.gallery, bound, assetId);
     assert.equal((await f.gallery.list({ projectId: 'p' })).assets.some((asset) => asset.assetId === assetId), true);
   }
   await f.gallery.unbindExternalAsset({ projectId: 'p', externalAssetId });
   const restarted = createGalleryService(f.options);
   assert.deepEqual(await restarted.getStyle({ projectId: 'p', galleryStyleId: family.galleryStyleId }), family);
+  await assertReadableFamily(restarted, await restarted.getStyle({ projectId: 'p', galleryStyleId: family.galleryStyleId }), externalAssetId);
   await restarted.setCurrent({ projectId: 'p', imageId: revisionId, operationId: 'abcdef0123456789abcdef0123456789' });
   assert.equal((await restarted.getStyle({ projectId: 'p', galleryStyleId: formal.galleryStyleId })).currentImageId, revisionId);
   assert.deepEqual(await readFile(join(f.root, `.ka/state/gallery/receipts/${revisionId}.json`)), bytes);
@@ -173,6 +196,9 @@ test('legacy alias projection joins later formal receipts without changing style
   assert.deepEqual(styles[0].creationSource, original.creationSource);
   assert.deepEqual(styles[0].firstFormalBinding, original.firstFormalBinding);
   assert.equal(styles[0].currentFormalBinding.assetId, 'CHAR-001-EP1-S01');
+  assert.equal(styles[0].imageAssetId, 'CHAR-001-EP1-S01');
+  const page = await f.gallery.listVersions({ projectId: 'p', assetId: styles[0].imageAssetId });
+  assert.deepEqual(new Set(page.versions.map((version) => version.imageId)), new Set([originalImageId, laterImageId]));
   assert.ok(styles[0].images.some((image) => image.imageId === laterImageId));
   assert.ok(styles[0].images.some((image) => image.imageId === originalImageId));
   assert.deepEqual(await readFile(receiptPath), immutable);

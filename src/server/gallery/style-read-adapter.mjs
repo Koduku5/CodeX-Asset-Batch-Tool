@@ -59,6 +59,8 @@ export const styleDto = (style, context, receiptsByKey) => {
   return {
     ...publicStyle,
     assetId: currentFormalBinding?.assetId ?? null,
+    // Version/group reads use the effective receipt identity, including unbound imports.
+    imageAssetId: currentFormalBinding?.assetId ?? first?.assetId ?? style.galleryStyleId,
     entity: context.entities?.get(style.entityId) ?? {
       entityId: style.entityId, name: style.entityName ?? style.name, defaultStyleId: null, defaultReason: '来源尚未确认基础形态'
     },

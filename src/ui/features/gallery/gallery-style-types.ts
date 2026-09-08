@@ -9,6 +9,7 @@ export type GalleryStyle = {
   readonly description: string
   readonly assetType: GalleryAssetType
   readonly assetId: string | null
+  readonly imageAssetId?: string
   readonly currentImageId: string | null
   readonly coverImageId?: string | null
   readonly creationSource?: GalleryStyleSource
