@@ -16,6 +16,7 @@ export function reviewSideAsset(side: ReviewSide, assets: ProductionWorkbenchAss
     importance: side.importance, importanceEvidence: side.importanceEvidence,
     evidenceUnavailableReason: side.evidenceUnavailableReason ?? current?.evidenceUnavailableReason ?? null, candidateIds: side.candidateIds,
     identity: current?.identity, candidates: current?.candidates,
+    referenceVisualId: current?.referenceVisualId, referenceVisualVersion: current?.referenceVisualVersion, referenceUnresolved: current?.referenceUnresolved,
   }
 }
 

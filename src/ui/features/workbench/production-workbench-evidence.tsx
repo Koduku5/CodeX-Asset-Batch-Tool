@@ -19,6 +19,7 @@ export function AssetDetails({ asset }: { asset: ProductionWorkbenchAsset }) {
       <Badge variant="secondary">{categories[asset.category] ?? "未分类"}</Badge>{asset.isReuse && <Badge variant="outline">复用 · 生产资料只读</Badge>}</div>
       <p className="mt-2 text-sm text-muted-foreground">{asset.assetId ?? "待锁定编号"} · 主体：{asset.entityName}</p>
     </header>
+    {asset.referenceUnresolved && <p role="status" className="rounded-lg border p-3 text-sm text-muted-foreground">这个新造型尚未确认制作参考。请在“修正关系”中选择同一实体的参考造型；缺参考时不会直接出图。</p>}
     {asset.evidenceUnavailableReason && <p className="rounded-lg border p-3 text-sm text-muted-foreground">{asset.evidenceUnavailableReason}</p>}
     <section className="space-y-2"><h3 className="font-semibold">剧本设定</h3><p className="whitespace-pre-wrap break-words text-sm leading-7">{asset.scriptSetting || "尚无已保存的剧本设定。"}</p></section>
     {!!asset.scriptEvidence.length && <EvidenceList title="主体与设定原文" items={asset.scriptEvidence} empty="尚无已保存的设定原文。" />}

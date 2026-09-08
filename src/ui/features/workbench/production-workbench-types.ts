@@ -8,6 +8,7 @@ export type ProductionWorkbenchAsset = {
   scriptSetting: string; productionNotes: string; occurrences: Evidence[]; scriptEvidence: Evidence[]
   importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason: string | null
   candidateIds?: string[]; candidates?: ReviewCandidate[]; identity?: ProductionIdentity | null
+  referenceVisualId?: string | null; referenceVisualVersion?: number; referenceUnresolved?: boolean
 }
 export type ReviewSide = { key: string; candidateIds: string[]; draftAssetId: string | null; entityId: string | null; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[]; importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason?: string | null }
 export type ReviewCase = { caseId: string; draftAssetIds: string[]; conflictTypes: string[]; sides: ReviewSide[]; comparisonUnavailableReason: string | null }
