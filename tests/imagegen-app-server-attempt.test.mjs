@@ -480,6 +480,13 @@ test('buffers ultra-fast official events, binds exact identities in order, and r
   const clientKinds = harness.events.map(([kind]) => kind);
   assert.ok(clientKinds.indexOf('subscribe') < clientKinds.indexOf('turn/start'));
   assert.equal(clientKinds.filter((kind) => kind === 'turn/start').length, 1);
+  const threadStart = harness.events.find(([kind]) => kind === 'thread/start')[1];
+  const turnStart = harness.events.find(([kind]) => kind === 'turn/start')[1];
+  assert.ok(threadStart.developerInstructions.endsWith(TURN_INPUT[0].text),
+    'the exact frozen request must reach ImageGen through background instructions');
+  assert.deepEqual(turnStart.input, [], 'prompts, scripts and warnings must not become user messages');
+  assert.equal(Object.hasOwn(turnStart, 'developerInstructions'), false,
+    'background instructions belong to thread/start, not the turn payload');
   assert.deepEqual(receiptEvents.map(([kind]) => kind), [
     'receipt/register',
     'receipt/register',

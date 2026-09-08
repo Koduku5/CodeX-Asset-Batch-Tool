@@ -258,7 +258,8 @@ export const runImagegenAppServerAttempt = async (options = {}) => {
     invocation = await lifecycle.startInvocation({
       attemptIdentity: claimIdentity,
       activeName,
-      input,
+      input: [],
+      developerInstructions: input[0].text,
       turnOptions: options.turnOptions ?? {}
     });
     finalize = createFinalize({ lifecycle, threadId: invocation.threadId });

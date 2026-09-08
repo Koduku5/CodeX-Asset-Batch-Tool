@@ -48,7 +48,7 @@ export const createImagegenProductionPreparationPort = ({
     return Object.freeze({
       staging,
       execScript,
-      input: managedTurnInput({ execScript, fence, queueItemKey: claim.queueItemKey }),
+      input: managedTurnInput({ execScript }),
       promptSha256: hashText(claim.imagegenRequest.prompt),
       sourceImageFingerprint: source?.receipt.sourceFingerprint ?? null,
       referenceFingerprints: Object.freeze(referenceFingerprints),
