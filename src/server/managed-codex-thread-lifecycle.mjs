@@ -1,11 +1,10 @@
+import { cloneValue, controlSafeString, controlSafeName } from './managed-codex-workspace/thread-input-validation.mjs';
 import {
   MANAGED_CODEX_WARNING_PREFIX,
   buildManagedWarningPrefixedInput
 } from './managed-codex-workspace/thread-display.mjs';
 
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 const MAX_IDENTIFIER_LENGTH = 512;
-const MAX_NAME_LENGTH = 120;
 const MAX_CWD_LENGTH = 32_767;
 const MAX_CURSOR_LENGTH = 8_192;
 const DEFAULT_PAGE_LIMIT = 100;
@@ -15,30 +14,6 @@ export { MANAGED_CODEX_WARNING_PREFIX };
 
 const isRecord = (value) => value !== null && typeof value === 'object'
   && !Array.isArray(value);
-
-const cloneValue = (value, label) => {
-  try {
-    return structuredClone(value);
-  } catch (error) {
-    throw new TypeError(`${label} must be structured-cloneable`, { cause: error });
-  }
-};
-
-const controlSafeString = (value, label, maxLength) => {
-  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength
-    || CONTROL_CHARACTERS.test(value)) {
-    throw new TypeError(`${label} must be a non-empty control-safe string`);
-  }
-  return value;
-};
-
-const controlSafeName = (value, label) => {
-  if (typeof value !== 'string' || value.length === 0
-    || Array.from(value).length > MAX_NAME_LENGTH || CONTROL_CHARACTERS.test(value)) {
-    throw new TypeError(`${label} must be a non-empty control-safe string`);
-  }
-  return value;
-};
 
 const requiredId = (value, label = 'threadId') => (
   controlSafeString(value, label, MAX_IDENTIFIER_LENGTH)
