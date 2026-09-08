@@ -1,4 +1,4 @@
-import { workbenchEvidence } from './production-workbench-evidence.mjs';
+import { workbenchEvidence, workbenchIdentityEvidence } from './production-workbench-evidence.mjs';
 import { projectIdentityReviewCases } from './screenplay-pipeline/identity-review-service.mjs';
 import { createWorkbenchHistoricalEvidenceReader } from './production-workbench-historical-evidence.mjs';
 
@@ -29,6 +29,7 @@ export async function projectWorkbenchReview({ draft, unsealed, source, assets, 
       return { key: candidate.candidateId, candidateIds: [candidate.candidateId], draftAssetId: owner.draftAssetId,
         entityId: projected?.entityId ?? null, assetName: candidate.proposedName, category: candidate.category,
         scriptSetting: candidate.scriptSetting,
+        ...workbenchIdentityEvidence(candidate, source.document),
         ...workbenchEvidence({ asset: { candidateIds: [id], importanceStale: owner.importanceStale },
           candidates: [candidate], document: source.document, catalog }) };
     }).filter(Boolean);
@@ -39,12 +40,17 @@ export async function projectWorkbenchReview({ draft, unsealed, source, assets, 
     if (identity?.entityId) {
       const historical = frozen?.snapshot?.visuals.filter((visual) => visual.entityId === identity.entityId
         && (!identity.visualId || visual.visualId === identity.visualId && visual.version === identity.visualVersion)) ?? [];
-      for (const visual of historical) sides.push({ key: `historical:${visual.visualId}:${visual.version}`,
+      for (const visual of historical) {
+        const entity = frozen.snapshot.entities.find((item) => item.entityId === visual.entityId);
+        const identityQuotes = await historicalEvidence({ evidenceIds: entity?.evidenceIds ?? [] });
+        sides.push({ key: `historical:${visual.visualId}:${visual.version}`,
         candidateIds: [], draftAssetId: null, entityId: visual.entityId, assetName: visual.name, category: asset.category,
+        observedName: entity?.name ?? visual.name, aliases: [], identityEvidence: identityQuotes.scriptEvidence,
         scriptSetting: visual.scriptSetting ?? '', ...await historicalEvidence(visual) });
+      }
     }
     return [{ caseId: `workbench-${asset.draftAssetId}`, draftAssetIds: [...new Set(sides.map((side) => side.draftAssetId).filter(Boolean))],
-      conflictTypes, sides, comparisonUnavailableReason: sides.length < 2
+      conflictTypes, sides, reviewRationale: null, comparisonUnavailableReason: sides.length < 2
         ? '原判断没有保存另一比较对象。请明确选择需要对照的条目，不按名称推测。' : null }];
   }))).flat();
   const local = new Map();

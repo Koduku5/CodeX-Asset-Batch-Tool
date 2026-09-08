@@ -23,6 +23,8 @@ test('review persists actual comparison targets and edits entity/form relationsh
   assert.equal(initialCase.sides.length, 2);
   assert.ok(initialCase.sides.some((side) => side.assetName === '小明（黑色校服）'));
   assert.ok(initialCase.sides.every((side) => side.occurrences.length && side.scriptEvidence.length));
+  assert.ok(initialCase.sides.every((side) => side.observedName && side.identityEvidence.length));
+  assert.equal(initialCase.reviewRationale, null, 'missing narrative reasoning is not invented from production importance');
   assert.equal(initialCase.comparisonUnavailableReason, null);
   const { document } = await readScreenplayPipelineState(project.projectRoot, project.projectId);
   let revision = (await supervisor.startReview({ projectId: project.projectId })).draft.reference;

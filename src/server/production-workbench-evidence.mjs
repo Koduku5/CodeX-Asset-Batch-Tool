@@ -21,6 +21,21 @@ export function workbenchQuote(document, quote, episodeIndex = quote.episodeInde
     location: `第 ${episodeIndex} 集 · ${scene.originalLabel?.trim() || `本集第 ${episode.scenes.indexOf(scene) + 1} 场`}` };
 }
 
+// Identity review must show extraction evidence, never production guidance or
+// the entity assignment which the user is still being asked to confirm.
+export function workbenchIdentityEvidence(candidate, document) {
+  const checked = (quotes = []) => unique(quotes.map((quote) =>
+    workbenchQuote(document, quote, candidate.episodeIndex)).filter(Boolean));
+  const aliases = (candidate.entity?.aliases ?? []).map((alias) => ({
+    name: alias.name, evidence: checked(alias.evidence)
+  })).filter((alias) => alias.name && alias.evidence.length);
+  return {
+    observedName: candidate.entity?.name ?? candidate.proposedName,
+    aliases,
+    identityEvidence: unique([...checked(candidate.entity?.evidence), ...aliases.flatMap((alias) => alias.evidence)])
+  };
+}
+
 export function workbenchEvidence({ asset, candidates, document, catalog, unavailableReason = null }) {
   if (unavailableReason) return { occurrences: [], scriptEvidence: [], importanceEvidence: [],
     importance: { ...(asset.importance ?? emptyImportance()), stale: Boolean(asset.importance) },
