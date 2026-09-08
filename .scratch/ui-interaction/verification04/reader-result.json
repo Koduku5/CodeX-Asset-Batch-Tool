@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "syntheticPassagesPerSide": 100,
+  "fullWindowHeightHalfWidthDrawer": true,
+  "noNewModalOrOverlay": true,
+  "unchangedOtherCardGeometry": true,
+  "unchangedPageScrollHeight": true,
+  "independentOpenClose": true,
+  "independentScroll": true,
+  "independentContent": true,
+  "mobileBounded": true,
+  "escapeClosesFocusedSideOnly": true,
+  "noWrites": true,
+  "errors": []
+}

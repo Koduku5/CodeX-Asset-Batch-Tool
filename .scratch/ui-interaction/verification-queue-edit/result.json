@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "shiftOnlyMouseAndKeyboard": true,
+  "singleAndPairActions": true,
+  "renameCategoryConflictPreserved": true,
+  "deleteAndTwoUndos": true,
+  "reuseBothDirectionsAndMergeSourceUnchanged": true,
+  "actualProductionNoteSave": true,
+  "sizes": [
+    1291,
+    1052,
+    600
+  ],
+  "errors": []
+}

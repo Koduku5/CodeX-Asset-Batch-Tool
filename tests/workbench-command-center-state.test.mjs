@@ -444,7 +444,8 @@ test('screenplay pipeline controller keeps the six cards intact and opens review
   assert.match(source, /selectionIsCurrent\(request\)/u);
   assert.match(source, /records\(record\(status\?\.run\)\?\.activeCalls\)\.length > 0/u);
   assert.match(source, /deriveScreenplayDeliveryStatus\(status, stageComplete\("excel"\)\)/u);
-  assert.match(source, /completionRecoveryRequired\) return recover\(\)/u);
+  assert.match(source, /if \(completionRecoveryRequired\) return recover\(\)/u);
+  assert.match(source, /if \(productionPublication\) return stopAtWorkbench\(\)/u);
   assert.match(styles, /\.screenplay-pipeline \{[\s\S]*radial-gradient/u);
   assert.match(styles, /\.screenplay-control-button\.is-primary/u);
   assert.match(source, /确认人工审核结果/u);

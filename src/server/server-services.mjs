@@ -1,3 +1,6 @@
+import { createBuiltinGenerationMutationAdmissions } from './builtin-generation-mutation-admissions.mjs';
+export { createBuiltinGenerationMutationAdmissions };
+
 import { recoverIsolatedProjectTransactions } from './server-project-recovery.mjs';
 export { recoverIsolatedProjectTransactions };
 
@@ -88,34 +91,6 @@ const requireManagedCodexWorkspaceContract = (service) => {
     throw new TypeError('managedCodexWorkspace must expose an absolute workspaceRoot and prepare');
   }
   return service;
-};
-
-export const createBuiltinGenerationMutationAdmissions = ({
-  builtinGenerationSupervisor,
-  taskRunner
-}) => {
-  if (!builtinGenerationSupervisor
-    || typeof builtinGenerationSupervisor.withExternalAssetRegistrationAdmission !== 'function'
-    || typeof builtinGenerationSupervisor.withProjectDeletionAdmission !== 'function'
-    || !taskRunner
-    || typeof taskRunner.withExternalAssetRegistration !== 'function'
-    || typeof taskRunner.withProjectDeletion !== 'function') {
-    throw new TypeError('builtin generation mutation admission dependencies are required');
-  }
-  return Object.freeze({
-    withExternalAssetRegistration: (projectId, operation) => (
-      builtinGenerationSupervisor.withExternalAssetRegistrationAdmission(
-        projectId,
-        () => taskRunner.withExternalAssetRegistration(projectId, operation)
-      )
-    ),
-    withProjectDeletion: (projectId, operation) => (
-      builtinGenerationSupervisor.withProjectDeletionAdmission(
-        projectId,
-        () => taskRunner.withProjectDeletion(projectId, operation)
-      )
-    )
-  });
 };
 
 export const createServerServices = (options = {}) => {

@@ -1,16 +1,17 @@
 import * as React from "react"
-import { ArrowLeft, RefreshCw, Search, Settings2, Undo2 } from "lucide-react"
+import { ArrowLeft, RefreshCw, Search, Undo2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 
 import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog"
 import { ProductionContentEditor, ProductionStageControl, productionContentStates, useProductionDrafts } from "./production-content-editors"
-import { AssetDetails } from "./production-workbench-evidence"
 import { categories, type ProductionWorkbenchAsset } from "./production-workbench-types"
 import { useProductionReview } from "./use-production-review"
 import { ProductionReviewPanel } from "./production-review-panel"
-import { ReviewActionDialog } from "./production-review-actions"
+import { QueuePairRelationDialog, ReviewActionDialog, type ReviewEditorAction } from "./production-review-actions"
+import { ProductionQueueAssetCard } from "./production-queue-asset-card"
+import { ProductionEvidenceSide } from "./production-evidence-reader"
 export type { ProductionWorkbenchAsset, ProductionWorkbenchData } from "./production-workbench-types"
 
 export function ProductionWorkbench({ projectId, projectName, open, onOpenChange, returnFocusRef, onPublished }: {
@@ -22,7 +23,9 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   const contentDrafts = useProductionDrafts(projectId)
   const [confirmDiscard, setConfirmDiscard] = React.useState(false)
   const [mode, setMode] = React.useState<"review" | "queue">("queue")
-  const [edit, setEdit] = React.useState<{ asset: ProductionWorkbenchAsset; initialIds: string[]; initialAction?: "merge" } | null>(null)
+  const [edit, setEdit] = React.useState<{ asset: ProductionWorkbenchAsset; initialIds: string[]; initialAction?: ReviewEditorAction; selectable?: boolean } | null>(null)
+  const [pairIds, setPairIds] = React.useState<string[]>([])
+  const [pairOpen, setPairOpen] = React.useState(false)
   const initialView = React.useRef(true)
   const [selected, setSelected] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState("")
@@ -35,6 +38,8 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
     else if (!data.review?.cases.length) setMode("queue")
   }, [data])
   const assets = data?.assets ?? []
+  const pairAssets = pairIds.map((key) => assets.find((asset) => asset.key === key)).filter((asset): asset is ProductionWorkbenchAsset => !!asset)
+  React.useEffect(() => { setPairIds([]); setPairOpen(false) }, [projectId, open])
   const visible = assets.filter((asset) => (category === "all" || asset.category === category)
     && (!query.trim() || `${asset.assetName} ${asset.entityName} ${asset.assetId ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
   const totals = new Map<string, number>()
@@ -48,6 +53,15 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   React.useEffect(() => { if (detailPane.current) detailPane.current.scrollTop = 0 }, [current?.key])
   const review = data?.review
   const controlsDisabled = loading || busy
+  const selectQueueAsset = (asset: ProductionWorkbenchAsset, select = false) => {
+    setSelected(asset.key)
+    if (!select || !review?.canEdit || !asset.draftAssetId || controlsDisabled) return
+    setPairIds((previous) => {
+      const existing = previous.filter((key) => assets.some((item) => item.key === key))
+      if (existing.includes(asset.key)) return existing.filter((key) => key !== asset.key)
+      return existing.length < 2 ? [...existing, asset.key] : existing
+    })
+  }
   const changeOpen = (next: boolean) => {
     if (busy) return
     if (!next && contentDrafts.hasUnsaved) { setConfirmDiscard(true); return }
@@ -60,23 +74,24 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
     if (saved) contentDrafts.discard("world")
     return saved
   }
-  const assetEditor = current && data?.production ? <ProductionContentEditor
-    key={current.key} title="制作说明" text={current.productionNotes}
-    status={{ ...(data.production.assetsByKey[current.key] ?? { state: "missing", canEdit: false, error: null }), ...(current.isReuse ? { canEdit: false } : {}) }}
-    readOnlyReason={current.isReuse ? "复用资产沿用来源制作说明，当前季不能改写。" : undefined}
-    draft={contentDrafts.drafts[`asset:${current.key}`]} busy={busy}
-    onChange={(change) => contentDrafts.update(`asset:${current.key}`, { text: current.productionNotes }, change)}
-    onDiscard={() => contentDrafts.discard(`asset:${current.key}`)}
+  const assetEditor = (asset: ProductionWorkbenchAsset) => data?.production ? <ProductionContentEditor
+    key={asset.key} title="制作说明" text={asset.productionNotes}
+    status={{ ...(data.production.assetsByKey[asset.key] ?? { state: "missing", canEdit: false, error: null }), ...(asset.isReuse ? { canEdit: false } : {}) }}
+    readOnlyReason={asset.isReuse ? "复用资产沿用来源制作说明，当前季不能改写。" : undefined}
+    draft={contentDrafts.drafts[`asset:${asset.key}`]} busy={busy}
+    onChange={(change) => contentDrafts.update(`asset:${asset.key}`, { text: asset.productionNotes }, change)}
+    onDiscard={() => contentDrafts.discard(`asset:${asset.key}`)}
     onSave={async () => {
-      const key = `asset:${current.key}`
+      const key = `asset:${asset.key}`
       const draft = contentDrafts.drafts[key]
       if (!draft) return false
-      const saved = await writeProduction("asset", { assetKey: current.key, text: draft.text })
+      const saved = await writeProduction("asset", { assetKey: asset.key, text: draft.text })
       if (saved) contentDrafts.discard(key)
       return saved
     }} /> : undefined
   return <Dialog open={open} onOpenChange={changeOpen}>
     <DialogContent className="studio-control-theme dark flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:p-0" showCloseButton={false}
+      onEscapeKeyDown={(event) => { if (event.target instanceof HTMLElement && (event.target.hasAttribute("data-queue-inline-edit") || event.target.closest(".evidence-reading-pane"))) event.preventDefault() }}
       onCloseAutoFocus={(event) => { if (returnFocusRef?.current) { event.preventDefault(); returnFocusRef.current.focus() } }}>
       <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-3 border-b bg-card/60 px-4 py-3 sm:px-6">
         <div className="min-w-0"><DialogTitle className="text-base">出图队列检查编辑</DialogTitle><DialogDescription className="mt-1 text-xs">{projectName || "当前项目"} · {assets.length} 个资产</DialogDescription></div>
@@ -102,14 +117,28 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
         {!!visible.length && <div className="grid min-h-0 flex-1 md:grid-cols-[17rem_minmax(0,1fr)]">
           <nav className="max-h-64 space-y-4 overflow-y-auto border-b p-3 md:max-h-none md:border-r md:border-b-0" aria-label="主体与造型制作清单">
             {[...groups].map(([id, group]) => <section key={id}><h2 className="mb-2 px-2 text-sm font-semibold">{group.name} <span className="font-normal text-muted-foreground">{group.total} 种造型</span></h2>
-              <div className="space-y-1">{group.assets.map((asset) => <button key={asset.key} type="button" aria-pressed={current?.key === asset.key} onClick={() => setSelected(asset.key)} className="w-full rounded-lg border border-transparent p-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:border-border aria-pressed:bg-accent">
+              <div className="space-y-1">{group.assets.map((asset) => <div key={asset.key} className="flex items-start rounded-lg">
+                <button type="button" aria-pressed={review?.canEdit ? pairIds.includes(asset.key) : current?.key === asset.key} onClick={(event) => selectQueueAsset(asset, event.shiftKey)} onKeyDown={(event) => {
+                  if (event.shiftKey && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); selectQueueAsset(asset, true) }
+                }} className="min-w-0 flex-1 rounded-lg border border-transparent p-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:border-primary/50 aria-pressed:bg-primary/10">
                 <span className="flex items-start justify-between gap-2"><strong className="min-w-0 break-words text-sm">{asset.assetName}</strong>{asset.isReuse && <span className="shrink-0 text-xs text-muted-foreground">复用</span>}</span>
                 <span className="mt-1 block break-all text-xs text-muted-foreground">{asset.assetId ?? "待锁定编号"}</span>
                 {data?.production?.assetsByKey[asset.key] && data.production.assetsByKey[asset.key].state !== "ready" && <span className="mt-1 block text-xs text-muted-foreground">制作说明 · {productionContentStates[data.production.assetsByKey[asset.key].state]}</span>}
-              </button>)}</div>
+              </button></div>)}</div>
             </section>)}
           </nav>
-          <div ref={detailPane} className="min-w-0 overflow-y-auto">{current && <>{review?.canEdit && current.draftAssetId && <div className="sticky top-0 z-10 flex justify-end border-b bg-background px-4 py-2"><Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => setEdit({ asset: current, initialIds: [] })}><Settings2 />修正关系</Button></div>}<AssetDetails asset={current} productionNotesSlot={assetEditor} /></>}</div>
+          <div ref={detailPane} className="min-w-0 overflow-y-auto p-4 sm:p-6">
+            <div className={pairAssets.length === 2 ? "grid items-start gap-4 lg:grid-cols-2" : "grid gap-4"} aria-label="完整队列资料卡">
+              {(pairAssets.length === 2 ? pairAssets : current ? [current] : []).map((asset, sideIndex) => <ProductionEvidenceSide key={asset.key} placement={pairAssets.length === 2 && sideIndex === 0 ? "left" : "right"} includeProduction side={{ ...asset, identityEvidence: asset.scriptEvidence, productionNotes: contentDrafts.drafts[`asset:${asset.key}`]?.text ?? asset.productionNotes }}>{(onRead) =>
+                <ProductionQueueAssetCard asset={asset} canEdit={!!review?.canEdit} busy={controlsDisabled} mutate={mutate} productionNotes={assetEditor(asset)} onRead={onRead} />
+              }</ProductionEvidenceSide>)}
+            </div>
+        {review?.canEdit && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-muted/15 px-3 py-2" aria-label="已选关系对象">
+          <span className="text-xs text-muted-foreground">{pairAssets.length ? `已选 ${pairAssets.length} / 2` : "按住 Shift 单击选择"}</span>
+          {pairAssets.map((asset) => <span key={asset.key} className="inline-flex max-w-full items-center gap-1 rounded-lg border bg-background py-1 pl-2 text-xs"><button type="button" className="min-w-0 break-words text-left" onClick={() => { setQuery(""); setCategory("all"); setSelected(asset.key) }}>{asset.assetName}</button><Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label={`取消选择：${asset.assetName}`} disabled={controlsDisabled} onClick={() => setPairIds((old) => old.filter((key) => key !== asset.key))}><X className="size-3" /></Button></span>)}
+          <Button type="button" className="ml-auto" variant="outline" size="sm" disabled={controlsDisabled || !pairAssets.length} onClick={() => pairAssets.length === 1 ? setEdit({ asset: pairAssets[0], initialIds: [pairAssets[0].draftAssetId!], selectable: true }) : setPairOpen(true)}>修正关系</Button>
+        </div>}
+          </div>
         </div>}
       </div>}
       {mode === "queue" && data?.production && <ProductionStageControl production={data.production} busy={controlsDisabled} hasUnsaved={contentDrafts.hasUnsaved} canConfirmLock={canConfirmLock} onGenerate={() => void writeProduction("generate")}
@@ -119,7 +148,8 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
           onPublished?.()
         }} />}
       <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}><AlertDialogContent className="studio-control-theme dark"><AlertDialogTitle>还有未保存的制作内容</AlertDialogTitle><AlertDialogDescription>返回后，这些未保存的世界观或制作说明修改会丢弃。可以先继续编辑并保存。</AlertDialogDescription><AlertDialogFooter><AlertDialogCancel>继续编辑</AlertDialogCancel><Button variant="destructive" onClick={() => { contentDrafts.discard(); setConfirmDiscard(false); onOpenChange(false) }}>放弃未保存修改并返回</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
-      {edit && review?.canEdit && <ReviewActionDialog asset={edit.asset} assets={assets} review={review} initialIds={edit.initialIds} initialAction={edit.initialAction} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setEdit(null)} />}
+      {edit && review?.canEdit && <ReviewActionDialog asset={edit.asset} assets={assets} review={review} initialIds={edit.initialIds} initialAction={edit.initialAction} selectable={edit.selectable} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setEdit(null)} />}
+      {pairOpen && review?.canEdit && pairAssets.length === 2 && <QueuePairRelationDialog assets={[pairAssets[0], pairAssets[1]]} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setPairOpen(false)} onEditAsset={(asset) => { setPairOpen(false); setEdit({ asset, initialIds: [asset.draftAssetId!], selectable: true }) }} />}
     </DialogContent>
   </Dialog>
 }

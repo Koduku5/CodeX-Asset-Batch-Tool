@@ -68,6 +68,18 @@ test('pause cancel and recovery retain their old operations without authorizing 
  assert.deepEqual(calls, ['startScreenplayPipeline'], 'a stale project cannot open or advance another workbench');
 });
 
+test('modern publication states cannot resume legacy Excel delivery through monitor controls', async () => {
+ for (const state of ['idle', 'publishing', 'failed', 'published']) {
+  for (const action of ['startOrContinue', 'recover']) {
+   calls.length = 0;
+   await useScreenplayPipelineActions(controller({ productionPublication: { state },
+    publicationFinished: state === 'published', completionRecoveryRequired: false,
+    stageComplete: id => id === 'excel', lifecycle: 'completed' }))[action]();
+   assert.deepEqual(calls, ['workbench'], `${state}: ${action} must use explicit workbench publication`);
+  }
+ }
+});
+
 test('background review hydration and the legacy confirmation handler have no seal or publish side effect', async () => {
  const controllerSource = await readFile(new URL('../src/ui/features/workbench/use-screenplay-pipeline-controller.ts', import.meta.url), 'utf8');
  assert.doesNotMatch(controllerSource, /sealScreenplayReview|finishScreenplayPipeline|generateScreenplay/);
