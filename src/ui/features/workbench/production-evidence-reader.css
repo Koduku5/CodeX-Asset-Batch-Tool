@@ -5,6 +5,17 @@
   color: var(--foreground);
 }
 .evidence-reading-pane {
-  height: min(42rem, calc(100dvh - 14rem));
-  min-height: 20rem;
+  position: fixed;
+  z-index: 20;
+  top: 0;
+  bottom: 0;
+  width: 50%;
+  height: 100%;
+  min-height: 0;
+  box-shadow: 0 0 32px rgb(0 0 0 / 30%);
+}
+.evidence-reading-pane-left { left: 0; }
+.evidence-reading-pane-right { right: 0; }
+@media (max-width: 767px) {
+  .evidence-reading-pane { width: 100%; }
 }

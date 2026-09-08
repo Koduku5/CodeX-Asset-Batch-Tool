@@ -128,7 +128,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
           </nav>
           <div ref={detailPane} className="min-w-0 overflow-y-auto p-4 sm:p-6">
             <div className={pairAssets.length === 2 ? "grid items-start gap-4 lg:grid-cols-2" : "grid gap-4"} aria-label="完整队列资料卡">
-              {(pairAssets.length === 2 ? pairAssets : current ? [current] : []).map((asset) => <ProductionEvidenceSide key={asset.key} includeProduction side={{ ...asset, identityEvidence: asset.scriptEvidence, productionNotes: contentDrafts.drafts[`asset:${asset.key}`]?.text ?? asset.productionNotes }}>{(onRead) =>
+              {(pairAssets.length === 2 ? pairAssets : current ? [current] : []).map((asset, sideIndex) => <ProductionEvidenceSide key={asset.key} placement={pairAssets.length === 2 && sideIndex === 0 ? "left" : "right"} includeProduction side={{ ...asset, identityEvidence: asset.scriptEvidence, productionNotes: contentDrafts.drafts[`asset:${asset.key}`]?.text ?? asset.productionNotes }}>{(onRead) =>
                 <ProductionQueueAssetCard asset={asset} canEdit={!!review?.canEdit} busy={controlsDisabled} mutate={mutate} productionNotes={assetEditor(asset)} onRead={onRead} />
               }</ProductionEvidenceSide>)}
             </div>

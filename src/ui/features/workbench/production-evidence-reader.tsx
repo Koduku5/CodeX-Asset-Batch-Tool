@@ -1,4 +1,5 @@
 import * as React from "react"
+import { createPortal } from "react-dom"
 import { ArrowLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { Evidence, ProductionWorkbenchAsset, ReviewSide } from "./production-workbench-types"
@@ -18,8 +19,8 @@ function ReadingPassages({ items, empty }: { items: Evidence[]; empty: string })
   </section>)}</div>
 }
 
-function ReadingPane({ side, initialKind, includeProduction, onClose }: {
-  side: EvidenceReaderSide; initialKind: EvidenceReaderKind; includeProduction: boolean; onClose: () => void
+function ReadingPane({ side, initialKind, includeProduction, placement, onClose }: {
+  side: EvidenceReaderSide; initialKind: EvidenceReaderKind; includeProduction: boolean; placement: "left" | "right"; onClose: () => void
 }) {
   const [kind, setKind] = React.useState(initialKind)
   const [episode, setEpisode] = React.useState("")
@@ -28,7 +29,7 @@ function ReadingPane({ side, initialKind, includeProduction, onClose }: {
   const kinds: EvidenceReaderKind[] = includeProduction ? ["identity", "occurrences", "visual", "importance", "notes"] : ["identity", "occurrences", "visual"]
   const occurrences = episode ? side.occurrences.filter((item) => item.episodeIndex === Number(episode)) : side.occurrences
   const identities = side.identityEvidence ?? []
-  return <section className="evidence-reading-pane flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-card" aria-label={`${side.assetName} 阅读区`} onKeyDown={(event) => {
+  return <section className={`evidence-reading-pane evidence-reading-pane-${placement} studio-control-theme dark flex min-w-0 flex-col overflow-hidden border bg-card text-foreground`} aria-label={`${side.assetName} 阅读区`} onKeyDown={(event) => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose() }
   }}>
     <header className="shrink-0 space-y-3 border-b bg-card/40 px-5 py-4">
@@ -55,21 +56,24 @@ function ReadingPane({ side, initialKind, includeProduction, onClose }: {
   </section>
 }
 
-export function ProductionEvidenceSide({ side, includeProduction = false, children }: {
-  side: EvidenceReaderSide; includeProduction?: boolean; children: (onRead: (kind: EvidenceReaderKind) => void) => React.ReactNode
+export function ProductionEvidenceSide({ side, placement = "right", includeProduction = false, children }: {
+  side: EvidenceReaderSide; placement?: "left" | "right"; includeProduction?: boolean; children: (onRead: (kind: EvidenceReaderKind) => void) => React.ReactNode
 }) {
   const [kind, setKind] = React.useState<EvidenceReaderKind | null>(null)
+  const [host, setHost] = React.useState<HTMLElement | null>(null)
+  const origin = React.useRef<HTMLDivElement>(null)
   const trigger = React.useRef<HTMLElement | null>(null)
   const open = (next: EvidenceReaderKind) => {
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setHost(origin.current?.closest<HTMLElement>('[role="dialog"]') ?? document.body)
     setKind(next)
   }
   const close = () => {
     setKind(null)
     requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
   }
-  return <div className="min-w-0 self-start" data-evidence-side={side.key}>
-    <div hidden={kind !== null}>{children(open)}</div>
-    {kind && <ReadingPane side={side} initialKind={kind} includeProduction={includeProduction} onClose={close} />}
+  return <div ref={origin} className="min-w-0 self-start" data-evidence-side={side.key}>
+    <div inert={kind !== null} aria-hidden={kind !== null ? true : undefined}>{children(open)}</div>
+    {kind && host && createPortal(<ReadingPane side={side} initialKind={kind} includeProduction={includeProduction} placement={placement} onClose={close} />, host)}
   </div>
 }

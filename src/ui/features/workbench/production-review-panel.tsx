@@ -72,9 +72,9 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
       {review.canEdit && anchor && <div className="flex flex-wrap gap-2"><select aria-label="选择对照条目" className="min-h-10 min-w-0 flex-1 rounded-lg border bg-background px-3 text-sm" value={counterpart} onChange={(event) => setCounterpart(event.target.value)} disabled={busy}><option value="">从完整清单选择对照对象</option>{assets.filter((asset) => asset.draftAssetId && !current.draftAssetIds.includes(asset.draftAssetId)).map((asset) => <option key={asset.key} value={asset.draftAssetId!}>{asset.assetName} · {asset.entityName}</option>)}</select><Button variant="outline" disabled={busy || !counterpart} onClick={() => void mutate({ type: "compare", draftAssetId: anchor.draftAssetId, otherDraftAssetId: counterpart })}><GitCompareArrows />保存对照</Button></div>}
     </section>}
     <div className={`grid items-start gap-4 lg:gap-5 ${genuineComparison ? "md:grid-cols-2" : "grid-cols-1"}`} aria-label="疑点双方资料对照">
-      {current.sides.map((side) => {
+      {current.sides.map((side, sideIndex) => {
         const isSubject = Boolean(anchor && side.draftAssetId === anchor.draftAssetId)
-        return <ProductionEvidenceSide key={`${current.caseId}:${side.key}`} side={side}>{(onRead) => <section className={`min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
+        return <ProductionEvidenceSide key={`${current.caseId}:${side.key}`} side={side} placement={sideIndex === 0 ? "left" : "right"}>{(onRead) => <section className={`min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
           <div className={`h-0.5 ${isSubject ? "bg-primary/70" : "bg-transparent"}`} />
           <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} onRead={onRead} />
         </section>}</ProductionEvidenceSide>
