@@ -15,6 +15,7 @@ import {
   type ScreenplayPipelineTaskControl,
 } from "@/features/workbench/screenplay-pipeline-model"
 import { deriveScreenplayTaskControl } from "@/features/workbench/screenplay-task-control.mjs"
+import { deriveScreenplayDeliveryStatus } from "./screenplay-delivery-status.mjs"
 import { safeMessage } from "@/features/workbench/workbench-utils"
 import type { JsonRecord } from "@/features/workbench/workbench-types"
 
@@ -50,6 +51,7 @@ export function useScreenplayPipelineController({
   const selectedProjectId = React.useRef(projectId)
   selectedProjectId.current = projectId
   const candidateCache = React.useRef(new Map<string, JsonRecord>())
+  const productionPublication = record(status?.productionPublication)
 
   const stageState = React.useCallback((stageId: string) => String(
     stages.find((stage) => stage.id === stageId)?.state ?? "idle"
@@ -192,10 +194,10 @@ export function useScreenplayPipelineController({
   }, [projectId, refreshStatus, scheduling, status])
 
   React.useEffect(() => {
-    if (!stageComplete("analysis") && !reviewApproved && allMergeBlocksCommitted(status) && !review && !reviewBusy) {
+    if (!productionPublication && !stageComplete("analysis") && !reviewApproved && allMergeBlocksCommitted(status) && !review && !reviewBusy) {
       void loadReview()
     }
-  }, [loadReview, review, reviewApproved, reviewBusy, stageComplete, status])
+  }, [loadReview, productionPublication, review, reviewApproved, reviewBusy, stageComplete, status])
 
   React.useEffect(() => {
     if (!review) setReviewDialogOpen(false)
@@ -228,22 +230,21 @@ export function useScreenplayPipelineController({
   const mergeAllowed = mergeSelection.length >= 2
     && new Set(mergeSelection.map((asset) => asset.category)).size === 1
     && mergeName.trim().length > 0
-  const deliveryFinished = lifecycle === "completed"
-  const completionRecoveryRequired = stageComplete("excel") && !deliveryFinished
+  const { deliveryFinished, completionRecoveryRequired, publicationFinished } = deriveScreenplayDeliveryStatus(status, stageComplete("excel"))
   const deliveryBusy = stageBusy !== null
   const taskControl = React.useMemo(() => deriveScreenplayTaskControl({
-    run,
-    scheduling: scheduling || schedulerActive,
+    run: productionPublication ? null : run,
+    scheduling: productionPublication ? productionPublication.state === "publishing" : scheduling || schedulerActive,
     deliveryBusy,
     loading,
     reviewBusy,
     deliveryFinished,
     completionRecoveryRequired,
-    hasReview: Boolean(review),
+    hasReview: Boolean(review) || Boolean(productionPublication),
     completedEpisodes,
   }) as ScreenplayPipelineTaskControl, [
     completedEpisodes, completionRecoveryRequired, deliveryBusy, deliveryFinished,
-    loading, review, reviewBusy, run, schedulerActive, scheduling,
+    loading, review, reviewBusy, run, schedulerActive, scheduling, productionPublication,
   ])
 
   const approveReview = React.useCallback(async () => {
@@ -264,7 +265,7 @@ export function useScreenplayPipelineController({
     loadReview, openProductionWorkbench, submitReviewCommand, undo, approveReview,
     episodes, mergeBlocks, committedBlocks, completedEpisodes, progress,
     lifecycle, schedulerActive, assets, cases, unresolvedCandidateIds,
-    visibleAssets, mergeSelection, mergeAllowed, deliveryFinished,
+    visibleAssets, mergeSelection, mergeAllowed, deliveryFinished, productionPublication, publicationFinished,
     completionRecoveryRequired, deliveryBusy, taskControl,
   }
 }

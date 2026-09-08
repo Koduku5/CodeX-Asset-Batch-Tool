@@ -1,0 +1,9 @@
+{
+  "passed": true,
+  "actualPanelAndStatusService": true,
+  "verifiedPublicationShown": true,
+  "noStaleReview": true,
+  "noLegacyMutation": true,
+  "postPublishRefresh": true,
+  "errors": []
+}
