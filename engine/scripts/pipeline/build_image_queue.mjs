@@ -576,6 +576,7 @@ try {
     config,
     externalAssetSource: true,
     frozenCandidateKeys: frozenCandidateSnapshot?.candidates.map((candidate) => candidate.key) ?? null,
+    frozenReferenceItems: frozenCandidateSnapshot ? previousQueueItems : null,
     promptTemplates,
     recordsBySheet,
     referenceRedrawMode,
@@ -702,12 +703,14 @@ try {
     items,
   };
   if (!referenceRedrawMode && items.length === 0) {
+    if (skippedMissingSources.length) throw new Error(`有 ${skippedMissingSources.length} 项正式资产等待来源图片或参考确认；准备就绪后重新建立队列`);
     queue.emptyDelivery = {
       version: 1,
       reason: skippedDerivations.length ? 'independent_derivation_required' : skippedAdopted.length ? 'all_assets_adopted' : 'no_validated_assets',
       assetCount: skippedAdopted.length + skippedDerivations.length,
     };
   }
+  if (!referenceRedrawMode && skippedMissingSources.length) queue.waitingFormalSources = skippedMissingSources;
   if (conditionMatching) {
     queue.conditionMatching = {
       version: conditionMatching.version === 3 ? 3 : 2,

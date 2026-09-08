@@ -10,6 +10,14 @@ import { fail } from './errors.mjs';
 
 const stableStyleId = (...parts) => `style-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`;
 
+export const reviewedFormalReference = (identity, frozenSnapshot) => {
+  if (identity?.decision !== 'new' || !identity.entityId) return {};
+  const defaults = (frozenSnapshot?.visuals ?? []).filter((item) =>
+    item.entityId === identity.entityId && item.isDefault === true && !item.retired);
+  return { referenceVisualId: defaults.length === 1 ? defaults[0].visualId : null,
+    referenceUnresolved: defaults.length !== 1 };
+};
+
 // Modern reviewed seals are authoritative without the legacy engine's usage
 // export. Project their stable identities; public numbering is only a binding.
 export async function readModernFormalIdentity(context, cacheRoot) {
@@ -51,6 +59,7 @@ export async function readModernFormalIdentity(context, cacheRoot) {
       visualId: usage?.visualId || identity?.visualId || null,
       entityName: candidate.entity?.name ?? candidate.proposedName,
       decision: identity?.decision ?? 'new', isDefault: false,
+      ...reviewedFormalReference(identity, frozen?.snapshot),
       ...(creationSource ? { creationSource } : {}), ...(firstFormalBinding ? { firstFormalBinding } : {}) };
   }) };
 }

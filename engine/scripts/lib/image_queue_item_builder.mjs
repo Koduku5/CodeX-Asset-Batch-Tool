@@ -16,6 +16,7 @@ import { composeApiPrompt } from "./image_queue_prompt_builder.mjs";
 import { compileFinalBuiltinPrompt } from "./image-job/final-request.mjs";
 import { readGalleryOutputLayout } from "./gallery-output-layout.mjs";
 import { readSeasonAdoptedImages } from './season-adopted-images.mjs';
+import { formalProductionFingerprint, formalReferenceInstruction, validFormalReference } from './formal-production-reference.mjs';
 
 const IMAGE_QUEUE_SCOPE_KEYS = Object.freeze([
   "version",
@@ -196,6 +197,7 @@ export async function buildImageQueueItems({
   config,
   externalAssetSource = false,
   frozenCandidateKeys = null,
+  frozenReferenceItems = null,
   promptTemplates,
   recordsBySheet,
   referenceRedrawMode,
@@ -212,6 +214,7 @@ export async function buildImageQueueItems({
       records.map((asset) => ({ ...asset, category: types[sheet] }))));
     const scopedKeys = scopeItemKeys === null ? null : new Set(scopeItemKeys);
     const frozenKeys = frozenCandidateKeys === null ? null : new Set(frozenCandidateKeys);
+    const frozenReferences = frozenReferenceItems === null ? null : new Map(frozenReferenceItems.map((item) => [item.key, item]));
     const classificationFailures = conditionMatching?.classificationFailures ?? [];
     const classificationFailureByKey = new Map(
       classificationFailures.map((failure) => [failure.key, failure]),
@@ -219,7 +222,7 @@ export async function buildImageQueueItems({
     const rebuildEpoch = selectedBuiltinBatch?.completionPolicy === "rebuild"
       ? sha256(String(selectedBuiltinBatch.confirmedAt)).slice(0, 16)
       : "";
-    const adoption = await readSeasonAdoptedImages(skillRoot);
+    const adoption = await readSeasonAdoptedImages(skillRoot, { validateReferences: frozenReferences === null });
     const skippedAdopted = [];
     const skippedDerivations = [];
     const items = [];
@@ -255,10 +258,29 @@ export async function buildImageQueueItems({
           throw new Error(`${sheetName}正式资产存在重复资产名称：${assetName}`);
         }
         assetNames?.add(assetName);
-        if (!referenceRedrawMode && adoption.derivations.has(assetId)) {
-          skippedDerivations.push({ assetId }); continue;
-        }
         if (frozenKeys && builtinSheetIsEnabled(selectedBuiltinBatch, { sheetName }) && !frozenKeys.has(`${sheetName}:${assetId}`)) continue;
+        const frozenItem = frozenReferences?.get(`${sheetName}:${assetId}`);
+        const formalState = adoption.formal.get(assetId);
+        let formalReference = frozenItem ? frozenItem.formalReference ?? null : null;
+        if (!referenceRedrawMode && !frozenItem && formalState) {
+          if (formalState.formalFingerprint && formalState.formalFingerprint !== formalProductionFingerprint(record)) {
+            throw new Error(`正式生产资料已变化，请重新准备：${assetId}`);
+          }
+          if (formalState.decision === 'reuse') {
+            if (formalState.status === 'reused' && formalState.imageId && !formalState.missingImage) {
+              skippedAdopted.push({ assetId, imageId: formalState.imageId });
+            } else skippedMissingSources.push({ assetId, reason: 'waiting_reuse_source' });
+            continue;
+          }
+          if (formalState.referenceVisualId || formalState.referenceUnresolved) {
+            formalReference = formalState.formalReference;
+            if (!formalReference) {
+              skippedMissingSources.push({ assetId, reason: formalState.referenceUnresolved ? 'unconfirmed_reference' : 'waiting_formal_reference' });
+              continue;
+            }
+          }
+        }
+        if (formalReference && !validFormalReference(formalReference)) throw new Error(`正式造型参考快照无效：${assetId}`);
         if (!frozenKeys && !referenceRedrawMode && !rebuildEpoch && adoption.images.has(assetId)) {
           skippedAdopted.push({ assetId, imageId: adoption.images.get(assetId) });
           continue;
@@ -267,6 +289,10 @@ export async function buildImageQueueItems({
         const outputFileName = `${assetId}_${safeFilePart(assetName)}.png`;
         const references = [];
         const referenceSnapshots = [];
+        if (formalReference && !referenceRedrawMode) {
+          references.push(formalReference.path);
+          referenceSnapshots.push({ path: formalReference.path, size: formalReference.size, sha256: formalReference.sha256 });
+        }
         const identityFolder = outputLayout.folders.get(assetId);
         const assetOutputFolder = identityFolder ? path.join(outputFolder, identityFolder) : outputFolder;
         let targetOutputFolder = assetOutputFolder;
@@ -327,7 +353,8 @@ export async function buildImageQueueItems({
           )
           .split(path.sep)
           .join("/");
-        const prompt = composeApiPrompt(promptTemplates[sheetName], productionNotes);
+        const prompt = composeApiPrompt(promptTemplates[sheetName], productionNotes)
+          + (formalReference ? `\n\n${formalReferenceInstruction()}` : '');
         const queueKey = `${sheetName}:${assetId}`;
         const builtinSelected = Boolean(
           selectedBuiltinBatch && builtinSheetIsEnabled(selectedBuiltinBatch, { sheetName }),
@@ -387,6 +414,7 @@ export async function buildImageQueueItems({
             referenceSnapshots,
           });
         }
+        if (formalReference) Object.assign(assetInputPayload, { formalReference, references, referenceSnapshots });
         const inputPayload = {
           ...assetInputPayload,
           prompt,
@@ -404,6 +432,7 @@ export async function buildImageQueueItems({
           outputPath: relativeOutputPath,
           assetFingerprint,
           assetInputFingerprint: sha256(JSON.stringify(assetInputPayload)),
+          ...(rebuildEpoch ? { generationEpoch: rebuildEpoch } : {}),
           ...(conditionAssignment
             ? {
                 selectedConditionModuleIds: [...conditionAssignment.selectedConditionModuleIds],
@@ -415,6 +444,7 @@ export async function buildImageQueueItems({
           item.references = references;
           item.referenceSnapshots = referenceSnapshots;
         }
+        if (formalReference) Object.assign(item, { formalReference, references, referenceSnapshots });
         const shouldValidateBuiltinPrompt =
           builtinSelected &&
           inPreparedScope &&
