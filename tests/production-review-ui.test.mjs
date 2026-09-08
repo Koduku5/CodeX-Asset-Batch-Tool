@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'vite';
+import react from '@vitejs/plugin-react';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { resolve } from 'node:path';
+
+const fixture = () => {
+  const evidence = (episodeIndex, text) => ({ episodeIndex, sceneIndex: 1, text });
+  const asset = (key, assetName, isReuse = false) => ({ key, draftAssetId: key, assetId: null,
+    entityId: key, entityName: assetName, assetName, category: 'characters', sourceOrder: 1, isReuse,
+    scriptSetting: `${assetName}原文设定`, productionNotes: `${assetName}完整制作说明末段`,
+    occurrences: [evidence(1, `${assetName}第一次出场`), evidence(30, `${assetName}第三十集再出场`)],
+    scriptEvidence: [evidence(1, `${assetName}身份原文`)], importance: { level: 'important', status: 'assessed', reason: `${assetName}剧情原因`, focus: '伤疤位置', stale: false },
+    importanceEvidence: [evidence(30, `${assetName}剧情支撑末段`)], evidenceUnavailableReason: null, candidateIds: [`candidate-${key}`] });
+  const assets = [asset('ming', '小明'), asset('hat', '黑帽子', true), asset('unrelated', '无关同名角色')];
+  return { assets, review: { canEdit: true, sourceRevision: { revisionId: 'saved', draftHash: 'hash' }, canUndo: true, entityTargets: [],
+    cases: [{ caseId: 'real-comparison', draftAssetIds: ['ming', 'hat'], conflictTypes: ['identity'],
+      sides: assets.slice(0, 2).map((item) => ({ ...item })), comparisonUnavailableReason: null }] } };
+};
+
+test('review UI renders saved opposing evidence completely without guessing another name match', async () => {
+  const server = await createServer({ configFile: false, appType: 'custom', logLevel: 'silent', plugins: [react()],
+    root: resolve('.'), resolve: { alias: { '@': resolve('src/ui') } }, server: { middlewareMode: true, watch: null } });
+  try {
+    const { ProductionReviewPanel, reviewSideAsset } = await server.ssrLoadModule('/src/ui/features/workbench/production-review-panel.tsx');
+    const { assets, review } = fixture();
+    const render = (value) => renderToStaticMarkup(createElement(ProductionReviewPanel, { ...value, busy: false,
+      mutate: async () => true, onEdit() {}, onQueue() {} }));
+    const html = render({ assets, review });
+    for (const name of ['小明', '黑帽子']) for (const suffix of ['第一次出场', '第三十集再出场', '剧情支撑末段', '完整制作说明末段']) {
+      assert.ok(html.includes(`${name}${suffix}`), `missing ${name}${suffix}`);
+    }
+    assert.ok(html.includes('复用 · 生产资料只读'));
+    assert.equal(html.includes('无关同名角色'), false, 'only backend sides enter the comparison');
+    assert.equal(html.includes('锁定出图队列'), false);
+    assert.equal(html.includes('生成世界观'), false);
+    const candidateSide = { ...review.cases[0].sides[0], draftAssetId: null, key: 'unbound-side' };
+    assert.equal(reviewSideAsset(candidateSide, assets).productionNotes, '', 'unbound counterpart does not inherit similarly named asset content');
+
+    const single = structuredClone(review);
+    single.cases[0].sides = [single.cases[0].sides[0]];
+    single.cases[0].draftAssetIds = ['ming'];
+    single.cases[0].comparisonUnavailableReason = '缺少已保存对照，请明确选择。';
+    const missingHtml = render({ assets, review: single });
+    assert.ok(missingHtml.includes('缺少已保存对照，请明确选择。'));
+    assert.ok(missingHtml.includes('选择对照条目'));
+    assert.ok(missingHtml.includes('保存对照'));
+    assert.equal(missingHtml.includes('黑帽子第三十集再出场'), false);
+    const button = missingHtml.match(/<button[^>]+disabled=""[^>]*>[\s\S]*?确认“/)?.[0];
+    assert.ok(button, 'confirmation is unavailable until a real counterpart is saved');
+  } finally { await server.close(); }
+});
