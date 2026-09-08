@@ -13,7 +13,7 @@ export const WORKBENCH_SOURCE = [
   '第三集 揭晓', '第1场 城门', '小明再穿黑色校服，银线成为通关凭证。'
 ].join('\n');
 
-export async function createWorkbenchFixture(root, { ambiguous = false } = {}) {
+export async function createWorkbenchFixture(root, { ambiguous = false, worldPorts = {} } = {}) {
   const engineRoot = join(root, 'engine');
   await installScreenplayAgentPromptFixtures(engineRoot);
   await writeFile(join(engineRoot, 'assets/catalog.json'), '{}\n');
@@ -39,12 +39,13 @@ export async function createWorkbenchFixture(root, { ambiguous = false } = {}) {
     resolveWorldModelCapability: async () => ({ ...capability, capabilityFingerprint }),
     measureWorldInvocation: async (request) => ({ model: request.model,
       capabilityFingerprint: request.capabilityFingerprint, certainty: 'upper_bound', inputTokensUpperBound: 2048 }),
-    runWorldTurn: async (input) => {
+    reconcileWorldTurn: worldPorts.reconcileWorldTurn,
+    runWorldTurn: worldPorts.runWorldTurn ?? (async (input) => {
       calls.world++;
       await input.recordInvocationIdentity({ threadId: 'world-thread', turnId: 'world-turn', threadMode: 'new_thread' });
       return { status: 'completed', threadId: 'world-thread', turnId: 'world-turn', toolCalls: [],
         output: { genre: '悬疑', content: '密函与银线构成身份验证规则。\n城门守卫据此确认通行资格。' } };
-    },
+    }),
     runCategoryTurn: async (input) => {
       calls.extraction++;
       const invocation = { threadId: `extract-${input.category}-${input.episodeIndex}`, turnId: `turn-${input.category}-${input.episodeIndex}` };

@@ -64,6 +64,11 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
     let error = null;
     try {
       const current = await readProductionContent(root);
+      const pendingWorld = await worldStore.readUnsettledOperation();
+      if (pendingWorld) {
+        await supervisor.generateWorldOverview({ projectId: project.projectId,
+          operationId: pendingWorld.operationId, generationTarget: { approved: basis.approved, store: worldStore } });
+      }
       let world = current?.world ? { genre: current.world.genre, content: current.world.text }
         : basis.world ?? await worldStore.readCurrent();
       world ??= await supervisor.generateWorldOverview({ projectId: project.projectId,

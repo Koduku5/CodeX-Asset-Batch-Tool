@@ -178,3 +178,42 @@ test('imported manual workbook supersedes abandoned generation and edits remain 
   data = await f.read();
   assert.equal(data.assets[0].productionNotes, '后来重新导入的人工修订优先');
 });
+
+test('a saved manual world never bypasses an unsettled original world turn', async (t) => {
+  let worldCalls = 0, reconciliations = 0, settled = false;
+  const f = await setup(t, { worldPorts: {
+    runWorldTurn: async (invocation) => {
+      worldCalls++;
+      const identity = { threadId: 'original-world-thread', turnId: 'original-world-turn', threadMode: 'new_thread' };
+      await invocation.recordInvocationIdentity(identity);
+      return { status: 'unknown', ...identity };
+    },
+    reconcileWorldTurn: async (request) => {
+      reconciliations++;
+      assert.equal(request.threadId, 'original-world-thread');
+      assert.equal(request.turnId, 'original-world-turn');
+      return settled ? { status: 'completed', threadId: request.threadId, turnId: request.turnId,
+        toolCalls: [], output: { genre: '悬疑', content: '原来世界观任务的结果' } }
+        : { status: 'unknown', threadId: request.threadId, turnId: request.turnId };
+    }
+  } });
+  await f.supervisor.startReview({ projectId: f.project.projectId });
+  await f.generate('original-world');
+  const saved = await readProductionContent(f.project.projectRoot);
+  // Reproduce a legacy revision that allowed a manual save while a world turn
+  // was unknown. Recovery must settle that turn before proceeding to notes.
+  saved.world = { genre: '人工题材', text: '人工世界观正文仍然优先。' };
+  await writeProductionContent(f.project.projectRoot, saved);
+  let data = (await f.generate('reconcile-still-unknown')).data;
+  assert.equal(reconciliations, 1);
+  assert.equal(f.noteCalls.length, 0);
+  assert.equal(data.production.canRetry, true);
+  settled = true;
+  data = (await f.generate('reconcile-completed')).data;
+  assert.equal(reconciliations, 2);
+  assert.equal(worldCalls, 1);
+  assert.equal(f.noteCalls.length, 2);
+  assert.ok(f.noteCalls.every((call) => call.content === '人工世界观正文仍然优先。'));
+  assert.equal(data.worldOverview.text, '人工世界观正文仍然优先。');
+  assert.equal(data.production.error, null);
+});

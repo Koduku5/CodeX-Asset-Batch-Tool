@@ -260,6 +260,14 @@ export class WorldOverviewStore {
     });
   }
 
+  async readUnsettledOperation() {
+    await this.#ensureStorage();
+    return withWorldOverviewPublication(this.lockPath, async () => {
+      const transaction = await this.#readTransaction();
+      return transaction ? { operationId: transaction.operationId } : null;
+    });
+  }
+
   async readForOperation({ operationId, sourceFingerprint, sourceSeal, model }) {
     await this.#ensureStorage();
     return withWorldOverviewPublication(this.lockPath, async () => {
