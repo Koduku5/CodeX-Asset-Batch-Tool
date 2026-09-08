@@ -39,6 +39,16 @@ test('review UI renders saved opposing evidence completely without guessing anot
     assert.equal(html.includes('无关同名角色'), false, 'only backend sides enter the comparison');
     assert.equal(html.includes('锁定出图队列'), false);
     assert.equal(html.includes('生成世界观'), false);
+    assert.ok(html.includes('剩余 1 组'));
+    assert.equal(html.includes('选择审核疑点'), false);
+    assert.equal(html.includes('上一组'), false);
+    assert.equal(html.includes('下一组'), false);
+    const multiple = structuredClone(review);
+    multiple.cases.push({ ...multiple.cases[0], caseId: 'second-case' });
+    const multipleHtml = render({ assets, review: multiple });
+    assert.ok(multipleHtml.includes('第 1 组 / 共 2 组'));
+    assert.ok(multipleHtml.includes('上一组'));
+    assert.ok(multipleHtml.includes('下一组'));
     for (const label of ['不同实体', '同一实体、不同造型', '合并为同一造型']) assert.equal((html.match(new RegExp(label, 'g')) ?? []).length, 1);
     assert.equal(html.includes('处理这组关系'), false);
     assert.deepEqual(reviewCaseActions(review, review.cases[0], assets).assign, { type: 'assign_entity', draftAssetId: 'ming', targetDraftAssetId: 'hat' });
