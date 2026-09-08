@@ -1,6 +1,7 @@
 import * as React from "react"
 import { ChevronDown, FileText, MapPin, Shirt, UserRound, type LucideIcon } from "lucide-react"
 import type { Evidence, ReviewSide } from "./production-workbench-types"
+import type { EvidenceReaderKind } from "./production-evidence-reader"
 
 export function EvidenceRows({ items, empty }: { items: Evidence[]; empty: string }) {
   return !items.length ? <p className="text-xs leading-6 text-muted-foreground">{empty}</p> : <div className="max-h-[min(28rem,50dvh)] space-y-3 overflow-y-auto pr-1">
@@ -11,7 +12,7 @@ export function EvidenceRows({ items, empty }: { items: Evidence[]; empty: strin
   </div>
 }
 
-export type EvidenceReadKind = "identity" | "occurrences" | "visual" | "importance"
+export type EvidenceReadKind = EvidenceReaderKind
 export function EvidenceDisclosure({ title, count, icon: Icon, children, onRead }: { title: string; count?: number; icon: LucideIcon; children: React.ReactNode; onRead?: () => void }) {
   if (onRead) return <button type="button" onClick={onRead} className="flex w-full items-center gap-2.5 border-t border-border/70 py-3.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-ring"><Icon className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 break-words font-medium">{title}</span>{count !== undefined && <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] tabular-nums text-muted-foreground">{count} 条</span>}<span className="text-xs text-muted-foreground">阅读</span></button>
   return <details className="group border-t border-border/70">

@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { writeFile } from 'node:fs/promises';
+const { chromium } = await import(pathToFileURL(process.argv[2]).href);
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const page = await browser.newPage({ viewport: { width: 1291, height: 920 } });
+const base = process.env.KA_QUEUE_EDIT_URL || 'http://127.0.0.1:4241';
+const requests = []; page.on('request', (request) => { if (request.url().includes('/api/') && request.method() !== 'GET') requests.push(request.url()); });
+try {
+  const data = (await (await page.request.get(`${base}/api/projects/review-fixture/production-workbench`)).json()).data;
+  const assets = data.assets.filter((asset) => !asset.isReuse).slice(0, 2);
+  await page.goto(`${base}/.scratch/ui-interaction/verification04/workbench.html`);
+  await page.getByRole('button', { name: '出图队列检查编辑', exact: true }).click();
+  await page.getByRole('button', { name: /^完整队列/ }).click();
+  const nav = page.getByRole('navigation', { name: '主体与造型制作清单' });
+  for (const asset of assets) await nav.getByRole('button').filter({ hasText: asset.assetName }).click({ modifiers: ['Shift'] });
+  const cards = assets.map((asset) => page.locator(`[aria-label="${asset.assetName} 资料详情"]`));
+  assert.equal(await cards[0].locator('summary').filter({ hasText: '出场事实' }).count(), 0);
+  await cards[0].getByRole('button', { name: /主体与设定原文/ }).click();
+  const reader = page.getByRole('dialog', { name: '资料阅读与对照', exact: true });
+  await reader.waitFor();
+  for (const asset of assets) {
+    const pane = reader.getByRole('region', { name: `${asset.assetName} 身份与原文正文`, exact: true });
+    for (const evidence of asset.scriptEvidence) assert.ok((await pane.innerText()).includes(evidence.text));
+  }
+  await reader.getByRole('navigation', { name: `${assets[1].assetName} 阅读内容` }).getByRole('button', { name: '重要性依据', exact: true }).click();
+  assert.ok((await reader.getByRole('region', { name: `${assets[1].assetName} 重要性依据正文` }).innerText()).includes(assets[1].importance.reason));
+  await page.screenshot({ path: `${import.meta.dirname}/reader-1291.png` });
+  await reader.getByRole('button', { name: '返回核对', exact: true }).click(); await reader.waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('button', { name: /^取消选择：/ }).count(), 2);
+  for (const card of cards) await card.locator('summary').filter({ hasText: /^制作说明$/ }).click();
+  const handwritten = `${assets[0].productionNotes}\n未保存完整输入，阅读后继续编辑。`;
+  await cards[0].getByRole('textbox', { name: '制作说明', exact: true }).fill(handwritten);
+  await cards[0].getByRole('button', { name: /出场事实/ }).click(); await reader.waitFor();
+  await reader.getByRole('navigation', { name: `${assets[0].assetName} 阅读内容` }).getByRole('button', { name: '制作说明', exact: true }).click();
+  assert.equal((await reader.getByRole('region', { name: `${assets[0].assetName} 制作说明正文`, exact: true }).innerText()).trim(), handwritten);
+  await page.setViewportSize({ width: 600, height: 920 });
+  await reader.getByRole('navigation', { name: '选择阅读对象', exact: true }).getByRole('button', { name: assets[1].assetName, exact: true }).click();
+  assert.equal(await reader.getByRole('region', { name: `${assets[1].assetName} 出场事实正文`, exact: true }).isVisible(), true);
+  await page.screenshot({ path: `${import.meta.dirname}/reader-600.png` });
+  await reader.getByRole('button', { name: '返回核对', exact: true }).click(); await reader.waitFor({ state: 'detached' });
+  assert.equal(await cards[0].getByRole('textbox', { name: '制作说明', exact: true }).inputValue(), handwritten);
+  assert.equal(await page.getByRole('button', { name: /^取消选择：/ }).count(), 2);
+  assert.deepEqual(requests, [], 'reading and selection never mutate');
+  const [saved] = await Promise.all([page.waitForResponse((response) => response.url().endsWith('/production/asset')), cards[0].getByRole('button', { name: '保存制作说明', exact: true }).click()]);
+  assert.equal(saved.status(), 200, await saved.text());
+  const latest = (await (await page.request.get(`${base}/api/projects/review-fixture/production-workbench`)).json()).data;
+  assert.equal(latest.assets.find((asset) => asset.key === assets[0].key).productionNotes, handwritten);
+  assert.equal(latest.assets.find((asset) => asset.key === assets[1].key).productionNotes, assets[1].productionNotes);
+  await writeFile(`${import.meta.dirname}/reader-result.json`, JSON.stringify({ passed: true, pairedSourcePassages: true, mobileSideSwitch: true, closePreservesSelectionAndDraft: true, readerNoWrites: true, exactAssetNoteSaved: true }, null, 2));
+  console.log('queue reader and exact asset note save passed');
+} finally { await browser.close(); }

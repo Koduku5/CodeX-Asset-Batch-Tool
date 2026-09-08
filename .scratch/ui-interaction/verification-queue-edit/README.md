@@ -22,4 +22,6 @@ node .scratch/ui-interaction/verification-queue-edit/check-final.mjs C:/Users/li
 
 另外使用仍运行的 verification06 正式发布隔离项目实测：锁定后的界面没有关系选择入口、改名或改类控件；Shift 点击仍仅能查看。
 
-定向 `npm run typecheck` 与 `node --test tests/production-review-ui.test.mjs tests/production-content-ui.test.mjs` 通过。全文阅读器由另一个提交接入；本次结果不声称验收尚未接入的阅读器。
+定向 `npm run typecheck` 与 `node --test tests/production-review-ui.test.mjs tests/production-content-ui.test.mjs` 通过。新增卡片权限/长文 DOM 契约 `tests/production-queue-card-ui.test.mjs` 通过。
+
+全文阅读器接入后，另运行 `check-reader.mjs`（与上面相同 Playwright 参数）通过：从完整队列入口打开一/两方快照；核对每方全部主体与设定原文；各侧独立切换重要性或说明；600 宽度切换双方；关闭保留两项选择及未保存制作说明；阅读过程没有写请求。随后保存左侧手写说明，真实 PUT 只更新对应 assetKey，右侧说明不变。`reader-1291.png`、`reader-600.png` 与 `reader-result.json` 保存证据。

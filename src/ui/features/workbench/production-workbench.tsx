@@ -11,6 +11,7 @@ import { useProductionReview } from "./use-production-review"
 import { ProductionReviewPanel } from "./production-review-panel"
 import { QueuePairRelationDialog, ReviewActionDialog, type ReviewEditorAction } from "./production-review-actions"
 import { ProductionQueueAssetCard } from "./production-queue-asset-card"
+import { ProductionEvidenceReader, type EvidenceReaderKind, type EvidenceReaderSide } from "./production-evidence-reader"
 export type { ProductionWorkbenchAsset, ProductionWorkbenchData } from "./production-workbench-types"
 
 export function ProductionWorkbench({ projectId, projectName, open, onOpenChange, returnFocusRef, onPublished }: {
@@ -25,6 +26,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   const [edit, setEdit] = React.useState<{ asset: ProductionWorkbenchAsset; initialIds: string[]; initialAction?: ReviewEditorAction; selectable?: boolean } | null>(null)
   const [pairIds, setPairIds] = React.useState<string[]>([])
   const [pairOpen, setPairOpen] = React.useState(false)
+  const [reader, setReader] = React.useState<{ sides: EvidenceReaderSide[]; initialKind: EvidenceReaderKind; initialSideKey: string } | null>(null)
   const initialView = React.useRef(true)
   const [selected, setSelected] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState("")
@@ -38,7 +40,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   }, [data])
   const assets = data?.assets ?? []
   const pairAssets = pairIds.map((key) => assets.find((asset) => asset.key === key)).filter((asset): asset is ProductionWorkbenchAsset => !!asset)
-  React.useEffect(() => { setPairIds([]); setPairOpen(false) }, [projectId, open])
+  React.useEffect(() => { setPairIds([]); setPairOpen(false); setReader(null) }, [projectId, open])
   const visible = assets.filter((asset) => (category === "all" || asset.category === category)
     && (!query.trim() || `${asset.assetName} ${asset.entityName} ${asset.assetId ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
   const totals = new Map<string, number>()
@@ -127,7 +129,8 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
           </nav>
           <div ref={detailPane} className="min-w-0 overflow-y-auto p-4 sm:p-6">
             <div className={pairAssets.length === 2 ? "grid items-start gap-4 lg:grid-cols-2" : "grid gap-4"} aria-label="完整队列资料卡">
-              {(pairAssets.length === 2 ? pairAssets : current ? [current] : []).map((asset) => <ProductionQueueAssetCard key={asset.key} asset={asset} canEdit={!!review?.canEdit} busy={controlsDisabled} mutate={mutate} productionNotes={assetEditor(asset)} />)}
+              {(pairAssets.length === 2 ? pairAssets : current ? [current] : []).map((asset) => <ProductionQueueAssetCard key={asset.key} asset={asset} canEdit={!!review?.canEdit} busy={controlsDisabled} mutate={mutate} productionNotes={assetEditor(asset)} onRead={(initialKind) => setReader({ initialKind, initialSideKey: asset.key,
+                sides: (pairAssets.length === 2 ? pairAssets : [asset]).map((item) => ({ ...item, identityEvidence: item.scriptEvidence, productionNotes: contentDrafts.drafts[`asset:${item.key}`]?.text ?? item.productionNotes })) })} />)}
             </div>
         {review?.canEdit && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-muted/15 px-3 py-2" aria-label="已选关系对象">
           <span className="text-xs text-muted-foreground">{pairAssets.length ? `已选 ${pairAssets.length} / 2` : "按住 Shift 单击选择"}</span>
@@ -146,6 +149,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}><AlertDialogContent className="studio-control-theme dark"><AlertDialogTitle>还有未保存的制作内容</AlertDialogTitle><AlertDialogDescription>返回后，这些未保存的世界观或制作说明修改会丢弃。可以先继续编辑并保存。</AlertDialogDescription><AlertDialogFooter><AlertDialogCancel>继续编辑</AlertDialogCancel><Button variant="destructive" onClick={() => { contentDrafts.discard(); setConfirmDiscard(false); onOpenChange(false) }}>放弃未保存修改并返回</Button></AlertDialogFooter></AlertDialogContent></AlertDialog>
       {edit && review?.canEdit && <ReviewActionDialog asset={edit.asset} assets={assets} review={review} initialIds={edit.initialIds} initialAction={edit.initialAction} selectable={edit.selectable} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setEdit(null)} />}
       {pairOpen && review?.canEdit && pairAssets.length === 2 && <QueuePairRelationDialog assets={[pairAssets[0], pairAssets[1]]} busy={controlsDisabled} mutationError={error} mutate={mutate} onClose={() => setPairOpen(false)} onEditAsset={(asset) => { setPairOpen(false); setEdit({ asset, initialIds: [asset.draftAssetId!], selectable: true }) }} />}
+      {reader && <ProductionEvidenceReader {...reader} includeProduction onClose={() => setReader(null)} />}
     </DialogContent>
   </Dialog>
 }

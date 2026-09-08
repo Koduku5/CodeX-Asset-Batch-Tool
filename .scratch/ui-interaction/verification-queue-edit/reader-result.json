@@ -1,0 +1,8 @@
+{
+  "passed": true,
+  "pairedSourcePassages": true,
+  "mobileSideSwitch": true,
+  "closePreservesSelectionAndDraft": true,
+  "readerNoWrites": true,
+  "exactAssetNoteSaved": true
+}
