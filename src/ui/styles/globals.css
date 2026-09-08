@@ -1255,13 +1255,13 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   color-scheme: light;
   background: linear-gradient(
     125deg,
-    rgb(216 227 255 / 90%) 0%,
-    rgb(226 226 249 / 88%) 48%,
-    rgb(238 219 247 / 88%) 100%
+    #c6cde6 0%,
+    #c9c8de 48%,
+    #d3c2db 100%
   );
   border-color: rgb(162 189 255 / 80%);
-  -webkit-backdrop-filter: blur(24px) saturate(125%);
-  backdrop-filter: blur(24px) saturate(125%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: none;
   color: #181c29;
 }
