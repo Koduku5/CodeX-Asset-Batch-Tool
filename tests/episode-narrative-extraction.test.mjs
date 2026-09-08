@@ -7,7 +7,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import { prepareScreenplaySource } from '../src/server/screenplay-pipeline/source-document.mjs';
 import { extractEpisodeCandidates } from '../src/server/screenplay-pipeline/episode-candidate-extraction.mjs';
 import { readEpisodeCandidateResult, writeEpisodeCandidateResult } from '../src/server/screenplay-pipeline/episode-candidate-store.mjs';
-import { createEpisodeExtractionState, writeEpisodeExtractionState } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
+import { createEpisodeExtractionState, readEpisodeExtractionState, writeEpisodeExtractionState } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
 import { episodeCandidateOutputSchema } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 import { canonicalEpisodeNarrative } from '../src/server/screenplay-pipeline/episode-narrative.mjs';
 import { buildNarrativeInput } from '../src/server/screenplay-pipeline/narrative-project.mjs';
@@ -106,18 +106,36 @@ test('failed narrative exhausts bounded retries and cannot publish a partial suc
   assert.equal(await readEpisodeCandidateResult(args.projectRoot, 1, args.document), null);
 });
 
-test('existing v7 journals retain five mixed-contract tasks when resumed', async (t) => {
+test('unfinished mixed-contract tasks require fresh analysis without starting old model work', async (t) => {
   const args = await fixture(t);
   await writeEpisodeExtractionState(args.projectRoot, createEpisodeExtractionState({
     ...args, schemaVersion: 7
   }), args.document);
-  const calls = [];
-  const result = await extractEpisodeCandidates({ ...args, runCategoryTurn: run(async (input) => {
-    calls.push(input.category); assert.ok(input.schemaId.endsWith('/v7'));
-  }) });
-  assert.equal(calls.length, 5);
-  assert.ok(!calls.includes('narrative'));
-  assert.equal(result.checkpoints.length, 5);
+  await assert.rejects(() => extractEpisodeCandidates({ ...args,
+    runCategoryTurn: () => assert.fail('obsolete unfinished tasks must not run')
+  }), { code: 'EPISODE_EXTRACTION_RESTART_REQUIRED' });
+});
+
+test('published episode recovers after interruption before aggregate journal commit without repeating model work', async (t) => {
+  const args = await fixture(t);
+  await assert.rejects(() => extractEpisodeCandidates({ ...args, runCategoryTurn: run(),
+    commit: async (operation) => {
+      const value = await operation();
+      if (value.status === 'succeeded' && !value.categories) throw new Error('after immutable publication');
+      return value;
+    }
+  }), /after immutable publication/);
+  const before = await readEpisodeExtractionState(args.projectRoot, 1, args.document);
+  assert.ok(before.categories.every((entry) => entry.status === 'succeeded'));
+  assert.equal(before.checkpoints.length, 0, 'publication crash leaves aggregate fields uncommitted');
+  const saved = await readEpisodeCandidateResult(args.projectRoot, 1, args.document);
+  const recovered = await extractEpisodeCandidates({ ...args,
+    runCategoryTurn: () => assert.fail('all six model results are already durable') });
+  assert.deepEqual(recovered, saved);
+  const after = await readEpisodeExtractionState(args.projectRoot, 1, args.document);
+  assert.equal(after.status, 'succeeded');
+  assert.deepEqual(after.checkpoints, saved.checkpoints);
+  assert.deepEqual(after.candidates, saved.candidates);
 });
 
 test('split outputs reject missing occurrences, mixed narrative responsibilities and forged participant evidence', async (t) => {
