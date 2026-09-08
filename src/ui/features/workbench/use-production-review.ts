@@ -52,7 +52,7 @@ export function useProductionReview(projectId: string | null, open: boolean) {
     return () => { requestVersion.current++ }
   }, [projectId, open, refresh])
   React.useEffect(() => {
-    if (!open || data?.production?.phase !== "generating") return
+    if (!open || (data?.production?.phase !== "generating" && data?.production?.lock?.state !== "publishing")) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
@@ -61,7 +61,7 @@ export function useProductionReview(projectId: string | null, open: boolean) {
     }
     timer = setTimeout(() => void poll(), 1500)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [open, data?.production?.phase, refresh])
+  }, [open, data?.production?.phase, data?.production?.lock?.state, refresh])
   const writeProduction: ProductionWrite = async (operation, payload = {}) => {
     if (!projectId || busyRef.current || !data?.production?.revision) return false
     busyRef.current = true; setBusy(true); setError(""); setNotice("")
