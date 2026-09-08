@@ -253,6 +253,35 @@ test('new project public pipeline extracts nested candidates, merges and publish
   assert.deepEqual(await Promise.all(sourceImages.map((id) => readFile(join(currentProject.projectRoot, '.ka/state/gallery/receipts', `${id}.json`)))), sourceReceipts);
   assert.deepEqual((await gallery.readImage({ projectId: project.projectId, imageId: sourceImages[1] })).bytes, historyPng);
   assert.equal((await gallery.listStyles({ projectId: project.projectId })).styles[0].currentImageId, sourceImages[0]);
+
+  // Reject a mismatched stable reference without guessing from the public ID
+  // or replacing the published series season with the legacy bootstrap.
+  const usagePath = join(nextProject.projectRoot, 'cache/screenplay/asset-matching/season-usage.json');
+  const usageBytes = await readFile(usagePath);
+  const invalidUsage = JSON.parse(usageBytes);
+  invalidUsage.assets[1].visualId = invalidUsage.assets[0].visualId;
+  await writeFile(usagePath, JSON.stringify(invalidUsage));
+  const beforeInvalidSync = await library.read(series.seriesId);
+  await assert.rejects(production.sync(next.projectId), { code: 'SERIES_PUBLICATION_MISMATCH' });
+  assert.deepEqual(await library.read(series.seriesId), beforeInvalidSync);
+  await writeFile(usagePath, usageBytes);
+
+  // Before season-local numbering, reviewed visuals omitted origin metadata.
+  // The old published season relationship remains the authority for recovery.
+  const oldLibrary = await library.read(series.seriesId);
+  const oldVisual = oldLibrary.visuals.find((visual) => visual.visualId === sourceVisual.visualId);
+  delete oldVisual.sourceProjectId;
+  delete oldVisual.sourceSeasonNumber;
+  delete oldVisual.sourceAssetId;
+  await writeFile(join(await library.path(series.seriesId), 'library.json'), JSON.stringify(oldLibrary));
+  for (const item of await production.syncAll()) if (item.status === 'rejected') throw item.reason;
+  const recoveredLibrary = await library.read(series.seriesId);
+  const recoveredVisual = recoveredLibrary.visuals.find((visual) => visual.visualId === sourceVisual.visualId);
+  assert.equal(recoveredVisual.sourceProjectId, project.projectId);
+  assert.equal(recoveredVisual.sourceSeasonNumber, 1);
+  assert.equal(recoveredVisual.sourceAssetId, 'CHAR-001-EP1-S01');
+  assert.equal(recoveredLibrary.visuals.length, 2);
+  assert.deepEqual((await gallery.readImage({ projectId: project.projectId, imageId: sourceImages[1] })).bytes, historyPng);
 });
 
 test('evaluation counts pending as unfinished and never inflates accuracy with duplicate IDs', () => {

@@ -9,6 +9,7 @@ import { readCurrentFormalAssets } from './screenplay-pipeline/current-formal-as
 import { runProjectPipelineScript } from './codex-agent/pipeline-bridge.mjs';
 import { createSeriesGalleryService } from './series-gallery-service.mjs';
 import { readGalleryOutputLayout } from '../../engine/scripts/lib/gallery-output-layout.mjs';
+import { readReviewedSeriesProductionUsage, validateReviewedSeriesProduction } from './series-production-reviewed-usage.mjs';
 const canonical = (value) => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;
 const jsonSha256 = (value) => hash(JSON.stringify(canonical(value)));
@@ -47,6 +48,14 @@ export function createSeriesProductionService({ workspace, galleryService,
       if (sourceSettings.seriesId !== project.seriesAssets.seriesId
         || sourceSettings.seasonNumber !== project.seriesAssets.seasonNumber) {
         throw Object.assign(new Error('资产分析所属季已改变，需要重新确认'), { code: 'SERIES_SETTINGS_CHANGED' });
+      }
+      if (usage.reviewedSeal) {
+        const season = validateReviewedSeriesProduction(data, project, usage);
+        if (before !== JSON.stringify(data)) {
+          data.revision++;
+          await writeJsonFileAtomic(join(await library.path(data.seriesId), 'library.json'), data);
+        }
+        return { data, season };
       }
       const previous = data.seasons.find((s) => s.projectId === project.projectId && s.sealId === usage.sourceFingerprint);
       const assets = [];
@@ -172,7 +181,8 @@ export function createSeriesProductionService({ workspace, galleryService,
       await runProjectPipelineScript({ projectRoot: project.projectRoot, softwareScriptsRoot: join(workspace.engineRoot, 'scripts'),
         runtime: 'python', script: 'series_review.py', argumentsList: [], input: JSON.stringify(journal.request), label: '跨季审核恢复' });
     }
-    const usage = await readSeriesJson(project.projectRoot, join(project.projectRoot, 'cache', 'screenplay', 'series-usage.json'));
+    const usage = await readReviewedSeriesProductionUsage(project)
+      ?? await readSeriesJson(project.projectRoot, join(project.projectRoot, 'cache', 'screenplay', 'series-usage.json'));
     if (!usage) return { assets: [], pending: [], needsRegistration: true };
     const formal = await readSeriesFormal(project.projectRoot);
     const currentById = new Map(formal.map((asset) => [asset.assetId, asset]));
@@ -292,7 +302,7 @@ export function createSeriesProductionService({ workspace, galleryService,
       const source = asset.decision === 'reuse' ? visual
         : data.visuals.find((v) => v.visualId === asset.referenceVisualId);
       const image = source?.currentImageMissing ? null : source?.currentImage;
-      if (asset.decision === 'reuse' && !asset.productionNotes && source?.productionNotes) {
+      if (!usage.reviewedSeal && asset.decision === 'reuse' && !asset.productionNotes && source?.productionNotes) {
         asset.productionNotes = source.productionNotes;
         await writeJsonFileAtomic(join(project.projectRoot, 'cache/screenplay/series-usage.json'), usage);
       }
