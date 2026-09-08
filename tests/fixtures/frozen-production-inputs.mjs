@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -64,6 +64,7 @@ export async function frozenProductionFixture(project) {
     const reference = { version: 1, runId, batchConfirmedAt: preset.confirmedAt, batchFingerprint: snapshot.batchFingerprint,
       candidateFingerprint: snapshot.candidateFingerprint, scopeStartCursor: cursor };
     const environment = (s) => ({ KA_IMAGE_QUEUE_SCOPE_B64: encode(s), KA_IMAGE_QUEUE_CANDIDATE_SNAPSHOT_B64: encode(reference) });
+    await rm(storage.promptBranchMatches, { force: true });
     await build(['--api-prompts-env', '--scope-env'], environment(scope));
     const queue = await read(storage.imageQueue);
     const definition = await read(join(assets, '内置imagegen字段.json'));
