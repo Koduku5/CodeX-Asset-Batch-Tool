@@ -20,6 +20,13 @@ const workbench = await call('/__demo/api/projects/review-fixture/production-wor
 assert.ok(workbench.data.assets.some((asset) => asset.assetName.includes('黑帽')));
 assert.ok(workbench.data.assets.some((asset) => asset.assetName.includes('小明')));
 const images = await call('/__demo/api/projects/p/gallery');
+const startup = {};
+for (const resource of ['styles', 'revisions', 'derivation-batches', 'revision-history', 'derivation-presets']) {
+  const result = await call(`/__demo/api/projects/p/gallery/${resource}`);
+  assert.equal(result.ok, true, `${resource} must be available`);
+  assert.ok(result.data, `${resource} must return its real route data`);
+  startup[resource] = 'passed';
+}
 const school = images.data.assets.find((asset) => asset.assetName === '小明（校服）');
 const imported = images.data.assets.find((asset) => asset.assetType === 'external');
 assert.ok(school.versionCount >= 3);
@@ -33,7 +40,7 @@ await assert.rejects(call('/__demo/api/projects/real-project/gallery'), /未接�
 await assert.rejects(call('/__demo/api/projects/review-fixture/production-workbench/production/generate'), /不启动模型/);
 console.log(JSON.stringify({ workbenchAssets: workbench.data.assets.length, galleryAssets: images.data.assets.length,
   schoolVersions: school.versionCount, pendingReviews: school.pendingReviewCount,
-  prompt: detail.data.prompt, importedPromptAvailable: importedDetail.data.promptAvailable, isolated: true }, null, 2));
+  prompt: detail.data.prompt, importedPromptAvailable: importedDetail.data.promptAvailable, startup, isolated: true }, null, 2));
 const current = await lstat(root, { bigint: true });
 assert.equal(dirname(root), temporaryBase);
 assert.ok(!current.isSymbolicLink() && current.ino === identity.ino && current.dev === identity.dev);

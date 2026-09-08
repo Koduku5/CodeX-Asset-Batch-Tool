@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { ensureCurrentProjectLayoutV4 } from '../../src/server/project-storage/current-project-layout.mjs';
 import { createGalleryService } from '../../src/server/gallery-service.mjs';
 import { createGalleryRevisionService } from '../../src/server/gallery-revision-service.mjs';
+import { createGalleryRevisionSupervisor } from '../../src/server/gallery-revision-supervisor.mjs';
 import { writeCurrentFormalAssets } from '../../src/server/screenplay-pipeline/current-formal-assets.mjs';
 import { DEFAULT_TURNAROUND_TEMPLATE } from '../../src/shared/derivation-preset-contract.mjs';
 import { complete, hash, put } from '../../tests/support/gallery-product-fixture.mjs';
@@ -23,7 +24,13 @@ for (const [i,a] of assets.entries()) {
   await put(projectRoot,sourcePath,photos[i]);
   await gallery.registerReceipt({projectId:'p',receipt:{imageId:`img-${hash(a.assetId)}`,assetId:a.assetId,assetKey:`characters:${a.assetId}`,assetType:'characters',assetName:a.assetName,sourcePath,backend:'imported',prompt:`示例生成提示词：小明（${i === 0 ? '校服' : '礼服'}），成年男性，全身站姿，灰色纯净背景；${i === 0 ? '黑色立领校服，袖口银线清晰连续' : '白色礼服，衣领与袖口整齐'}。保留身份与服装细节，柔和均匀光照。`,promptSource:'exact',inputFingerprint:hash(a.assetId)}});
 }
-const revisions=createGalleryRevisionService({galleryService:gallery,resolveProjectRoot,materializeProjectRuntime:async()=>{},readPresetState:async()=>({activePresetId:'default',presets:[{id:'default',derivationPresets:[DEFAULT_TURNAROUND_TEMPLATE]}]})});
+// Status only: no start, reconciliation timer, or model executor is installed.
+const supervisor = createGalleryRevisionSupervisor({
+  resolveProjectRoot: async (projectId) => ({ rootPath: await resolveProjectRoot(projectId) }),
+  scanProjects: async () => [{ rootPath: projectRoot, metadata: { projectId: 'p' } }],
+  canDispatchGallery: () => false, canDispatchDerivation: () => false,
+});
+const revisions=createGalleryRevisionService({galleryService:gallery,supervisor,resolveProjectRoot,materializeProjectRuntime:async()=>{},readPresetState:async()=>({activePresetId:'default',presets:[{id:'default',derivationPresets:[DEFAULT_TURNAROUND_TEMPLATE]}]})});
 const mainId=`img-${hash(assets[0].assetId)}`;
 const repair=await revisions.createBatch({projectId:'p',imageIds:[mainId],instruction:'修正衣领，保留原服装',requestId:'1'.repeat(32)});
 await complete({root:projectRoot,gallery},repair,photos[1]);

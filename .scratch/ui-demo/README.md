@@ -20,3 +20,5 @@
 补充：在进程环境中删除 `KA_PYTHON_RUNTIME` 后重新运行同一真实 fixture 检查，仍通过上述全部断言（`.local/ui-demo-no-python-env.log`）。样例初始化、图库与审核读取无需预置该变量；这不等于证明用户机器没有 Python，也未宣称 Excel 发布无需相应运行时。
 
 开发入口固定占 24px，注入的开发样式同步扣减 `.command-root` 高度。演示 main 使用固定视口高度的 flex 布局，header 与通知不收缩，图库容器占剩余高度并设 min-height:0；避免标题与 workspace 图库高度叠加产生外层溢出。上述改动后 typecheck 再次通过。
+
+实际浏览发现并修正：返修批次读取缺少 supervisor 返回 503，现注入仅解析隔离项目的状态 supervisor（禁止派发，不启动执行器）。检查增加图库 styles、revisions、derivation-batches、revision-history、derivation-presets 五个启动/审核/预设 GET，全部经真实 route 返回成功；仍未设置 KA_PYTHON_RUNTIME，日志 `.local/ui-demo-startup-check.log`。演示 workspace 的 onOpenChange 与正式 GalleryLauncher 一致保持空操作，仅显式返回按钮退出，避免详情 portal 打开时误退首页。后者等待浏览代理重验，不以接口检查代替焦点操作。

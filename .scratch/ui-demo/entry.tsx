@@ -10,7 +10,7 @@ import '../../src/ui/styles/globals.css'
 const adapter = new GalleryAdapter({ bridge: null, baseUrl: '/__demo' })
 function Gallery({ notify, back }: { notify: (message: string) => void; back: () => void }) {
   const revisions = useGalleryRevisionBatches({ adapter, notify, open: true, projectId: 'p' })
-  return <GalleryDialog presentation="workspace" open onOpenChange={back} onReturnToMonitor={back}
+  return <GalleryDialog presentation="workspace" open onOpenChange={() => {}} onReturnToMonitor={back}
     adapter={adapter} projectId="p" projectName="小明 · 图库演示" revisions={revisions} notify={notify} />
 }
 function Demo() {
