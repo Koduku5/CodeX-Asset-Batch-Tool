@@ -12,6 +12,7 @@ function BatchDetail({ batch, derivations, retry, retrying }: {
   batch: GalleryProgressBatch; derivations?: DerivationState; retry?: (batch: GalleryRevisionBatchStatus) => void; retrying?: ReadonlySet<string>
 }) {
   const runtime = batch.runtime
+  const message = batch.demand ? batch.demand.execution?.message : runtime?.recovery.message || runtime?.message
   return <li className="space-y-2 rounded-md border bg-background p-3 text-xs">
     <div className="flex flex-wrap items-center gap-2">
       <strong>{batch.lane === 'gallery-derivation' ? '衍生' : runtime?.kind === 'prompt_redraw' ? 'Prompt 重绘' : '图片返修'}</strong>
@@ -19,11 +20,10 @@ function BatchDetail({ batch, derivations, retry, retrying }: {
       <span className="text-muted-foreground">{new Date(batch.updatedAt).toLocaleString()}</span>
       <span className="ml-auto tabular-nums">完成 {batch.completed}/{batch.total}{batch.failed ? ` · 失败 ${batch.failed}` : ''}</span>
     </div>
-    {runtime && <p className="break-words text-muted-foreground">
-      {runtime.recovery.message || runtime.message}
-      {batch.demand && runtime.runtimeStatus !== batch.status ? ` · ${GALLERY_RUNTIME_LABELS[runtime.runtimeStatus]}` : ''}
-      {runtime.queuePosition ? ` · 队列第 ${runtime.queuePosition} 位` : ''}
-      {runtime.capacity ? ` · 可用容量 ${runtime.capacity.available}/${runtime.capacity.effective}${runtime.capacity.cooldownUntil ? ' · 账号容量冷却中' : ''}` : ''}
+    {(message || runtime?.capacity) && <p className="break-words text-muted-foreground">
+      {message}
+      {runtime?.queuePosition && !['completed', 'completed_with_failures', 'cancelled'].includes(batch.status) ? ` · 队列第 ${runtime.queuePosition} 位` : ''}
+      {runtime?.capacity ? ` · 可用容量 ${runtime.capacity.available}/${runtime.capacity.effective}${runtime.capacity.cooldownUntil ? ' · 账号容量冷却中' : ''}` : ''}
     </p>}
     {runtime?.canRetryPreparation && retry && <Button size="sm" variant="outline" disabled={retrying?.has(runtime.batchId)} onClick={() => retry(runtime)}>
       重新准备失败项（{runtime.preparationFailed}）</Button>}
