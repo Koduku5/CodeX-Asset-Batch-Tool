@@ -5,8 +5,12 @@ import { dirname, join } from 'node:path';
 import { fail } from './errors.mjs';
 import { assertSafePath, ensureSafeDirectory } from './path-safety.mjs';
 import { mapWithConcurrency } from './async-pool.mjs';
+import { fileIdentity, sameFileIdentity } from './publication-identity.mjs';
 
 const jsonText = (value) => `${JSON.stringify(value, null, 2)}\n`;
+const RENAME_RETRY_DELAYS_MS = Object.freeze([15, 30, 60]);
+const RENAME_RETRY_CODES = new Set(['EACCES', 'EBUSY', 'EPERM']);
+const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const WINDOWS_DIRECTORY_SYNC_ERRORS = new Set([
   'EACCES', 'EBADF', 'EINVAL', 'EISDIR', 'ENOTSUP', 'EPERM'
@@ -55,12 +59,14 @@ const writeDurableTemporary = async (target, text, operations) => {
 const assertWritableTarget = async (projectRoot, target, beforeWrite, operations) => {
   await ensureSafeDirectory(projectRoot, dirname(target), { beforeCreate: beforeWrite });
   try {
-    const info = await operations.lstat(target);
+    const info = await operations.lstat(target, { bigint: true });
     if (!info.isFile() || info.isSymbolicLink()) {
       fail('GALLERY_PATH_UNSAFE', '图库数据目标不是安全文件', { status: 409 });
     }
+    return fileIdentity(info);
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
+    return null;
   }
 };
 
@@ -68,17 +74,38 @@ export const writeJsonAtomic = async (
   projectRoot,
   target,
   value,
-  { beforeWrite = null, operations: operationOverrides = null } = {}
+  {
+    beforeWrite = null,
+    operations: operationOverrides = null,
+    platform = process.platform,
+    waitForRetry = wait,
+  } = {}
 ) => {
   const operations = persistenceOperations(operationOverrides);
-  await assertWritableTarget(projectRoot, target, beforeWrite, operations);
+  const targetIdentity = await assertWritableTarget(projectRoot, target, beforeWrite, operations);
   const temporary = join(dirname(target), `.${randomUUID()}.tmp`);
   try {
     if (beforeWrite) await beforeWrite();
     await writeDurableTemporary(temporary, jsonText(value), operations);
-    await assertSafePath(projectRoot, temporary, { type: 'file' });
-    if (beforeWrite) await beforeWrite();
-    await operations.rename(temporary, target);
+    const temporaryIdentity = fileIdentity(await operations.lstat(temporary, { bigint: true }));
+    for (let attempt = 0; ; attempt += 1) {
+      const currentTarget = await assertWritableTarget(projectRoot, target, beforeWrite, operations);
+      await assertSafePath(projectRoot, temporary, { type: 'file' });
+      if ((targetIdentity === null ? currentTarget !== null : !sameFileIdentity(targetIdentity, currentTarget))
+        || !sameFileIdentity(temporaryIdentity, fileIdentity(await operations.lstat(temporary, { bigint: true })))) {
+        fail('GALLERY_PATH_UNSAFE', '图库原子写入的目标或临时文件身份发生变化', { status: 409 });
+      }
+      if (beforeWrite) await beforeWrite();
+      try {
+        await operations.rename(temporary, target);
+        break;
+      } catch (error) {
+        if (platform !== 'win32' || !RENAME_RETRY_CODES.has(error?.code)
+          || attempt >= RENAME_RETRY_DELAYS_MS.length) throw error;
+        // Reuse the already-synced temporary; revalidate ownership on each attempt.
+        await waitForRetry(RENAME_RETRY_DELAYS_MS[attempt]);
+      }
+    }
     await assertSafePath(projectRoot, target, { type: 'file' });
     await operations.syncDirectory(dirname(target));
   } finally {
