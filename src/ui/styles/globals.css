@@ -1222,73 +1222,105 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
     var(--command-shell-bg);
 }
 #prompt-studio-drawer .prompt-template-panel {
-  --background: #141414;
-  --foreground: var(--command-text);
-  --card-foreground: var(--command-text);
+  container-type: inline-size;
+  --background: #242428;
+  --foreground: #e5e5e9;
+  --card-foreground: #e5e5e9;
+  --primary: #9bb6ee;
+  --primary-foreground: #20242c;
+  --ring: #9bb6ee;
   --muted: #303030;
-  --muted-foreground: #a3a3a8;
-  --accent: #333333;
-  background:
-    linear-gradient(145deg, rgb(82 39 255 / 5%), transparent 36%),
-    #141414;
+  --muted-foreground: #b2b2bd;
+  --accent: #45454d;
+  --command-text: #e5e5e9;
+  --command-muted: #b2b2bd;
+  --command-line: #45454b;
+  --command-line-strong: #656571;
+  --command-panel-bg: #303034;
+  --command-panel-strong: #3c3c41;
+  --command-panel-muted: #45454d;
+  background: #242428;
   box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
 }
+#prompt-studio-drawer[data-active-tab="templates"] {
+  background:
+    radial-gradient(ellipse 65% 45% at 60% 0%, rgb(82 39 255 / 7%), transparent 75%),
+    #19191d;
+}
+#prompt-studio-drawer[data-active-tab="templates"] [role="tablist"] {
+  border-color: #575760;
+  background: #3f3f46;
+}
+#prompt-studio-drawer[data-active-tab="templates"] [role="tablist"] > [aria-hidden="true"] {
+  background: #dce0e8;
+}
+#prompt-studio-drawer[data-active-tab="templates"] [role="tab"] {
+  color: #e0e0e5;
+}
+#prompt-studio-drawer[data-active-tab="templates"] [role="tab"][aria-selected="true"] {
+  color: #242428;
+}
 #prompt-studio-drawer .prompt-template-panel details {
-  background: #303030;
+  background: #333333;
+}
+#prompt-studio-drawer .prompt-template-panel [aria-label="基础提示词级联选择"] {
+  width: min(42rem, 100cqw);
 }
 #prompt-studio-drawer .prompt-template-fields > .prompt-template-inner {
-  --command-line: #d9dfe9;
-  --command-line-strong: #b9c4d3;
-  --command-text: #111;
-  --command-muted: #657185;
-  color-scheme: light;
-  background: #fff;
-  color: #111;
+  color-scheme: dark;
+  border-color: #48484e;
+  background: #333333;
+  color: #dedee3;
 }
 #prompt-studio-drawer .prompt-template-panel textarea {
-  background: transparent;
-  color: #111;
+  background: #3c3c41;
+  color: #dedee3;
+}
+#prompt-studio-drawer .prompt-template-panel textarea:is(:hover, :focus-visible) {
+  background: #45454b;
 }
 #prompt-studio-drawer .prompt-template-panel .template-action-light {
-  border-color: #d4dbe5;
-  background: #fff;
-  color: #111;
+  border-color: #5b5b65;
+  background: #44444b;
+  color: #e5e5e9;
 }
 #prompt-studio-drawer .prompt-template-panel .template-action-light:hover {
-  border-color: #b9c4d3;
-  background: #f8fafc;
+  border-color: #70707b;
+  background: #515159;
 }
 #prompt-studio-drawer .prompt-template-panel .template-action-primary {
-  border-color: #2563eb;
-  background: #2563eb;
+  border-color: #6282b6;
+  background: #48689c;
   color: #fff;
 }
 #prompt-studio-drawer .prompt-template-panel .template-action-primary:hover {
-  border-color: #1d4ed8;
-  background: #1d4ed8;
+  border-color: #87a5d4;
+  background: #5575a9;
 }
 #prompt-studio-drawer .prompt-template-panel .template-action-primary svg {
   color: inherit;
 }
 #prompt-studio-drawer .template-field-count {
-  border-color: #fff;
+  border-color: #666671;
+  background: #3c3c41;
+  color: #c6c6d0;
 }
 #prompt-studio-drawer .prompt-template-fields label {
-  color: #111;
+  color: #9bb6ee;
 }
 #prompt-studio-drawer .prompt-template-fields label > span:first-child {
-  color: #2563eb;
+  color: #9bb6ee;
   font-weight: 700;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radiogroup"] {
-  border-color: #d4d4d4;
-  background: #fff;
+  border-color: #62626b;
+  background: #44444b;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radiogroup"] > span[aria-hidden="true"] {
-  background: #2563eb;
+  background: #5874a7;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radio"] {
-  color: #111;
+  color: #d0d0d8;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radio"][aria-checked="true"] {
   color: #fff;
