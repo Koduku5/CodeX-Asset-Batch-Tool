@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "deleteSubject": "黑帽男子（黑色校服）",
+  "failureWindowRetained": true,
+  "actualDeletes": 1,
+  "undo": 1,
+  "counterpartUnchanged": true,
+  "evidenceRestored": true,
+  "errors": []
+}
