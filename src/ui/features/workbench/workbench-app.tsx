@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import type { JsonRecord } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 import { useBuiltinGenerationRun } from "@/features/generation/progress/use-builtin-generation-run"
-import { PendingAssetDialog } from "@/features/pending-assets/pending-asset-dialog"
+import { useWorkbenchPendingAssets } from "@/features/workbench/use-workbench-pending-assets"
 import { ExternalAssetWorkbookRegistrationControls } from "@/features/workbench/external-asset-workbook-registration"
 import { galleryAdapter, workspaceAdapter } from "@/features/workbench/workbench-adapters"
 import { useWorkbenchAssetCompletion } from "@/features/workbench/use-workbench-asset-completion"
@@ -35,7 +35,6 @@ import { WorkbenchProjectHeading } from "@/features/workbench/workbench-primitiv
 import { WorkbenchProjectDialogs } from "@/features/workbench/workbench-project-dialogs"
 import { useMultiSeasonProjects } from "@/features/workbench/use-multi-season-projects"
 import { MultiSeasonProjectDialogs, MultiSeasonOverview } from "@/features/workbench/multi-season-project-dialogs"
-import { PendingAssetBanner } from "@/features/workbench/pending-asset-banner"
 import { WorkbenchRuntimeControls } from "@/features/workbench/workbench-runtime-controls"
 import { ScreenplayPipelinePanel } from "@/features/workbench/screenplay-pipeline-panel"
 import { useWorkbenchQuickImports } from "@/features/workbench/use-workbench-quick-imports"
@@ -48,12 +47,10 @@ export default function App() {
     motionMode, notify, reducedMotion, setDrawerTab,
     setStudioOpen, setToast, toast, toggleMotion,
   } = useWorkbenchShell()
-  const [pendingAssetDialogOpen, setPendingAssetDialogOpen] = React.useState(false)
   const [queueWorkbenchOpen, setQueueWorkbenchOpen] = React.useState(false)
   const queueWorkbenchTrigger = React.useRef<HTMLButtonElement>(null)
   const [busyAction, setBusyAction] = React.useState<string | null>(null)
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
-  const promptedPendingStates = React.useRef(new Set<string>())
 
   const {
     activeProject, activeProjectId, createProject, createProjectFromScreenplay,
@@ -115,9 +112,6 @@ export default function App() {
     void refreshCodexRuntimeConfig()
   }, [checkCodexStatus, refreshCodexRuntimeConfig])
 
-  React.useEffect(() => {
-    setPendingAssetDialogOpen(false)
-  }, [activeTask?.taskId])
   React.useEffect(() => { setQueueWorkbenchOpen(false) }, [activeProjectId])
 
   const {
@@ -215,21 +209,16 @@ export default function App() {
       ? "loading"
       : assetCompletion.status
 
-  React.useEffect(() => {
-    if (!activeProjectId || drawerOpen) return
-    if (pendingAssetCount === 0) {
-      promptedPendingStates.current.delete(activeProjectId)
-      return
-    }
-    if (!pendingAssetsReady || monitoredProjectBusy || promptedPendingStates.current.has(activeProjectId)) return
-    promptedPendingStates.current.add(activeProjectId)
-    setPendingAssetDialogOpen(true)
-  }, [activeProjectId, drawerOpen, monitoredProjectBusy, pendingAssetCount, pendingAssetsReady])
-
   const multi = useMultiSeasonProjects({ activeProjectId, projects, projectBusy: monitoredProjectBusy,
     refreshProjects, selectProject, openDestination, notify })
   const parentSelected = Boolean(multi.selectedGroupId && multi.activeGroup)
   const showWorkspace = !parentSelected && !multi.pending
+  const pendingAssets = useWorkbenchPendingAssets({
+    activeProjectId, activeTaskId: activeTask?.taskId, drawerOpen,
+    count: pendingAssetCount, ready: pendingAssetsReady, projectAvailable: Boolean(activeProject),
+    projectBusy, monitoredProjectBusy, showWorkspace,
+    refreshProject: refreshActiveProjectState, refreshAssets: assetCompletion.refresh, notify,
+  })
   const deleteTarget = parentSelected ? multi.activeGroup!.name
     : multi.activeSeason ? `${multi.activeGroup!.name} / 第 ${multi.activeSeason.seasonNumber} 季` : activeProject?.displayName ?? ''
 
@@ -313,11 +302,7 @@ export default function App() {
                 </>}
               />
 
-              <PendingAssetBanner
-                count={pendingAssetCount}
-                projectAvailable={Boolean(activeProject)}
-                open={() => setPendingAssetDialogOpen(true)}
-              />
+              {pendingAssets.banner}
 
               <WorkbenchPipelineOverview
                 studio={{
@@ -466,17 +451,7 @@ export default function App() {
           validationErrors={externalAssetWorkbookValidationErrors}
           onValidationDialogOpenChange={(open) => { if (!open) clearValidationErrors() }}
         />
-        <PendingAssetDialog
-          open={showWorkspace && pendingAssetDialogOpen}
-          onOpenChange={setPendingAssetDialogOpen}
-          projectId={activeProjectId}
-          projectBusy={projectBusy}
-          onCommitted={() => {
-            void refreshActiveProjectState()
-            void assetCompletion.refresh()
-          }}
-          notify={notify}
-        />
+        {pendingAssets.dialog}
         <ProductionWorkbench projectId={activeProjectId} projectName={multi.title || null} open={showWorkspace && queueWorkbenchOpen} onOpenChange={setQueueWorkbenchOpen} returnFocusRef={queueWorkbenchTrigger} onPublished={() => { void refreshActiveProjectState().then(() => screenplayRuntime.pipelineRef.current?.refreshStatus()) }} />
         <WorkbenchProjectDialogs
           studio={{
