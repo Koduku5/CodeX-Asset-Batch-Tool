@@ -13,6 +13,7 @@ import { migrateSeasonProject } from '../src/server/season-migration.mjs';
 import { preflightSeasonMigration } from '../src/server/season-migration-preflight.mjs';
 import { readSeasonAdoptedImages } from '../engine/scripts/lib/season-adopted-images.mjs';
 import { buildImageQueueItems } from '../engine/scripts/lib/image_queue_item_builder.mjs';
+import { makeGenerationGalleryReceipt } from '../engine/scripts/lib/image-job/gallery-receipt.mjs';
 import { resolve } from 'node:path';
 import { deriveWorkbenchAssetCompletion, loadWorkbenchGallerySelection } from '../src/ui/services/workbench-asset-completion.mjs';
 
@@ -467,6 +468,26 @@ test('formal new visual uses immutable reference in normal production without te
   assert.equal((await service.sync('s2')).assets[0].status, 'final');
   await service.assertApiGenerationReady('s2');
   assert.equal((await library.read(series.seriesId)).visuals.find((v) => v.visualId === newVisual).provisional, false);
+  const originalMain = (await realGallery.list({ projectId: 's2' })).assets[0].currentImageId;
+  const remake = (await buildImageQueueItems({ ...queueInput,
+    selectedBuiltinBatch: { enabledSheets: [], completionPolicy: 'rebuild', confirmedAt: '2026-09-08T00:00:00.000Z' } })).items[0];
+  assert.match(remake.outputPath, /重建版本/u);
+  await mkdir(join(projects[1].projectRoot, remake.outputPath, '..'), { recursive: true });
+  await writeFile(join(projects[1].projectRoot, remake.outputPath), PNG);
+  const remakeReceipt = makeGenerationGalleryReceipt({ item: remake,
+    outputSnapshot: { path: remake.outputPath, size: PNG.length, sha256: hash(PNG), width: 1, height: 1, mtimeMs: Date.now() },
+    usedPrompt: remake.prompt, backend: 'builtin', generationIdentity: '44444444-4444-4444-8444-444444444444' });
+  await realGallery.registerReceipt({ projectId: 's2', receipt: remakeReceipt });
+  const remade = (await realGallery.list({ projectId: 's2' })).assets[0];
+  assert.equal(remade.currentImageId, originalMain, 'an existing adopted primary is retained until candidate adoption');
+  assert.equal(remade.versions.length, 2);
+  // A new reference resolution must preserve both current and candidate history.
+  const usagePath = join(projects[1].projectRoot, 'cache/screenplay/series-usage.json');
+  const editedUsage = JSON.parse(await readFile(usagePath, 'utf8'));
+  editedUsage.assets[0].referenceVisualId = '';
+  await writeJson(usagePath, editedUsage);
+  await service.sync('s2');
+  assert.equal((await realGallery.list({ projectId: 's2' })).assets[0].versions.length, 2);
   await writeUsage(3, { ...base, assetId: newId, assetName: '小明（礼服）' },
     { decision: 'reuse', historicalEntityId: entityId, visualId: newVisual, referenceVisualId: '' });
   const third = (await service.sync('s3')).assets[0];

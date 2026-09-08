@@ -404,5 +404,10 @@ def validate_new_api_queue_items(
                                   "references": item["references"], "referenceSnapshots": item["referenceSnapshots"]})
             input_payload["prompt"] = saved_prompt
             expected_input_fingerprint = json_fingerprint(input_payload)
-        if clean_text(item.get("inputFingerprint")) != expected_input_fingerprint:
+        # The current builder appends prompt after the stable asset payload;
+        # older frozen API queues serialized prompt before routeFingerprint.
+        # Both fingerprints bind the same fields, so preserve legacy replay.
+        current_payload = {key: value for key, value in input_payload.items() if key != "prompt"}
+        current_payload["prompt"] = item.get("prompt")
+        if clean_text(item.get("inputFingerprint")) not in {expected_input_fingerprint, json_fingerprint(current_payload)}:
             raise SystemExit(f"API 队列输入指纹无效：{item.get('key', '未知任务')}")

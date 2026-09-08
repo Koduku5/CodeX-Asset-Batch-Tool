@@ -10,10 +10,23 @@ import { formalProductionFingerprint, formalReferenceInstruction } from '../engi
 import { makeBuiltinPromptSpec, sha256 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import { COMPILED_LEGACY_PROMPT_DEFINITION } from '../engine/scripts/lib/pipeline-runtime/prompt-context.mjs';
 import { makeApiRouteFingerprints } from '../engine/scripts/lib/image_queue_prompt_builder.mjs';
+import { reviewedFormalReference } from '../src/server/gallery/modern-formal-identity.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const run = promisify(execFile);
 const writeJson = async (target, data) => { await mkdir(join(target, '..'), { recursive: true }); await writeFile(target, JSON.stringify(data)); };
+
+test('reviewed new visual only resolves a unique default of its confirmed historical entity', () => {
+  const identity = { decision: 'new', entityId: 'confirmed-person' };
+  const visual = { entityId: identity.entityId, visualId: 'base-visual', isDefault: true };
+  assert.deepEqual(reviewedFormalReference(identity, { visuals: [visual] }), { referenceVisualId: 'base-visual', referenceUnresolved: false });
+  for (const visuals of [[], [{ ...visual, entityId: 'same-name-other-person' }], [{ ...visual, isDefault: false }],
+    [{ ...visual, retired: true }], [visual, { ...visual, visualId: 'other-default' }]]) {
+    assert.deepEqual(reviewedFormalReference(identity, { visuals }), { referenceVisualId: null, referenceUnresolved: true });
+  }
+  assert.deepEqual(reviewedFormalReference({ decision: 'reuse', entityId: identity.entityId }, { visuals: [visual] }), {});
+  assert.deepEqual(reviewedFormalReference({ decision: 'new', entityId: '' }, { visuals: [visual] }), {});
+});
 
 const setup = async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'formal-reference-'));
@@ -38,7 +51,9 @@ const setup = async (t) => {
 
 test('formal reference is present in both API contract and the finalized builtin input fields', async (t) => {
   const { root, reference, options } = await setup(t);
-  const { items } = await buildImageQueueItems(options);
+  const plain = { ...options.recordsBySheet.get('角色')[0], assetId: 'CHAR-002-EP4-S02', assetName: '普通新资产' };
+  const { items } = await buildImageQueueItems({ ...options,
+    recordsBySheet: new Map([['角色', [...options.recordsBySheet.get('角色'), plain]]]) });
   const item = items[0];
   assert.deepEqual(item.references, [reference.path]);
   assert.deepEqual(await readFile(join(root, item.references[0])), PNG);

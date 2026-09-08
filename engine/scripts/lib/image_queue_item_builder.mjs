@@ -432,6 +432,7 @@ export async function buildImageQueueItems({
           outputPath: relativeOutputPath,
           assetFingerprint,
           assetInputFingerprint: sha256(JSON.stringify(assetInputPayload)),
+          ...(rebuildEpoch ? { generationEpoch: rebuildEpoch } : {}),
           ...(conditionAssignment
             ? {
                 selectedConditionModuleIds: [...conditionAssignment.selectedConditionModuleIds],

@@ -216,6 +216,13 @@ export function createSeriesProductionService({ workspace, galleryService,
     for (const [assetId, old] of Object.entries(document.assets)) {
       const replacement = usage.assets.find((asset) => asset.assetId === assetId);
       if (replacement && old.decision === replacement.decision && old.referenceVisualId === (replacement.referenceVisualId || null)) continue;
+      // Choosing a production reference does not redefine or erase the target's
+      // already produced image history. In particular, upgrading the modern
+      // projection must not delete images merely because it now exposes a base.
+      if (replacement?.decision === 'new' && old.decision === 'new') {
+        old.referenceVisualId = replacement.referenceVisualId || null;
+        continue;
+      }
       const displayed = gallery.assets.find((asset) => asset.assetId === assetId);
       if (displayed?.currentImageId) await galleryService.deleteImages({ projectId, imageId: displayed.currentImageId, scope: 'asset' });
       delete document.assets[assetId];

@@ -84,7 +84,7 @@ export const makeGenerationGalleryReceipt = ({
     parentImageId: null,
     backend,
     originKind: "generation",
-    status: "current",
+    status: item.generationEpoch ? "pending_review" : "current",
     outputPath: item.outputPath,
     usedPrompt,
     promptSource: "exact",

@@ -10,6 +10,14 @@ import { fail } from './errors.mjs';
 
 const stableStyleId = (...parts) => `style-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`;
 
+export const reviewedFormalReference = (identity, frozenSnapshot) => {
+  if (identity?.decision !== 'new' || !identity.entityId) return {};
+  const defaults = (frozenSnapshot?.visuals ?? []).filter((item) =>
+    item.entityId === identity.entityId && item.isDefault === true && !item.retired);
+  return { referenceVisualId: defaults.length === 1 ? defaults[0].visualId : null,
+    referenceUnresolved: defaults.length !== 1 };
+};
+
 // Modern reviewed seals are authoritative without the legacy engine's usage
 // export. Project their stable identities; public numbering is only a binding.
 export async function readModernFormalIdentity(context, cacheRoot) {
@@ -28,9 +36,6 @@ export async function readModernFormalIdentity(context, cacheRoot) {
   return { version: 1, settings: frozen?.settings, assets: seal.assets.map((asset) => {
     const reviewed = draft.assets.find((item) => item.draftAssetId === asset.draftAssetId);
     const identity = reviewed?.identity;
-    const defaults = identity?.decision === 'new' && identity.entityId
-      ? (frozen?.snapshot?.visuals ?? []).filter((item) => item.entityId === identity.entityId && item.isDefault && !item.retired)
-      : [];
     const candidate = byCandidate.get(identity?.identityCandidateId ?? asset.candidateIds[0]);
     if (!reviewed || !candidate) fail('GALLERY_IDENTITY_INVALID', '正式资产缺少其已确认的来源身份', { status: 409 });
     const usage = seasonUsage?.assets.find((item) => item.assetId === asset.assetId);
@@ -54,10 +59,7 @@ export async function readModernFormalIdentity(context, cacheRoot) {
       visualId: usage?.visualId || identity?.visualId || null,
       entityName: candidate.entity?.name ?? candidate.proposedName,
       decision: identity?.decision ?? 'new', isDefault: false,
-      ...(identity?.decision === 'new' && identity.entityId ? {
-        referenceVisualId: defaults.length === 1 ? defaults[0].visualId : null,
-        referenceUnresolved: defaults.length !== 1,
-      } : {}),
+      ...reviewedFormalReference(identity, frozen?.snapshot),
       ...(creationSource ? { creationSource } : {}), ...(firstFormalBinding ? { firstFormalBinding } : {}) };
   }) };
 }
