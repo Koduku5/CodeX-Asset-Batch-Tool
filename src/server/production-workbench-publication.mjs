@@ -13,7 +13,7 @@ import { sealIdentityReviewUnderOwner } from './screenplay-pipeline/identity-rev
 import { inspectScreenplayPipelineState } from './screenplay-pipeline/state-store.mjs';
 import { preflightSeriesSeal, publishSeriesSeal, withSeriesSeal } from './screenplay-pipeline/series-run.mjs';
 import { productionDigest, productionError, productionRoot } from './production-workbench-storage.mjs';
-import { withWorldOverviewPublication } from './screenplay-pipeline/merge-lock-execution.mjs';
+import { withCurrentProductionCommit, withWorldOverviewPublication } from './screenplay-pipeline/merge-lock-execution.mjs';
 import { SeriesAssetLibrary, normalizeSeriesSettings, withSeriesPublication } from './series-assets.mjs';
 import { readReviewedSeriesProductionUsage, validateReviewedSeriesProduction } from './series-production-reviewed-usage.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
@@ -151,6 +151,7 @@ export async function publishReviewedProduction({ project, workspace, snapshot, 
   const publicationReceipt = { ...result, worldOverviewSha256: sha(worldBytes), scopeSha256: sha(bytes(scope)) };
   const targets = [storage.formalAssets, storage.worldOverview, workbookPath, storage.workbookScope, receiptPath];
   for (const target of targets) await assertSafeOutputPath(root, target);
+  return withCurrentProductionCommit(root, async () => {
   const before = await Promise.all(targets.map(readStableFileSnapshot));
   if ((before[0].sha256 ?? null) !== snapshot.formalRevision) {
     throw productionError('PRODUCTION_PUBLICATION_CONFLICT', '正式资料已经被另一项操作修改，已停止发布');
@@ -170,4 +171,5 @@ export async function publishReviewedProduction({ project, workspace, snapshot, 
       })) }));
   await maybeFault('after_publication_commit');
   return result;
+  });
 }

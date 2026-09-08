@@ -25,7 +25,7 @@ Per-episode entities and their distinct visual forms, including verbatim Script 
 **参考图片**:
 一次返修或衍生明确使用的具体图片版本，可以来自造型主图、三视图等补充图片，也可以是从历史中选定的有效版本。参考来源说明依据哪张图片制作，不表示新产物属于来源图片的返修历史。
 
-**返修审核模式（规划中）**:
+**返修审核模式**:
 将图库大图详情中的历史版本集中展开的浏览与操作模式，主要操作为采用和删除，也能针对眼前版本继续返修。采用的图片成为对应当前图片，未删除的其他版本仍属于原资产的历史；以资产名、造型和稳定返修序号辨认各次结果。
 
 **系列资产库**:
@@ -37,7 +37,7 @@ Per-episode entities and their distinct visual forms, including verbatim Script 
 **系列图库**:
 同一系列历季已登记造型的浏览范围，不表示每一季都使用或保存了其中全部图片。
 
-**图库导出（规划中）**:
+**图库导出**:
 将当前图库的主图和衍生产物整理成可交付的图片文件集，按项目名称及资产类别分文件夹，文件名暂按“ID＋名称”，与本季图库和资产表编号对应。衍生产物在名称后追加用途，如“CHAR-001-EP1-S01_小明（校服）-三视图”。
 
 **本季使用清单**:
@@ -61,13 +61,13 @@ Per-episode entities and their distinct visual forms, including verbatim Script 
 **参考造型**:
 为目标造型提供身份、形体或画风依据的已有造型。参考造型的图片不代表目标造型已经完成。
 
-**衍生出图（新规划）**:
+**衍生出图**:
 勾选已有资产的主图并点击预设，按各自主图批量生成三视图等补充图片。结果归属于原资产及造型，可继续返修并保留版本；该入口不指定另一目标造型、不创建独立资产或把结果登记成新的跨季复用造型。
 
-**衍生预设（新规划）**:
+**衍生预设**:
 归属于当前整套预设的可复用图片处理指令、输出用途和画幅，随整套预设切换，也可单条保存、删除、导入及导出；模型沿用已有出图配置。执行衍生只选择已保存预设，同一资产重复应用同一预设时，结果属于同一项补充图片的不同版本。
 
-**默认三视图预设（新规划）**:
+**默认三视图预设**:
 软件随默认整套预设提供的角色三视图处理内容，与用户衍生预设采用相同的管理和切换规则。使用中的副本可修改或删除，软件自带的原始模板可用于重新添加。
 
 **已定主图**:
@@ -98,14 +98,14 @@ The cross-episode entity and visual-form assignments proposed after all episode 
 _Avoid_: Formal assets
 
 **Review Draft**:
-The editable human-review view of merge results before all uncertainties have been resolved.
+最终锁定前可编辑的资产身份、造型与来源归属。疑点处理完并生成世界观及制作说明后，仍可继续核对和修正。
 
 **Approved Asset Queue**:
-The reviewed and sealed asset identities, names, categories, Script Settings, Occurrence Facts, and source relationships. Internal asset IDs include the 1-based first-appearance episode suffix (for example, `CHAR-001-EP1`). It does not yet contain production notes and is not the current formal asset catalog.
+最终锁定时确认的资产身份、名称、类别、原文设定与出场来源，以及按本季制作顺序确定的正式编号。它表达固定的身份与来源关联，制作说明属于 Current Formal Assets。
 _Avoid_: Current formal assets, final assets
 
 **Current Formal Assets**:
-The current production asset catalog, established by completed analysis or a successful external asset workbook import. Imported manual corrections are current production content; earlier analysis records are evidence, not a competing source allowed to overwrite those corrections.
+最终锁定发布或成功导入外部资产表后，本季采用的生产资产清单。工作台中尚未锁定的修改不替换该清单；此前分析资料不能覆盖导入的人工内容。
 _Avoid_: Approved asset queue, merge result
 
 **外部资产表导入**:
@@ -114,23 +114,14 @@ _Avoid_: Approved asset queue, merge result
 **最终出图队列**:
 一次生产采用的资产内容、出图配置与最终生成请求的任务集合。它记录这次实际按什么生成，不等同于最初的 AI 提取结果。
 
-**出图队列工作台（规划中）**:
+**批次冻结输入**:
+某一已启动批次采用的完整生产内容、图片引用与生成要求。随后锁定的新内容供下一批准备使用，当前批次继续按自己的冻结输入执行。
+
+**出图队列工作台**:
 出图前审核、核实并修改本季制作内容的两阶段工作区：先对照处理 Agent 歧义、核对队列并发起世界观及制作说明生成，再核对和修改本季新制作内容直到最终锁定。复用资产以来源资料只读展示，已提取的剧本段落、出场事实和剧情重要性依据用于就地核实。
 
-**锁定出图队列（规划中）**:
+**锁定出图队列**:
 用户结束本轮资产内容与关系核实、确认采用该结果并制作资产表的动作。出图参数随后在监听界面的配置出图设置中处理；锁定本身不启动图片生成。
 
 **Final Excel**:
-The human-readable workbook generated from Current Formal Assets. Each asset sheet contains only Asset ID, Asset Name, Production Notes, and verbatim Script Setting. Occurrence Facts remain available in the dedicated Occurrence Facts Catalog and are not expanded into workbook rows. It is the terminal deliverable of the screenplay asset pipeline.
-
-## Workflow
-
-Each UI stage is independently executable and consumes only the preceding durable artifact:
-
-1. **剧本切分** normalizes the screenplay and materializes one structured JSON document per episode.
-2. **分析与消解** runs concurrent per-episode extraction followed by parallel related-entity/visual comparisons. Previously frozen six-episode plans retain their legacy protocol.
-3. **人工审核** edits the merge result, seals the Approved Asset Queue, and atomically writes the Occurrence Facts Catalog; it does not publish Current Formal Assets.
-4. **世界观总览** reads the sealed Approved Asset Queue and the complete normalized screenplay, and only publishes the world overview.
-5. **资产设定** generates non-empty production notes and then atomically publishes Current Formal Assets.
-6. **Excel 制表** reads only Current Formal Assets and produces the terminal workbook.
-7. **资产出图** is a downstream user-configured workflow outside the screenplay-to-Excel pipeline.
+与同次 Current Formal Assets 对应的人工可读资产表，包含资产 ID、名称、完整制作说明、原文设定，以及已有的重要性和身份信息。逐次出场事实在工作台就地查看，不重复展开为资产表行。
