@@ -49,19 +49,26 @@ export function ProductionContentEditor({ title, text, genre, status, draft, bus
   </section>
 }
 
-export function ProductionStageControl({ production, busy, hasUnsaved, onGenerate }: { production: WorkbenchProduction; busy: boolean; hasUnsaved: boolean; onGenerate: () => void }) {
+export function ProductionStageControl({ production, busy, hasUnsaved, onGenerate, onLock, canConfirmLock = false }: { production: WorkbenchProduction; busy: boolean; hasUnsaved: boolean; onGenerate: () => void; onLock?: () => void; canConfirmLock?: boolean }) {
   const running = production.phase === "generating"
   const percentage = production.progress.total ? Math.min(100, 100 * production.progress.completed / production.progress.total) : 0
   const retry = production.phase !== "review"
   const canRun = retry ? production.canGenerate || production.canRetry : production.canGenerate
+  const lock = production.lock
+  const publishing = lock?.state === "publishing"
+  const showLock = production.phase === "editing" && !!lock && !!onLock
   return <section className="shrink-0 space-y-2 border-t bg-card/80 px-4 py-3 sm:px-6" aria-label="制作内容阶段">
     <div className="flex flex-wrap items-center justify-between gap-3"><div className="space-y-1"><p className="flex items-center gap-2 text-sm font-medium">{running ? <LoaderCircle className="size-4 animate-spin" /> : production.progress.failed ? <AlertCircle className="size-4" /> : production.phase === "review" ? <FileText className="size-4" /> : <Check className="size-4" />}{running ? "正在生成世界观与制作说明" : production.phase === "review" ? "核对完成后，生成制作内容" : "制作内容核对"}</p>
       <p className="text-xs text-muted-foreground">{production.phase === "review" ? "生成后继续查看和修改，当前不会锁定队列或导出资产表。" : `已完成 ${production.progress.completed} / ${production.progress.total}${production.progress.failed ? ` · 失败 ${production.progress.failed}` : ""}；已有成功内容和手动修改会保留。`}</p></div>
-      {!running && (production.phase === "review" || canRun) && <Button disabled={busy || hasUnsaved || !canRun} onClick={onGenerate}>{retry ? production.progress.failed ? "重试失败及补充缺失内容" : production.error ? "核对并重试制作内容" : "补充缺失制作内容" : "生成世界观及制作说明"}</Button>}
+      <div className="flex flex-wrap gap-2">{!running && (production.phase === "review" || canRun) && <Button variant={showLock ? "outline" : "default"} disabled={busy || hasUnsaved || publishing || !canRun} onClick={onGenerate}>{retry ? production.progress.failed ? "重试失败及补充缺失内容" : production.error ? "核对并重试制作内容" : "补充缺失制作内容" : "生成世界观及制作说明"}</Button>}
+      {showLock && <Button className="h-auto min-h-9 whitespace-normal text-left" disabled={busy || hasUnsaved || publishing || (!lock.canLock && !canConfirmLock)} onClick={onLock}>{publishing ? "正在锁定并导出资产表…" : "锁定出图队列并导出资产表"}</Button>}</div>
     </div>
     {running && <progress aria-label="制作内容生成进度" className="h-1.5 w-full accent-primary" max={100} value={percentage} />}
     {production.blockedReason && <p className="text-xs text-muted-foreground">{production.blockedReason}</p>}
-    {hasUnsaved && <p className="text-xs text-amber-300">有未保存修改，请先保存或放弃后再生成。</p>}
+    {hasUnsaved && <p className="text-xs text-amber-300">有未保存修改，请先保存或放弃后再{showLock ? "生成或锁定" : "生成"}。</p>}
     {production.error && <p role="status" className="text-sm text-destructive">{production.error}</p>}
+    {showLock && lock.blockedReason && !canConfirmLock && <p className="text-xs text-muted-foreground">{lock.blockedReason}</p>}
+    {showLock && lock.error && <p role="status" className="text-sm text-destructive">{lock.error}</p>}
+    {showLock && canConfirmLock && <p className="text-xs text-muted-foreground">服务器已记录本次发布，重试确认结果后返回监听。</p>}
   </section>
 }

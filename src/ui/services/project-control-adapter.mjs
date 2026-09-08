@@ -410,10 +410,6 @@ export class ProjectControlAdapter {
     return assetTableClient.register(this, { projectId: requestedProjectId, file });
   }
 
-  async buildQueueFromAssetTable({ projectId: requestedProjectId, file }) {
-    return assetTableClient.buildQueue(this, { projectId: requestedProjectId, file });
-  }
-
   async startTask({
     projectId: requestedProjectId,
     action,

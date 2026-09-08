@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { assertProductionPublicationReady } from '../../../engine/scripts/lib/production-publication-guard.mjs';
+import { withIdentityReviewOwner } from './merge-lock-execution.mjs';
 
 import {
   createCurrentFormalAssetsDocument,
@@ -135,11 +137,12 @@ export const withdrawIncompleteCurrentFormalAssets = async (projectRoot, {
   }
 };
 
-export const writeCurrentFormalAssets = async (projectRoot, {
+const writeCurrentFormalAssetsUnderOwner = async (projectRoot, {
   expectedSha256,
   operationId,
   assets
 }) => {
+  await assertProductionPublicationReady(projectRoot);
   if (expectedSha256 !== null && !SHA256_PATTERN.test(expectedSha256 ?? '')) {
     fail('FORMAL_ASSETS_CURRENT_MISMATCH', '正式资产 expectedSha256 无效');
   }
@@ -215,3 +218,7 @@ export const writeCurrentFormalAssets = async (projectRoot, {
   }
   return Object.freeze({ document: structuredClone(document), sha256: resultSha256 });
 };
+
+export const writeCurrentFormalAssets = (projectRoot, request) => withIdentityReviewOwner(
+  projectRoot, request.operationId, () => writeCurrentFormalAssetsUnderOwner(projectRoot, request)
+);

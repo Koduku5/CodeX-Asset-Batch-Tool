@@ -18,11 +18,17 @@ export type ReviewRevision = { revisionId: string; draftHash: string }
 export type ProductionReview = { canEdit: boolean; canInitialize?: boolean; sourceRevision: ReviewRevision | null; canUndo: boolean; cases: ReviewCase[]; entityTargets: ReviewEntity[] }
 export type ProductionContentState = "missing" | "generating" | "ready" | "failed" | "stale"
 export type ProductionContentStatus = { state: ProductionContentState; canEdit: boolean; error: string | null }
+export type ProductionLock = {
+  state: "idle" | "publishing" | "failed" | "published"; canLock: boolean; blockedReason: string | null; error: string | null; operationId: string | null
+  retryExpectedRevision?: string | null
+  result: null | { workbookPath: string; assetCount: number; formalAssetsSha256: string; workbookSha256: string }
+}
 export type WorkbenchProduction = {
   phase: "review" | "generating" | "editing"; revision: string; canGenerate: boolean; canRetry: boolean
   blockedReason: string | null; progress: { total: number; completed: number; failed: number }; error: string | null
   world: ProductionContentStatus & { text: string; genre: string }
   assetsByKey: Record<string, ProductionContentStatus>
+  lock?: ProductionLock
 }
 export type ProductionWrite = (operation: "generate" | "world" | "asset", payload?: { genre?: string; text?: string; assetKey?: string }) => Promise<boolean>
 export type ProductionWorkbenchData = {

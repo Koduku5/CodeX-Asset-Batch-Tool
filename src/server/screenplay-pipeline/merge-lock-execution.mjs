@@ -89,6 +89,13 @@ export const withMergePartitionPublication = (lockPath, operation) => withTransi
   busyMessage: 'partition publication lock 获取超时'
 }, operation);
 
+export const withCurrentProductionCommit = (projectRoot, operation) => withTransientLock({
+  lockPath: screenplayPipelinePaths(projectRoot).pipelineLock,
+  identity: { kind: 'production_publish', key: 'current', leaseMode: 'transient' },
+  busyCode: 'PRODUCTION_PUBLICATION_BUSY',
+  busyMessage: '正在完成队列准备或资产表写入，请稍后重试锁定'
+}, operation);
+
 export const withIdentityReviewPublication = (lockPath, operation) => withTransientLock({
   lockPath,
   identity: {

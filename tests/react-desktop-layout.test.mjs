@@ -147,12 +147,20 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(app, /destination === "monitor"[\s\S]*command-monitor-workspace/u);
   assert.match(destinations, /presentation="workspace"/u);
   assert.match(destinations, /destination === "prompt"[\s\S]*embedded/u);
-  assert.match(sidebar, /监听[\s\S]*Prompt Studio[\s\S]*图库[\s\S]*回收站/u);
+  assert.match(sidebar, /监听[\s\S]*Prompt Studio[\s\S]*回收站/u);
+  assert.doesNotMatch(sidebar, /id: "gallery"/u);
+  assert.match(app, /command-asset-workspace-action[\s\S]*出图队列检查编辑[\s\S]*openDestination\("gallery"\)[\s\S]*图库/u);
   assert.match(sidebar, /项目文件夹[\s\S]*输出文件夹/u);
   assert.match(sidebar, /command-sidebar-brand min-w-0 overflow-hidden whitespace-nowrap[\s\S]*Asset production/u);
   assert.match(sidebar, /<m\.aside[\s\S]*width: expanded \? 260 : 64[\s\S]*transition=\{transition\}/u);
   assert.match(sidebar, /role="tree"[\s\S]*role="treeitem"[\s\S]*role="group"/u);
-  assert.match(sidebar, /multi\.selectGroup\(group\)/u);
+  assert.doesNotMatch(sidebar, /multi\.selectGroup\(group\)/u);
+  assert.match(sidebar, /onClick=\{\(\) => \{ if \(!expanded\)[^\n]*openNode\(group\.seriesId\)[^\n]*else toggle\(group\.seriesId\)/u);
+  assert.match(sidebar, /className="season-drawer" data-open=\{open\} inert=\{!open\} aria-hidden=\{!open\}/u);
+  assert.match(css, /\.season-drawer \{[^}]*grid-template-rows: 0fr;[^}]*transition: grid-template-rows/u);
+  assert.match(css, /\.season-drawer\[data-open="true"\] \{[^}]*grid-template-rows: 1fr/u);
+  assert.match(css, /\.season-tree-row \{[^}]*display: flex;[^}]*min-width: 0/u);
+  assert.match(css, /\.season-count \{[^}]*flex: 0 0 auto;[^}]*white-space: nowrap/u);
   assert.match(sidebar, /onDoubleClick=\{\(\) => \{[\s\S]*manualLayout\.current = true[\s\S]*setExpanded\(true\)/u);
   assert.doesNotMatch(sidebar, /command-project-flyout|AnimatePresence/u);
   assert.match(css, /command-sidebar\[data-expanded="false"\] \.command-project-button\.is-selected \{[^}]*background: transparent/u);
@@ -162,7 +170,10 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.match(sidebar, /toggle\(group\.seriesId\)[\s\S]*seasonLabel\(season\)/u);
   assert.match(css, /\.command-project-list \{[^}]*flex: 1 1 0;[^}]*overflow-y: auto;/u);
   assert.match(css, /\.command-project-list \{[^}]*grid-auto-rows: max-content;/u);
-  assert.match(sidebar, /command-sidebar-footer[\s\S]*label="新建空白项目"[\s\S]*label=\{deleteLabel\}[\s\S]*导入剧本并新建项目/u);
+  const footer = sidebar.slice(sidebar.indexOf('<div className="command-sidebar-footer">'));
+  assert.match(footer, /label="新建空白项目"[\s\S]*导入剧本并新建项目/u);
+  assert.doesNotMatch(footer, /deleteAction|destructive|删除/u);
+  assert.match(sidebar, /command-project-actions[\s\S]*重命名当前项目[\s\S]*deleteAction/u);
   assert.match(dashboard, /五类资产总量与已完成数量[\s\S]*对比/u);
   assert.match(dashboard, /useState<ChartLayout>\("horizontal"\)/u);
   assert.match(dashboard, /const VERTICAL_PILL_HEIGHT_SCALE = 125/u);
@@ -367,13 +378,16 @@ test('pipeline keeps six stages in one row and preserves timing and stage action
   assert.match(app, /onExternalWorkbook=\{openExternalAssetWorkbookPicker\}/u);
   assert.doesNotMatch(app, /animate-ping/u);
   assert.doesNotMatch(app, /indicatorClassName=\{activePipelineStage/u);
-  assert.match(screenplayPanel, /runPipeline = async \(\{ finishWhenUnblocked = true \} = \{\}\)/u);
+  assert.match(screenplayPanel, /runPipeline = async \(\) => \{[\s\S]*readyForWorkbench\(\)\) return stopAtWorkbench\(\)/u);
+  assert.doesNotMatch(screenplayPanel, /finishWhenUnblocked|sealScreenplayReview|finishScreenplayPipeline/u);
   assert.match(screenplayPanel, /startOrContinue[\s\S]*await runPipeline\(\)/u);
-  assert.match(screenplayPanel, /stageId === "analysis"[\s\S]*finishWhenUnblocked: false/u);
+  assert.match(screenplayPanel, /stageId === "analysis"[\s\S]*readyForWorkbench\(\)\) return stopAtWorkbench\(\)/u);
+  assert.match(screenplayPanel, /\["world-overview", "asset-visual-specs", "excel"\]\.includes\(stageId\)[\s\S]*return stopAtWorkbench\(\)/u);
+  assert.match(screenplayPanel, /stageComplete\("excel"\) && lifecycle !== "completed"\) return recover\(\)/u);
   assert.match(screenplayPanel, /visibleAssets = assets\.filter/u);
 });
 
-test('Prompt Studio keeps three authoring workspaces while the monitor dock owns batch execution', async () => {
+test('Prompt Studio includes saved derivation presets while the monitor dock owns batch execution', async () => {
   const ui = await readUiSource();
   const drawer = await read('src/ui/features/prompt-studio/prompt-studio-drawer.tsx');
   const generationDock = await read('src/ui/features/workbench/workbench-generation-dock.tsx');
@@ -392,8 +406,8 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   const generationDockStyles = await read('src/ui/features/workbench/workbench-generation-batch-workspace.css');
   const assetDashboard = await read('src/ui/features/workbench/workbench-asset-dashboard.tsx');
 
-  assert.match(generationWorkspace, /根据资产表建立批量队列/u);
-  assert.match(generationWorkspace, /generationProjectAdapter\.buildQueueFromAssetTable\(\{ projectId, file \}\)/u);
+  assert.doesNotMatch(generationWorkspace, /根据资产表建立批量队列|buildQueueFromAssetTable|type="file"/u);
+  assert.match(generationWorkspace, /GenerationToolbar/u);
   assert.doesNotMatch(generationWorkspace, /registerExternalAssetWorkbook/u);
 
   for (const text of [
@@ -417,11 +431,13 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   assert.doesNotMatch(drawer, /开发者调试版|WandSparkles|border-b border-white\/6 bg-\[#0d0e0e\]/u);
   assert.match(segmentedFilter, /animate=\{\{ x: indicator\.left, width: indicator\.width \}\}/u);
   assert.match(segmentedFilter, /type: "spring", bounce: 0\.2, duration: 0\.35/u);
-  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 3);
+  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 4);
+  assert.match(drawer, /value: "derivation-presets", label: "衍生预设"/u);
   for (const entry of [
     '@/features/prompt-studio/templates/template-studio',
     '@/features/prompt-studio/routes/route-studio',
-    '@/features/prompt-studio/validation/validation-studio'
+    '@/features/prompt-studio/validation/validation-studio',
+    '@/features/prompt-studio/presets/derivation-presets-studio'
   ]) assert.match(drawer, new RegExp(`import\\("${entry.replaceAll('/', '\\/')}"\\)`, 'u'));
   assert.match(drawer, /<React\.Suspense fallback=\{<FeaturePageSkeleton \/>\}>/u);
   assert.match(generationDock, /配置出图设置/u);
@@ -483,8 +499,10 @@ test('Prompt Studio keeps three authoring workspaces while the monitor dock owns
   assert.match(backendSelector, /username\.trim\(\) !== "admin" \|\| password !== "123"/u);
   assert.match(backendSelector, /验证 Infinite Canvas API 使用权限/u);
 
-  assert.match(apiController, /https:\/\/canvas\.dopamine\.video/u);
-  assert.match(apiController, /window\.kaDesktopBridge\?\.loadApiCatalog/u);
+  const sharedBackend = await read('src/ui/features/generation/backends/use-generation-backend-config.ts');
+  assert.match(sharedBackend, /https:\/\/canvas\.dopamine\.video/u);
+  assert.match(apiController, /useGenerationBackendConfig/u);
+  assert.match(apiController, /await sharedConfiguration\.connectCatalog\(\)/u);
   assert.match(apiController, /window\.kaDesktopBridge\?\.startApiBatch/u);
   assert.match(apiController, /Infinite Canvas API 批量出图已受理，正在跟踪执行结果/u);
   assert.match(apiStatus, /getApiBatchStatus/u);
@@ -703,7 +721,8 @@ test('project management buttons animate on hover before their dialogs open', as
   assert.match(sidebarAction, /animate=\{\{ rotate: active \? 45 : 0 \}\}/u);
   assert.match(sidebarAction, /animate=\{\{ y: active \? -18 : 0 \}\}/u);
   assert.match(sidebar, /icon=\{Cloud\}[\s\S]*hoverIcon=\{CloudUpload\}[\s\S]*hoverIconClassName="!text-blue-400"[\s\S]*label="新建空白项目"/u);
-  assert.match(sidebar, /interaction="shake"[\s\S]*label=\{deleteLabel\}/u);
+  assert.match(sidebar, /interaction="shake"[\s\S]*label="删除当前项目"/u);
+  assert.match(sidebar, /className="command-import-project"[\s\S]*command-import-icon[\s\S]*<Plus/u);
   assert.match(actionButton, /interaction === "shake"[\s\S]*y: \[0, -2, 0, -2, 0\][\s\S]*rotate: \[0, -10, 10, -10, 0\]/u);
   assert.match(actionButton, /iconOnly && "size-8 h-8 w-8 px-0"/u);
   assert.match(actionButton, /iconOnly \? "sr-only"/u);
@@ -874,7 +893,7 @@ test('Generation saves one snapshot and delegates the durable run to the supervi
   assert.match(app, /group-open:rotate-90/u);
 });
 
-test('Infinite Canvas opens both batch modes and automatically loads authenticated project and model lists', async () => {
+test('Infinite Canvas keeps both batch modes and shares explicit authenticated model selection', async () => {
   const app = await readUiSource();
   const runner = await read('engine/scripts/commands/start_api_batch.ps1');
   const runnerContracts = await read('engine/scripts/commands/lib/api-batch-contracts.ps1');
@@ -887,7 +906,11 @@ test('Infinite Canvas opens both batch modes and automatically loads authenticat
   const runnerSource = [runner, runnerContracts, runnerState, runnerHeadless, runnerDialogLayout, runnerDialog, runnerForm, runnerLaunch].join('\n');
 
   assert.match(app, /连接账号并读取项目 \/ 模型/u);
-  assert.match(app, /const loadCatalog = window\.kaDesktopBridge\?\.loadApiCatalog/u);
+  const sharedBackend = await read('src/ui/features/generation/backends/use-generation-backend-config.ts');
+  assert.match(sharedBackend, /generation-backend\$\{suffix\}/u);
+  assert.match(sharedBackend, /request\(projectId, 'POST',[\s\S]*password: prior\.draft\.password \}, '\/connect'\)/u);
+  assert.match(sharedBackend, /!next\.catalog \|\| !next\.modelId \|\| !next\.remoteProjectId/u);
+  assert.doesNotMatch(sharedBackend, /models\[0\]/u);
   assert.match(app, /<Button[^>]*onClick=\{\(\) => void connectCatalog\(\)\}[^>]*>[\s\S]*?连接账号/u);
   assert.match(app, /window\.kaDesktopBridge\?\.startApiBatch/u);
   assert.match(runnerSource, /使用文件夹中的图片批量重绘/u);
@@ -930,7 +953,8 @@ test('background polling does not repaint heavy Prompt Studio editors while scro
 
   assert.match(app, /(?:export )?const MemoPromptStudioDrawer = React\.memo\(PromptStudioDrawer\)/u);
   assert.match(app, /LazyPromptStudioDrawer/u);
-  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 3);
+  assert.equal((drawer.match(/React\.lazy\(/gu) ?? []).length, 4);
+  assert.match(drawer, /value: "derivation-presets", label: "衍生预设"/u);
   assert.doesNotMatch(drawer, /GenerationWorkspace|value="batch"/u);
   assert.match(generationRun, /const ACTIVE_POLL_MS = 2_500/u);
   assert.match(generationRun, /activeProjectRef\.current === requestedProjectId/u);

@@ -13,3 +13,19 @@ export async function writeWorkbenchProduction(projectId, operation, payload, { 
   if (!result.data?.production) throw new Error('服务未返回最新制作内容，请刷新资料。');
   return result.data;
 }
+
+export async function lockWorkbenchProduction(projectId, attempt, { fetchImpl = globalThis.fetch } = {}) {
+  if (!projectId || !attempt?.expectedRevision || !attempt?.operationId) throw new Error('锁定资料尚未准备完成，请刷新资料。');
+  const response = await fetchImpl(`/api/projects/${encodeURIComponent(projectId)}/production-workbench/production/lock`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expectedRevision: attempt.expectedRevision, operationId: attempt.operationId }),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error?.message ?? '锁定或导出失败，请重试。'), { status: response.status });
+  const lock = result.data?.production?.lock;
+  if (lock?.state !== 'published' || lock.operationId !== attempt.operationId || !lock.result?.workbookPath
+    || !lock.result.formalAssetsSha256 || !lock.result.workbookSha256 || !Number.isInteger(lock.result.assetCount)) {
+    throw new Error('本次锁定与资产表导出尚未确认完成，请保留当前资料并重试。');
+  }
+  return result.data;
+}

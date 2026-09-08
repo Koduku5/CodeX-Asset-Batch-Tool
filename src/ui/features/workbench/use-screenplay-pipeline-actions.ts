@@ -13,16 +13,18 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     projectId, notify, onProjectRefresh, status, setStatus, review,
     setLoading, scheduling, setScheduling, setStageBusy, reviewApproved,
     stageComplete, selectionRequest, selectionIsCurrent, refreshStatus,
-    loadReview, cases, lifecycle, openProductionWorkbench,
+    loadReview, cases, lifecycle, openProductionWorkbench, productionPublication, publicationFinished, completionRecoveryRequired,
   } = controller
 
   const stopAtWorkbench = () => {
     openProductionWorkbench()
+    if (productionPublication) return notify(publicationFinished ? "当前队列已锁定并导出，可在工作台查看。"
+      : productionPublication.state === "idle" ? "制作内容已修改，请在工作台核对后重新锁定并导出。" : "请在工作台核对并重试未完成的锁定导出。")
     notify(cases.length > 0
       ? `请在工作台处理 ${cases.length} 个待确认资产并核对队列`
       : "请在工作台核对队列，再点击生成世界观及制作说明")
   }
-  const readyForWorkbench = () => Boolean(review) || reviewApproved || stageComplete("analysis") || allMergeBlocksCommitted(status)
+  const readyForWorkbench = () => Boolean(productionPublication) || Boolean(review) || reviewApproved || stageComplete("analysis") || allMergeBlocksCommitted(status)
 
   const runPipeline = async () => {
     if (!projectId) return
@@ -103,10 +105,11 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
 
   const recover = async () => {
     if (!projectId) return
+    if (productionPublication) return stopAtWorkbench()
     const request = selectionRequest()
     setLoading(true)
     try {
-      if (stageComplete("excel") && lifecycle !== "completed") {
+      if (completionRecoveryRequired) {
         await controlAdapter.generateScreenplayExcel({ projectId, operationId: `excel-${projectId}` })
       } else {
         await controlAdapter.recoverScreenplayPipeline({ projectId })
@@ -161,7 +164,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
   const startOrContinue = async () => {
     if (!projectId) return
     // Completing a previously committed Excel transaction is recovery, not a new delivery.
-    if (stageComplete("excel") && lifecycle !== "completed") return recover()
+    if (completionRecoveryRequired) return recover()
     if (readyForWorkbench()) return stopAtWorkbench()
     if (lifecycle === "paused") return continuePipeline()
     await runPipeline()
@@ -171,7 +174,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     const descriptor = PIPELINE_STAGE_DESCRIPTOR_BY_ID[stageId]
     if (!descriptor || descriptor.action === null || !projectId) return
     if (["world-overview", "asset-visual-specs", "excel"].includes(stageId)) {
-      if (stageId === "excel" && stageComplete("excel") && lifecycle !== "completed") return recover()
+      if (stageId === "excel" && completionRecoveryRequired) return recover()
       return stopAtWorkbench()
     }
     if (stageId === "split") {

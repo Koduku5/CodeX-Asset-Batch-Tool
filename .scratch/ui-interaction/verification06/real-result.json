@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "actualPublication": true,
+  "actualXlsxRowsMatchFormal": true,
+  "savedWorldMatchesXlsx": true,
+  "savedEditsWaitForRelock": true,
+  "callbackCounts": [
+    2,
+    1
+  ],
+  "focusRestored": true,
+  "freshPageFailureRetryUsesOriginalRequest": true,
+  "worldCalls": 0,
+  "errors": []
+}

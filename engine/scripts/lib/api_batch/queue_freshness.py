@@ -12,11 +12,33 @@ from api_batch.file_runtime import cached_file_sha256, is_within, read_json
 from api_batch.image_validation import valid_reference_image
 from api_batch.progress_store import clean_text
 from api_batch.queue_validation import queue_operation, safe_relative_parts, valid_api_prompt_batch
-from project_storage_layout import screenplay_storage_paths
+from project_storage_layout import project_owner_path, screenplay_storage_paths
 
 
 FORMAL_ELIGIBILITY_PREFIX = "formal:"
 ASSET_TABLE_ELIGIBILITY_PREFIX = "asset-table:"
+
+
+def production_publication_errors(skill_root: Path) -> list[str]:
+    target = project_owner_path(skill_root, "screenplay") / "production-workbench" / "current.json"
+    try:
+        if target.is_symlink() or not target.is_file() or target.stat().st_size > 128 * 1024 * 1024:
+            if not target.exists() and not target.is_symlink():
+                return []
+            return ["制作内容发布记录无效"]
+        value = read_json(target)
+        if not isinstance(value, dict):
+            return ["制作内容发布记录无效"]
+        expected_hash = value.pop("hash", None)
+        actual_hash = hashlib.sha256(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+        if value.get("version") != 1 or expected_hash != actual_hash:
+            return ["制作内容发布记录校验失败"]
+        lock = value.get("lock")
+        if isinstance(lock, dict) and lock.get("state") in {"publishing", "failed"}:
+            return ["出图队列的资产表发布尚未完成，请回到检查编辑完成原操作重试。"]
+        return []
+    except (OSError, ValueError, TypeError):
+        return ["制作内容发布记录无法读取"]
 
 
 def external_asset_registration_binding(value) -> dict | None:
@@ -160,6 +182,7 @@ def queue_freshness_errors(
     directory_redraw_output_root: Path | None,
     skill_root: Path,
     image_sheet_order: tuple[str, ...],
+    check_production_source: bool = True,
 ) -> list[str]:
     reference_errors = reference_freshness_errors(
         queue,
@@ -172,19 +195,20 @@ def queue_freshness_errors(
             reference_errors.append("批量重绘结果目录不存在")
         return list(dict.fromkeys(reference_errors))
 
-    errors = []
+    errors = production_publication_errors(skill_root) if check_production_source else []
     if queue.get("registrationPendingBuild") is True:
         errors.append("外部资产表已注册，但尚未重新完成出图配置")
     eligibility = clean_text(queue.get("eligibilityFingerprint"))
     if eligibility.startswith(FORMAL_ELIGIBILITY_PREFIX):
-        formal_path = screenplay_storage_paths(cache_dir).formal_assets
-        try:
-            current = file_sha256(formal_path)
-        except OSError:
-            errors.append("当前正式资产不存在或无法读取")
-        else:
-            if eligibility != f"{FORMAL_ELIGIBILITY_PREFIX}{current}":
-                errors.append("当前正式资产已变化，请重新经过 Prompt Studio 生成出图队列")
+        if check_production_source:
+            formal_path = screenplay_storage_paths(cache_dir).formal_assets
+            try:
+                current = file_sha256(formal_path)
+            except OSError:
+                errors.append("当前正式资产不存在或无法读取")
+            else:
+                if eligibility != f"{FORMAL_ELIGIBILITY_PREFIX}{current}":
+                    errors.append("当前正式资产已变化，请重新经过 Prompt Studio 生成出图队列")
     elif eligibility.startswith(ASSET_TABLE_ELIGIBILITY_PREFIX):
         binding = asset_table_source_binding(queue.get("assetTableSource"))
         if binding is None:
@@ -196,7 +220,7 @@ def queue_freshness_errors(
     else:
         errors.append("出图队列未绑定正式资产或所选资产表，请重新建立批量队列")
 
-    if eligibility.startswith(FORMAL_ELIGIBILITY_PREFIX):
+    if check_production_source and eligibility.startswith(FORMAL_ELIGIBILITY_PREFIX):
         storage = screenplay_storage_paths(cache_dir)
         try:
             current_registration = read_json(storage.external_asset_registration)

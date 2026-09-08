@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { writeFile } from 'node:fs/promises';
+const { chromium } = await import(pathToFileURL(process.argv[2]).href);
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const page = await browser.newPage({ viewport: { width: 1052, height: 920 } });
+page.setDefaultTimeout(90000);
+const errors = [], mutations = [];
+page.on('pageerror', (error) => errors.push(error.message));
+page.on('request', (request) => { if (request.method() !== 'GET' && request.url().includes('/api/')) mutations.push(request.url()); });
+try {
+  await page.goto('http://127.0.0.1:4239/.scratch/ui-interaction/verification06/monitor.html');
+  await page.getByText('已锁定并导出', { exact: true }).waitFor();
+  const controls = async () => JSON.parse(await page.getByLabel('监听任务控制').textContent());
+  assert.equal((await controls()).canStart, false);
+  assert.equal((await controls()).canCancel, false);
+  assert.equal(await page.getByRole('button', { name: '崩溃恢复', exact: true }).isDisabled(), true);
+  assert.equal(await page.getByText(/归并已完成，可进入人工审核/).count(), 0);
+  await page.getByRole('button', { name: '执行监听继续', exact: true }).click();
+  await page.getByRole('dialog', { name: '出图队列检查编辑', exact: true }).waitFor();
+  const notes = page.getByRole('textbox', { name: '制作说明', exact: true });
+  await notes.fill('监听页联调后再次锁定的说明。');
+  await page.getByRole('button', { name: '保存制作说明', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: '已保存制作内容' }).waitFor();
+  await page.getByRole('button', { name: '锁定出图队列并导出资产表', exact: true }).click();
+  await page.getByRole('dialog', { name: '出图队列检查编辑', exact: true }).waitFor({ state: 'detached' });
+  await page.getByText('已锁定并导出', { exact: true }).waitFor();
+  assert.equal((await controls()).canStart, false);
+  assert.ok(mutations.every((url) => !/screenplay-pipeline\/(excel|recover|finish|continue|schedule)/.test(url)), JSON.stringify(mutations));
+  assert.deepEqual(errors, []);
+  await page.screenshot({ path: `${import.meta.dirname}/real-monitor-published-1052.png` });
+  const result = { passed: true, actualPanelAndStatusService: true, verifiedPublicationShown: true, noStaleReview: true, noLegacyMutation: true, postPublishRefresh: true, errors };
+  await writeFile(`${import.meta.dirname}/monitor-result.json`, JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
+} finally { await browser.close(); }

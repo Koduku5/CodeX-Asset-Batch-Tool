@@ -20,7 +20,7 @@ export function ScreenplayPipelineRuntime({
   const {
     status, loading, scheduling, reviewBusy, stageBusy, review,
     reviewDialogOpen, setReviewDialogOpen, completedEpisodes, episodes,
-    committedBlocks, mergeBlocks, progress, cases, deliveryFinished,
+    committedBlocks, mergeBlocks, progress, cases, deliveryFinished, productionPublication, publicationFinished,
     taskControl, lifecycle, deliveryBusy, unresolvedCandidateIds,
   } = controller
   const { runPipeline, pause, continuePipeline, recover, cancel } = actions
@@ -36,7 +36,7 @@ export function ScreenplayPipelineRuntime({
         </div>
         <span className="command-batch-state screenplay-pipeline-state">
           <i className={cn("command-dot", cases.length > 0 && "is-warning")} aria-hidden="true" />
-          <strong>{deliveryFinished ? "交付完成" : review ? `待审核 ${cases.length}` : scheduling || stageBusy ? "处理中" : "已就绪"}</strong>
+          <strong>{publicationFinished ? "已锁定并导出" : productionPublication ? productionPublication.state === "idle" ? "待锁定" : productionPublication.state === "publishing" ? "发布中" : "发布待重试" : deliveryFinished ? "交付完成" : review ? `待审核 ${cases.length}` : scheduling || stageBusy ? "处理中" : "已就绪"}</strong>
         </span>
       </div>
 
@@ -48,9 +48,9 @@ export function ScreenplayPipelineRuntime({
       </div>
 
       <div className="screenplay-pipeline-controls">
-        <Button className="screenplay-control-button is-primary" onClick={() => void runPipeline()} disabled={!taskControl.canStart || loading || scheduling || Boolean(review)}>
+        <Button className="screenplay-control-button is-primary" onClick={() => void runPipeline()} disabled={!taskControl.canStart || loading || scheduling || (!productionPublication && Boolean(review))}>
           {scheduling ? <LoaderCircle className="animate-spin" /> : <Play />}
-          {mergeBlocks.length > 0 ? "继续提取与归并" : "开始提取与归并"}
+          {productionPublication ? "核对制作队列" : mergeBlocks.length > 0 ? "继续提取与归并" : "开始提取与归并"}
         </Button>
         <Button className="screenplay-control-button" variant="outline" onClick={() => void pause()} disabled={!taskControl.canPause}><Pause />暂停</Button>
         <Button className="screenplay-control-button" variant="outline" onClick={() => void continuePipeline()} disabled={deliveryFinished || scheduling || lifecycle !== "paused"}><Play />继续</Button>
@@ -59,9 +59,9 @@ export function ScreenplayPipelineRuntime({
         <Button className="screenplay-control-button" variant="ghost" onClick={() => void controller.refreshStatus()} disabled={loading || scheduling}><RefreshCw className={cn(loading && "animate-spin")} />刷新</Button>
       </div>
 
-      <ScreenplayReviewWorkspace controller={controller} />
+      {!productionPublication && <ScreenplayReviewWorkspace controller={controller} />}
 
-      {!review && allMergeBlocksCommitted(status) && (
+      {!productionPublication && !review && allMergeBlocksCommitted(status) && (
         <p className="mt-4 text-sm text-muted-foreground">{reviewBusy ? "正在准备人工审核…" : "归并已完成，可进入人工审核。"}</p>
       )}
       <span className="sr-only">待审核来源候选 {unresolvedCandidateIds.size} 条</span>
@@ -70,7 +70,7 @@ export function ScreenplayPipelineRuntime({
 
   if (headless) return (
     <>
-      {cases.length > 0 && !reviewDialogOpen && (
+      {!productionPublication && cases.length > 0 && !reviewDialogOpen && (
         <button
           type="button"
           className="fixed top-4 left-1/2 z-[85] flex w-[min(calc(100vw-2rem),34rem)] -translate-x-1/2 items-center gap-3 rounded-xl border border-warning/55 bg-popover px-4 py-3 text-left text-popover-foreground shadow-overlay animate-popover-in transition-colors hover:border-warning hover:bg-accent"

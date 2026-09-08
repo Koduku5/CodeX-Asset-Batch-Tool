@@ -1,6 +1,12 @@
 {
   "passed": true,
   "deleteSubject": "黑帽男子（黑色校服）",
+  "unifiedActionArea": true,
+  "evidenceCardsReadOnly": true,
+  "narrowViewport": 600,
+  "searchableListCases": 20,
+  "independentListScroll": true,
+  "mobileDrawer": true,
   "failureWindowRetained": true,
   "actualDeletes": 1,
   "undo": 1,

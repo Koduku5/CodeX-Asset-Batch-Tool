@@ -264,7 +264,9 @@ export class SeriesAssetLibrary {
         } else if (asset.decision === 'new') {
           visual = { visualId: `visual-${randomUUID()}`, entityId, version: 1,
             sourceProjectId: projectId, sourceSeasonNumber: settings.seasonNumber, sourceAssetId: asset.assetId,
-            name: asset.assetName, scriptSetting: asset.scriptSetting, evidenceIds: asset.evidenceIds ?? [], images: [] };
+            name: asset.assetName, scriptSetting: asset.scriptSetting,
+            ...(typeof asset.productionNotes === 'string' ? { productionNotes: asset.productionNotes } : {}),
+            evidenceIds: asset.evidenceIds ?? [], images: [] };
           current.visuals.push(visual);
         } else fail('SERIES_DECISION_INVALID', '系列归属尚未确认');
         usage.push({ assetId: asset.assetId, entityId, visualId: visual.visualId, visualVersion: visual.version,
