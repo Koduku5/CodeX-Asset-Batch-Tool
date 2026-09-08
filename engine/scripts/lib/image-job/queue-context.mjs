@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { activeFrozenProductionMatchesQueue } from '../frozen-production-inputs.mjs';
+import { screenplayStoragePaths } from '../project-storage-layout.mjs';
 import {
   assertConditionMatchingQueueCurrent,
   assertSafeOutputPath,
@@ -141,7 +143,10 @@ export async function loadImageJobQueueContext({
   if (!usesCurrentFormalAssets && !usesSelectedAssetTable) {
     throw new Error('当前出图队列未绑定正式资产或所选资产表，请重新建立出图队列');
   }
-  if (usesCurrentFormalAssets) {
+  const continuesFrozenRun = usesCurrentFormalAssets && await activeFrozenProductionMatchesQueue({
+    skillRoot, builtinGenerationRoot: screenplayStoragePaths(cacheDir).builtinGeneration, queue
+  });
+  if (usesCurrentFormalAssets && !continuesFrozenRun) {
     const currentFormal = await readCurrentFormalAssetRecords(cacheDir, [
       '角色', '生物', '群演', '场景', '道具'
     ]);
@@ -152,7 +157,7 @@ export async function loadImageJobQueueContext({
     if (canonicalSha256(queueRegistration) !== canonicalSha256(currentFormal.assetRegistration)) {
       throw new Error('外部资产注册已变化，请重新建立出图队列');
     }
-  } else {
+  } else if (!usesCurrentFormalAssets) {
     assetTableQueueSourceFromQueue(queue, ['角色', '生物', '群演', '场景', '道具']);
   }
   const validationReceipt = null;

@@ -1,4 +1,6 @@
 import { hasOnlyKeys, validateFreezeCandidateRequest, validateCandidateSnapshotReference } from '../lib/image-queue/candidate-snapshot-contracts.mjs';
+import { createOrReadFrozenProductionInputs, frozenProductionSource, readFrozenProductionInputs }
+  from '../lib/frozen-production-inputs.mjs';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder } from "node:util";
@@ -325,7 +327,10 @@ try {
     label: "旧出图队列",
   });
   const sheetOrder = ["角色", "生物", "群演", "场景", "道具"];
-  const formalAssetSource = await resolveImageQueueAssetSource({
+  const frozenProduction = (freezeCandidateMode || scopeEnvironmentMode)
+    ? await readFrozenProductionInputs({ builtinGenerationRoot: storage.builtinGeneration,
+      runId: candidateSnapshotContext?.runId }) : null;
+  const formalAssetSource = frozenProduction ? frozenProductionSource(frozenProduction) : await resolveImageQueueAssetSource({
     assetTableSourceMode,
     apiPromptMode,
     cacheDir,
@@ -576,7 +581,9 @@ try {
     config,
     externalAssetSource: true,
     frozenCandidateKeys: frozenCandidateSnapshot?.candidates.map((candidate) => candidate.key) ?? null,
-    frozenReferenceItems: frozenCandidateSnapshot ? previousQueueItems : null,
+    frozenReferenceItems: frozenProduction?.items ?? (frozenCandidateSnapshot ? previousQueueItems : null),
+    completeFrozenInputs: Boolean(frozenProduction),
+    previousGenerationItems: previousQueueItems,
     promptTemplates,
     recordsBySheet,
     referenceRedrawMode,
@@ -603,11 +610,15 @@ try {
       recoveredCompleted = recovery.recoveredKeys.length;
       skippedInvalidGalleryReceipts = recovery.skippedInvalidReceipts;
     }
-    const candidates = makeImageQueueScopeCandidates({
+    const candidates = frozenProduction?.candidates ?? makeImageQueueScopeCandidates({
       items,
       progressItems: candidateProgressItems,
       enabledSheets: scopedBuiltinBatch.enabledSheets,
     });
+    // Persist the complete source before publishing the candidate reference.
+    // Retrying an interrupted freeze reuses these same records and references.
+    await createOrReadFrozenProductionInputs({ builtinGenerationRoot: storage.builtinGeneration,
+      request, source: formalAssetSource, items, candidates });
     frozenCandidateSnapshot = await createOrReadFrozenCandidateSnapshot({
       builtinGenerationRoot: storage.builtinGeneration,
       ...request,
