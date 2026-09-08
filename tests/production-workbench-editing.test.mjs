@@ -6,11 +6,13 @@ import { join } from 'node:path';
 import { createWorkbenchFixture } from './fixtures/production-workbench.mjs';
 import { createProductionWorkbenchOperations } from '../src/server/production-workbench-operations.mjs';
 import { readProductionWorkbench } from '../src/server/production-workbench-service.mjs';
-import { readProductionContent, productionBasisRoot } from '../src/server/production-workbench-storage.mjs';
+import { readProductionContent, productionBasisRoot, writeProductionContent } from '../src/server/production-workbench-storage.mjs';
 import { createScreenplayPipelineDeliveryService } from '../src/server/screenplay-pipeline-delivery-service.mjs';
 import { IdentitySealStore } from '../src/server/screenplay-pipeline/identity-seal-store.mjs';
 import { ProductionNoteDraftStore } from '../src/server/screenplay-pipeline/production-note-draft-store.mjs';
 import { readCurrentFormalAssets } from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
+import { createExternalAssetRegistrationService } from '../src/server/external-asset-registration-service.mjs';
+import { Readable } from 'node:stream';
 
 async function setup(t, options = {}) {
   const root = await mkdtemp(join(tmpdir(), 'ka-production-editing-'));
@@ -120,11 +122,59 @@ test('unresolved identities block generation; partial failure reopens and retrie
   assert.equal(data.production.canRetry, true);
   assert.equal(data.production.progress.failed, 1);
   const completedNames = f.noteCalls.filter((call) => !call.assetName.includes('白色礼服')).map((call) => call.assetName);
+  const interrupted = await readProductionContent(f.project.projectRoot);
+  interrupted.job.status = 'running'; interrupted.job.ownerPid = 2147483000;
+  await writeProductionContent(f.project.projectRoot, interrupted);
+  data = await f.read();
+  assert.equal(data.production.phase, 'editing');
+  assert.match(data.production.error, /中断/);
+  assert.equal(data.production.canRetry, true);
+  assert.equal(data.review.canEdit, false);
+  assert.equal(data.production.world.canEdit, false);
+  const existing = data.assets.find((asset) => !asset.isReuse);
+  await assert.rejects(f.supervisor.applyReviewCommand({ projectId, operationId: 'modify-interrupted-input',
+    sourceRevision: data.review.sourceRevision, command: { type: 'rename', draftAssetId: existing.key, assetName: '禁止绕过旧任务' } }),
+  { code: 'PRODUCTION_CONTENT_BUSY' });
+  await assert.rejects(f.operations.saveAsset({ projectId, operationId: 'mask-interrupted-result',
+    expectedRevision: data.production.revision, assetKey: existing.key, text: '禁止绕过原任务核对' }),
+  { code: 'PRODUCTION_ASSET_READONLY' });
   rejectWhite = false;
   data = (await f.generate('retry-missing')).data;
   assert.equal(data.production.error, null);
   assert.equal(data.production.progress.completed, data.production.progress.total);
   assert.equal(f.calls.world, 1);
+  assert.equal((await readProductionContent(f.project.projectRoot)).job.basisId, interrupted.job.basisId);
   assert.deepEqual(f.noteCalls.filter((call) => !call.assetName.includes('白色礼服')).map((call) => call.assetName), completedNames);
   assert.equal(await new IdentitySealStore(f.project.projectRoot).readCurrent(), null);
+});
+
+test('imported manual workbook supersedes abandoned generation and edits remain a draft until final lock', async (t) => {
+  const f = await setup(t), projectId = f.project.projectId;
+  await f.supervisor.startReview({ projectId });
+  await f.generate('old-analysis-generation');
+  let registration = { version: 1, source: 'external-workbook', filename: '人工核对.xlsx', sha256: 'a'.repeat(64),
+    registeredAt: '2026-09-08T00:00:00.000Z', assetCount: 1,
+    assets: { 角色: [{ assetId: 'CHAR-001-EP1-S01', assetName: '人工命名', productionNotes: '人工表的权威说明', rowNumber: 2 }],
+      生物: [], 群演: [], 场景: [], 道具: [] } };
+  const imports = createExternalAssetRegistrationService({ resolveProjectRoot: async () => f.project.projectRoot,
+    materializeProjectRuntime: async () => {}, parseWorkbook: async () => registration });
+  await imports.registerWorkbook({ projectId, filename: registration.filename, stream: Readable.from([Buffer.from('fixture')]) });
+  const formal = await readCurrentFormalAssets(f.project.projectRoot);
+  let data = await f.read();
+  assert.equal(data.sourceKind, 'external');
+  assert.equal(data.production.phase, 'editing');
+  assert.equal(data.production.world.text, '');
+  assert.equal(data.assets[0].productionNotes, '人工表的权威说明');
+  assert.equal(data.production.canGenerate, false);
+  const calls = [f.calls.world, f.noteCalls.length];
+  data = await f.operations.saveAsset({ projectId, operationId: 'edit-imported-content', expectedRevision: data.production.revision,
+    assetKey: data.assets[0].key, text: '工作台继续修改，等锁定后才替换正式资料。' });
+  assert.equal(data.assets[0].productionNotes, '工作台继续修改，等锁定后才替换正式资料。');
+  assert.deepEqual(await readCurrentFormalAssets(f.project.projectRoot), formal);
+  assert.deepEqual([f.calls.world, f.noteCalls.length], calls);
+  registration = { ...registration, sha256: 'b'.repeat(64), assets: { ...registration.assets,
+    角色: [{ ...registration.assets.角色[0], productionNotes: '后来重新导入的人工修订优先' }] } };
+  await imports.registerWorkbook({ projectId, filename: registration.filename, stream: Readable.from([Buffer.from('new fixture')]) });
+  data = await f.read();
+  assert.equal(data.assets[0].productionNotes, '后来重新导入的人工修订优先');
 });

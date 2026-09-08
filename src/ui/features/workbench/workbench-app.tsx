@@ -292,6 +292,7 @@ export default function App() {
                 onProjectRefresh={refreshActiveProjectState}
                 onTaskControlChange={screenplayRuntime.setTaskControl}
                 onProgressChange={screenplayRuntime.setProgress}
+                onOpenProductionWorkbench={() => setQueueWorkbenchOpen(true)}
                 headless
               />
 

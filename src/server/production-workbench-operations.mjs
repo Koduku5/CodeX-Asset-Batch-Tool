@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readProductionWorkbenchSource } from './production-workbench-service.mjs';
-import { readProductionContentView, productionJobIsRunning } from './production-workbench-content.mjs';
+import { activeProductionRuns, readProductionContentView, productionJobIsRunning } from './production-workbench-content.mjs';
 import { assertProductionOperation, initialProductionContent, noteBinding, productionAuthority,
   productionBasisRoot, productionDigest, productionError, readProductionBasis, readProductionContent,
   writeProductionBasis, writeProductionContent } from './production-workbench-storage.mjs';
@@ -22,7 +22,7 @@ const requiredText = (value, label) => {
 export function createProductionWorkbenchOperations({ workspace, supervisor, delivery }) {
   const inspect = async (project) => readProductionContentView(project,
     await readProductionWorkbenchSource(project, { workspaceRoot: workspace.workspaceRoot }));
-  const mutate = async (projectId, request, action) => {
+  const mutate = async (projectId, request, action, onCommitted = null) => {
     const project = await workspace.getProject(projectId);
     return withIdentityReviewOwner(project.projectRoot, request.operationId, async () => {
       const view = await inspect(project);
@@ -36,6 +36,7 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
       const next = await action({ project, view, state });
       next.operations[operation.key] = operation.fingerprint;
       await writeProductionContent(project.projectRoot, next);
+      onCommitted?.();
       return (await inspect(project)).data;
     });
   };
@@ -99,7 +100,8 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
     const result = await mutate(projectId, request, async ({ project, view, state }) => {
       if (!view.data.production.canGenerate) throw productionError('PRODUCTION_GENERATION_BLOCKED', view.data.production.blockedReason);
       const sameReview = view.basis && productionDigest(view.basis.sourceRevision) === productionDigest(view.data.review.sourceRevision);
-      const retry = state.job && state.job.status !== 'completed' && (sameReview || state.job.outcomeUnknown);
+      const retry = state.job && state.job.status !== 'completed'
+        && (sameReview || state.job.outcomeUnknown || state.job.status === 'running');
       let basis = retry ? view.basis : null;
       if (!basis) {
         const basisId = randomUUID();
@@ -122,20 +124,22 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         }
       }
       const preserveWorldOperation = retry && (state.job.outcomeUnknown || state.job.status === 'running');
-      state.job = { basisId: basis.basisId, status: 'running', ownerPid: process.pid,
+      state.job = { basisId: basis.basisId, status: 'running', ownerPid: process.pid, runId: randomUUID(),
         operationId: request.operationId, worldOperationId: preserveWorldOperation ? state.job.worldOperationId : `${request.operationId}:world`,
         error: null, outcomeUnknown: false, failures: {} };
       launch = { project, job: state.job };
       return state;
-    });
-    if (launch) {
+    }, () => {
       const key = launch.project.projectRoot;
-      const promise = run(launch.project, launch.job).finally(() => active.delete(key));
-      // Keep rejected settlement visible in persisted running state; a subsequent
-      // server restart can recover the exact dispatch without creating a new one.
+      activeProductionRuns.add(launch.job.runId);
+      const promise = run(launch.project, launch.job).finally(() => {
+        active.delete(key); activeProductionRuns.delete(launch.job.runId);
+      });
+      // The committed job starts even when rendering the HTTP response fails.
+      // A rejected settlement is projected as interrupted, never perpetually live.
       promise.catch(() => {});
       active.set(key, promise);
-    }
+    });
     return result;
   };
   return { generate, saveWorld, saveAsset,

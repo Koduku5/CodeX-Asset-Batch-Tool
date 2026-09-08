@@ -19,7 +19,6 @@ import { assertPartitionChainForPlan } from './merge-block-runner.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
 import { readProductionContent } from '../production-workbench-storage.mjs';
-import { productionJobIsRunning } from '../production-workbench-content.mjs';
 import { withIdentityReviewOwner } from './merge-lock-execution.mjs';
 import { readSeriesNumberingContext } from './series-run.mjs';
 import { applyReviewRelationshipCommand, assertReuseWritable, detachReviewEntity } from './identity-review-relations.mjs';
@@ -325,7 +324,7 @@ const assertReviewIsMutable = async (projectRoot, document) => {
   }
   const content = await readProductionContent(projectRoot);
   if (content?.authority === `screenplay:${document.sourceFingerprint}`
-    && (productionJobIsRunning(content.job) || content.job?.outcomeUnknown)) {
+    && (content.job?.status === 'running' || content.job?.outcomeUnknown)) {
     fail('PRODUCTION_CONTENT_BUSY', '制作内容正在生成或等待原任务核对，结束后可继续修改资产关系');
   }
 };
