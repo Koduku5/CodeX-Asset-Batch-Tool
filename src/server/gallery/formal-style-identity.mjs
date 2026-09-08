@@ -37,6 +37,11 @@ export const readFormalStyleIdentity = async (context, stored) => {
   }
   const cacheRoot = await resolveProjectScreenplayRoot(context.projectRoot);
   try { await lstat(cacheRoot); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  // External publication supersedes abandoned internal analysis, including an
+  // unfinished seal. Check that authority before attempting internal recovery.
+  const external = await withRecoveredPipelineTransactionSnapshot(cacheRoot, async () =>
+    (await readIdentityJson(context.projectRoot, screenplayStoragePaths(cacheRoot).externalAssetRegistration)).exists);
+  if (external) return null;
   const modern = await readModernFormalIdentity(context, cacheRoot);
   return withRecoveredPipelineTransactionSnapshot(cacheRoot, async () => {
     const storage = screenplayStoragePaths(cacheRoot);

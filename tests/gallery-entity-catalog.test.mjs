@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, writeFile, readFile, copyFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, copyFile, readdir, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { createExternalAssetRegistrationService } from '../src/server/external-asset-registration-service.mjs';
 import { validateExternalAssetWorkbookMatrices } from '../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
+import { readFormalStyleIdentity } from '../src/server/gallery/formal-style-identity.mjs';
+import { screenplayPipelinePaths } from '../src/server/screenplay-pipeline/contracts.mjs';
 import { writeCurrentFormalAssets, readCurrentFormalAssets } from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
 import { Readable } from 'node:stream';
@@ -74,6 +76,17 @@ test('ordinary internal project exposes confirmed entities and independent style
   assert.deepEqual(styles.map((style) => style.currentImageId), [null, null, null]);
   assert.equal(styles[0].description, '已采用制作说明 1');
   assert.deepEqual((await createGalleryService(f.options).listStyles({ projectId: 'p' })).styles, styles);
+});
+
+test('external publication does not recover an abandoned internal identity seal', async (t) => {
+  const f = await fixture(t);
+  const paths = screenplayPipelinePaths(f.root);
+  await mkdir(dirname(paths.externalAssetRegistration), { recursive: true });
+  await writeFile(paths.externalAssetRegistration, JSON.stringify({ version: 1 }));
+  await mkdir(dirname(paths.identitySealCurrent), { recursive: true });
+  await writeFile(paths.identitySealCurrent, '{abandoned internal pointer');
+  assert.equal(await readFormalStyleIdentity({ id: 'p', projectRoot: await realpath(f.root) }, []), null);
+  assert.equal((await readCurrentFormalAssets(f.root)).document.assets[0].assetId, f.assets[0].assetId);
 });
 
 test('current project catalog removes unused formal styles while retaining free styles and stable identities', async (t) => {
