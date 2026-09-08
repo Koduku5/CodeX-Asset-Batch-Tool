@@ -64,14 +64,13 @@ export const buildRelatedMatchTasks = (candidates, snapshot = null, maximumBytes
         .some((name) => names.has(normalize(name))));
     const ids = new Set(historicalEntities.map((entity) => entity.entityId));
     const historicalVisuals = (snapshot?.visuals ?? []).filter((visual) => ids.has(visual.entityId));
-    const packed = packCandidateEvidence(members);
-    const historicalEvidence = Object.fromEntries(historicalVisuals.flatMap((visual) => (visual.evidenceIds ?? [])
-      .filter((id) => snapshot.evidence[id]).map((id) => [id, snapshot.evidence[id]])));
     const relatedEvents = narrativeEvents.filter((event) => event.participants.some((participant) =>
       narrativeParticipantCandidates(participant, event, members).length)
       || event.evidence.some((quote) => [...names].some((name) => normalize(quote.text).includes(name))));
-    const input = { ...packed, historicalEntities, historicalVisuals, historicalEvidence,
-      ...(relatedEvents.length ? { narrativeEvents: relatedEvents } : {}) };
+    const packed = packCandidateEvidence(members, { includeOccurrences: false, narrativeEvents: relatedEvents });
+    const historicalEvidence = Object.fromEntries(historicalVisuals.flatMap((visual) => (visual.evidenceIds ?? [])
+      .filter((id) => snapshot.evidence[id]).map((id) => [id, snapshot.evidence[id]])));
+    const input = { ...packed, historicalEntities, historicalVisuals, historicalEvidence };
     return { members, input, overflow: Buffer.byteLength(JSON.stringify(input)) > maximumBytes };
   });
   const batches = [];

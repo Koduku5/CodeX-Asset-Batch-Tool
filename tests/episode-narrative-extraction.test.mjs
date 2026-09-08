@@ -104,6 +104,26 @@ test('one episode runs five asset tasks and one independent narrative concurrent
   await extractEpisodeCandidates({ ...args, runCategoryTurn: () => assert.fail('must reuse successful episode') });
 });
 
+test('pending identity comparison can fetch appearances omitted from its fixed key evidence', async (t) => {
+  const args = await fixture(t);
+  const result = await extractEpisodeCandidates({ ...args, runCategoryTurn: run() });
+  let calls = 0;
+  const matched = await runParallelAssetMatching({ invocation: { episodeCandidateResults: [result],
+    sourceFingerprint: args.document.sourceFingerprint, inputFingerprint: 'input', rules: { fingerprint: 'rules' } },
+  document: args.document, runTurn: async (input) => {
+    calls++;
+    if (calls === 1) assert.ok(!Object.values(input.texts).includes(second));
+    else assert.ok(input.additionalContext.some((scene) => scene.text.includes(second)));
+    const id = input.candidates[0].candidateId;
+    return { operations: [{ type: 'group', category: 'characters', candidateIds: [id],
+      referenceCandidateId: id, identityCandidateId: id, entityId: '', visualId: '', visualVersion: 0,
+      decision: calls === 1 ? 'pending' : 'new', reviewReasons: calls === 1 ? ['identity'] : [],
+      inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint }] };
+  } });
+  assert.equal(calls, 2);
+  assert.equal(matched.metrics.pendingCount, 0);
+});
+
 test('unknown narrative outcome resumes its exact turn without rerunning five successful siblings', async (t) => {
   const args = await fixture(t); let narrativeInput; let narrativeIdentity; let calls = 0;
   const firstRun = run(async (input, identity) => {
@@ -200,15 +220,16 @@ test('late independent events reach identity comparison and importance, includin
   const invocation = { episodeCandidateResults: results, sourceFingerprint: args.document.sourceFingerprint,
     inputFingerprint: 'input', rules: { fingerprint: 'rules' } };
   const matched = await runParallelAssetMatching({ invocation, document: args.document, runTurn: async (input) => {
-    evidenceSeen.push(...(input.narrativeEvents ?? []));
+    evidenceSeen.push(...(input.narrativeEvents ?? []).flatMap((event) =>
+      event.evidenceIds.map((id) => input.texts[input.evidence[id].textId])));
     assert.equal(input.candidates[0].evidenceIds.length, 1);
-    assert.equal(input.candidates[0].occurrenceEvidenceIds.length, 2);
+    assert.equal(Object.hasOwn(input.candidates[0], 'occurrenceEvidenceIds'), false);
     const ids = input.candidates.map((row) => row.candidateId);
     return { operations: [{ type: 'group', category: 'characters', candidateIds: ids,
       referenceCandidateId: ids[0], identityCandidateId: ids[0], entityId: '', visualId: '', visualVersion: 0,
       decision: 'new', reviewReasons: [], inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint }] };
   } });
-  assert.ok(evidenceSeen.some((event) => event.evidence.some((quote) => quote.text === reveal)));
+  assert.ok(evidenceSeen.includes(reveal));
   const input = buildNarrativeInput(args.document, results, matched.operations);
   assert.equal(input.events.length, 3);
   assert.equal(input.events[0].participants[0].entityId, null, 'name/span retrieval is not confirmed identity');

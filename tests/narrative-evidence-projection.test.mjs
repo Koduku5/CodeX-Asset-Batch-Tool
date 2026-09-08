@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildNarrativeInput } from '../src/server/screenplay-pipeline/narrative-project.mjs';
+import { assessNarrativeEntity } from '../src/server/screenplay-pipeline/narrative-assessment.mjs';
+import { buildRelatedMatchTasks, runParallelAssetMatching } from '../src/server/screenplay-pipeline/parallel-asset-matching.mjs';
+import { packCandidateEvidence, readEvidenceContext } from '../src/server/screenplay-pipeline/key-evidence.mjs';
+import { workbenchEvidence } from '../src/server/production-workbench-evidence.mjs';
+
+const longScript = () => {
+  const document = { sourceFingerprint: 'a'.repeat(64), normalizedText: '', episodes: [] };
+  const candidates = []; const results = []; let offset = 0;
+  for (let ep = 1; ep <= 30; ep++) {
+    const scenes = []; const facts = [];
+    for (let scene = 1; scene <= 5; scene++) {
+      const text = `第${ep}集第${scene}场，小明整理好灰色外套。${'他在房间内走动，检查门窗后停下，继续思考今天发生的事。'.repeat(6)}\n`;
+      const sourceSpan = { startByte: offset, endByte: offset + Buffer.byteLength(text) };
+      offset = sourceSpan.endByte; document.normalizedText += text;
+      scenes.push({ sceneIndex: scene, sourceSpan, originalLabel: `第${scene}场` });
+      facts.push({ sceneIndex: scene, sourceSpan, text });
+    }
+    document.episodes.push({ episodeIndex: ep, scenes });
+    const candidate = { candidateId: `C-${ep}`, episodeIndex: ep, category: 'characters',
+      sourceFingerprint: document.sourceFingerprint, proposedName: '小明（灰衣）', scriptSetting: '灰色外套',
+      entity: { localId: `E-${ep}`, name: '小明', aliases: [], evidence: [facts[0]] },
+      keyEvidence: [facts[0]], occurrenceFacts: facts };
+    candidates.push(candidate);
+    results.push({ episodeIndex: ep, candidates: [candidate], checkpoints: [{ category: 'narrative',
+      narrativeEvents: [{ eventId: `EVENT-${ep}`, episodeIndex: ep, sourceFingerprint: document.sourceFingerprint,
+        summary: '小明检查房屋', participants: [], evidence: [facts[0]] }] }] });
+  }
+  const operation = { type: 'group', category: 'characters', identityCandidateId: 'C-1',
+    candidateIds: candidates.map((candidate) => candidate.candidateId), referenceCandidateId: 'C-1',
+    entityId: '', visualId: '', visualVersion: 0, decision: 'new', reviewReasons: [] };
+  return { document, candidates, results, operation };
+};
+
+test('long-series appearances stay complete while matching and importance carry only selected evidence', async () => {
+  const { document, candidates, results, operation } = longScript();
+  const original = structuredClone(candidates);
+  const tasks = buildRelatedMatchTasks(candidates);
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].overflow, false, '150 appearances must not overflow the fixed comparison input');
+  let matches = 0;
+  const matching = await runParallelAssetMatching({ invocation: { episodeCandidateResults: results,
+    sourceFingerprint: document.sourceFingerprint, inputFingerprint: 'input', rules: { fingerprint: 'rules' } },
+  document, runTurn: async (input) => {
+    matches++;
+    assert.equal(input.narrativeEvents.length, 30);
+    assert.ok(input.narrativeEvents.every((event, index) => event.evidenceIds.some((id) =>
+      input.texts[input.evidence[id].textId] === candidates[index].keyEvidence[0].text)));
+    return { operations: [{ ...operation, inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint }] };
+  } });
+  assert.equal(matches, 1);
+  assert.equal(matching.metrics.pendingCount, 0);
+  const data = buildNarrativeInput(document, results, [operation]);
+  assert.equal(data.forms[0].evidenceIds.length, 30);
+  let assessments = 0;
+  const assessed = await assessNarrativeEntity({ ...data, evidence: [...data.evidence.values()],
+    sourceFingerprint: document.sourceFingerprint, entityId: 'C-1', runTurn: async (input) => {
+      assessments++;
+      return { assessments: input.forms.map((form) => ({ formId: form.formId, status: 'assessed',
+        level: 'general', reason: '原文支持日常行动', tags: [], focus: '', evidenceIds: [form.evidenceIds[0]] })),
+      links: [], requestedSceneIds: [] };
+    } });
+  assert.ok(assessments > 0);
+  assert.equal(assessed.assessments[0].importance.status, 'assessed');
+  assert.deepEqual(assessed.failures, []);
+  assert.equal(Object.keys(packCandidateEvidence(candidates).evidence).length, 150, 'durable series evidence keeps all occurrences');
+  const display = workbenchEvidence({ asset: { candidateIds: operation.candidateIds }, candidates, document, catalog: null });
+  assert.equal(display.occurrences.length, 150);
+  assert.equal(readEvidenceContext({ document, episodeIndex: 30, sceneIndex: 5 }).text, candidates.at(-1).occurrenceFacts[4].text);
+  assert.equal((await data.readScenes(['30:5']))[0].text, candidates.at(-1).occurrenceFacts[4].text);
+  assert.deepEqual(candidates, original, 'neither model projection may rewrite stored appearance facts');
+});

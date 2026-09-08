@@ -107,7 +107,7 @@ export function buildNarrativeInput(document, candidateResults, operations) {
         && localToEntities.get(candidate.entity?.localId)?.size > 1),
     name: candidates.find((candidate) => candidate.candidateId === op.referenceCandidateId)?.proposedName ?? '',
     evidenceIds: [...new Set(candidates.filter((candidate) => op.candidateIds.includes(candidate.candidateId))
-      .flatMap((candidate) => [...candidate.occurrenceFacts, ...(candidate.keyEvidence ?? [])]
+      .flatMap((candidate) => (candidate.keyEvidence ?? candidate.occurrenceFacts)
         .map((quote) => addEvidence(quote, candidate.episodeIndex))))]
   }));
   const sceneDirectory = document.episodes.flatMap((episode) => episode.scenes.map((scene) => ({
