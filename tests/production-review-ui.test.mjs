@@ -30,7 +30,7 @@ test('review UI renders saved opposing evidence completely without guessing anot
       mutate: async () => true, onEdit() {}, onQueue() {} }));
     const html = render({ assets, review });
     for (const name of ['小明', '黑帽子']) for (const suffix of ['第一次出场', '第三十集再出场']) {
-      assert.ok(html.includes(`${name}${suffix}`), `missing ${name}${suffix}`);
+      assert.equal(html.includes(`${name}${suffix}`), false, 'long evidence belongs in the reader, not the comparison cards');
     }
     for (const hidden of ['完整制作说明末段', '剧情支撑末段', '剧情原因', '伤疤位置', '复用 · 生产资料只读']) assert.equal(html.includes(hidden), false, `identity review excludes ${hidden}`);
     assert.ok(html.includes('原记录未保存具体疑点说明'));
@@ -47,8 +47,8 @@ test('review UI renders saved opposing evidence completely without guessing anot
     multiple.cases.push({ ...multiple.cases[0], caseId: 'second-case' });
     const multipleHtml = render({ assets, review: multiple });
     assert.ok(multipleHtml.includes('第 1 组 / 共 2 组'));
-    assert.ok(multipleHtml.includes('选择待核对组'));
-    assert.ok(multipleHtml.includes('第 2 组：小明 与 黑帽子'));
+    assert.ok(multipleHtml.includes('搜索待核对对象'));
+    assert.ok(multipleHtml.includes('aria-label="小明 与 黑帽子"'));
     assert.equal(multipleHtml.includes('下一组'), false);
     for (const label of ['将小明保留为独立实体', '将小明归入黑帽子', '将小明与黑帽子合并']) assert.equal((html.match(new RegExp(label, 'g')) ?? []).length, 1);
     assert.equal(html.includes('处理这组关系'), false);
