@@ -1,0 +1,5 @@
+import {pathToFileURL} from 'node:url';
+const {chromium}=await import(pathToFileURL('C:/Users/liuzhuonan/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs').href);
+const browser=await chromium.launch({channel:'msedge',headless:true});const page=await browser.newPage({viewport:{width:1130,height:890}});
+page.on('pageerror',e=>console.log('PAGEERROR',e.message));page.on('response',r=>{if(r.status()>=400)console.log('HTTP',r.status(),r.url())});
+try{await page.goto('http://127.0.0.1:4173/__demo/');await page.getByRole('button',{name:'出图队列检查编辑'}).click();await page.getByText('黑帽男子',{exact:true}).first().waitFor();await page.getByRole('button',{name:'完整队列 4',exact:true}).click();console.log(await page.locator('body').innerText());console.log('BUTTONS',await page.getByRole('button').evaluateAll(ns=>ns.map(n=>({name:n.getAttribute('aria-label'),text:n.textContent}))));await page.screenshot({path:'.scratch/ui-interaction/verification-gallery-4173/queue-inspect.png'});}finally{await browser.close()}
