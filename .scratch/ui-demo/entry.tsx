@@ -5,6 +5,7 @@ import { ProductionWorkbench } from '../../src/ui/features/workbench/production-
 import { GalleryDialog } from '../../src/ui/features/gallery/gallery-dialog'
 import { GalleryAdapter } from '../../src/ui/services/gallery-adapter.mjs'
 import { useGalleryRevisionBatches } from '../../src/ui/features/gallery/use-gallery-revision-batches'
+import { WorkbenchMotion } from '../../src/ui/features/workbench/workbench-motion'
 import '../../src/ui/styles/globals.css'
 
 const adapter = new GalleryAdapter({ bridge: null, baseUrl: '/__demo' })
@@ -31,4 +32,4 @@ function Demo() {
     <ProductionWorkbench projectId="review-fixture" projectName="小明与黑帽男子 · 第 2 季" open={queue} onOpenChange={setQueue} returnFocusRef={trigger} />
   </main>
 }
-createRoot(document.getElementById('root')!).render(<Demo />)
+createRoot(document.getElementById('root')!).render(<WorkbenchMotion reduced={false}><Demo /></WorkbenchMotion>)
