@@ -11,7 +11,7 @@ import { createEpisodeExtractionState, readEpisodeExtractionState, writeEpisodeE
 import { episodeCandidateOutputSchema } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 import { canonicalEpisodeNarrative } from '../src/server/screenplay-pipeline/episode-narrative.mjs';
 import { buildNarrativeInput } from '../src/server/screenplay-pipeline/narrative-project.mjs';
-import { runParallelAssetMatching } from '../src/server/screenplay-pipeline/parallel-asset-matching.mjs';
+import { buildRelatedMatchTasks, runParallelAssetMatching } from '../src/server/screenplay-pipeline/parallel-asset-matching.mjs';
 import { assessNarrativeEntity } from '../src/server/screenplay-pipeline/narrative-assessment.mjs';
 
 const first = '黑帽子穿着黑色外套，把一把铁钥匙放在桌上。';
@@ -48,6 +48,42 @@ const run = (handler = async () => {}) => async (input) => {
   await handler(input, identity);
   return { ...identity, output: answer(input), toolCalls: [] };
 };
+
+test('ordinary narrative conversations do not force unrelated characters into one overflowing comparison', async () => {
+  const candidates = Array.from({ length: 40 }, (_, index) => {
+    const name = `角色${String(index).padStart(3, '0')}`;
+    const quote = { sceneIndex: index + 1, sourceSpan: { startByte: index * 2000, endByte: index * 2000 + 1000 },
+      text: `${name}：${'身穿灰色长袍，腰上系着一根旧皮带。'.repeat(18)}` };
+    return { candidateId: `C-${index}`, category: 'characters', episodeIndex: 1, sourceFingerprint: 'a'.repeat(64),
+      entity: { localId: `E-${index}`, name, aliases: [], evidence: [quote] },
+      proposedName: `${name}（常服）`, scriptSetting: quote.text, keyEvidence: [quote], occurrenceFacts: [quote] };
+  });
+  const events = candidates.slice(1).map((candidate, index) => ({
+    eventId: `event-${index}`, episodeIndex: 1, sourceFingerprint: 'a'.repeat(64), summary: '两人交谈', participants: [],
+    evidence: [{ sceneIndex: index + 1, sourceSpan: { startByte: 0, endByte: 60 },
+      text: `${candidates[index].entity.name}与${candidate.entity.name}交谈，各自讨论自己的安排。` }]
+  }));
+  const tasks = buildRelatedMatchTasks(candidates, null, 64000, events);
+  assert.ok(tasks.length > 1);
+  assert.ok(tasks.every((task) => !task.overflow));
+  assert.equal(new Set(tasks.flatMap((task) => task.input.narrativeEvents.map((event) => event.eventId))).size, events.length);
+  let calls = 0;
+  const result = await runParallelAssetMatching({ invocation: { sourceFingerprint: 'a'.repeat(64),
+    inputFingerprint: 'input', rules: { fingerprint: 'rules' },
+    episodeCandidateResults: [{ candidates, checkpoints: [{ category: 'narrative', narrativeEvents: events }] }]
+  }, runTurn: async (input) => {
+    calls++;
+    return { operations: input.candidates.map((candidate) => ({
+      type: 'group', category: 'characters', candidateIds: [candidate.candidateId],
+      referenceCandidateId: candidate.candidateId, identityCandidateId: candidate.candidateId,
+      entityId: '', visualId: '', visualVersion: 0, decision: 'new', reviewReasons: [],
+      inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint
+    })) };
+  } });
+  assert.equal(calls, tasks.length);
+  assert.equal(result.metrics.pendingCount, 0);
+  assert.equal(result.operations.length, candidates.length);
+});
 
 test('one episode runs five asset tasks and one independent narrative concurrently, retaining repeated appearances', async (t) => {
   const args = await fixture(t);

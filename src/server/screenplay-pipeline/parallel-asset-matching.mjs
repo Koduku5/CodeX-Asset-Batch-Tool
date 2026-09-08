@@ -50,19 +50,8 @@ export const buildRelatedMatchTasks = (candidates, snapshot = null, maximumBytes
     }
   }
   const groups = new Map();
-  // Event co-occurrence only joins comparison envelopes. The model must still decide
-  // identity from quotations, including late revelations, negation and impersonation.
-  for (const event of narrativeEvents) {
-    const text = normalize(event.evidence.map((quote) => quote.text).join('\n'));
-    for (const [domain, names] of namesByCategory) {
-      const related = [...names].filter(([name]) => text.includes(name)).map(([, index]) => index);
-      const anchored = event.participants.flatMap((participant) =>
-        narrativeParticipantCandidates(participant, event, candidates))
-        .filter((candidate) => matchingDomain(candidate) === domain).map((candidate) => candidates.indexOf(candidate));
-      const indexes = [...new Set([...related, ...anchored])];
-      for (const index of indexes.slice(1)) union(indexes[0], index);
-    }
-  }
+  // Ordinary narrative co-occurrence must not connect the whole cast. Identity
+  // evidence above defines groups; related events below remain comparison context.
   for (const [index, candidate] of candidates.entries()) {
     const key = find(index);
     if (!groups.has(key)) groups.set(key, []);
