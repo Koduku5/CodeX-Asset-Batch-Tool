@@ -162,6 +162,38 @@ test('managed invocation records thread identity, names, pins, registers, then s
   assert.equal(harness.calls.at(-1)[0], 'disposeTurnObservers');
 });
 
+test('background invocation keeps its payload and management warning out of user messages', async () => {
+  const harness = createLifecycleHarness();
+  const developerInstructions = 'PRIVATE_PAYLOAD\nOnly execute the prepared request.';
+  const result = await harness.lifecycle.startInvocation({
+    attemptIdentity: { projectId: 'project-a', claimId: 'claim-private' },
+    activeName: ACTIVE_NAME,
+    input: [],
+    developerInstructions
+  });
+  assert.deepEqual(harness.calls.find(([method]) => method === 'thread/start')[1], {
+    cwd: MANAGED_CWD,
+    developerInstructions: `${MANAGED_CODEX_WARNING_PREFIX}\n\n${developerInstructions}`
+  });
+  assert.deepEqual(harness.calls.find(([method]) => method === 'turn/start')[1], {
+    threadId: result.threadId,
+    input: []
+  });
+  assert.equal(harness.calls.find(([method]) => method === 'ledger/turn_started')[1].turnId, result.turnId);
+  await result.disposeTurnObservers();
+});
+
+test('empty or malformed background instructions cannot create a managed thread', async () => {
+  for (const developerInstructions of ['', null, 'bad\u0000payload']) {
+    const harness = createLifecycleHarness();
+    await assert.rejects(harness.lifecycle.startInvocation({
+      attemptIdentity: { claimId: 'claim-private' }, activeName: ACTIVE_NAME,
+      input: [], developerInstructions
+    }));
+    assert.equal(harness.calls.length, 0);
+  }
+});
+
 test('managed names use the same Unicode code-point limit as the production title builder', async () => {
   const activeName = `【请勿操作】${'😀'.repeat(80)}｜运行中`;
   const terminalName = `【已完成】${'😀'.repeat(80)}`;

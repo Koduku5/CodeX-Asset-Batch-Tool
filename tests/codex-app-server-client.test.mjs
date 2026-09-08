@@ -73,6 +73,22 @@ const readyResponses = ({
   'turn/interrupt': {}
 });
 
+test('background instructions use thread/start and can start a turn without a user message', async () => {
+  const fixture = createConnection(readyResponses());
+  const client = createCodexAppServerClient({ connection: fixture.connection });
+  const developerInstructions = 'Private queued payload\n\t图片提示词保持原样。';
+  await client.startThread({ cwd: 'D:\\project', developerInstructions });
+  await client.startTurn({ threadId: 'thread-1', input: [] });
+  assert.deepEqual(fixture.calls, [
+    ['request', 'thread/start', { cwd: 'D:\\project', developerInstructions }],
+    ['request', 'turn/start', { threadId: 'thread-1', input: [] }]
+  ]);
+  for (const invalid of [null, 1, '', '  ', 'payload\u0000', 'x'.repeat(2 * 1024 * 1024 + 1)]) {
+    assert.throws(() => client.startThread({ developerInstructions: invalid }), /developerInstructions/u);
+  }
+  assert.equal(fixture.calls.length, 2, 'invalid instructions must not reach the transport');
+});
+
 test('fixed App Server client wrappers negotiate stable capabilities and expose no raw request', async () => {
   const fixture = createConnection(readyResponses());
   const client = createCodexAppServerClient({ connection: fixture.connection });

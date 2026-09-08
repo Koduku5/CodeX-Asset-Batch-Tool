@@ -758,7 +758,7 @@ export const createManagedCodexThreadLifecycle = ({
     return candidate.id;
   };
 
-  const startManagedThread = (attemptIdentity) => withThreadStartFlight(async () => {
+  const startManagedThread = (attemptIdentity, developerInstructions) => withThreadStartFlight(async () => {
     assertThreadStartsAvailable();
     const baseline = await listManagedCodexThreadsExhaustively({
       client: fixedClient,
@@ -770,7 +770,10 @@ export const createManagedCodexThreadLifecycle = ({
     let threadId;
     let reconciled;
     try {
-      response = await fixedClient.startThread({ cwd: fixedCwd });
+      response = await fixedClient.startThread({
+        cwd: fixedCwd,
+        ...(developerInstructions === undefined ? {} : { developerInstructions })
+      });
     } catch (error) {
       if (!isUncertainThreadStart(error)) throw error;
       threadId = await reconcileCreatedThread({
@@ -808,16 +811,25 @@ export const createManagedCodexThreadLifecycle = ({
     attemptIdentity,
     activeName,
     input,
+    developerInstructions,
     turnOptions = {}
   } = {}) => {
     const fixedPinAdapter = requirePinAdapter(pinAdapter);
     const fixedAttemptIdentity = cloneValue(attemptIdentity, 'attempt identity');
     if (!isRecord(fixedAttemptIdentity)) throw new TypeError('attempt identity must be an object');
     const fixedActiveName = controlSafeName(activeName, 'activeName');
-    const fixedInput = prependManagedCodexWarning(input);
+    const fixedDeveloperInstructions = developerInstructions === undefined
+      ? undefined
+      : buildManagedWarningPrefixedInput(developerInstructions);
+    const fixedInput = fixedDeveloperInstructions === undefined
+      ? prependManagedCodexWarning(input)
+      : cloneValue(input, 'turn input');
+    if (!Array.isArray(fixedInput)) throw new TypeError('turn input must be an array');
     const fixedTurnOptions = normalizeTurnOptions(turnOptions);
 
-    const { threadId, reconciled } = await startManagedThread(fixedAttemptIdentity);
+    const { threadId, reconciled } = await startManagedThread(
+      fixedAttemptIdentity, fixedDeveloperInstructions
+    );
     let threadProtection;
     try {
       threadProtection = installManagedThreadProtection({

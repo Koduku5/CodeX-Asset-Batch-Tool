@@ -7,6 +7,7 @@ const MAX_CWD_LENGTH = 32_767;
 const MAX_CWD_FILTERS = 32;
 const MAX_THREAD_LIST_LIMIT = 100;
 const MAX_METADATA_VALUE_LENGTH = 4_096;
+const MAX_DEVELOPER_INSTRUCTIONS_LENGTH = 2 * 1024 * 1024;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 const THREAD_SOURCE_KINDS = new Set([
   'cli',
@@ -205,11 +206,20 @@ const normalizeThreadMetadata = (metadata) => {
 
 const normalizeThreadStartParams = (params = {}) => {
   const value = exactKeys(cloneRecord(params, 'thread start parameters'), new Set([
-    'cwd'
+    'cwd', 'developerInstructions'
   ]), 'thread start parameters');
   const normalized = {};
   if (value.cwd !== undefined) {
     normalized.cwd = boundedString(value.cwd, 'cwd', MAX_CWD_LENGTH);
+  }
+  if (value.developerInstructions !== undefined) {
+    const instructions = value.developerInstructions;
+    if (typeof instructions !== 'string' || !instructions.trim()
+      || instructions.length > MAX_DEVELOPER_INSTRUCTIONS_LENGTH
+      || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(instructions)) {
+      throw new TypeError('developerInstructions must be bounded, non-empty, and text-safe');
+    }
+    normalized.developerInstructions = instructions;
   }
   return normalized;
 };
@@ -221,8 +231,8 @@ const normalizeTurnStartParams = (params) => {
   const normalized = {
     threadId: requiredId(value.threadId, 'threadId')
   };
-  if (!Array.isArray(value.input) || value.input.length === 0) {
-    throw new TypeError('turn input must be a non-empty array');
+  if (!Array.isArray(value.input)) {
+    throw new TypeError('turn input must be an array');
   }
   normalized.input = assertJsonValue(value.input, 'turn input');
   for (const field of ['model', 'effort']) {
