@@ -2011,3 +2011,38 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   border-radius: 12px;
   padding: 16px;
 }
+
+/* Gallery: navigation stays centered, while image actions sit beside the selection controls. */
+.gallery-toolbar-top { grid-template-columns: minmax(0, 1fr) auto; }
+.gallery-type-filter { grid-column: 1 / -1; grid-row: 2; }
+@container gallery-toolbar (min-width: 76rem) {
+  .gallery-toolbar-top { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+  .gallery-type-filter { grid-column: 2; grid-row: 1; }
+}
+.gallery-style-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); }
+.studio-workspace-theme .gallery-style-card[data-selected="true"] {
+  border-color: #8ca8ec;
+  box-shadow: 0 0 0 2px #3266dc;
+}
+.studio-workspace-theme .gallery-task-lane {
+  background: #414153;
+  border-color: #62627a;
+}
+.studio-workspace-theme .gallery-task-track { background: #252533; }
+.studio-workspace-theme .gallery-task-track [data-slot="progress-indicator"] { background: #7698ee; }
+.studio-workspace-theme .gallery-export-action:disabled { opacity: .7; }
+.gallery-image-checkbox {
+  background: #f6f7fb;
+  border: 2px solid #3266dc;
+  border-radius: 6px;
+}
+.gallery-image-checkbox[data-state="checked"] {
+  background: #3266dc;
+  border-color: #3266dc;
+  color: #fff;
+}
+#prompt-studio-drawer .prompt-return-monitor {
+  background: #f6f7fb;
+  border-color: #d5d7e0;
+  color: #181c29;
+}

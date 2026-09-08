@@ -1,5 +1,5 @@
 import * as React from "react"
-import { X } from "lucide-react"
+import { ArrowLeft, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { FeaturePageSkeleton } from "@/components/ui/feature-primitives"
@@ -134,6 +134,7 @@ export function PromptStudioDrawer({
         )}
         <Tabs value={normalizedTab} onValueChange={selectTab} className="relative min-h-0 flex-1 gap-0 overflow-visible">
           <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex min-w-0 items-start justify-center px-4">
+            <Button variant="outline" size="sm" className="prompt-return-monitor pointer-events-auto absolute left-3 top-1" onClick={onClose}><ArrowLeft />返回监听</Button>
             <SegmentedFilter
               ariaLabel="Prompt Studio 工作区"
               className="pointer-events-auto"

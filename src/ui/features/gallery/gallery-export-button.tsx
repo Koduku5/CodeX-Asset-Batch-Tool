@@ -22,7 +22,7 @@ export function GalleryExportButton({ projectId, notify }: { projectId: string |
       notify(error instanceof Error ? error.message : "图库交付导出失败", "error")
     } finally { inFlight.current = false; setBusy(false) }
   }
-  return <Button variant="outline" size="sm" disabled={!projectId || busy || !supported}
+  return <Button variant="default" className="gallery-export-action" size="sm" disabled={!projectId || busy || !supported}
     title={supported ? "导出本季全部已采用主图及补充图片，不受筛选影响" : "请在桌面工作台使用目录选择导出"}
     onClick={() => void exportGallery()}>{busy ? <LoaderCircle className="animate-spin" /> : <FolderOutput />}{busy ? "正在导出图库" : "导出图库"}</Button>
 }

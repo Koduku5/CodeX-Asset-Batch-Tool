@@ -37,29 +37,29 @@ export function GalleryBatchProgress({ batches, loading, derivations, retry, ret
 }) {
   const projected = React.useMemo(() => galleryProgressBatches(batches, derivations?.batches ?? []), [batches, derivations?.batches])
   const reading = loading || Boolean(derivations?.loading)
-  return <section aria-label="图库任务进度" aria-busy={reading} className="studio-glass-panel mb-4 rounded-lg border bg-card px-3 py-2 text-card-foreground">
+  return <section aria-label="图库任务进度" aria-busy={reading} className="gallery-task-panel studio-glass-panel mb-4 rounded-xl border bg-card p-4 text-card-foreground">
     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-      <h2 className="text-xs font-semibold">图库任务进度</h2>
-      <p className="text-[10px] text-muted-foreground">返修与衍生分别排队，共享账号出图容量。</p>
+      <h2 className="text-sm font-semibold">图库任务进度</h2>
+      <p className="text-xs text-muted-foreground">返修与衍生分别排队，共享账号出图容量。</p>
     </div>
-    <div aria-live="polite" className="mt-2 grid gap-2">
+    <div aria-live="polite" className="mt-3 grid gap-3 sm:grid-cols-2">
       {(['gallery-revision', 'gallery-derivation'] as const).map((lane) => {
         const summary = galleryLaneProgress(projected, lane)
         const title = lane === 'gallery-revision' ? '返修' : '衍生'
         const Icon = lane === 'gallery-revision' ? Wrench : GitBranch
-        return <div key={lane} className="grid gap-1.5 text-xs sm:grid-cols-[4rem_minmax(0,1fr)_auto] sm:items-center">
-          <span className="flex items-center gap-2 font-medium"><Icon className="size-3.5" />{title}</span>
-          <div className="min-w-0">
-            <p className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-              <span>{reading && !summary.total ? '正在读取' : summary.label}</span>
+        return <div key={lane} className="gallery-task-lane min-w-0 space-y-3 rounded-lg border p-3">
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2 text-sm font-semibold"><Icon className="size-4 text-[#a9bffc]" />{title}</span>
+            <span className="text-xs text-muted-foreground">{summary.total > 0 ? `已处理 ${summary.processed}/${summary.total}` : reading ? '正在读取' : '暂无任务'}</span>
+          </div>
+          <Progress aria-label={`${title}队列进度`} value={summary.total ? summary.percentage : 0} className="gallery-task-track h-2.5" />
+            <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span>{summary.total ? summary.label : reading ? '正在读取队列状态' : `开始${title}任务后显示进度`}</span>
               {summary.total > 0 && <><span>生成 {summary.active}</span><span>等待 {summary.pending}</span>
                 {summary.waitingReference > 0 && <span>等待参考图 {summary.waitingReference}</span>}
                 <span>完成 {summary.completed}</span><span className={summary.failed ? 'text-destructive' : ''}>失败 {summary.failed}</span>
                 {summary.cancelled > 0 && <span>取消 {summary.cancelled}</span>}</>}
             </p>
-            {summary.total > 0 && <Progress aria-label={`${title}队列进度`} value={summary.percentage} className="mt-1 h-1" />}
-          </div>
-          {summary.total > 0 && <span className="text-[10px] tabular-nums text-muted-foreground">已处理 {summary.processed}/{summary.total}</span>}
         </div>
       })}
     </div>

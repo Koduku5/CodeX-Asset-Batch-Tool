@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ImagePlus,
   LoaderCircle,
+  Wrench,
   X,
 } from "lucide-react"
 
@@ -278,11 +279,6 @@ export function GalleryDialog({
             navigation={(
               <>
                 {workspace && onReturnToMonitor && <Button variant="outline" size="sm" onClick={onReturnToMonitor}><ArrowLeft />返回监听</Button>}
-                <Button variant={reviewMode ? "default" : "outline"} size="sm" aria-pressed={reviewMode} onClick={() => {
-                  setReviewMode((value) => !value)
-                  gallery.clearSelection()
-                  setDerivationOpen(false)
-                }}>{reviewMode ? "返回图库" : "返修审核"}</Button>
               </>
             )}
             actions={(
@@ -325,6 +321,8 @@ export function GalleryDialog({
               </div>
             )}
             {reviewMode && projectId ? (
+              <>
+              <Button variant="default" className="mb-3" aria-pressed={reviewMode} onClick={() => setReviewMode(false)}><ArrowLeft />返回图库</Button>
               <GalleryRevisionReview key={projectId} projectId={projectId} adapter={adapter} notify={notify}
                 query={gallery.query} types={[...gallery.enabledTypes]} refreshToken={gallery.state}
                 imageUrl={imageUrl} onChanged={gallery.refresh}
@@ -333,6 +331,7 @@ export function GalleryDialog({
                   setRevisionTarget({ asset, imageId: item.imageId, label: `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}` })
                   setRevisionOpen(true)
                 }} />
+              </>
             ) : catalog.loading && !catalog.styles.length ? (
               <GalleryGridSkeleton />
             ) : catalog.error ? (
@@ -340,6 +339,11 @@ export function GalleryDialog({
             ) : (
               <GalleryStyleBrowser
                 key={projectId}
+                toolbar={<Button variant="default" aria-pressed={reviewMode} onClick={() => {
+                  setReviewMode(true)
+                  gallery.clearSelection()
+                  setDerivationOpen(false)
+                }}><Wrench />返修审核</Button>}
                 styles={catalog.styles}
                 renderContext={seriesEnabled ? (style) => <GalleryStyleSourceButton style={style} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} /> : undefined}
                 organized={organized}
