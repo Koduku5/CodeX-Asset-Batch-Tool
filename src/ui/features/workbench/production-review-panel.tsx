@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel } from "@/components/ui/alert-dialog"
 import { IdentityReviewSide } from "./identity-review-side"
 import { ProductionReviewCaseList } from "./production-review-case-list"
-import { ProductionEvidenceReader, type EvidenceReaderKind } from "./production-evidence-reader"
+import { ProductionEvidenceSide } from "./production-evidence-reader"
 import type { ProductionWorkbenchAsset, ProductionReview, ReviewMutation, ReviewCase } from "./production-workbench-types"
 
 export function reviewCaseActions(review: ProductionReview, current: ReviewCase, assets: ProductionWorkbenchAsset[]) {
@@ -34,7 +34,6 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
   const deletingRef = React.useRef(false)
   const [deleteError, setDeleteError] = React.useState("")
   const [counterpart, setCounterpart] = React.useState("")
-  const [reader, setReader] = React.useState<{ sides: ReviewCase["sides"]; kind: EvidenceReaderKind; sideKey: string } | null>(null)
   const previousIndex = React.useRef(0)
   const detailRef = React.useRef<HTMLDivElement>(null)
   const matchedIndex = review.cases.findIndex((item) => item.caseId === caseId)
@@ -67,7 +66,7 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
       <div className="flex flex-wrap items-center gap-3"><p className="text-xs font-medium text-muted-foreground" aria-live="polite">{review.cases.length === 1 ? "剩余 1 组" : `第 ${currentIndex + 1} 组 / 共 ${review.cases.length} 组`}</p>
       </div>
     </div>
-    <p className="-mt-2 text-xs leading-5 text-muted-foreground">{current.reviewRationale || "原记录未保存具体疑点说明，可展开双方原文核对。"}</p>
+    <p className="-mt-2 text-xs leading-5 text-muted-foreground">{current.reviewRationale || "原记录未保存具体疑点说明，可查看双方原文核对。"}</p>
     {!genuineComparison && <section className="space-y-3 rounded-xl border bg-muted/20 p-4" aria-label="补充明确对照对象">
       <p className="text-sm leading-6">{current.comparisonUnavailableReason || "这条疑点尚未保存另一方的真实对照资料。请选择需要比较的条目后再判断。"}</p>
       {review.canEdit && anchor && <div className="flex flex-wrap gap-2"><select aria-label="选择对照条目" className="min-h-10 min-w-0 flex-1 rounded-lg border bg-background px-3 text-sm" value={counterpart} onChange={(event) => setCounterpart(event.target.value)} disabled={busy}><option value="">从完整清单选择对照对象</option>{assets.filter((asset) => asset.draftAssetId && !current.draftAssetIds.includes(asset.draftAssetId)).map((asset) => <option key={asset.key} value={asset.draftAssetId!}>{asset.assetName} · {asset.entityName}</option>)}</select><Button variant="outline" disabled={busy || !counterpart} onClick={() => void mutate({ type: "compare", draftAssetId: anchor.draftAssetId, otherDraftAssetId: counterpart })}><GitCompareArrows />保存对照</Button></div>}
@@ -75,10 +74,10 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     <div className={`grid items-start gap-4 lg:gap-5 ${genuineComparison ? "md:grid-cols-2" : "grid-cols-1"}`} aria-label="疑点双方资料对照">
       {current.sides.map((side) => {
         const isSubject = Boolean(anchor && side.draftAssetId === anchor.draftAssetId)
-        return <section key={side.key} className={`min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
+        return <ProductionEvidenceSide key={`${current.caseId}:${side.key}`} side={side}>{(onRead) => <section className={`min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm ${isSubject ? "border-primary/30" : "border-border"}`}>
           <div className={`h-0.5 ${isSubject ? "bg-primary/70" : "bg-transparent"}`} />
-          <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} onRead={(kind) => setReader({ sides: current.sides, kind, sideKey: side.key })} />
-        </section>
+          <IdentityReviewSide side={side} role={isSubject ? "subject" : "comparison"} onRead={onRead} />
+        </section>}</ProductionEvidenceSide>
       })}
     </div>
     {review.canEdit && <footer className="space-y-3 pb-4" aria-label="审核处置">
@@ -92,7 +91,6 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     </footer>}
     </div>
     </div>
-    {reader && <ProductionEvidenceReader sides={reader.sides} initialKind={reader.kind} initialSideKey={reader.sideKey} onClose={() => setReader(null)} />}
     <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(next) => { if (!next && !busy && !deleting) setDeleteTarget(null) }}>
       <AlertDialogContent className="studio-control-theme dark">
         <AlertDialogTitle className="break-words">删除{deleteTarget?.name}？</AlertDialogTitle>

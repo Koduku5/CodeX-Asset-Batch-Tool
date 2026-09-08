@@ -4,3 +4,7 @@
   background: color-mix(in oklab, var(--primary) 12%, var(--card));
   color: var(--foreground);
 }
+.evidence-reading-pane {
+  height: min(42rem, calc(100dvh - 14rem));
+  min-height: 20rem;
+}

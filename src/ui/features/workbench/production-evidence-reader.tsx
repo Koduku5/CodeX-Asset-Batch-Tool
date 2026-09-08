@@ -1,7 +1,6 @@
 import * as React from "react"
 import { ArrowLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import type { Evidence, ProductionWorkbenchAsset, ReviewSide } from "./production-workbench-types"
 import "./production-evidence-reader.css"
 
@@ -19,8 +18,8 @@ function ReadingPassages({ items, empty }: { items: Evidence[]; empty: string })
   </section>)}</div>
 }
 
-function ReadingPane({ side, initialKind, includeProduction, hiddenOnMobile }: {
-  side: EvidenceReaderSide; initialKind: EvidenceReaderKind; includeProduction: boolean; hiddenOnMobile: boolean
+function ReadingPane({ side, initialKind, includeProduction, onClose }: {
+  side: EvidenceReaderSide; initialKind: EvidenceReaderKind; includeProduction: boolean; onClose: () => void
 }) {
   const [kind, setKind] = React.useState(initialKind)
   const [episode, setEpisode] = React.useState("")
@@ -29,9 +28,11 @@ function ReadingPane({ side, initialKind, includeProduction, hiddenOnMobile }: {
   const kinds: EvidenceReaderKind[] = includeProduction ? ["identity", "occurrences", "visual", "importance", "notes"] : ["identity", "occurrences", "visual"]
   const occurrences = episode ? side.occurrences.filter((item) => item.episodeIndex === Number(episode)) : side.occurrences
   const identities = side.identityEvidence ?? []
-  return <section className={`min-h-0 min-w-0 flex-col overflow-hidden ${hiddenOnMobile ? "hidden md:flex" : "flex"}`} aria-label={`${side.assetName} 阅读区`}>
+  return <section className="evidence-reading-pane flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-card" aria-label={`${side.assetName} 阅读区`} onKeyDown={(event) => {
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose() }
+  }}>
     <header className="shrink-0 space-y-3 border-b bg-card/40 px-5 py-4">
-      <h2 className="break-words text-lg font-semibold">{side.assetName}</h2>
+      <div className="flex items-start justify-between gap-3"><h2 className="break-words text-lg font-semibold">{side.assetName}</h2><Button autoFocus variant="ghost" size="sm" className="shrink-0" aria-label={`收起${side.assetName}阅读`} onClick={onClose}><ArrowLeft className="size-4" />返回资料</Button></div>
       <nav className="evidence-reader-kinds flex flex-wrap gap-1" aria-label={`${side.assetName} 阅读内容`}>{kinds.map((value) => <Button key={value} variant="ghost" size="sm" aria-pressed={kind === value} onClick={() => setKind(value)}>{labels[value]}</Button>)}</nav>
       {kind === "occurrences" && <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground"><span>共 {side.occurrences.length} 条出场</span><label className="flex items-center gap-2">按集查看<input aria-label={`${side.assetName} 出场集数`} type="number" min="1" placeholder="全部" className="h-8 w-20 rounded-md border bg-background px-2 text-foreground" value={episode} onChange={(event) => setEpisode(event.target.value)} /></label>{episode && <Button size="sm" variant="ghost" onClick={() => setEpisode("")}>显示全部</Button>}</div>}
     </header>
@@ -54,18 +55,21 @@ function ReadingPane({ side, initialKind, includeProduction, hiddenOnMobile }: {
   </section>
 }
 
-export function ProductionEvidenceReader({ sides, initialKind, initialSideKey, includeProduction = false, onClose }: {
-  sides: EvidenceReaderSide[]; initialKind: EvidenceReaderKind; initialSideKey?: string; includeProduction?: boolean; onClose: () => void
+export function ProductionEvidenceSide({ side, includeProduction = false, children }: {
+  side: EvidenceReaderSide; includeProduction?: boolean; children: (onRead: (kind: EvidenceReaderKind) => void) => React.ReactNode
 }) {
-  const [mobileSide, setMobileSide] = React.useState(initialSideKey ?? sides[0]?.key)
-  return <Dialog open onOpenChange={(open) => { if (!open) onClose() }}><DialogContent className="studio-control-theme dark evidence-reader flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:p-0" showCloseButton={false}>
-    <header className="flex shrink-0 items-center justify-between gap-4 border-b px-5 py-4">
-      <div className="space-y-1"><DialogTitle>资料阅读{ sides.length > 1 ? "与对照" : "" }</DialogTitle><DialogDescription>原文按已保存的段落呈现，{sides.length > 1 ? "两侧可独立切换内容和滚动。" : "可切换内容阅读。"}</DialogDescription></div>
-      <Button variant="outline" size="sm" onClick={onClose}><ArrowLeft className="size-4" />返回核对</Button>
-    </header>
-    {sides.length > 1 && <nav className="evidence-reader-kinds flex shrink-0 gap-2 overflow-x-auto border-b p-3 md:hidden" aria-label="选择阅读对象">{sides.map((side) => <Button key={side.key} variant="ghost" size="sm" aria-pressed={mobileSide === side.key} onClick={() => setMobileSide(side.key)}>{side.assetName}</Button>)}</nav>}
-    <div className={`grid min-h-0 flex-1 overflow-hidden md:divide-x ${sides.length > 1 ? "md:grid-cols-2" : "grid-cols-1"}`}>
-      {sides.map((side) => <ReadingPane key={side.key} side={side} initialKind={initialKind} includeProduction={includeProduction} hiddenOnMobile={sides.length > 1 && side.key !== mobileSide} />)}
-    </div>
-  </DialogContent></Dialog>
+  const [kind, setKind] = React.useState<EvidenceReaderKind | null>(null)
+  const trigger = React.useRef<HTMLElement | null>(null)
+  const open = (next: EvidenceReaderKind) => {
+    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setKind(next)
+  }
+  const close = () => {
+    setKind(null)
+    requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
+  }
+  return <div className="min-w-0 self-start" data-evidence-side={side.key}>
+    <div hidden={kind !== null}>{children(open)}</div>
+    {kind && <ReadingPane side={side} initialKind={kind} includeProduction={includeProduction} onClose={close} />}
+  </div>
 }
