@@ -28,7 +28,14 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
 }) {
   const [caseId, setCaseId] = React.useState(review.cases[0]?.caseId ?? "")
   const [counterpart, setCounterpart] = React.useState("")
-  const current = review.cases.find((item) => item.caseId === caseId) ?? review.cases[0]
+  const previousIndex = React.useRef(0)
+  const matchedIndex = review.cases.findIndex((item) => item.caseId === caseId)
+  const currentIndex = matchedIndex >= 0 ? matchedIndex : Math.min(previousIndex.current, Math.max(0, review.cases.length - 1))
+  const current = review.cases[currentIndex]
+  React.useEffect(() => {
+    previousIndex.current = currentIndex
+    if (current && current.caseId !== caseId) setCaseId(current.caseId)
+  }, [caseId, current, currentIndex])
   React.useEffect(() => setCounterpart(""), [current?.caseId])
   if (!current) return <div className="space-y-4 p-8 text-center"><p className="text-muted-foreground">疑点已处理，可以核对完整队列。</p><Button variant="outline" onClick={onQueue}>查看完整队列</Button></div>
   const actions = reviewCaseActions(review, current, assets)
@@ -36,8 +43,10 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
   const genuineComparison = current.sides.length >= 2
   return <div className="flex min-h-0 flex-1 flex-col">
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b p-4">
-      <label className="min-w-0 flex-1 space-y-2 text-sm font-medium">当前疑点<select aria-label="选择审核疑点" className="block min-h-10 w-full rounded-lg border bg-background px-3 text-sm" value={current.caseId} onChange={(event) => setCaseId(event.target.value)} disabled={busy}>{review.cases.map((item, index) => <option key={item.caseId} value={item.caseId}>{index + 1}. {item.sides.map((side) => side.assetName).join(" / ") || "待确认条目"}</option>)}</select></label>
-      <div className="flex flex-wrap gap-2 pt-5">{current.conflictTypes.map((kind) => <Badge variant="outline" key={kind}>{conflictNames[kind] ?? "关系待核对"}</Badge>)}</div>
+      <div className="flex flex-wrap items-center gap-3"><p className="text-sm font-medium" aria-live="polite">{review.cases.length === 1 ? "剩余 1 组" : `第 ${currentIndex + 1} 组 / 共 ${review.cases.length} 组`}</p>
+        {review.cases.length > 1 && <nav className="flex gap-2" aria-label="逐组核对疑点"><Button variant="outline" size="sm" disabled={busy || currentIndex === 0} onClick={() => setCaseId(review.cases[currentIndex - 1].caseId)}>上一组</Button><Button variant="outline" size="sm" disabled={busy || currentIndex === review.cases.length - 1} onClick={() => setCaseId(review.cases[currentIndex + 1].caseId)}>下一组</Button></nav>}
+      </div>
+      <div className="flex flex-wrap gap-2">{current.conflictTypes.map((kind) => <Badge variant="outline" key={kind}>{conflictNames[kind] ?? "关系待核对"}</Badge>)}</div>
     </div>
     <p className="shrink-0 border-b px-4 py-2 text-sm text-muted-foreground">{current.reviewRationale || "原记录未保存具体疑点说明，可展开双方原文核对。"}</p>
     {!genuineComparison && <section className="space-y-3 border-b bg-muted/20 p-4" aria-label="补充明确对照对象">
