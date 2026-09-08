@@ -2,7 +2,6 @@ import * as React from "react"
 import {
   ImagePlus,
   LoaderCircle,
-  RefreshCw,
   Sparkles,
   X,
 } from "lucide-react"
@@ -24,7 +23,7 @@ import { GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
 import { GalleryStyleBrowser } from "@/features/gallery/gallery-style-browser"
 import { useGalleryStyles } from "@/features/gallery/use-gallery-styles"
 import { GalleryDerivationDrawer } from "@/features/gallery/gallery-derivation-drawer"
-import { GalleryDerivationBatches } from "@/features/gallery/gallery-derivation-batches"
+import { useGalleryDerivationBatches } from "@/features/gallery/gallery-derivation-batches"
 import { GalleryLightbox } from "@/features/gallery/gallery-lightbox"
 import { GalleryRevisionReview } from "@/features/gallery/gallery-revision-review"
 import {
@@ -89,6 +88,7 @@ export function GalleryDialog({
   const [organized, setOrganized] = React.useState(false)
   const [reviewMode, setReviewMode] = React.useState(false)
   const [derivationRefresh, setDerivationRefresh] = React.useState(0)
+  const derivations = useGalleryDerivationBatches({ projectId, adapter, notify, open, refreshVersion: derivationRefresh, onImagesChanged: () => void gallery.refresh() })
   React.useEffect(() => {
     try { setOrganized(localStorage.getItem(`gallery-organized:${projectId}`) === "true") }
     catch { setOrganized(false) }
@@ -218,7 +218,6 @@ export function GalleryDialog({
     () => galleryTerminalRevisionFingerprint(revisions.batches),
     [revisions.batches],
   )
-  const retryablePreparationBatch = revisions.batches.find((batch) => batch.canRetryPreparation) ?? null
   const thumbnailUrl = React.useCallback(
     (imageId: string) => projectId ? adapter.thumbnailUrl({ projectId, imageId }) : "",
     [adapter, projectId],
@@ -308,29 +307,8 @@ export function GalleryDialog({
           />
           <main className={cn("min-h-0 overflow-y-auto p-4 transition-[margin] sm:p-5", derivationOpen && "md:mr-[28rem]")} aria-busy={gallery.loading || gallery.refreshing}>
             {seriesEnabled && <p className="mb-3 text-sm text-muted-foreground">{projectName}</p>}
-            <GalleryBatchProgress batches={revisions.batches} loading={revisions.loading} />
-            <GalleryDerivationBatches key={`derivation-batches:${projectId}`} projectId={projectId} adapter={adapter} notify={notify}
-              refreshVersion={derivationRefresh} onImagesChanged={() => void gallery.refresh()} />
-            {retryablePreparationBatch && (
-              <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
-                <span>
-                  Prompt 重绘有 {retryablePreparationBatch.preparationFailed} 项准备失败；其他已准备项目不受影响。
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={revisions.dispatchingIds.has(retryablePreparationBatch.batchId)}
-                  onClick={() => void revisions.retryBatch(retryablePreparationBatch)}
-                >
-                  <RefreshCw />重新准备失败项
-                </Button>
-              </div>
-            )}
-            {revisions.error && (
-              <div role="alert" className="mb-4 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
-                {revisions.error}
-              </div>
-            )}
+            <GalleryBatchProgress batches={revisions.batches} loading={revisions.loading} derivations={derivations}
+              error={revisions.error} retrying={revisions.dispatchingIds} retry={(batch) => void revisions.retryBatch(batch)} />
             {gallery.error && gallery.state && (
               <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
                 <span>{gallery.error}</span>
