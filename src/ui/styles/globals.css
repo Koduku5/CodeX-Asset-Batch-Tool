@@ -1269,6 +1269,10 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   border-color: #7aa6ff;
   outline: 1px solid #7aa6ff;
 }
+#prompt-studio-drawer .prompt-template-fields [data-prompt-field-dragging="true"] {
+  background: #d9d6eb;
+  --tw-ring-color: #3266dc80;
+}
 #prompt-studio-drawer .prompt-template-panel textarea {
   color-scheme: light;
   background: transparent;
