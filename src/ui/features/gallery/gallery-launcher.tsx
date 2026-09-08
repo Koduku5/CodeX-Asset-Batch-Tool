@@ -92,6 +92,7 @@ export function GalleryLauncher({
       <GalleryDialog
         open={open}
         onOpenChange={presentation === "workspace" ? () => {} : setOpen}
+        onReturnToMonitor={presentation === "workspace" ? () => setOpen(false) : undefined}
         adapter={adapter}
         projectId={projectId}
         projectName={projectName}

@@ -1,7 +1,8 @@
 import * as React from "react"
-import { CircleDot, FolderKanban, Layers, Pencil, Plus, Trash2, ChevronRight, FolderOpen, FileOutput, MoreHorizontal, Upload } from "lucide-react"
+import { CircleDot, FolderKanban, Layers, Pencil, Plus, Trash2, ChevronRight, FolderOpen, FileOutput, MoreHorizontal, Cloud, CloudUpload } from "lucide-react"
 import * as m from "motion/react-m"
 import { Button } from "@/components/ui/button"
+import { AnimatedActionButton } from "@/components/ui/animated-action-button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { preloadPromptStudioDrawer } from "@/features/prompt-studio/prompt-studio-loader"
 import type { WorkbenchDestination } from "./workbench-command-center-types"
@@ -27,7 +28,7 @@ function ProjectDrawer({ open, children }: { open: boolean; children: React.Reac
 
 const DESTINATIONS: { id: WorkbenchDestination; label: string }[] = [
   { id: "monitor", label: "监听" }, { id: "prompt", label: "Prompt Studio" },
-  { id: "gallery", label: "图库" }, { id: "trash", label: "回收站" },
+  { id: "trash", label: "回收站" },
 ]
 const transition = { duration: .3, ease: [.22, 1, .36, 1] as const }
 
@@ -95,7 +96,7 @@ export function WorkbenchCommandSidebar({
   }
   const destinations = (projectId: string, label: string, level: number) => (
     <div className="season-destinations" role="group" aria-label={label + "工作区与文件夹"}>
-      {!multi.selectedGroupId && activeProjectId === projectId && <span className="command-project-indicator" aria-hidden="true"
+      {!multi.selectedGroupId && activeProjectId === projectId && DESTINATIONS.some((item) => item.id === destination) && <span className="command-project-indicator" aria-hidden="true"
         style={{ transform: `translateY(${Math.max(0, DESTINATIONS.findIndex((item) => item.id === destination)) * 35}px)` }} />}
       {DESTINATIONS.map((item) => <button key={item.id} type="button" role="treeitem" aria-level={level}
         data-parent={projectId} aria-selected={!multi.selectedGroupId && activeProjectId === projectId && destination === item.id}
@@ -209,14 +210,15 @@ export function WorkbenchCommandSidebar({
       {!projectsLoading && !projects.length && !multi.groups.length && expanded && <p className="p-4 text-center text-xs text-muted-foreground">还没有项目</p>}
     </nav>
     <div className="command-sidebar-footer">
-      <Button onClick={onCreate} disabled={multi.busy} title="新建空白项目" aria-label="新建空白项目" className="command-create-project"><Plus className="size-4" />{expanded && "新建项目"}</Button>
+      <AnimatedActionButton icon={Cloud} hoverIcon={CloudUpload} hoverIconClassName="!text-blue-400" label="新建空白项目"
+        iconOnly={!expanded} title="新建空白项目" onClick={onCreate} disabled={multi.busy} className="command-sidebar-action" />
       <input ref={fileInputRef} className="sr-only" type="file" accept=".txt,.md,.docx" aria-label="导入剧本文件"
         onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) onImportScreenplay(file) }} />
       <button type="button" aria-label="导入剧本并新建项目" title="导入剧本并新建项目" onClick={() => fileInputRef.current?.click()}
         onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files?.[0]; if (file) onImportScreenplay(file) }}
         className="command-import-project">
-        <Upload className="size-4 shrink-0" />
-        {expanded && <span className="min-w-0 text-left"><strong className="block truncate text-xs">从剧本导入项目</strong><small className="text-[10px] text-muted-foreground">TXT / Markdown / DOCX</small></span>}
+        <span className="command-import-icon grid shrink-0 place-items-center"><Plus className="size-4" /></span>
+        {expanded && <span className="min-w-0 text-left"><strong className="block truncate text-sm">导入剧本及新建</strong><small className="text-[10px] text-muted-foreground">TXT / Markdown / DOCX</small></span>}
       </button>
     </div>
   </m.aside>

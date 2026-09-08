@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  ArrowLeft,
   ImagePlus,
   LoaderCircle,
   Sparkles,
@@ -53,6 +54,7 @@ import { cn } from "@/lib/utils"
 export function GalleryDialog({
   open,
   onOpenChange,
+  onReturnToMonitor,
   adapter,
   projectId,
   projectName,
@@ -69,6 +71,7 @@ export function GalleryDialog({
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  onReturnToMonitor?: () => void
   adapter: GalleryAdapterLike
   projectId: string | null
   projectName: string | null
@@ -271,6 +274,7 @@ export function GalleryDialog({
           <GalleryToolbar
             actions={(
               <div className="flex flex-wrap items-center justify-end gap-2">
+                {workspace && onReturnToMonitor && <Button variant="outline" size="sm" onClick={onReturnToMonitor}><ArrowLeft />返回监听</Button>}
                 <Button variant={reviewMode ? "default" : "outline"} size="sm" aria-pressed={reviewMode} onClick={() => {
                   setReviewMode((value) => !value)
                   gallery.clearSelection()

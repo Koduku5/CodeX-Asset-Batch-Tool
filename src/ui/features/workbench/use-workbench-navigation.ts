@@ -10,6 +10,15 @@ export function useWorkbenchNavigation({ activeProjectId, closeStudio, setStudio
   const [generationDockOpen, setGenerationDockOpen] = React.useState(false)
   const destinationButtonRefs = React.useRef(new Map<WorkbenchDestination, HTMLButtonElement>())
   const galleryReturnFocusRef = React.useRef<HTMLButtonElement>(null)
+  const previousDestination = React.useRef(destination)
+
+  React.useEffect(() => {
+    const previous = previousDestination.current
+    previousDestination.current = destination
+    if (destination !== "monitor" || (previous !== "gallery" && previous !== "trash")) return
+    const frame = requestAnimationFrame(() => destinationButtonRefs.current.get(previous)?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [destination])
 
   React.useEffect(() => {
     setDestination("monitor")

@@ -1,4 +1,6 @@
 import * as React from "react"
+import { Images, ListChecks } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import type { JsonRecord } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 import { useBuiltinGenerationRun } from "@/features/generation/progress/use-builtin-generation-run"
@@ -15,8 +17,8 @@ import { useWorkbenchStageCardActions } from "@/features/workbench/use-workbench
 import { useWorkbenchStageTimings } from "@/features/workbench/use-workbench-stage-timings"
 import { useWorkbenchTasks } from "@/features/workbench/use-workbench-tasks"
 import { WorkbenchAssetDashboard } from "@/features/workbench/workbench-asset-dashboard"
-import { AssetImportanceProvider, AssetImportanceLauncher } from "@/features/workbench/asset-importance-panel"
-import { AssetIdentityLauncher } from "@/features/asset-identity/asset-identity-panel"
+import { AssetImportanceProvider } from "@/features/workbench/asset-importance-panel"
+import { ProductionWorkbench } from "@/features/workbench/production-workbench"
 import { WorkbenchCommandInspector } from "@/features/workbench/workbench-command-inspector"
 import { WorkbenchCommandSidebar } from "@/features/workbench/workbench-command-sidebar"
 import { WorkbenchDestinationSurfaces } from "@/features/workbench/workbench-destination-surfaces"
@@ -45,6 +47,8 @@ export default function App() {
     setStudioOpen, setToast, toast, toggleMotion,
   } = useWorkbenchShell()
   const [pendingAssetDialogOpen, setPendingAssetDialogOpen] = React.useState(false)
+  const [queueWorkbenchOpen, setQueueWorkbenchOpen] = React.useState(false)
+  const queueWorkbenchTrigger = React.useRef<HTMLButtonElement>(null)
   const [busyAction, setBusyAction] = React.useState<string | null>(null)
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const promptedPendingStates = React.useRef(new Set<string>())
@@ -112,6 +116,7 @@ export default function App() {
   React.useEffect(() => {
     setPendingAssetDialogOpen(false)
   }, [activeTask?.taskId])
+  React.useEffect(() => { setQueueWorkbenchOpen(false) }, [activeProjectId])
 
   const {
     destination, setDestination, generationDockOpen, setGenerationDockOpen,
@@ -290,14 +295,16 @@ export default function App() {
                 headless
               />
 
-              <AssetImportanceLauncher />
-              <AssetIdentityLauncher projectId={activeProjectId} />
               <WorkbenchAssetDashboard
                 assetCompletion={assetCompletion.value}
                 assetStatus={assetCompletionStatus}
                 batch={screenplayRuntime.displayedBatch}
                 projectId={activeProjectId}
                 reducedMotion={reducedMotion}
+                actions={<>
+                  <Button ref={queueWorkbenchTrigger} variant="ghost" className="command-asset-workspace-action" disabled={!activeProjectId} onClick={() => setQueueWorkbenchOpen(true)}><ListChecks /><span>出图队列检查编辑</span></Button>
+                  <Button ref={(node) => { if (node) destinationButtonRefs.current.set("gallery", node); else destinationButtonRefs.current.delete("gallery") }} variant="ghost" className="command-asset-workspace-action" disabled={!activeProjectId} onClick={() => openDestination("gallery")}><Images /><span>图库</span></Button>
+                </>}
               />
 
               <PendingAssetBanner
@@ -454,6 +461,7 @@ export default function App() {
           }}
           notify={notify}
         />
+        <ProductionWorkbench projectId={activeProjectId} projectName={multi.title || null} open={showWorkspace && queueWorkbenchOpen} onOpenChange={setQueueWorkbenchOpen} returnFocusRef={queueWorkbenchTrigger} />
         <WorkbenchProjectDialogs
           studio={{
             busyAction,

@@ -211,12 +211,13 @@ function CurrentBatch({ batch }: { batch: CurrentBatchPresentation }) {
   )
 }
 
-export function WorkbenchAssetDashboard({ assetCompletion, assetStatus, batch, projectId, reducedMotion }: {
+export function WorkbenchAssetDashboard({ assetCompletion, assetStatus, batch, projectId, reducedMotion, actions }: {
   assetCompletion: AssetCompletion
   assetStatus: "idle" | "loading" | "ready" | "error"
   batch: CurrentBatchPresentation
   projectId: string | null
   reducedMotion: boolean
+  actions?: React.ReactNode
 }) {
-  return <><div className="command-asset-grid"><AssetPillChart completion={assetCompletion} status={assetStatus} /><AssetGauge completion={assetCompletion} projectId={projectId} reducedMotion={reducedMotion} status={assetStatus} /></div><CurrentBatch batch={batch} /></>
+  return <><div className="command-asset-grid"><AssetPillChart completion={assetCompletion} status={assetStatus} /><AssetGauge completion={assetCompletion} projectId={projectId} reducedMotion={reducedMotion} status={assetStatus} />{actions && <nav className="command-asset-workspace-card" aria-label="资产工作区">{actions}</nav>}</div><CurrentBatch batch={batch} /></>
 }
