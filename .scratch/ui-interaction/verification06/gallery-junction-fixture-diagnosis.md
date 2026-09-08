@@ -40,3 +40,9 @@
 真实 junction 创建、原文件保留、外部目录不可写、根替换拒绝及临时图片保留断言全部保留。没有跳过这些测试，也没有把 EPERM 加入预期业务错误列表。临时诊断副本已移除，不提交。
 
 本轮结论是原 8 个测试失败由受观察目录中的攻击准备动作失败引出；在可以完成准备动作的默认系统临时根下，原安全断言通过。统一测试临时根是否迁出工作树由根任务决定，本子任务没有擅改 runner 或全量结果。
+
+## Fault fixture 可靠性修正
+
+根任务随后要求把准备动作与业务拒绝分开：六个 junction fault fixture 和 receipt fixture 仅在 rename 与 junction 都成功后设置完成标志，并保存准备动作的原始异常。预期业务拒绝的断言先检查准备动作未失败，避免又把 rename EPERM 当成已验证的安全拒绝。Gallery 的 expectCode 辅助断言在收到非业务异常时输出实际 stack，保留原本的类型与错误码要求。没有给准备动作追加重试、跳过、权限调整或弱化外部文件保留断言。
+
+修改后同一组原测试在默认系统 TMP 再次 7/7 + 1/1 通过，约 26.3 秒和 3.5 秒。另在根受观察 TMP 下运行 receipt 单窗，仍明确失败，但首要错误已变为 `ifError got unwanted exception: EPERM ... rename nested → nested-owned` 并保留原 fault hook 栈；不再误报后续 EISDIR。该预期环境失败记录在 `.local/receipt-junction-setup-visible.log`，未记作通过。

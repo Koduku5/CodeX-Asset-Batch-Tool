@@ -2412,15 +2412,24 @@ test("formal-output publication revalidates an intermediate directory immediatel
     },
   });
   let swapped = false;
+  let setupError = null;
   await assert.rejects(installPreparedImagegenOutput(prepared, {
     platform: "win32",
     maybeFault: async (stage) => {
       if (stage !== "before_namespace_install_path_revalidation" || swapped) return;
+      try {
+        await rename(outputParent, heldParent);
+        await symlink(outside, outputParent, "junction");
+      } catch (error) {
+        setupError = error;
+        throw error;
+      }
       swapped = true;
-      await rename(outputParent, heldParent);
-      await symlink(outside, outputParent, "junction");
     },
-  }));
+  }), () => {
+    assert.ifError(setupError);
+    return true;
+  });
   assert.equal(swapped, true);
   await assert.rejects(stat(path.join(outside, "result.png")), /ENOENT/u);
   await rm(outputParent);
