@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ImagePlus,
   LoaderCircle,
-  Sparkles,
   X,
 } from "lucide-react"
 
@@ -36,6 +35,7 @@ import { GalleryTrashDrawer } from "@/features/gallery/gallery-trash-drawer"
 import { GalleryBindingDialog } from "@/features/gallery/gallery-binding-dialog"
 import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
 import { GalleryToolRail } from "@/features/gallery/gallery-tool-rail"
+import { GallerySelectionBar } from "@/features/gallery/gallery-selection-bar"
 import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
 import { GalleryExportButton } from "@/features/gallery/gallery-export-button"
 import { SeriesGalleryDialog } from '@/features/series/series-gallery-dialog'
@@ -275,14 +275,18 @@ export function GalleryDialog({
           </DialogHeader>
 
           <GalleryToolbar
-            actions={(
-              <div className="flex flex-wrap items-center justify-end gap-2">
+            navigation={(
+              <>
                 {workspace && onReturnToMonitor && <Button variant="outline" size="sm" onClick={onReturnToMonitor}><ArrowLeft />返回监听</Button>}
                 <Button variant={reviewMode ? "default" : "outline"} size="sm" aria-pressed={reviewMode} onClick={() => {
                   setReviewMode((value) => !value)
                   gallery.clearSelection()
                   setDerivationOpen(false)
                 }}>{reviewMode ? "返回图库" : "返修审核"}</Button>
+              </>
+            )}
+            actions={(
+              <>
                 {seriesEnabled && projectId && <SeriesGalleryDialog key={projectId} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} />}
                 <GalleryExportButton projectId={projectId} notify={notify} />
                 <Button variant="outline" size="sm" onClick={() => {
@@ -294,7 +298,7 @@ export function GalleryDialog({
                     <Button variant="ghost" size="icon-sm" aria-label="关闭项目图库"><X /></Button>
                   </DialogClose>
                 )}
-              </div>
+              </>
             )}
             derivationOpen={derivationOpen}
             enabledTypes={gallery.enabledTypes}
@@ -352,33 +356,15 @@ export function GalleryDialog({
                   await gallery.ensureAsset(style.assetId ?? style.galleryStyleId)
                   gallery.toggleSelection(style.currentImageId, checked)
                 }}
-                onDelete={async (style) => {
-                  if (!style.currentImageId) return
-                  const asset = await gallery.ensureAsset(style.assetId ?? style.galleryStyleId)
-                  await deleteImages(asset, style.currentImageId, "asset")
-                }}
+
               />
             )}
           </main>
 
-          {!reviewMode && <footer className={cn("flex min-h-14 flex-wrap items-center justify-between gap-3 border-t bg-background px-5 py-3 text-foreground transition-[margin] sm:px-6", derivationOpen && "md:mr-[28rem]")}>
-            <div className="min-w-0 text-xs" aria-live="polite">
-              {orderedSelectedImageIds.length ? (
-                <span><strong>已选择 {orderedSelectedImageIds.length} 张</strong><span className="ml-2 text-muted-foreground">可批量返修，或把角色加入衍生生成</span></span>
-              ) : (
-                <span className="text-muted-foreground">勾选第一张后，按住 Shift 点击另一张可连续多选</span>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              {orderedSelectedImageIds.length > 0 && <Button variant="ghost" size="sm" onClick={gallery.clearSelection}>清除选择</Button>}
-              <Button variant="outline" onClick={() => {
-                setRevisionTarget(null)
-                setRevisionOpen(true)
-              }} disabled={!orderedSelectedImageIds.length}>
-                <Sparkles />返修所选{orderedSelectedImageIds.length ? `（${orderedSelectedImageIds.length}）` : ""}
-              </Button>
-            </div>
-          </footer>}
+          {!reviewMode && <GallerySelectionBar count={orderedSelectedImageIds.length} derivationOpen={derivationOpen}
+            onClear={gallery.clearSelection}
+            onRevise={() => { setRevisionTarget(null); setRevisionOpen(true) }}
+            onApplyPreset={() => { setDerivationTarget(null); setDerivationVisibility(true) }} />}
 
           {!reviewMode && <GalleryToolRail
             ref={derivationTriggerRef}

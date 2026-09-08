@@ -1,5 +1,5 @@
 import * as React from "react"
-import { ArrowLeft, FolderOpen, ImageOff, Trash2 } from "lucide-react"
+import { ArrowLeft, ImageOff } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
@@ -7,11 +7,11 @@ import type { GalleryAssetType, GalleryStyle } from "./gallery-types"
 import { GalleryStyleProvenance } from './gallery-style-provenance'
 
 export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, selectedImageIds,
-  imageUrl, onOpen, onSelect, onDelete, renderActions, renderContext, openEmpty = false }: {
+  imageUrl, onOpen, onSelect, renderActions, renderContext, openEmpty = false }: {
   styles: readonly GalleryStyle[]; organized: boolean; query: string; enabledTypes: ReadonlySet<GalleryAssetType>
   selectedImageIds: ReadonlySet<string>; imageUrl: (id: string) => string
   onOpen: (style: GalleryStyle) => Promise<void>; onSelect: (style: GalleryStyle, checked: boolean) => Promise<void>
-  onDelete: (style: GalleryStyle) => Promise<void>
+  onDelete?: (style: GalleryStyle) => Promise<void>
   renderActions?: (style: GalleryStyle) => React.ReactNode
   renderContext?: (style: GalleryStyle) => React.ReactNode
   openEmpty?: boolean
@@ -51,7 +51,10 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
       {cards.slice(0, limit).map((group) => {
         const collected = organized && !entityId
         const style = group[0]!
-        const cover = collected ? styles.find((item) => item.galleryStyleId === style.entity.defaultStyleId) : style
+        const entityStyles = collected ? styles.filter((item) => item.entityId === style.entityId) : [style]
+        const defaultStyle = entityStyles.find((item) => item.galleryStyleId === style.entity.defaultStyleId)
+        const hasImage = (item: GalleryStyle | undefined) => Boolean(item?.currentImageId || item?.coverImageId)
+        const cover = collected ? (hasImage(defaultStyle) ? defaultStyle : entityStyles.find(hasImage)) : style
         const coverImageId = cover?.currentImageId ?? cover?.coverImageId
         const title = collected ? style.entity.name : `${style.entity.name === style.name ? "" : `${style.entity.name}·`}${style.name}`
         return <article key={collected ? style.entityId : style.galleryStyleId} className="min-w-0 overflow-hidden rounded-lg border bg-card text-card-foreground">
@@ -68,13 +71,11 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
             <span className="block truncate px-2 pt-2 text-xs font-semibold" title={title}>{title}</span>
             <span className="block truncate px-2 pb-2 text-[10px] text-muted-foreground">{collected ? `${group.length} 个造型` : style.assetId ?? "自由造型"}</span>
           </button>
-          {collected ? <Button variant="ghost" size="sm" className="w-full" onClick={() => { setEntityId(style.entityId); setLimit(48) }}><FolderOpen />查看造型</Button>
-            : renderActions ? <div className="border-t p-2">{renderActions(style)}</div>
+          {!collected && (renderActions ? <div className="border-t p-2">{renderActions(style)}</div>
             : style.currentImageId && <div className="flex items-center justify-between border-t px-2 py-1">
               <StyleCheckbox checked={selectedImageIds.has(style.currentImageId)} label={`选择 ${title}`}
                 onChange={(checked, shift) => void run(() => selection(style, checked, shift))} />
-              <Button variant="ghost" size="icon-sm" aria-label={`删除 ${title} 的全部图库图片`} onClick={() => void run(() => onDelete(style))}><Trash2 /></Button>
-            </div>}
+            </div>)}
           {!collected && renderContext?.(style)}
         </article>
       })}
