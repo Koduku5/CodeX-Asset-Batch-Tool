@@ -23,7 +23,7 @@ try {
   const cards = assets.map((asset) => page.locator(`[aria-label="${asset.assetName} 资料详情"]`));
   const sections = assets.map((asset) => page.locator(`section[aria-label="${asset.assetName} 阅读区"]`));
   for (const card of cards) await card.locator('summary').filter({ hasText: /^制作说明$/ }).click();
-  const handwritten = "隔离验收：保留校服衣料与银线说明。\n阅读收起后保留这份手写末段。";
+  const handwritten = `隔离验收：保留校服衣料与银线说明。\n阅读收起后保留这份手写末段。\n本次保存校验：${Date.now()}`;
   await cards[0].getByRole('textbox', { name: '制作说明', exact: true }).fill(handwritten);
   const otherCardBefore = await cards[1].boundingBox();
   await cards[0].getByRole('button', { name: /主体与设定原文/ }).click();
@@ -36,7 +36,9 @@ try {
   assert.equal(await cards[0].evaluate((element) => !!element.closest('[inert]')), true, 'covered card is inert but keeps its geometry and input state');
   assert.deepEqual(await cards[1].boundingBox(), otherCardBefore, 'other original card stays in exactly the same position');
   const drawerBox = await sections[0].boundingBox();
-  assert.ok(drawerBox.y <= 1 && drawerBox.height >= 919 && Math.abs(drawerBox.width - 1291 / 2) < 2);
+  const workspace = page.locator('[data-evidence-workspace]');
+  const workspaceBox = await workspace.boundingBox();
+  assert.ok(Math.abs(drawerBox.y - workspaceBox.y) < 2 && Math.abs(drawerBox.height - workspaceBox.height) < 2 && Math.abs(drawerBox.width - workspaceBox.width / 2) < 2);
   const leftSource = page.getByRole('region', { name: `${assets[0].assetName} 身份与原文正文`, exact: true });
   for (const evidence of assets[0].scriptEvidence) assert.ok((await leftSource.innerText()).includes(evidence.text));
   await page.waitForTimeout(200); await page.screenshot({ path: `${import.meta.dirname}/reader-one-side-1291.png` });
@@ -62,20 +64,22 @@ try {
   assert.equal(latest.assets.find((asset) => asset.key === assets[1].key).productionNotes, assets[1].productionNotes);
   while (await page.getByRole('button', { name: /^取消选择：/ }).count()) await page.getByRole('button', { name: /^取消选择：/ }).first().click();
   await rows[0].click(); await cards[0].getByRole('button', { name: /出场事实/ }).click();
-  const singleBox = await sections[0].boundingBox(); assert.ok(Math.abs(singleBox.x - 1291 / 2) < 2, 'single queue card opens on the right');
+  const singleBox = await sections[0].boundingBox(); const singleWorkspace = await workspace.boundingBox();
+  assert.ok(Math.abs(singleBox.x - singleWorkspace.x) < 2 && Math.abs(singleBox.width - singleWorkspace.width) < 2, 'single queue reader fills only the right workspace');
   await rows[0].click(); assert.equal(await sections[0].isVisible(), true, 'left directory remains clickable with a single right drawer');
   await sections[0].getByRole('button', { name: /^收起.*阅读$/ }).click();
   await page.setViewportSize({ width: 600, height: 920 });
   await cards[0].getByRole('button', { name: /出场事实/ }).click();
   await sections[0].waitFor();
   assert.equal(await sections[1].count(), 0);
-  const mobileBox = await sections[0].boundingBox(); assert.ok(mobileBox.width >= 599 && mobileBox.height >= 919);
+  const mobileBox = await sections[0].boundingBox(); const mobileWorkspace = await workspace.boundingBox();
+  assert.ok(Math.abs(mobileBox.width - mobileWorkspace.width) < 2 && Math.abs(mobileBox.height - mobileWorkspace.height) < 2);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.waitForTimeout(200); await page.screenshot({ path: `${import.meta.dirname}/reader-600.png` });
   await sections[0].getByRole('button', { name: /^收起.*阅读$/ }).click();
   assert.equal(await page.getByRole('button', { name: /^取消选择：/ }).count(), 0);
   assert.deepEqual(errors, []);
-  await writeFile(`${import.meta.dirname}/reader-result.json`, JSON.stringify({ passed: true, fullHeightDrawersNoNewModal: true, singleRightDrawerKeepsDirectoryClickable: true, unchangedOtherCardGeometry: true, independentOpenClose: true, preservedOriginalCard: true, plainViewShiftSelection: true, closePreservesSelectionAndDraft: true, readerNoWrites: true, exactAssetNoteSaved: true, mobileFullWindow: true, errors }, null, 2));
-  console.log('per-side full-height queue drawers, preserved inputs and exact note save passed');
+  await writeFile(`${import.meta.dirname}/reader-result.json`, JSON.stringify({ passed: true, workspaceScopedReaderNoNewModal: true, singleWorkspaceReaderKeepsDirectoryClickable: true, unchangedOtherCardGeometry: true, independentOpenClose: true, preservedOriginalCard: true, plainViewShiftSelection: true, closePreservesSelectionAndDraft: true, readerNoWrites: true, exactAssetNoteSaved: true, mobileWorkspaceBounded: true, errors }, null, 2));
+  console.log('workspace queue reading, preserved inputs and exact note save passed');
 } catch (error) { await page.waitForTimeout(200); await page.screenshot({ path: `${import.meta.dirname}/reader-failure.png` }); throw error; }
 finally { await browser.close(); }
