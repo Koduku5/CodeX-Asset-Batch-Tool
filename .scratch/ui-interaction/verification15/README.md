@@ -99,3 +99,47 @@ node --test --test-timeout=60000 --test-name-pattern='new production queue separ
 每阶段执行 `check_patch_scope.py --preset staged-refactor --staged --fail-on-warning`，均无范围警告。暂存范围只含本阶段文件，未纳入另一代理的 reader 验证文件。类型检查 `npm run typecheck` 和 `npm run check:server:imports` 通过；三处模块上限现均通过。日志为 `.local/ui-lifecycle-extraction.log`、`.local/ui-admissions-extraction.log`、`.local/ui-module-extractions-retest.log`、`.local/ui-gallery-types-typecheck.log`。没有重复全量。
 
 为核对 sidecar 500 的并发假设，另外以 4 个独立 Node 进程、同长度工作树临时根并行执行那两条原测试，共 8 项全过，日志 `.local/ui-sidecar-stress-{1..4}.log`。临时 diagnostic logger 与其导出已移除。这只能说明定向与该并发条件下未复现，仍不能替原全量 500 指定未经证明的原因。
+
+## 共同文件操作修复后的失败文件复测
+
+2026-09-08 15:18:14 +08:00，以干净工作树、固定产品代码 HEAD `7904546913a8eecd6f76be080f3460443afbffdc` 启动。该基线已合入 Windows watched-directory 退役修复 `fe65be0` 与 receipt fixture 有界清理修复 `479d999`。本次只从原失败 JSON 按文件去重得到 26 个文件，以 `node --test --test-concurrency=4 <原失败文件列表>` 重跑；未调用 `npm run check` 或扫描其余测试文件。
+
+继续使用同一既有项目 venv，TEMP/TMP/TMPDIR 指向工作树下新创建的 `.node-test-tmp/run-cMTRQA`，保留工作树被监听及其路径深度条件；没有复用先前 delete-pending 目录或停止用户预览。文件列表、命令参数、基线和开始时间保存在 `.local/ui-failed-files-retest-manifest.json`，新日志 `.local/ui-failed-files-retest.log`，原日志不变。运行中先合入规格文档 `c062b56`，15:29 又观察到阅读器布局提交 `a73046e`（仅 `production-evidence-reader.css` / `.tsx`），没有后端实现变化；这轮以 7904546 启动并跨过该前端合入，不把它描述成最终 HEAD 的固定完整执行。
+
+前段可见 actor shared-assets 初始化、两处 sidecar 接口、完整季导出及大部分精确文件操作通过；`gallery-derivation-batches` 的 ten independent people 场景出现失败，在独立同长度临时根单条执行后 1/1 通过（55.6 秒，`.local/ui-derivation-failed-case.log`），因此等待原错误汇总，不提前声明原因。
+
+`gallery-group-lifecycle` 大型故障矩阵持续每 10–20 秒推进；其 delete crash replay 的 candidate sync、backup namespace install、backup target identity journaled 三窗口失败，其前后其他窗口通过。交共同文件操作修复者诊断，没有中断当前 runner。后续还合入 `b661a9b` 的工作台阅读区域与验证资料，变动仍在前端及其文档；本轮后台进程均已载入原后端。
+
+本轮自然结束：**749 项，702 通过、46 失败、1 跳过**，1409620.9911 毫秒（23 分 29.6 秒），退出码 1。没有杀任何测试进程，也没有再次出现原 receipt 和 wrapper 清理挂起。42 个详细错误块保存于 `.local/ui-failed-files-retest-failures.json`，父测试汇总造成其数量与 46 不同。
+
+详细块分组：
+
+| 数量 | 实际错误 | 后续处理 |
+| --- | --- | --- |
+| 17 | workspace `.shared-assets` / `.creating-*` / 项目 → `.deleting-*` 目录 rename EPERM | 已有普通有界退避仍失败；改进测试临时树隔离，保留 Windows 观察句柄失败边界 |
+| 14 | gallery 原子 JSON `.tmp` → 状态文件 EPERM，包括衍生和故障窗口 | `f32da9a` 的已验证短暂共享冲突重试；不把它与持久目录观察句柄混为一谈 |
+| 8 | gallery fault-hook 目录替换后 ENOENT 或预期拒绝标志未命中等次生断言 | 对应作者核对 hook 的真实 rename 及置位时机，保留防越界断言 |
+| 1 | receipt fault-hook 的目录 rm 返回 ERR_FS_EISDIR | 与 hook 的失败目录替换一起核对 |
+| 1 | 外部图库 fixture 直接建队被 PRODUCTION_REVIEW_REQUIRED 拒绝 | 补真实审核锁定，保留生产 guard |
+| 1 | workbench-app 515 > 500 facade 上限 | 工作台作者按职责提取，不提高阈值 |
+
+17 项 workspace 错误中，4 项“项目删除失败”的 cause 均为进入 `.deleting-*` 时 rename EPERM，尚未执行递归删除；其中一个测试在失败结束后还产生“当前任务未持有流水线锁”的异步拒绝。该异步失败保留于原日志，不能把初始失败仅描述为测试断言变化。
+
+## Windows 目录观察边界与默认测试临时树
+
+独立最小实验 `.local/ui-workspace-rename-probe.mjs`：系统临时目录内创建 `source/nested`。只有父目录 watcher 时 rename 通过；同时保持 nested watcher 时，普通 rename 返回 EPERM，现有 handle-bound `moveDirectoryNoReplace` 返回 EACCES；关闭 watcher 后同一原目录立即可移动。与另一代理的独立复现一致。现有 workspace rename 已有 8 次指数退避，增加重试不能解除持久观察句柄。
+
+Microsoft [FILE_RENAME_INFORMATION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information) 说明了目录后代存在打开句柄时的 rename 限制；POSIX rename 标志用于替换目标，并不授权绕过源子树的所有占用。没有把业务的原子目录事务改为 copy/delete，没有扩大删除权限或关闭用户预览，也未把某个编辑器进程当作未经证明的句柄持有者。
+
+原 runner 于 `b494961` 引入，提交及 `node-test-runner.test.mjs` 明确约束是每轮隔离、三临时环境变量一致和四路并发，未要求测试树必须位于仓库。其 `.node-test-tmp` 已在 gitignore，Vite 配置 root 为 src/ui；没有证据证明某个具体 Vite 实例是持有者。因此采用环境隔离修正，保持观察句柄场景的显式验证，而不从业务文件操作删除防护。
+
+`2639446` 将默认 runner 临时树放到 `realpath(os.tmpdir())/ka-node-tests-*`，每轮 `mkdtemp` 独占；cwd、测试发现及四路并发不变，TEMP/TMP/TMPDIR 统一。清理前检查绝对父目录、固定前缀、非链接目录及初始 dev/ino，拒绝清理身份变化后的目标；仅删除本轮自建树。新的真实最小子 runner 测试验证成功/失败退出码、不同 run 根、工作目录、环境变量和清理后邻居保留，**2/2 通过**，日志 `.local/ui-node-runner-isolation-retest.log`。首次嵌套测试继承 Node 测试上下文导致 fixture 没执行，测试 harness 去除该上下文后才完成验证；产品 runner 没有为此修改行为。
+
+范围与限制：没有迁移个别测试显式写死的 `.node-test-tmp` 路径；系统 TMP 仍可能空间不足或被外部锁住，异常终止也可能留目录。本次隔离不是“支持任意外部观察者下 rename”的证明，保留原 watched-root 失败日志。
+
+## 只针对已明确定因的后续验证
+
+- `0db5464` 修正外部图库 fixture：导入后先断言建队被 409 拒绝，再调用真实 `createProductionWorkbenchOperations.lock` 生成 Excel 并锁定，随后才建队及验证版本/采用/删除。单条 external project... **1/1 通过**，18.48 秒，`.local/ui-external-gallery-lock-retest.log`。未篡改 published marker 或放宽 guard。
+- 根代理在合入 `f32da9a` 后，以同工作树临时根单独验证两条已证 JSON rename 错误的衍生场景，**2/2 通过**，33.2 秒，`.local/ui-derivation-json-retest.log`；本代理未重复这两条。根同时报告 server imports 与 typecheck 通过。
+- 以 `0db54643fd79fb344bf4c464825c224131ebe7a6` 为启动基线，在统一 OS 临时根仅执行 17 个 workspace/supervisor 原失败测试名，**17/17 通过、0 失败，76.105 秒，退出码 0**。包括原先四项项目删除和 Excel 恢复场景，本轮没有异步收尾错误。名单、准确名称过滤及参数保存在 `.local/ui-workspace-failures-retest-manifest.json`，日志 `.local/ui-workspace-failures-retest.log`；本轮独占 OS 临时目录经身份检查后已清理。运行期间根合入了其他已提交成果，未把该定向结果宣称为最终 HEAD 全量通过。
+- 其余对应作者已完成的精确窗口、hook 和 facade 验证由根代理汇总，不重复运行原 26 文件。上述补验不会改写最初全量和 26 文件复测的失败结论；Ticket 14 的原生目录选择仍有验收缺口，Ticket 15 整体未标完成。
