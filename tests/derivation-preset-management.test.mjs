@@ -8,10 +8,19 @@ import { createPromptPresetStateStore } from '../src/server/prompt-preset-state-
 import { decodeStoredPresetState } from '../src/ui/features/prompt-studio/presets/prompt-preset-codec.mjs';
 import { createRoutePresetPackage, routePresetContentsEqual } from '../src/ui/services/route-module-workbench.mjs';
 import { decodePortablePresetText, planPortablePresetImport, projectPortablePresetImport } from '../src/ui/services/portable-preset-import.mjs';
+import { CHARACTER_TURNAROUND_PRESET } from '../engine/scripts/lib/image-revision/derivation-presets/character-turnaround.mjs';
 
 const base = (id = 'workspace') => ({ id, name: id, revision: 1, source: '本机', updatedAt: '2026-09-08T00:00:00Z', templates: {}, modules: [] });
 const state = (presets, activePresetId = presets[0].id) => ({ version: 1, activePresetId, presets });
 const custom = { ...DEFAULT_TURNAROUND_TEMPLATE, id: 'costume-detail', title: '服装细节', outputPurpose: '细节', aspectRatio: '1:1', instruction: '根据当前主图展示服装细节。' };
+
+test('editable turnaround template preserves the existing full production instructions', () => {
+  const existing = CHARACTER_TURNAROUND_PRESET.buildPrompt({ basePrompt: 'SOURCE_PROMPT_SENTINEL' });
+  const body = existing.split('\n').slice(1).join('\n')
+    .replace('下面的源图生成提示词', '源图生成提示词')
+    .replace('源图生成提示词：\nSOURCE_PROMPT_SENTINEL\n\n', '');
+  assert.equal(DEFAULT_TURNAROUND_TEMPLATE.instruction, body);
+});
 
 test('default only seeds missing workspace field; explicit deletion and other bundles stay empty across reopen', () => {
   const decoded = decodeStoredPresetState(state([base(), base('team')]), [], {});
