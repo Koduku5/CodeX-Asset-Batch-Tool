@@ -22,6 +22,10 @@ export function ApiGenerationWorkspace({ projectId, studio }: { projectId: strin
     <Card>
       <CardHeader className="pb-3"><CardTitle className="text-base">Infinite Canvas API</CardTitle></CardHeader>
       <CardContent className="space-y-4">
+        <p role="status" className="text-xs text-muted-foreground">{studio.configurationSyncing ? '正在保存出图配置…'
+          : studio.configurationConfirmed ? '出图配置已保存，图库预设将沿用此 API 模型。'
+            : '请连接账号并明确选择项目和模型，保存后可在图库应用预设。'}</p>
+        {studio.configurationConfirmed && !catalog && modelId && <p className="text-xs text-muted-foreground">已保存模型：{modelId} · 项目：{remoteProjectId}。需要修改选择时，请重新连接账号。</p>}
         <div className="grid grid-cols-2 gap-2 rounded-lg border bg-muted/20 p-1">
           <Button type="button" variant={operation === "generate" ? "default" : "ghost"} onClick={() => setOperation("generate")}>资产批量出图</Button>
           <Button type="button" variant={operation === "directory_redraw" ? "default" : "ghost"} onClick={() => setOperation("directory_redraw")}>文件夹批量修改</Button>

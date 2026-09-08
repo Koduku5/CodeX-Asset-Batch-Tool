@@ -21,6 +21,7 @@ const isSameOriginApiRequest = (input) => {
   }
 };
 
+/** @param {RequestInfo | URL} input @param {RequestInit} [init] */
 export const browserApiFetch = (input, init = undefined) => {
   if (typeof nativeFetch !== 'function') throw new TypeError('fetch is unavailable');
   const token = configuredToken();

@@ -2,11 +2,14 @@ import { canonicalSha256, hasExactKeys } from '../../engine/scripts/lib/pipeline
 import { normalizeProductParameters, productInstruction } from '../../engine/scripts/lib/image-revision/product-contracts.mjs';
 import { getImageDerivationPreset } from '../../engine/scripts/lib/image-revision/derivation-presets.mjs';
 import { normalizeStyleTarget } from './gallery-style-derivation.mjs';
+import { validateImageDerivationPresetSnapshot } from '../../engine/scripts/lib/image-revision/derivation-presets.mjs';
+import { validateGalleryExecutionSnapshot } from '../shared/gallery-execution-contract.mjs';
 
 export function normalizeDerivationDemand(input, fail) {
   if (!Array.isArray(input.items) || !input.items.length || input.items.length > 10000) fail('INVALID_DERIVATION_ITEMS', '请选择 1 至 10000 项衍生需求');
   if (!/^[a-f0-9]{32}$/u.test(input.requestId)) fail('INVALID_DERIVATION_REQUEST_ID', '衍生请求编号无效');
-  const preset = input.presetId ? getImageDerivationPreset(input.presetId) : null;
+  const saved = input.presetSnapshot ? validateImageDerivationPresetSnapshot(input.presetSnapshot) : null;
+  const preset = saved ?? (input.presetId ? getImageDerivationPreset(input.presetId) : null);
   const instruction = productInstruction(input.instruction ?? preset?.buildPrompt({ basePrompt: '' }));
   const parameters = normalizeProductParameters(input.parameters);
   const keys = new Set();
@@ -24,7 +27,8 @@ export function normalizeDerivationDemand(input, fail) {
     keys.add(key);
     return { source: { ...source }, target };
   });
-  return { items, instruction, parameters, presetId: preset?.id ?? null };
+  return { items, instruction, parameters, presetId: preset?.id ?? null, ...(saved ? { presetSnapshot: saved } : {}),
+    ...(input.executionSnapshot ? { executionSnapshot: validateGalleryExecutionSnapshot(input.executionSnapshot) } : {}) };
 }
 
 export const findDemandSourceStyle = (styles, source) => source.imageId
@@ -36,7 +40,11 @@ export function validateDemandCatalog(request, styles, fail) {
     const style = findDemandSourceStyle(styles, source);
     if (!style) fail('DERIVATION_SOURCE_STYLE_UNAVAILABLE', '参考造型或选定版本已不存在', { status: 409 });
     if (source.productId && !style.images.some((image) => image.groupId === source.productId)) fail('DERIVATION_SOURCE_STYLE_UNAVAILABLE', '参考产物不属于选定造型', { status: 409 });
-    const preset = request.presetId ? getImageDerivationPreset(request.presetId) : null;
+    if (request.presetSnapshot && (target || source.imageId !== style.currentImageId
+      || !style.images.some((image) => image.imageId === source.imageId && image.integrityStatus === 'available' && image.outputPurpose === 'primary'))) {
+      fail('DERIVATION_CURRENT_MAIN_REQUIRED', '只能使用当前有效主图；图片已切换时请重新选择', { status: 409 });
+    }
+    const preset = request.presetSnapshot ? null : request.presetId ? getImageDerivationPreset(request.presetId) : null;
     if (preset && !(preset.acceptedSourceAssetTypes ?? [preset.assetType]).includes(style.assetType)) fail('DERIVATION_ASSET_UNSUPPORTED', '预设不支持选定来源的类别');
     const destination = target?.kind === 'existing' ? styles.find((candidate) => candidate.galleryStyleId === target.galleryStyleId) : null;
     if (target?.kind === 'existing' && (!destination || destination.entityId !== style.entityId

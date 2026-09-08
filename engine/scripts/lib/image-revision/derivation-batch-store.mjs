@@ -5,7 +5,8 @@ import { ensureImageRevisionCache, getImageRevisionPaths } from './paths.mjs';
 import { REVISION_BATCH_ID_PATTERN } from './constants.mjs';
 import { validateImageRevisionQueueItem } from './queue-contracts.mjs';
 import { normalizeProductParameters, productInstruction } from './product-contracts.mjs';
-import { getImageDerivationPreset } from './derivation-presets.mjs';
+import { getImageDerivationPreset, validateImageDerivationPresetSnapshot } from './derivation-presets.mjs';
+import { validateGalleryExecutionSnapshot } from '../../../../src/shared/gallery-execution-contract.mjs';
 
 const empty = () => ({ version: 1, batches: [] });
 const storePath = (paths) => path.join(paths.revisionCacheDir, 'derivation-batches.v1.json');
@@ -13,10 +14,15 @@ const styleId = (id) => typeof id === 'string' && /^style-[a-f0-9]{32}$/u.test(i
 const imageId = (id) => typeof id === 'string' && /^img-[a-f0-9]{64}$/u.test(id);
 const text = (value, max = 65536) => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !value.includes('\0');
 function validateRequest(request) {
-  if (!hasExactKeys(request, ['items', 'instruction', 'parameters', 'presetId'])
+  const saved = request.presetSnapshot ? validateImageDerivationPresetSnapshot(request.presetSnapshot) : null;
+  if (request.executionSnapshot) validateGalleryExecutionSnapshot(request.executionSnapshot);
+  if (!hasExactKeys(request, ['items', 'instruction', 'parameters', 'presetId', ...(saved ? ['presetSnapshot'] : []),
+    ...(request.executionSnapshot ? ['executionSnapshot'] : [])])
     || productInstruction(request.instruction) !== request.instruction
     || canonicalSha256(normalizeProductParameters(request.parameters)) !== canonicalSha256(request.parameters)
-    || request.presetId !== null && getImageDerivationPreset(request.presetId).id !== request.presetId) throw new Error('衍生需求参数无效');
+    || (saved ? saved.kind !== 'saved-preset' || saved.id !== request.presetId
+      || saved.instruction.trim() !== request.instruction || saved.aspectRatio !== request.parameters.aspectRatio
+      : request.presetId !== null && getImageDerivationPreset(request.presetId).id !== request.presetId)) throw new Error('衍生需求参数无效');
   for (const item of request.items) {
     if (!hasExactKeys(item, ['source', 'target'])) throw new Error('衍生需求项无效');
     const source = item.source;
@@ -57,6 +63,8 @@ export function validateDerivationBatchStore(value) {
           || frozen.projectRootIdentity !== batch.projectRootIdentity || frozen.sourceReference.imageId !== item.selectedImageId
           || frozen.revisionInstruction !== batch.request.instruction || canonicalSha256(frozen.parameters) !== canonicalSha256(batch.request.parameters)
           || (frozen.presetSnapshot?.id ?? null) !== batch.request.presetId
+          || batch.request.presetSnapshot && canonicalSha256(frozen.presetSnapshot) !== canonicalSha256(batch.request.presetSnapshot)
+          || canonicalSha256(frozen.executionSnapshot ?? null) !== canonicalSha256(batch.request.executionSnapshot ?? null)
           || demand.source.galleryStyleId && frozen.sourceReference.galleryStyleId !== demand.source.galleryStyleId
           || demand.source.productId && frozen.sourceReference.productId !== demand.source.productId
           || demand.target === null && frozen.targetSnapshot

@@ -5,6 +5,7 @@ import type { JsonRecord, Notify } from "@/lib/app-types"
 import { safeMessage } from "@/lib/error-message"
 import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 import { generationCatalogAdapter } from "@/features/generation/generation-adapters"
+import { useGenerationBackendConfig } from "./use-generation-backend-config"
 import { useApiBatchStatus } from "@/features/generation/backends/use-api-batch-status"
 
 type Options = {
@@ -16,12 +17,8 @@ type Options = {
 
 export function useApiGeneration({ backend, notify, onBackendChange, projectId }: Options) {
   const [passwordVisible, setPasswordVisible] = React.useState(false)
-  const [draft, setDraft] = React.useState({
-    baseUrl: "https://canvas.dopamine.video", username: "", password: "", maxWorkers: "2", aspectRatio: "1:1", imageSize: "1K",
-  })
-  const [catalog, setCatalog] = React.useState<{ baseUrl: string; projects: JsonRecord[]; models: JsonRecord[] } | null>(null)
-  const [remoteProjectId, setRemoteProjectId] = React.useState("")
-  const [modelId, setModelId] = React.useState("")
+  const sharedConfiguration = useGenerationBackendConfig({ projectId, onBackendChange })
+  const { draft, catalog, remoteProjectId, modelId, setDraft, setModelId, setRemoteProjectId } = sharedConfiguration
   const [operation, setOperation] = React.useState<"generate" | "directory_redraw">("generate")
   const [sourceFolder, setSourceFolder] = React.useState<{ selectionToken: string; name: string } | null>(null)
   const [outputFolder, setOutputFolder] = React.useState<{ selectionToken: string; name: string } | null>(null)
@@ -39,9 +36,6 @@ export function useApiGeneration({ backend, notify, onBackendChange, projectId }
   React.useEffect(() => {
     catalogGate.current.invalidate()
     connectInFlight.current = false
-    setCatalog(null)
-    setRemoteProjectId("")
-    setModelId("")
     setBusy(false)
   }, [draft.baseUrl, draft.password, draft.username, projectId])
 
@@ -69,11 +63,6 @@ export function useApiGeneration({ backend, notify, onBackendChange, projectId }
 
   const connectCatalog = React.useCallback(async () => {
     if (!projectId || connectInFlight.current) return
-    const loadCatalog = window.kaDesktopBridge?.loadApiCatalog
-    if (typeof loadCatalog !== "function") {
-      notify("当前桌面版本没有接入无限画板登录能力", "warning")
-      return
-    }
     const baseUrl = draft.baseUrl.trim()
     const username = draft.username.trim()
     if (!baseUrl || !username || !draft.password) {
@@ -84,16 +73,9 @@ export function useApiGeneration({ backend, notify, onBackendChange, projectId }
     connectInFlight.current = true
     setBusy(true)
     try {
-      const response = await loadCatalog({ projectId, baseUrl, username, password: draft.password })
-      if (!catalogGate.current.isCurrent(token)) return
-      const projects = Array.isArray(response?.data?.projects) ? response.data.projects : []
-      const models = Array.isArray(response?.data?.models) ? response.data.models : []
-      if (response?.ok !== true || response?.data?.projectId !== projectId || !projects.length || !models.length) {
-        throw new Error(response?.error?.message || "没有读取到可用项目或生图模型")
-      }
-      setCatalog({ baseUrl: response.data.baseUrl, projects, models })
-      setRemoteProjectId(String(projects[0].id))
-      setModelId(String(models[0].id))
+      const response = await sharedConfiguration.connectCatalog()
+      if (!response || !catalogGate.current.isCurrent(token)) return
+      const { projects, models } = response
       notify(`连接成功：读取到 ${projects.length} 个项目、${models.length} 个生图模型`)
     } catch (error) {
       if (catalogGate.current.isCurrent(token)) notify(safeMessage(error, "无限画板登录失败"), "error")
@@ -103,7 +85,7 @@ export function useApiGeneration({ backend, notify, onBackendChange, projectId }
         setBusy(false)
       }
     }
-  }, [draft.baseUrl, draft.password, draft.username, notify, projectId])
+  }, [draft.baseUrl, draft.password, draft.username, notify, projectId, sharedConfiguration])
 
   const chooseDirectory = React.useCallback(async (purpose: "source" | "output") => {
     const choose = window.kaDesktopBridge?.selectApiDirectory
@@ -125,7 +107,8 @@ export function useApiGeneration({ backend, notify, onBackendChange, projectId }
   }, [notify])
 
   const startBatch = React.useCallback(async () => {
-    if (startInFlight.current || batchStatus.running) return
+    if (startInFlight.current || batchStatus.running || !sharedConfiguration.ready || sharedConfiguration.syncing) return
+    if (!sharedConfiguration.configurationConfirmed) return notify("请先确认并保存 API 项目和生图模型", "warning")
     if (!projectId || !catalog) {
       notify("请先连接账号并读取项目与模型", "warning")
       return
@@ -176,10 +159,13 @@ export function useApiGeneration({ backend, notify, onBackendChange, projectId }
         setBusy(false)
       }
     }
-  }, [batchStatus, catalog, draft, modelId, notify, onBackendChange, operation, outputFolder, projectId, promptTemplates, redrawPrompt, remoteProjectId, sourceFolder])
+  }, [batchStatus, catalog, draft, modelId, notify, onBackendChange, operation, outputFolder, projectId, promptTemplates, redrawPrompt, remoteProjectId, sourceFolder, sharedConfiguration])
 
   return {
-    activePromptSheet, batchStatus: batchStatus.status, busy, catalog, chooseDirectory, connectCatalog, draft,
+    activePromptSheet, batchStatus: batchStatus.status, busy: busy || !sharedConfiguration.ready || sharedConfiguration.syncing, catalog, chooseDirectory, connectCatalog, draft,
+    configurationReady: sharedConfiguration.ready, configurationConfirmed: sharedConfiguration.configurationConfirmed,
+    configurationSyncing: sharedConfiguration.syncing, configurationError: sharedConfiguration.configurationError,
+    reloadConfiguration: sharedConfiguration.hydrate, changeBackend: sharedConfiguration.changeBackend,
     modelId, operation, outputFolder, passwordVisible, promptTemplates, redrawPrompt, remoteProjectId,
     running: batchStatus.running, setActivePromptSheet, setDraft, setModelId, setOperation, setPasswordVisible,
     setPromptTemplates, setRedrawPrompt, setRemoteProjectId, sourceFolder, startBatch,
@@ -187,3 +173,4 @@ export function useApiGeneration({ backend, notify, onBackendChange, projectId }
 }
 
 export type ApiGenerationController = ReturnType<typeof useApiGeneration>
+

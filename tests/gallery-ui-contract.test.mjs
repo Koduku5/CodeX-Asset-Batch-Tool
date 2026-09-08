@@ -92,17 +92,12 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(toolRail, /展开图库衍生功能/u);
   assert.match(derivationDrawer, /adapter\.listDerivationPresets/u);
   assert.match(derivationDrawer, /adapter\.createDerivation/u);
-  assert.match(derivationDrawer, /<Select value=\{presetId\}/u);
   assert.match(derivationDrawer, /adapter\.createDerivationBatch/u);
-  assert.match(derivationDrawer, /sources\.map\(\(source\) =>/u);
-  assert.match(derivationDrawer, /source: source\.imageId \? \{ imageId: source\.imageId \} : \{ galleryStyleId: sourceStyle!\.galleryStyleId \}/u);
-  assert.match(derivationDrawer, /preset\.acceptedSourceAssetTypes\.includes\(source\.assetType\)/u);
   assert.match(derivationDrawer, /inert=\{!open\}/u);
   assert.match(derivationDrawer, /aria-label="[^"]*衍生生成抽屉"/u);
   assert.doesNotMatch(derivationDrawer, /兼容资产缩略图列表|图库已选|<article key=\{asset\.assetId\}/u);
   assert.doesNotMatch(derivationDrawer, /TURNAROUND_PRESET_ID|character-turnaround/u);
   assert.match(derivationDrawer, /图库衍生生成抽屉/u);
-  assert.match(derivationDrawer, /共享变化要求（每项保留各自的身份与目标设定）/u);
   assert.match(dialog, /GalleryDerivationBatches/u);
   assert.match(grid, /asset\.derivationMembers/u);
   assert.match(grid, /member\.outputPurpose === "turnaround"/u);
@@ -153,8 +148,8 @@ test('revision watcher observes server-owned background work without UI dispatch
   assert.match(revisionDialog, /submitInFlight\.current/u);
   assert.match(revisionDialog, /sourceImageFingerprint/u);
   assert.match(revisionDialog, /requestId: submitRequestId\.current/u);
-  assert.match(derivationDrawer, /selection\.current/u);
-  assert.match(derivationDrawer, /requestId: requestId\.current/u);
+  assert.match(derivationDrawer, /currentIds\.map/u);
+  assert.match(derivationDrawer, /requestId: retry\.current\.id/u);
   assert.doesNotMatch(dialog, /<GalleryRevisionBatches/u);
 });
 

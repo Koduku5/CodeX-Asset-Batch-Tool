@@ -1,4 +1,17 @@
 import { cleanText, hasExactKeys, isObject } from "../../pipeline_runtime.mjs";
+
+// Saved presets carry their complete immutable content. Legacy three-field
+// snapshots continue resolving through the registered historical templates.
+export const validateSavedPresetSnapshot = (value) => {
+  if (!hasExactKeys(value, ['id', 'version', 'title', 'instruction', 'outputPurpose', 'aspectRatio', 'kind'])
+    || value.kind !== 'saved-preset' || typeof value.id !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,159}$/u.test(value.id)
+    || !Number.isSafeInteger(value.version) || value.version < 1
+    || !['auto', '1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'].includes(value.aspectRatio)) throw new Error('保存预设快照无效');
+  for (const [key, limit] of [['title', 160], ['instruction', 30000], ['outputPurpose', 80]]) {
+    if (typeof value[key] !== 'string' || !value[key].trim() || value[key].length > limit) throw new Error('保存预设内容无效');
+  }
+  return Object.freeze({ ...value });
+};
 import {
   CHARACTER_TURNAROUND_PRESET,
   CHARACTER_TURNAROUND_PRESET_V1,
@@ -51,6 +64,7 @@ export const makeImageDerivationPresetSnapshot = (preset) => Object.freeze({
 });
 
 export const validateImageDerivationPresetSnapshot = (value) => {
+  if (value?.kind === 'saved-preset') return validateSavedPresetSnapshot(value);
   if (!isObject(value) || !hasExactKeys(value, ["id", "version", "title"])) {
     throw new Error("图片衍生预设快照结构无效");
   }
@@ -63,10 +77,17 @@ export const validateImageDerivationPresetSnapshot = (value) => {
 
 export const resolveImageDerivationPresetVersion = (snapshot) => {
   const normalized = validateImageDerivationPresetSnapshot(snapshot);
+  if (normalized.kind === 'saved-preset') return { ...normalized, outputPurpose: 'supplementary', buildPrompt: () => normalized.instruction };
   return versions.get(presetVersionKey(normalized.id, normalized.version));
 };
 
 export const makeImageDerivationMetadata = ({ presetSnapshot, outputPurpose }) => {
+  if (presetSnapshot?.kind === 'saved-preset') {
+    const savedPreset = validateSavedPresetSnapshot(presetSnapshot);
+    if (outputPurpose !== 'supplementary') throw new Error('保存预设必须归属补充图片');
+    return Object.freeze({ presetId: savedPreset.id, presetVersion: savedPreset.version,
+      presetTitle: savedPreset.outputPurpose, outputPurpose, savedPreset });
+  }
   const preset = resolveImageDerivationPresetVersion(presetSnapshot);
   if (cleanText(outputPurpose) !== preset.outputPurpose) {
     throw new Error("图片衍生输出用途与预设不一致");
@@ -80,6 +101,12 @@ export const makeImageDerivationMetadata = ({ presetSnapshot, outputPurpose }) =
 };
 
 export const validateImageDerivationMetadata = (value) => {
+  if (value?.savedPreset) {
+    const normalized = makeImageDerivationMetadata({ presetSnapshot: value.savedPreset, outputPurpose: value.outputPurpose });
+    if (!hasExactKeys(value, Object.keys(normalized)) || value.presetId !== normalized.presetId
+      || value.presetVersion !== normalized.presetVersion || value.presetTitle !== normalized.presetTitle) throw new Error('保存预设元数据不一致');
+    return normalized;
+  }
   if (!isObject(value) || !hasExactKeys(value, [
     "presetId", "presetVersion", "presetTitle", "outputPurpose",
   ])) {

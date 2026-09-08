@@ -78,7 +78,7 @@ const hasImageGeneration = (model) => {
   return values.some((value) => String(value).trim() === 'image_generation');
 };
 
-export const createIntinifyCanvasService = ({ fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) => {
+export const createIntinifyCanvasService = ({ fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, onAuthenticated = async () => {} } = {}) => {
   if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl 必须是函数');
   const request = async (url, init, label) => {
     const controller = new AbortController();
@@ -129,6 +129,7 @@ export const createIntinifyCanvasService = ({ fetchImpl = globalThis.fetch, time
       );
       if (!projects.length) throw new IntinifyCanvasServiceError('NO_PROJECTS', '当前账号没有可用项目。');
       if (!models.length) throw new IntinifyCanvasServiceError('NO_IMAGE_MODELS', '没有可用的生图模型。');
+      await onAuthenticated({ baseUrl: normalizedBaseUrl, username: account, token });
       return { baseUrl: normalizedBaseUrl, projects, models };
     }
   });

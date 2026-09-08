@@ -42,7 +42,7 @@ export function GenerationWorkspace({ active, activeTask, notify, projectId, pro
         builtinConcurrency={state.builtinConcurrency}
         commandState={commandState}
         generationLimit={state.generationLimit}
-        onBackendChange={configuration.setBackend}
+        onBackendChange={api.changeBackend}
         onBuiltinConcurrencyChange={(value) => configuration.edit({ builtinConcurrency: value })}
         onGenerationLimitChange={(value) => configuration.edit({ generationLimit: value })}
         onPauseTask={() => void actions.pauseTask()}
@@ -53,6 +53,10 @@ export function GenerationWorkspace({ active, activeTask, notify, projectId, pro
       />
 
   return <div className="generation-workspace-shell">
+      {api.configurationError && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+        <span>{api.configurationError}</span><Button variant="outline" size="sm" onClick={() => void api.reloadConfiguration()}>重试读取出图配置</Button>
+      </div>}
+      {!api.configurationReady && !api.configurationError && <p role="status" className="text-xs text-muted-foreground">正在读取出图配置…</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <input
           ref={assetTableInputRef}
