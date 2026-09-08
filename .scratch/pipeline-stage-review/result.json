@@ -1,0 +1,27 @@
+{
+  "passed": true,
+  "realLocalPublication": true,
+  "externalAdmissionBeforeAndAfterLock": true,
+  "reopenedDuringRunningBatch": true,
+  "nextDraftReturnsToReview": true,
+  "keyboardEnterAndEscape": true,
+  "widths": [
+    1167,
+    600
+  ],
+  "mutations": [
+    {
+      "pathname": "/api/projects/project-5fa23514a6cf/production-workbench/production/asset",
+      "method": "PUT"
+    },
+    {
+      "pathname": "/api/projects/project-5fa23514a6cf/production-workbench/production/lock",
+      "method": "POST"
+    },
+    {
+      "pathname": "/api/projects/project-5fa23514a6cf/production-workbench/production/asset",
+      "method": "PUT"
+    }
+  ],
+  "errors": []
+}

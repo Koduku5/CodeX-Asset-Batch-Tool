@@ -32,11 +32,11 @@ export function WorkbenchStageCard({
   pipelineActuallyRunning,
   stage,
 }: WorkbenchStageCardProps) {
-  const isExcel = stage.id === "excel"
+  const isReview = stage.id === "excel"
   const isRunning = stage.id === activePipelineStageId
     && stage.state === "active"
     && pipelineActuallyRunning
-  const displayedElapsedSeconds = isRunning
+  const displayedElapsedSeconds = isReview ? null : isRunning
     ? activeStageElapsedSeconds ?? 0
     : stage.state === "complete" ? completedElapsedSeconds : null
   const isSettled = stage.state === "complete"
@@ -48,13 +48,15 @@ export function WorkbenchStageCard({
         type="button"
         disabled={!activeProjectAvailable || interactionDisabled}
         aria-disabled={interactionDisabled || undefined}
+        aria-label={isReview ? `核验 · 出图队列检查编辑 · ${stage.statusLabel ?? "待核验"}` : undefined}
+        title={stage.description}
         onClick={() => {
           if (interactionDisabled) return
           onActivate(stage)
         }}
         className={cn(
-          "command-stage-card flex min-h-[108px] w-full min-w-0 flex-col rounded-xl border bg-muted/20 px-3 py-3 text-left focus-visible:ring-[3px] focus-visible:ring-ring/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-55",
-          isExcel && "is-excel",
+          "command-stage-card flex min-h-[108px] h-full w-full min-w-0 flex-col rounded-xl border bg-muted/20 px-3 py-3 text-left focus-visible:ring-[3px] focus-visible:ring-ring/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-55",
+          isReview && "is-review",
           isSettled && "is-settled",
           interactionDisabled && !isSettled && "cursor-wait",
           stage.state === "active" && "border-foreground/45 bg-foreground/7 shadow-sm",
@@ -73,7 +75,7 @@ export function WorkbenchStageCard({
         </span>
         <strong className="mt-3 min-w-0 truncate text-xs font-medium">{String(stage.label ?? "阶段")}</strong>
         <span className="mt-auto flex min-w-0 items-center gap-2 text-[11px] leading-none text-muted-foreground">
-          <span className="min-w-0 flex-1 truncate">{STATE_LABELS[String(stage.state ?? "")] ?? "未开始"}</span>
+          <span className="min-w-0 flex-1 truncate">{stage.statusLabel ?? STATE_LABELS[String(stage.state ?? "")] ?? "未开始"}</span>
           {displayedElapsedSeconds !== null && (
             <span
               className={cn("flex shrink-0 items-center gap-1 font-medium tabular-nums", isRunning ? "text-info" : "text-muted-foreground")}
@@ -84,6 +86,7 @@ export function WorkbenchStageCard({
             </span>
           )}
         </span>
+        {isReview && <span className="text-[11px] leading-4 text-muted-foreground">出图队列检查编辑</span>}
       </button>
     </div>
   )

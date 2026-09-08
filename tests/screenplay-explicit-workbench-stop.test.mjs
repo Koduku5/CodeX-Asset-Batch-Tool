@@ -87,3 +87,20 @@ test('background review hydration and the legacy confirmation handler have no se
  assert.match(controllerSource, /if \(next\) openProductionWorkbench\(\)/);
  assert.doesNotMatch(source, /finishScreenplayPipeline|sealReviewResult|generateScreenplayProductionNotes|generateScreenplayWorldOverview/);
 });
+
+test('split and extraction cards invoke their current stage operations; later cards enter review only', async () => {
+ calls.length = 0;
+ await useScreenplayPipelineActions(controller({ stageComplete: () => false })).activateStage('split');
+ assert.deepEqual(calls, ['startScreenplayPipeline']);
+ calls.length = 0;
+ await useScreenplayPipelineActions(controller()).activateStage('analysis');
+ assert.deepEqual(calls, ['startScreenplayPipeline', 'scheduleScreenplayPipeline', 'workbench']);
+ calls.length = 0;
+ await useScreenplayPipelineActions(controller({ stageComplete: () => false })).activateStage('analysis');
+ assert.deepEqual(calls, [], 'extraction requires the completed split');
+ for (const stage of ['world-overview', 'asset-visual-specs', 'excel']) {
+  calls.length = 0;
+  await useScreenplayPipelineActions(controller()).activateStage(stage);
+  assert.deepEqual(calls, ['workbench']);
+ }
+});

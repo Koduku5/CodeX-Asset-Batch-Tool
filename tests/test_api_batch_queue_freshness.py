@@ -13,10 +13,33 @@ LIB_DIR = ROOT / "engine" / "scripts" / "lib"
 if str(LIB_DIR) not in sys.path:
     sys.path.insert(0, str(LIB_DIR))
 
-from api_batch.queue_freshness import queue_freshness_errors  # noqa: E402
+from api_batch.queue_freshness import queue_freshness_errors, production_publication_errors  # noqa: E402
+from project_storage_layout import project_owner_path, screenplay_storage_paths  # noqa: E402
 
 
 class ApiBatchQueueFreshnessTest(unittest.TestCase):
+    def test_external_table_requires_current_import_to_be_locked(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = project_owner_path(root, "screenplay")
+            storage = screenplay_storage_paths(cache)
+            storage.external_asset_registration.parent.mkdir(parents=True, exist_ok=True)
+            registration = {"sha256": "a" * 64, "registeredAt": "2026-09-08T00:00:00Z"}
+            storage.external_asset_registration.write_text(json.dumps(registration), encoding="utf-8")
+            storage.formal_assets.write_text('{"assets":[]}', encoding="utf-8")
+            self.assertIn("尚未核对锁定", production_publication_errors(root)[0])
+            state = {"version": 1, "lock": {"state": "published", "snapshot": {
+                "sourceKind": "external", "externalRegistration": registration}, "result": {
+                "formalAssetsSha256": hashlib.sha256(storage.formal_assets.read_bytes()).hexdigest()}}}
+            payload = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+            state["hash"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            target = cache / "production-workbench" / "current.json"
+            target.parent.mkdir(parents=True)
+            target.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(production_publication_errors(root), [])
+            storage.external_asset_registration.write_text(json.dumps({**registration, "registeredAt": "2026-09-08T01:00:00Z"}), encoding="utf-8")
+            self.assertIn("尚未核对锁定", production_publication_errors(root)[0])
+
     def test_current_formal_queue_requires_the_same_formal_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

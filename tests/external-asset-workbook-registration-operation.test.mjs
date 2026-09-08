@@ -18,7 +18,7 @@ const deferred = () => {
 
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 
-test('external workbook registration waits for register then refresh and opens configuration exactly once', async () => {
+test('external workbook registration waits for register then refresh and opens review exactly once', async () => {
   const calls = [];
   const registration = deferred();
   const refresh = deferred();
@@ -44,12 +44,12 @@ test('external workbook registration waits for register then refresh and opens c
   assert.deepEqual(calls, ['register', 'refresh']);
 
   refresh.resolve();
-  assert.deepEqual(await operation, { result: expected, configurationOpened: true });
+  assert.deepEqual(await operation, { result: expected, reviewOpened: true });
   assert.deepEqual(calls, ['register', 'refresh', 'open-configuration']);
   assert.equal(calls.filter((call) => call === 'open-configuration').length, 1);
 });
 
-test('external workbook registration does not open configuration when registration fails', async () => {
+test('external workbook registration does not open review when registration fails', async () => {
   const calls = [];
   const failure = new Error('registration failed');
 
@@ -69,7 +69,7 @@ test('external workbook registration does not open configuration when registrati
   assert.deepEqual(calls, ['register']);
 });
 
-test('external workbook registration does not open configuration when project refresh fails', async () => {
+test('external workbook registration does not open review when project refresh fails', async () => {
   const calls = [];
   const failure = new Error('refresh failed');
 
@@ -92,7 +92,7 @@ test('external workbook registration does not open configuration when project re
   assert.deepEqual(calls, ['register', 'refresh']);
 });
 
-test('external workbook registration does not refresh or open configuration after switching projects', async () => {
+test('external workbook registration does not refresh or open review after switching projects', async () => {
   const calls = [];
   const registration = deferred();
   let projectIsCurrent = true;
@@ -111,7 +111,7 @@ test('external workbook registration does not refresh or open configuration afte
   projectIsCurrent = false;
   registration.resolve(expected);
 
-  assert.deepEqual(await operation, { result: expected, configurationOpened: false });
+  assert.deepEqual(await operation, { result: expected, reviewOpened: false });
   assert.deepEqual(calls, ['register']);
 });
 
@@ -143,11 +143,11 @@ test('external workbook registration is fenced as soon as a new selection intent
   assert.equal(activeProjectId, 'project-a');
   registration.resolve(expected);
 
-  assert.deepEqual(await operation, { result: expected, configurationOpened: false });
+  assert.deepEqual(await operation, { result: expected, reviewOpened: false });
   assert.deepEqual(calls, ['register']);
 });
 
-test('external workbook registration does not open configuration when project changes during refresh', async () => {
+test('external workbook registration does not open review when project changes during refresh', async () => {
   const calls = [];
   const refresh = deferred();
   let projectIsCurrent = true;
@@ -170,6 +170,6 @@ test('external workbook registration does not open configuration when project ch
   projectIsCurrent = false;
   refresh.resolve();
 
-  assert.deepEqual(await operation, { result: expected, configurationOpened: false });
+  assert.deepEqual(await operation, { result: expected, reviewOpened: false });
   assert.deepEqual(calls, ['register', 'refresh']);
 });

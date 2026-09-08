@@ -1,0 +1,23 @@
+✔ screenplay admission-open state stays idle between independently clickable stages (1.3554ms)
+✔ a committed Excel artifact exposes one recovery action without reopening ordinary run controls (0.1296ms)
+✔ 1.3.0 exposes disabled experiments and only the queue builder as a generic downstream action (0.2401ms)
+✔ current batch remains idle without inventing a percentage (0.2977ms)
+✔ current batch shows classification zero baseline and real item progress (0.663ms)
+✔ final queue construction and dispatch stay indeterminate without reliable counts (0.2853ms)
+✔ generation progress counts completed and failed as handled while preserving failure state (0.164ms)
+✔ asset completion counts only current-formal JSON identities and their current gallery images (0.5186ms)
+✔ completion follows the full formal binding of an external image style (0.3634ms)
+✔ formal asset targets page the entire current-formal catalog (0.5794ms)
+✔ asset completion refresh rejects stale projects and same-project reads superseded by gallery events (3.4952ms)
+✔ command center keeps three independent progress sources and lazy feature entry points (3.4794ms)
+✔ generation and workbook recovery entries point to the current command-center controls (0.7377ms)
+✔ screenplay UI restores the six stage cards and routes them to the dedicated controller (2.3058ms)
+✔ screenplay pipeline controller keeps the six cards intact and opens review from a floating notice (3.2284ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 41.1131

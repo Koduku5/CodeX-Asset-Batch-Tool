@@ -112,22 +112,31 @@ test('failed render and response loss preserve a recoverable operation; new cons
 
 test('external workbook authority retains imported IDs and manual prose through lock and reopen', async (t) => {
   const f = await fixture(t), projectId = f.project.projectId;
+  let registeredAt = '2026-09-08T00:00:00.000Z';
   const registration = createExternalAssetRegistrationService({ resolveProjectRoot: async () => f.project.projectRoot,
     materializeProjectRuntime: async () => {}, parseWorkbook: async () => ({ version: 1, source: 'external-workbook',
-      filename: '外部.xlsx', sha256: 'a'.repeat(64), registeredAt: '2026-09-08T00:00:00.000Z', assetCount: 1,
+      filename: '外部.xlsx', sha256: 'a'.repeat(64), registeredAt, assetCount: 1,
       assets: { 角色: [{ assetId: 'CHAR-031-EP30-S01', assetName: '外部人工表造型', productionNotes: '外部表手工完整说明', rowNumber: 2 }],
         生物: [], 群演: [], 场景: [], 道具: [] } }) });
   // Use the same genuine importer fixture contract as its route tests.
   await registration.registerWorkbook({ projectId, filename: '外部.xlsx', stream: Readable.from([Buffer.from('fixture-upload')]) });
   let data = await f.read();
   assert.equal(data.sourceKind, 'external');
+  assert.equal(data.production.lock.state, 'idle');
+  assert.deepEqual(data.assets[0].scriptEvidence, []);
+  await assert.rejects(assertProductionPublicationReady(f.project.projectRoot, { requireExternalReview: true }), { code: 'PRODUCTION_REVIEW_REQUIRED' });
   const operations = f.makeOperations();
   data = await operations.saveAsset({ projectId, operationId: 'external-edit', expectedRevision: data.production.revision,
     assetKey: data.assets[0].key, text: '核定外部说明，不能恢复旧剧本结果。' });
   data = await operations.lock({ projectId, operationId: 'external-lock', expectedRevision: data.production.revision });
   assert.equal(data.production.lock.state, 'published');
+  await assertProductionPublicationReady(f.project.projectRoot, { requireExternalReview: true });
   assert.deepEqual(data.assets.map((a) => a.assetId), ['CHAR-031-EP30-S01']);
   assert.equal((await f.read()).assets[0].productionNotes, '核定外部说明，不能恢复旧剧本结果。');
   const bytes = await readFile(data.production.lock.result.workbookPath);
   assert.equal(hash(bytes), data.production.lock.result.workbookSha256);
+  registeredAt = '2026-09-08T01:00:00.000Z';
+  await registration.registerWorkbook({ projectId, filename: '外部.xlsx', stream: Readable.from([Buffer.from('fixture-upload')]) });
+  assert.equal((await f.read()).production.lock.state, 'idle', 'a second import must be reviewed again');
+  await assert.rejects(assertProductionPublicationReady(f.project.projectRoot, { requireExternalReview: true }), { code: 'PRODUCTION_REVIEW_REQUIRED' });
 });

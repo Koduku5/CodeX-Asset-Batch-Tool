@@ -1,3 +1,4 @@
+import { bindAgentOutput } from '../agent-output-contract.mjs';
 import { readFile } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -188,6 +189,14 @@ export function createCodexThreadRunner({
       );
     }
     const strictTask = strictVisualSpec || strictWorldOverview || strictAssetEngine;
+    const outputContract = strictVisualSpec || strictWorldOverview
+      ? bindAgentOutput(outputSchema, {
+        rootBindings: Object.fromEntries(Object.entries({
+          completed: true, processedCount: 1,
+          summary: strictVisualSpec ? '已生成资产视觉规格' : '已生成世界观草稿'
+        }).filter(([key]) => Object.hasOwn(outputSchema.properties ?? {}, key))),
+        constantFields: ['action', 'assetId', 'requestToken']
+      }) : null;
     if (strictAssetEngine && (!sdkOutputSchema || typeof sdkOutputSchema !== 'object'
       || Array.isArray(sdkOutputSchema))) {
       throw workerError('INVALID_WORKER_INPUT', '新资产引擎缺少已固定的 SDK 输出合同');
@@ -302,7 +311,7 @@ export function createCodexThreadRunner({
       ] : effectivePrompt;
       streamed = await thread.runStreamed(sdkInput, {
         outputSchema: strictAssetEngine ? sdkOutputSchema
-          : strictVisualSpec || strictWorldOverview ? analysisSdkSchema(outputSchema)
+          : outputContract ? analysisSdkSchema(outputContract.schema)
             : outputSchema,
         signal: operationSignal
       });
@@ -449,6 +458,7 @@ export function createCodexThreadRunner({
       throw workerError('WORLD_OVERVIEW_AGENT_ERROR', `世界观总览未返回完成回执：${lastItemError}`);
     }
     if (operationOnUsage) await operationOnUsage(turnUsage);
-    return finalMessage;
+    return outputContract && finalMessage
+      ? JSON.stringify(outputContract.restore(JSON.parse(finalMessage))) : finalMessage;
   };
 }

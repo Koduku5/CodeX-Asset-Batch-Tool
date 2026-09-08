@@ -333,7 +333,7 @@ try {
       runId: candidateSnapshotContext?.runId }) : null;
   const continuesFrozenInputs = frozenProduction && await frozenProductionRunIsActive({ skillRoot, snapshot: frozenProduction });
   if (!continuesFrozenInputs) {
-    await assertProductionPublicationReady(skillRoot);
+    await assertProductionPublicationReady(skillRoot, { requireExternalReview: true });
   }
   const formalAssetSource = frozenProduction ? frozenProductionSource(frozenProduction) : await resolveImageQueueAssetSource({
     assetTableSourceMode,
@@ -622,7 +622,7 @@ try {
     });
     // Persist the complete source before publishing the candidate reference.
     // Retrying an interrupted freeze reuses these same records and references.
-    if (!continuesFrozenInputs) await assertProductionPublicationReady(skillRoot);
+    if (!continuesFrozenInputs) await assertProductionPublicationReady(skillRoot, { requireExternalReview: true });
     await createOrReadFrozenProductionInputs({ builtinGenerationRoot: storage.builtinGeneration,
       request, source: formalAssetSource, items, candidates });
     frozenCandidateSnapshot = await createOrReadFrozenCandidateSnapshot({
@@ -847,7 +847,7 @@ try {
         });
       }),
     );
-    if (!continuesFrozenInputs) await assertProductionPublicationReady(skillRoot);
+    if (!continuesFrozenInputs) await assertProductionPublicationReady(skillRoot, { requireExternalReview: true });
     await writeJsonAtomic(queuePath, queue);
     try {
       await writeJsonAtomic(progressPath, progress);

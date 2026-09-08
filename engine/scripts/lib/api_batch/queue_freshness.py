@@ -20,11 +20,16 @@ ASSET_TABLE_ELIGIBILITY_PREFIX = "asset-table:"
 
 
 def production_publication_errors(skill_root: Path) -> list[str]:
-    target = project_owner_path(skill_root, "screenplay") / "production-workbench" / "current.json"
+    root = project_owner_path(skill_root, "screenplay")
+    target = root / "production-workbench" / "current.json"
+    review_required = ["外部资产表尚未核对锁定，请先进入出图队列检查编辑，保存并锁定后再配置出图。"]
     try:
+        storage = screenplay_storage_paths(root)
+        registration_path = storage.external_asset_registration
+        registration = read_json(registration_path) if registration_path.exists() else None
         if target.is_symlink() or not target.is_file() or target.stat().st_size > 128 * 1024 * 1024:
             if not target.exists() and not target.is_symlink():
-                return []
+                return review_required if registration else []
             return ["制作内容发布记录无效"]
         value = read_json(target)
         if not isinstance(value, dict):
@@ -36,6 +41,16 @@ def production_publication_errors(skill_root: Path) -> list[str]:
         lock = value.get("lock")
         if isinstance(lock, dict) and lock.get("state") in {"publishing", "failed"}:
             return ["出图队列的资产表发布尚未完成，请回到检查编辑完成原操作重试。"]
+        if registration:
+            lock = lock if isinstance(lock, dict) else {}
+            snapshot = lock.get("snapshot") or {}
+            reviewed = snapshot.get("externalRegistration") or {}
+            formal_hash = hashlib.sha256(storage.formal_assets.read_bytes()).hexdigest()
+            if (lock.get("state") != "published" or snapshot.get("sourceKind") != "external"
+                    or reviewed.get("sha256") != registration.get("sha256")
+                    or reviewed.get("registeredAt") != registration.get("registeredAt")
+                    or (lock.get("result") or {}).get("formalAssetsSha256") != formal_hash):
+                return review_required
         return []
     except (OSError, ValueError, TypeError):
         return ["制作内容发布记录无法读取"]

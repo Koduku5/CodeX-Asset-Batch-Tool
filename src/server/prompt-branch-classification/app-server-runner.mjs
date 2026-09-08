@@ -1,3 +1,4 @@
+import { classificationModelOutput, referenceModelOutput } from './model-output.mjs';
 import { isRecord, cloneValue, pageUnit, referenceUnit, prepareUnitForRun } from './app-server-input.mjs';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 
@@ -11,7 +12,6 @@ import {
   validateManagedLane,
   validateManagedProjectId
 } from '../managed-codex-workspace/contracts.mjs';
-import { referenceAnalysisOutputSchema } from './reference-analysis.mjs';
 import { PromptBranchAppServerAttemptError, runPromptBranchAppServerAttempt } from './app-server-attempt.mjs';
 // A normal field-analysis turn has no wall-clock deadline. Its terminal state
 // comes from the App Server lifecycle; callers may inject a deadline only for
@@ -376,6 +376,8 @@ export const createPromptBranchAppServerRunner = (options = {}) => {
     return withClientAdmission(async (client, runtimeStatus) => {
       throwIfAborted(signal);
       const runUnit = async (unit, validateAndSaveForUnit) => {
+        const outputContract = unit.kind === 'reference'
+          ? referenceModelOutput() : classificationModelOutput(unit.page.items[0]);
         for (let retryIndex = 0; retryIndex <= 1; retryIndex += 1) {
           throwIfAborted(signal);
           const identityContext = Object.freeze({
@@ -466,10 +468,10 @@ export const createPromptBranchAppServerRunner = (options = {}) => {
                 completedName,
                 failedName,
                 input,
-                outputSchema: unit.kind === 'reference'
-                  ? referenceAnalysisOutputSchema
-                  : unit.page.outputSchema,
-                validateAndSave: validateAndSaveForUnit,
+                outputSchema: outputContract.schema,
+                validateAndSave: (value, evidence) => validateAndSaveForUnit(
+                  outputContract.restore(value), evidence
+                ),
                 settleAttempt: (settlement) => settleAttempt(Object.freeze({
                   ...settlement,
                   unit: Object.freeze({ kind: unit.kind, key: unit.key }),

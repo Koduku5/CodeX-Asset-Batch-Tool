@@ -378,7 +378,7 @@ test('screenplay UI restores the six stage cards and routes them to the dedicate
   assert.doesNotMatch(sidebar, /实验功能，1\.3\.0 暂未开放|aria-disabled="true"/u);
   assert.match(app, /createProjectFromScreenplay/u);
   assert.match(app, /screenplayRuntime\.pipelineRef/u);
-  assert.match(app, /activateStage: screenplayRuntime\.activateStage/u);
+  assert.match(app, /stageOpensProductionWorkbench\(stage\)\) setQueueWorkbenchOpen\(true\)[\s\S]*else screenplayRuntime\.activateStage\(stage\)/u);
   assert.match(app, /screenplayRuntime\.pipelineRef\.current\?\.cancel\(\)/u);
   assert.doesNotMatch(app, /upstreamStagesAvailable/u);
   assert.match(app, /<ScreenplayPipelinePanel[\s\S]*headless/u);
@@ -395,7 +395,7 @@ test('screenplay UI restores the six stage cards and routes them to the dedicate
   assert.match(workbookRegistration, /createExternalAssetRegistrationTargetGuard\(\{[\s\S]*readSelectionIntent: readProjectSelectionIntent/u);
   assert.match(workbookRegistration, /executeExternalAssetWorkbookRegistration\(\{[\s\S]*registerWorkbook:[\s\S]*refreshProject,[\s\S]*onRegistered,[\s\S]*isProjectCurrent: registrationTargetIsCurrent/u);
   assert.match(projects, /const intent = \+\+selectionIntent\.current[\s\S]*readProjectSelectionIntent[\s\S]*selectionIntent\.current/u);
-  assert.match(stageActions, /onRegistered: openGenerationDock/u);
+  assert.match(stageActions, /onRegistered: openProductionWorkbench/u);
 });
 
 test('screenplay pipeline controller keeps the six cards intact and opens review from a floating notice', async () => {

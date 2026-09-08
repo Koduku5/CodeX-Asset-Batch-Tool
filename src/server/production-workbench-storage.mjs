@@ -10,7 +10,8 @@ export const productionDigest = (value) => createHash('sha256').update(JSON.stri
 export const productionError = (code, message, status = 409) => Object.assign(new ScreenplayPipelineError(code, message), { status });
 export const productionRoot = (projectRoot) => join(projectOwnerPath(projectRoot, 'screenplay'), 'production-workbench');
 export const productionAuthority = (data) => data.sourceKind === 'external'
-  ? `external:${data.formalRevision}` : `screenplay:${data.sourceFingerprint ?? data.formalRevision ?? 'empty'}`;
+  ? `external:${data.formalRevision}:${data.externalRegistration?.registeredAt ?? ''}:${data.externalRegistration?.sha256 ?? ''}`
+  : `screenplay:${data.sourceFingerprint ?? data.formalRevision ?? 'empty'}`;
 const statePath = (root) => join(productionRoot(root), 'current.json');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 

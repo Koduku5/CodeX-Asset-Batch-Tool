@@ -1100,7 +1100,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .command-task-toggle-icon > span { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; transform: scale(.5); transition: opacity 180ms ease, transform 320ms cubic-bezier(.16,1.32,.32,1); }
 .command-task-toggle-icon > span.is-visible { opacity: 1; transform: scale(1); }
 .command-task-toggle-icon svg { width: 16px; height: 16px; }
-.command-task-toggle-copy { position: relative; width: 52px; height: 18px; overflow: hidden; font-size: 13px; font-weight: 500; letter-spacing: -.01em; line-height: 18px; white-space: nowrap; }
+.command-task-toggle-copy { position: relative; width: max-content; min-width: 52px; text-align: center; height: 18px; overflow: hidden; font-size: 13px; font-weight: 500; letter-spacing: -.01em; line-height: 18px; white-space: nowrap; }
 .command-task-toggle-stack { display: flex; flex-direction: column; transform: translateY(0); transition: transform 320ms cubic-bezier(.22,1,.36,1); }
 .command-task-toggle-stack > span { display: block; height: 18px; }
 .command-task-toggle-stack.is-running { transform: translateY(-18px); }

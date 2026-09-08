@@ -26,7 +26,7 @@ export const PIPELINE_STAGE_DESCRIPTORS = Object.freeze([
   }),
   descriptor({
     id: 'analysis',
-    label: '分析与消解',
+    label: '资产提取与消解',
     action: 'run-analysis-stage',
     taskActions: ['analyze-screenplay'],
     prerequisiteIds: ['split'],
@@ -42,7 +42,7 @@ export const PIPELINE_STAGE_DESCRIPTORS = Object.freeze([
   }),
   descriptor({
     id: 'asset-visual-specs',
-    label: '资产设定',
+    label: '制作说明',
     action: 'run-asset-visual-specs-stage',
     taskActions: ['complete-asset-visual-specs', 'finalize-after-confirmation'],
     prerequisiteIds: ['split', 'analysis', 'world-overview'],
@@ -50,11 +50,12 @@ export const PIPELINE_STAGE_DESCRIPTORS = Object.freeze([
   }),
   descriptor({
     id: 'excel',
-    label: 'Excel 制表',
+    label: '核验',
+    interaction: 'review-production',
     action: 'run-excel-stage',
     taskActions: ['validate-and-build-workbook'],
     prerequisiteIds: ['split', 'analysis', 'world-overview', 'asset-visual-specs'],
-    externalRegistrationState: 'registered'
+    externalRegistrationState: 'waiting'
   }),
   descriptor({
     id: 'generation',

@@ -1,3 +1,4 @@
+import { bindAgentOutput } from '../agent-output-contract.mjs';
 import {
   poolOptions
 } from './asset-extraction-pool-options.mjs';
@@ -242,6 +243,12 @@ export async function runAssetExtractionAction({
     }
 
     const runAgentAttempt = async (descriptor, prompt) => {
+      const bindingOptions = {
+        rootBindings: descriptor.outputBindings ?? {},
+        constantFields: ['schemaVersion', 'v', 'k']
+      };
+      const outputContract = bindAgentOutput(descriptor.outputSchema, bindingOptions);
+      const sdkContract = bindAgentOutput(descriptor.sdkOutputSchema, bindingOptions);
       const telemetry = telemetryByItem.get(descriptor.itemId);
       const attemptStarted = performance.now();
       let usage = Object.fromEntries(USAGE_FIELDS.map((key) => [key, null]));
@@ -250,8 +257,8 @@ export async function runAssetExtractionAction({
         message = await runBoundedThread({
           codex: await ensureSdk(),
           prompt,
-          outputSchema: descriptor.outputSchema,
-          sdkOutputSchema: descriptor.sdkOutputSchema,
+          outputSchema: outputContract.schema,
+          sdkOutputSchema: sdkContract.schema,
           sandboxMode: 'read-only',
           strictAssetEngine: true,
           workingDirectory: softwareSkills.skillsRoot,
@@ -291,7 +298,7 @@ export async function runAssetExtractionAction({
         telemetry.agentSeconds += Math.max(0, (performance.now() - attemptStarted) / 1000);
         addAttemptUsage(telemetry, usage);
       }
-      return parseAgentJson(message, `${phase} ${descriptor.itemId}`);
+      return outputContract.restore(parseAgentJson(message, `${phase} ${descriptor.itemId}`));
     };
 
     const commitAttempt = async (descriptor, receipt, attempt, timing = null) => {
@@ -357,7 +364,10 @@ export async function runAssetExtractionAction({
             `INVALID_AGENT_RECEIPT:${pendingRepairDetails.reasonCode}`
           );
           emitProgress(`正在修复 ${phase} ${descriptor.itemId}（${repairOrdinal}/${MAX_RECEIPT_REPAIRS}）：${pendingRepairDetails.path}`);
-          const invalidReceipt = receipt;
+          const invalidReceipt = bindAgentOutput(descriptor.outputSchema, {
+            rootBindings: descriptor.outputBindings ?? {},
+            constantFields: ['schemaVersion', 'v', 'k']
+          }).project(receipt);
           attempt = nextRepairAttempt(attempt, pendingRepairDetails.payloadSha256);
           receipt = await runAgentAttempt(descriptor, receiptRepairPrompt({
             originalPrompt: descriptor.prompt,

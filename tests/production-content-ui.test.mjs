@@ -11,6 +11,16 @@ test('content controls respect server stage, preserve conflicting input, and exp
   try {
     const { ProductionContentEditor, ProductionStageControl } = await server.ssrLoadModule('/src/ui/features/workbench/production-content-editors.tsx');
     const render = (component, props) => renderToStaticMarkup(createElement(component, props));
+    const { WorkbenchStageCard } = await server.ssrLoadModule('/src/ui/features/workbench/workbench-stage-card.tsx');
+    const stageProps = { index: 4, activeProjectAvailable: true, activePipelineStageId: 'excel',
+      activeStageElapsedSeconds: 125, completedElapsedSeconds: 90, interactionDisabled: false,
+      onActivate() {}, pipelineActuallyRunning: true };
+    for (const state of ['active', 'complete']) {
+      const reviewCard = render(WorkbenchStageCard, { ...stageProps, stage: { id: 'excel', label: '核验', state } });
+      assert.doesNotMatch(reviewCard, /用时|已运行|lucide-timer/u, 'manual review has no timer, including export and locked states');
+    }
+    const automaticCard = render(WorkbenchStageCard, { ...stageProps, stage: { id: 'analysis', label: '资产提取与消解', state: 'complete' } });
+    assert.match(automaticCard, /用时/u, 'automatic stages retain their duration');
     const status = { state: 'ready', canEdit: false, error: null };
     const readOnly = render(ProductionContentEditor, { title: '制作说明', text: '来源说明首段\n来源完整末段', status, busy: false, onChange() {}, onDiscard() {}, onSave: async () => true });
     assert.ok(readOnly.includes('来源完整末段'));

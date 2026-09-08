@@ -9,6 +9,24 @@ import { readValidatedPngInfo } from '../engine/scripts/lib/pipeline_runtime.mjs
 import { writeGenerationGalleryReceipt } from '../engine/scripts/lib/image-job/gallery-receipt.mjs';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import { writeProductionContent } from '../src/server/production-workbench-storage.mjs';
+import { createHash } from 'node:crypto';
+
+test('new built-in queues require external review while an already frozen batch continues', async (t) => {
+  const project = await mkdtemp(join(tmpdir(), 'frozen-external-review-'));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const f = await frozenProductionFixture(project);
+  const original = await f.freeze('7');
+  await f.active(original.runId);
+  const registration = { version: 1, source: 'external-workbook', filename: '表.xlsx', sha256: 'a'.repeat(64), registeredAt: '2026-09-08T02:00:00Z', assetCount: 2 };
+  await f.json(f.storage.externalAssetRegistration, registration);
+  await assert.rejects(f.freeze('8'), /尚未核对锁定/u);
+  await assert.rejects(f.build(['--api-prompts-env']), /尚未核对锁定/u);
+  assert.equal((await f.finalize(original)).items.length, 2, 'the admitted frozen window still runs');
+  await writeProductionContent(project, { version: 1, authority: 'external:test', notes: {}, operations: {}, generations: [],
+    lock: { state: 'published', snapshot: { sourceKind: 'external', externalRegistration: registration },
+      result: { formalAssetsSha256: createHash('sha256').update(await readFile(f.storage.formalAssets)).digest('hex') } } });
+  assert.equal((await f.freeze('8')).snapshot.candidates.length, 2);
+});
 
 test('a confirmed built-in run builds and claims its original full production inputs after formal publication; a new run reads new formal', async (t) => {
   const project = await mkdtemp(join(tmpdir(), 'frozen-production-'));
