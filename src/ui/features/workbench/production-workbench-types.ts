@@ -9,7 +9,7 @@ export type ProductionWorkbenchAsset = {
   importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason: string | null
   candidateIds?: string[]; candidates?: ReviewCandidate[]; identity?: ProductionIdentity | null
 }
-export type ReviewSide = { key: string; candidateIds: string[]; draftAssetId: string | null; entityId: string | null; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[]; importance: ProductionImportance; importanceEvidence: Evidence[] }
+export type ReviewSide = { key: string; candidateIds: string[]; draftAssetId: string | null; entityId: string | null; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[]; importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason?: string | null }
 export type ReviewCase = { caseId: string; draftAssetIds: string[]; conflictTypes: string[]; sides: ReviewSide[]; comparisonUnavailableReason: string | null }
 export type ReviewVisual = { visualId: string; visualVersion: number; assetName: string; scriptSetting: string; productionNotes: string; isDefault: boolean }
 export type ReviewEntity = { key: string; entityId: string | null; identityCandidateId: string | null; entityName: string; category: string; draftAssetIds: string[]; visuals: ReviewVisual[] }
