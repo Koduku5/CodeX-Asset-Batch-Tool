@@ -36,7 +36,7 @@ export function RouteStudio({
   } = controller
 
   return (
-    <div className="relative h-full min-h-0 overflow-hidden">
+    <div className="prompt-secondary-theme prompt-route-workspace relative h-full min-h-0 overflow-hidden">
       <div className="grid h-full min-h-0 grid-cols-[232px_minmax(0,1fr)] gap-3 px-3 pt-[4.1875rem] pb-[4.1875rem]">
         <RouteModuleList
           enableBusy={busy}

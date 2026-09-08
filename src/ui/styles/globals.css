@@ -1215,7 +1215,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 #prompt-studio-drawer :is(.prompt-template-inner, details) {
   background: #303030;
 }
-#prompt-studio-drawer[data-active-tab="templates"] {
+#prompt-studio-drawer:is([data-active-tab="templates"], [data-active-tab="routes"], [data-active-tab="derivation-presets"]) {
   background:
     radial-gradient(ellipse 65% 45% at 60% 0%, rgb(82 39 255 / 16%), transparent 75%),
     radial-gradient(ellipse 35% 32% at 100% 100%, rgb(255 159 252 / 6%), transparent 75%),
@@ -1292,6 +1292,150 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 }
 #prompt-studio-drawer .prompt-template-panel [role="radio"][aria-checked="true"] {
   color: #fff;
+}
+
+/* Route and derivation editors use the same dark frame and light writing surface. */
+#prompt-studio-drawer .prompt-secondary-theme,
+.prompt-studio-modal {
+  --primary: #2563eb;
+  --primary-foreground: #fff;
+  --ring: #2563eb;
+  --foreground: #f2f3f2;
+  --muted-foreground: #a3a3a8;
+  --border: #353535;
+  --card: #141414;
+  color: var(--foreground);
+}
+#prompt-studio-drawer .prompt-secondary-theme .command-panel,
+#prompt-studio-drawer .prompt-derivation-card,
+.prompt-studio-modal {
+  background: linear-gradient(145deg, rgb(82 39 255 / 5%), transparent 36%), #141414;
+  border-color: #353535;
+}
+.prompt-paper,
+.prompt-paper-menu {
+  --background: #fff;
+  --foreground: #111;
+  --muted: #e9edf3;
+  --muted-foreground: #626d7e;
+  --accent: #edf2ff;
+  --accent-foreground: #1d4ed8;
+  --primary: #2563eb;
+  --primary-foreground: #fff;
+  --border: #d9dfe9;
+  --input: #d9dfe9;
+  --ring: #2563eb;
+  --command-text: #111;
+  --command-muted: #626d7e;
+  --command-line: #d9dfe9;
+  --command-line-strong: #b9c4d3;
+  color-scheme: light;
+  background: #fff;
+  color: #111;
+}
+#prompt-studio-drawer .prompt-secondary-theme .prompt-paper,
+.prompt-studio-modal .prompt-paper {
+  padding: 12px;
+  border: 1px solid #d9dfe9;
+  border-radius: 12px;
+}
+#prompt-studio-drawer .prompt-route-workspace [data-slot="card-content"].prompt-paper {
+  margin-inline: 12px;
+}
+#prompt-studio-drawer .prompt-secondary-theme .prompt-paper details {
+  background: #f0f2f6;
+}
+#prompt-studio-drawer .prompt-secondary-theme .prompt-paper label,
+.prompt-studio-modal .prompt-paper label {
+  color: #2563eb;
+  font-weight: 700;
+}
+:is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) :is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
+  color-scheme: light;
+  border-color: #d4dbe5;
+  background: #fff;
+  color: #111;
+  --muted-foreground: #626d7e;
+}
+:is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) :is(input, textarea)::placeholder {
+  color: #626d7e;
+}
+:is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) [data-slot="button"] {
+  border-radius: 999px;
+  box-shadow: none;
+}
+:is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) [data-slot="button"]:is([data-variant="outline"], [data-variant="secondary"], [data-variant="ghost"]) {
+  border-color: #d4dbe5;
+  background: #fff;
+  color: #111;
+}
+:is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) [data-slot="button"]:is([data-variant="outline"], [data-variant="secondary"], [data-variant="ghost"]):hover:not(:disabled) {
+  border-color: #b9c4d3;
+  background: #edf2ff;
+}
+:is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) [data-slot="button"][data-variant="default"],
+#prompt-studio-drawer .prompt-secondary-theme [aria-haspopup="dialog"][aria-label^="选择路由适用范围"],
+#prompt-studio-drawer .prompt-derivation-workspace #derivation-owner,
+#prompt-studio-drawer .prompt-secondary-theme [role="checkbox"][aria-checked="true"] {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #fff;
+}
+:is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) [data-slot="button"][data-variant="default"]:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+#prompt-studio-drawer .prompt-secondary-theme [aria-label^="选择路由适用范围"] :is(svg, small),
+#prompt-studio-drawer .prompt-derivation-workspace #derivation-owner svg {
+  color: inherit;
+}
+#prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] [aria-pressed="true"] {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #fff;
+}
+#prompt-studio-drawer .prompt-secondary-theme [aria-label="路由分支边栏"] [aria-pressed="true"] .text-muted-foreground {
+  color: #edf2ff;
+}
+:is(#prompt-studio-drawer .prompt-secondary-theme, .prompt-studio-modal) [data-slot="button"]:is(.prompt-danger-button, [data-variant="destructive"]) {
+  border-color: #efb0bb;
+  background: #fff0f2;
+  color: #be2341;
+}
+#prompt-studio-drawer .prompt-secondary-theme [role="switch"][data-state="checked"] {
+  background: #2563eb;
+}
+.prompt-paper-menu[data-slot="select-content"] {
+  background: #fff;
+  color: #111;
+  border-color: #d9dfe9;
+}
+.prompt-paper-menu [data-slot="select-item"] {
+  color: #111;
+}
+.prompt-paper-menu [data-slot="select-item"][data-highlighted] {
+  background: #edf2ff;
+  color: #1d4ed8;
+}
+.prompt-paper-menu [data-slot="select-item"][data-state="checked"] {
+  background: #2563eb;
+  color: #fff;
+}
+.prompt-studio-modal :is([data-slot="alert-dialog-action"], [data-slot="alert-dialog-cancel"]) {
+  border-radius: 999px;
+  background: #fff;
+  color: #111;
+}
+.prompt-studio-modal [data-slot="alert-dialog-action"] {
+  background: #2563eb;
+  color: #fff;
+}
+.prompt-studio-modal [data-slot="alert-dialog-action"].prompt-danger-button {
+  background: #be2341;
+  color: #fff;
+}
+#prompt-studio-drawer .prompt-route-workspace [data-slot="select-trigger"] {
+  width: 100%;
+  min-width: 0;
 }
 
 /* Prompt Studio and Gallery share the same neutral pill controls as the monitor. */
