@@ -15,7 +15,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   projectId: string | null; projectName: string | null; open: boolean; onOpenChange: (open: boolean) => void
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>
 }) {
-  const { data, error, loading, busy, notice, refresh, mutate, undo, initialize } = useProductionReview(projectId, open)
+  const { data, error, loading, busy, notice, refresh, mutate, undo } = useProductionReview(projectId, open)
   const [mode, setMode] = React.useState<"review" | "queue">("queue")
   const [edit, setEdit] = React.useState<{ asset: ProductionWorkbenchAsset; initialIds: string[]; initialAction?: "merge" } | null>(null)
   const initialView = React.useRef(true)
@@ -51,7 +51,6 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
         <div className="flex flex-wrap gap-2">{review?.canEdit && <Button variant="outline" size="sm" disabled={controlsDisabled || !review.canUndo} onClick={() => void undo()}><Undo2 />撤销上一步</Button>}<Button variant="outline" size="sm" disabled={controlsDisabled} onClick={() => void refresh()}><RefreshCw />刷新资料</Button>
           <Button variant="outline" size="sm" disabled={busy} onClick={() => onOpenChange(false)}><ArrowLeft />返回监听</Button></div>
       </header>
-      {review?.canInitialize && <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b p-4"><p className="text-sm text-muted-foreground">先进入人工核对，可在完整资料中处理身份与造型关系。</p><Button disabled={controlsDisabled} onClick={() => { initialView.current = true; void initialize() }}>开始人工核对</Button></div>}
       {review && <nav className="flex shrink-0 gap-2 border-b px-4 py-3" aria-label="队列核对视图">{!!review.cases.length && <Button variant={mode === "review" ? "default" : "outline"} size="sm" aria-pressed={mode === "review"} onClick={() => setMode("review")}>待核对 · {review.cases.length}</Button>}<Button variant={mode === "queue" ? "default" : "outline"} size="sm" aria-pressed={mode === "queue"} onClick={() => setMode("queue")}>完整队列 · {assets.length}</Button></nav>}
       {notice && <p role="status" className="shrink-0 border-b px-4 py-2 text-sm text-muted-foreground">{notice}</p>}
       {error && <p role="alert" className="shrink-0 border-b px-4 py-3 text-sm text-destructive">{error}</p>}
