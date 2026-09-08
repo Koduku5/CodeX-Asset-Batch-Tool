@@ -31,6 +31,7 @@ export type ScreenplayPipelineTaskControl = {
 }
 
 export type ScreenplayPipelineHandle = {
+  refreshStatus: () => Promise<void>
   activateStage: (stageId: string) => Promise<void>
   cancel: () => Promise<void>
   pause: () => Promise<void>

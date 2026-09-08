@@ -37,6 +37,7 @@ export const ScreenplayPipelinePanel = React.forwardRef<
   const actions = useScreenplayPipelineActions(controller)
 
   React.useImperativeHandle(ref, () => ({
+    refreshStatus: async () => { await controller.refreshStatus(true) },
     activateStage: actions.activateStage,
     cancel: actions.cancel,
     pause: actions.pause,

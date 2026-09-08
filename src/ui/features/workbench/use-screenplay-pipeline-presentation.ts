@@ -16,7 +16,7 @@ export function useScreenplayPipelinePresentation({
   const {
     projectId, screenplayAvailable, taskControl, cases, completedEpisodes,
     deliveryFinished, stageBusy, review, episodes, committedBlocks,
-    mergeBlocks, lifecycle, scheduling,
+    mergeBlocks, lifecycle, scheduling, productionPublication,
   } = controller
 
   React.useEffect(() => {
@@ -33,6 +33,16 @@ export function useScreenplayPipelinePresentation({
   React.useEffect(() => {
     if (!projectId || !screenplayAvailable || deliveryFinished) {
       onProgressChange?.(null)
+      return
+    }
+    if (productionPublication) {
+      const publishing = productionPublication.state === "publishing"
+      onProgressChange?.({ phase: publishing ? "preparing" : "attention-required",
+        label: publishing ? "正在锁定并导出资产表" : productionPublication.state === "idle" ? "制作内容待锁定" : "资产表发布需要处理",
+        message: String(productionPublication.error || (publishing ? "正在保存同一次核对结果与资产表。" : "请在出图队列工作台核对后锁定并导出。")),
+        completed: 0, failed: productionPublication.state === "failed" ? 1 : 0,
+        progress: publishing ? { mode: "indeterminate" } : { mode: "none" }, state: publishing ? "running" : "paused",
+        statusLabel: publishing ? "发布中" : productionPublication.state === "idle" ? "待锁定" : "待重试" })
       return
     }
     if (stageBusy) {
@@ -112,6 +122,6 @@ export function useScreenplayPipelinePresentation({
   }, [
     cases.length, committedBlocks, completedEpisodes, deliveryFinished,
     episodes.length, lifecycle, mergeBlocks.length, onProgressChange,
-    projectId, review, scheduling, screenplayAvailable, stageBusy, taskControl.running,
+    projectId, review, scheduling, screenplayAvailable, stageBusy, taskControl.running, productionPublication,
   ])
 }

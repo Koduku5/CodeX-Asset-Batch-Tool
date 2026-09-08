@@ -278,15 +278,16 @@ export const createScreenplayPipelineSupervisor = ({
     async getStatus({ projectId } = {}) {
       const project = await workspace.getProject(projectId);
       const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
-      const [status, scheduler] = await Promise.all([
+      const [status, scheduler, productionPublication] = await Promise.all([
         readPublicStatus({
           project,
           document: persisted.document,
           status: persisted.status
         }),
-        readScreenplaySchedulerActivity(workspace.workspaceRoot, projectId)
+        readScreenplaySchedulerActivity(workspace.workspaceRoot, projectId),
+        readProductionPublicationStatus(project, { workspaceRoot: workspace.workspaceRoot })
       ]);
-      return Object.freeze({ ...status, schedulerActive: scheduler.active });
+      return Object.freeze({ ...status, schedulerActive: scheduler.active, productionPublication });
     },
 
     async configureEpisodeTickets({ projectId, limit, operationId } = {}) {
@@ -536,3 +537,4 @@ export const createScreenplayPipelineSupervisor = ({
     }
   });
 };
+import { readProductionPublicationStatus } from './production-publication-status.mjs';
