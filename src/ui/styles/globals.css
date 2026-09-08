@@ -1421,6 +1421,12 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 #prompt-studio-drawer .prompt-secondary-theme .prompt-support-surface :is(input, textarea)::placeholder {
   color: #b6b8ca;
 }
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface {
+  background: #414153;
+}
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface :is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"], details) {
+  background: #30303f;
+}
 /* Writing surfaces sit above the quieter settings and read-only panels. */
 #prompt-studio-drawer .prompt-secondary-theme .prompt-support-surface .prompt-paper label {
   color: #1746b5;
@@ -1435,6 +1441,28 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 }
 #prompt-studio-drawer .prompt-secondary-theme .prompt-support-surface .prompt-paper :is(input, textarea)::placeholder {
   color: #52617d;
+}
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface .prompt-paper {
+  --background: #30303f;
+  --foreground: #e6e7ef;
+  --muted-foreground: #b6b8ca;
+  --border: #5b5b73;
+  background: #4b4b60;
+  border-color: #62627a;
+  color: #e6e7ef;
+}
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface .prompt-paper :is(label, .text-primary) {
+  color: #a9bffc;
+}
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface .prompt-paper :is([data-slot="input"], [data-slot="textarea"], [data-slot="select-trigger"]) {
+  color-scheme: dark;
+  background: #30303f;
+  border-color: #62627a;
+  color: #e6e7ef;
+  --muted-foreground: #b6b8ca;
+}
+#prompt-studio-drawer .prompt-route-workspace .prompt-support-surface .prompt-paper :is(input, textarea)::placeholder {
+  color: #b6b8ca;
 }
 #prompt-studio-drawer .prompt-secondary-theme .prompt-paper details {
   background: rgb(255 255 255 / 14%);
