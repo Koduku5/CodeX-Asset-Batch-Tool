@@ -14,7 +14,8 @@ export const productionNoteAssetsWithDraft = (approvedAssets, currentDraft) => a
 export async function runProductionNoteDraftWorkers({
   workspace, supervisor, projectId, operationId, approvedAssets, world, sourceSeal,
   draftStore, runWithAgentSession, authorizeStageNewWork, readProductionNotePrompt,
-  runProductionNoteTurn, reconcileProductionNoteTurn, generateProductionNoteForAsset
+  runProductionNoteTurn, reconcileProductionNoteTurn, generateProductionNoteForAsset,
+  initialNotesByAssetId = {}
 }) {
     const approvedById = new Map(approvedAssets.map((asset) => [asset.assetId, asset]));
     const assetsWithDraftNotes = (currentDraft) => productionNoteAssetsWithDraft(approvedAssets, currentDraft);
@@ -74,6 +75,14 @@ export async function runProductionNoteDraftWorkers({
               }));
             }
             await commit(() => draftStore.recordAttempt({ sourceSeal, assetId: unit.assetId }));
+            if (Object.hasOwn(initialNotesByAssetId, unit.assetId)) {
+              // A saved manual note can finish this item only after its old
+              // invocation is proved terminal; it never requires a new turn.
+              await authorizeCompletion();
+              await commit(() => draftStore.addProductionNotes({ sourceSeal, assetId: unit.assetId,
+                productionNotes: initialNotesByAssetId[unit.assetId] }));
+              return;
+            }
             try {
               return await generateProductionNoteForAsset({
                 assetId: unit.assetId,

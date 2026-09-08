@@ -296,14 +296,18 @@ export const createScreenplayPipelineDeliveryService = ({
         await authorizeCompletion();
         const draft = await commit(() => draftStore.initialize({ sourceSeal, assetIds: [...ids] }));
         for (const [assetId, productionNotes] of Object.entries(seedNotes)) {
-          if (draft.document.entries.find((entry) => entry.assetId === assetId)?.completed) continue;
+          const entry = draft.document.entries.find((item) => item.assetId === assetId);
+          // Existing text does not settle a remote invocation. Leave its exact
+          // dispatch intact so the shared runner can reconcile it first.
+          if (entry?.completed || entry?.uncertainDispatch) continue;
           await commit(() => draftStore.recordAttempt({ sourceSeal, assetId }));
           await commit(() => draftStore.addProductionNotes({ sourceSeal, assetId, productionNotes }));
         }
         const result = await runProductionNoteDraftWorkers({ workspace, supervisor, projectId, operationId,
           approvedAssets, world: fixedWorld, sourceSeal, draftStore, runWithAgentSession,
           authorizeStageNewWork: authorizeNewWork, readProductionNotePrompt,
-          runProductionNoteTurn, reconcileProductionNoteTurn, generateProductionNoteForAsset });
+          runProductionNoteTurn, reconcileProductionNoteTurn, generateProductionNoteForAsset,
+          initialNotesByAssetId: seedNotes });
         await authorizeCompletion();
         return result;
       });
