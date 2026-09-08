@@ -1251,6 +1251,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   color: #111;
 }
 #prompt-studio-drawer .prompt-template-fields label > span:first-child {
+  color: #2563eb;
   font-weight: 700;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radiogroup"] {
@@ -1258,13 +1259,13 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   background: #fff;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radiogroup"] > span[aria-hidden="true"] {
-  background: #e5e5e5;
+  background: #2563eb;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radio"] {
   color: #111;
 }
-#prompt-studio-drawer .prompt-template-panel [role="radio"]:is([aria-checked="true"], :hover) {
-  color: #000;
+#prompt-studio-drawer .prompt-template-panel [role="radio"][aria-checked="true"] {
+  color: #fff;
 }
 
 /* Prompt Studio and Gallery share the same neutral pill controls as the monitor. */
