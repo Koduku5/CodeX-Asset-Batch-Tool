@@ -1,7 +1,7 @@
 {
   "passed": true,
-  "fullHeightDrawersNoNewModal": true,
-  "singleRightDrawerKeepsDirectoryClickable": true,
+  "workspaceScopedReaderNoNewModal": true,
+  "singleWorkspaceReaderKeepsDirectoryClickable": true,
   "unchangedOtherCardGeometry": true,
   "independentOpenClose": true,
   "preservedOriginalCard": true,
@@ -9,6 +9,6 @@
   "closePreservesSelectionAndDraft": true,
   "readerNoWrites": true,
   "exactAssetNoteSaved": true,
-  "mobileFullWindow": true,
+  "mobileWorkspaceBounded": true,
   "errors": []
 }
