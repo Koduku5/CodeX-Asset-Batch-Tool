@@ -1221,6 +1221,12 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
     radial-gradient(ellipse 35% 32% at 100% 100%, rgb(255 159 252 / 6%), transparent 75%),
     var(--command-shell-bg);
 }
+#prompt-studio-drawer[data-active-tab="templates"] {
+  background:
+    radial-gradient(ellipse 95% 85% at 60% 4%, rgb(82 39 255 / 16%), transparent 90%),
+    radial-gradient(ellipse 75% 72% at 100% 100%, rgb(255 159 252 / 6%), transparent 90%),
+    var(--command-shell-bg);
+}
 #prompt-studio-drawer .prompt-template-panel {
   --background: #141414;
   --foreground: var(--command-text);
@@ -1230,8 +1236,11 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   --accent: #333333;
   background:
     linear-gradient(145deg, rgb(82 39 255 / 5%), transparent 36%),
-    #141414;
-  box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+    rgb(20 20 26 / 68%);
+  border-color: rgb(255 255 255 / 13%);
+  -webkit-backdrop-filter: blur(20px) saturate(115%);
+  backdrop-filter: blur(20px) saturate(115%);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 18%), inset 0 1px 0 rgb(255 255 255 / 5%);
 }
 #prompt-studio-drawer .prompt-template-panel details {
   background: #303030;
