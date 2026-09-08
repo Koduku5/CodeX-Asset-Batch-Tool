@@ -1244,7 +1244,9 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
   border-color: #fff;
 }
 #prompt-studio-drawer .prompt-template-fields label > span:first-child {
-  -webkit-text-stroke: .5px #fff;
+  color: #fff;
+  font-weight: 700;
+  -webkit-text-stroke: .5px #2563eb;
   paint-order: stroke fill;
 }
 #prompt-studio-drawer .prompt-template-panel [role="radiogroup"] {
