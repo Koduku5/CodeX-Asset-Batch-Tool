@@ -72,3 +72,21 @@ test('long-series appearances stay complete while matching and importance carry 
   assert.equal((await data.readScenes(['30:5']))[0].text, candidates.at(-1).occurrenceFacts[4].text);
   assert.deepEqual(candidates, original, 'neither model projection may rewrite stored appearance facts');
 });
+
+test('workbench shows visual key evidence separately from actual appearances and rejects altered quotations', () => {
+  const { document, candidates } = longScript();
+  const original = candidates[0];
+  const visualQuote = original.occurrenceFacts[1];
+  const candidate = { ...original, keyEvidence: [visualQuote, original.entity.evidence[0]],
+    occurrenceFacts: [original.occurrenceFacts[0], original.occurrenceFacts[2]] };
+  const args = { asset: { candidateIds: [candidate.candidateId] }, candidates: [candidate], document, catalog: null };
+  const display = workbenchEvidence(args);
+  assert.equal(display.scriptEvidence.length, 2, 'entity and visual quotations are combined without duplicates');
+  assert.ok(display.scriptEvidence.some((quote) => quote.text === visualQuote.text));
+  assert.equal(display.occurrences.length, 2);
+  assert.ok(display.occurrences.every((quote) => quote.text !== visualQuote.text));
+  const altered = workbenchEvidence({ ...args,
+    candidates: [{ ...candidate, keyEvidence: [{ ...visualQuote, text: '不属于原文的造型设定' }] }] });
+  assert.equal(altered.scriptEvidence.length, 1);
+  assert.equal(altered.scriptEvidence[0].text, candidate.entity.evidence[0].text);
+});

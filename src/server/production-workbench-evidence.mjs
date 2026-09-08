@@ -27,7 +27,7 @@ export function workbenchEvidence({ asset, candidates, document, catalog, unavai
     evidenceUnavailableReason: unavailableReason };
   const occurrences = unique(candidates.flatMap((candidate) => candidate.occurrenceFacts
     .map((quote) => workbenchQuote(document, quote, candidate.episodeIndex))).filter(Boolean));
-  const scriptEvidence = unique(candidates.flatMap((candidate) => (candidate.entity?.evidence ?? [])
+  const scriptEvidence = unique(candidates.flatMap((candidate) => [...(candidate.entity?.evidence ?? []), ...(candidate.keyEvidence ?? [])]
     .map((quote) => workbenchQuote(document, quote, candidate.episodeIndex))).filter(Boolean));
   const record = catalog?.assets[narrativeBinding(asset.candidateIds)];
   const currentSource = catalog?.sourceFingerprint === document.sourceFingerprint;
