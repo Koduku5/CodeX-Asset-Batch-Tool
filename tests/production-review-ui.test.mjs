@@ -47,8 +47,8 @@ test('review UI renders saved opposing evidence completely without guessing anot
     multiple.cases.push({ ...multiple.cases[0], caseId: 'second-case' });
     const multipleHtml = render({ assets, review: multiple });
     assert.ok(multipleHtml.includes('第 1 组 / 共 2 组'));
-    assert.ok(multipleHtml.includes('选择待核对组'));
-    assert.ok(multipleHtml.includes('第 2 组：小明 与 黑帽子'));
+    assert.ok(multipleHtml.includes('搜索待核对对象'));
+    assert.ok(multipleHtml.includes('aria-label="小明 与 黑帽子"'));
     assert.equal(multipleHtml.includes('下一组'), false);
     for (const label of ['将小明保留为独立实体', '将小明归入黑帽子', '将小明与黑帽子合并']) assert.equal((html.match(new RegExp(label, 'g')) ?? []).length, 1);
     assert.equal(html.includes('处理这组关系'), false);
