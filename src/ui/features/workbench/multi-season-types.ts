@@ -24,6 +24,8 @@ export type MultiSeasonNavigation = {
   busy: boolean
   selectGroup: (group: MultiSeasonGroup) => void
   convert: () => void
+  rename: (group?: MultiSeasonGroup) => void
+  remove: (group?: MultiSeasonGroup) => void
   add: (group: MultiSeasonGroup) => void
   renumber: (group: MultiSeasonGroup, season: SeasonNode) => void
 }

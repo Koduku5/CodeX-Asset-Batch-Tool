@@ -51,6 +51,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   const [newProjectName, setNewProjectName] = React.useState("")
   const [renameProjectOpen, setRenameProjectOpen] = React.useState(false)
   const [renameProjectName, setRenameProjectName] = React.useState("")
+  const [renameProjectTarget, setRenameProjectTarget] = React.useState<ProjectCard | null>(null)
   const [deleteProjectOpen, setDeleteProjectOpen] = React.useState(false)
   const [deletionProject, setDeletionProject] = React.useState<ProjectCard | null>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
@@ -166,10 +167,11 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
   }, [newProjectName, notify, refreshProjects, selectProject, setBusyAction])
 
   const renameCurrentProject = React.useCallback(async () => {
-    if (!activeProject || !renameProjectName.trim()) return
+    const target = renameProjectTarget ?? activeProject
+    if (!target || !renameProjectName.trim()) return
     setBusyAction("rename-project")
     try {
-      const renamed = await controlAdapter.renameProject({ projectId: activeProject.projectId, displayName: renameProjectName })
+      const renamed = await controlAdapter.renameProject({ projectId: target.projectId, displayName: renameProjectName })
       setProjects((items) => items.map((project) => project.projectId === renamed.projectId
         ? { ...project, displayName: renamed.displayName }
         : project))
@@ -180,7 +182,7 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     } finally {
       setBusyAction(null)
     }
-  }, [activeProject, notify, renameProjectName, setBusyAction])
+  }, [activeProject, renameProjectTarget, notify, renameProjectName, setBusyAction])
 
   const deleteCurrentProject = React.useCallback(async ({ onDeleted }: DeleteProjectOptions) => {
     if (!deletionProject) return
@@ -197,9 +199,11 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
       setActiveProjectId((current) => current === projectId
         ? resolveSelectableProjectId(remaining, null)
         : resolveSelectableProjectId(remaining, current))
-      setSnapshot(null)
-      setSnapshotProjectId(null)
-      setSnapshotRequestStale(true)
+      if (activeProjectIdRef.current === projectId) {
+        setSnapshot(null)
+        setSnapshotProjectId(null)
+        setSnapshotRequestStale(true)
+      }
       setDeleteProjectOpen(false)
       notify(`项目“${projectName}”已删除`, "warning")
       void refreshProjects(true)
@@ -210,8 +214,8 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     }
   }, [deletionProject, freshnessStore, notify, projects, refreshProjects, setBusyAction])
 
-  const changeDeleteProjectOpen = React.useCallback((open: boolean) => {
-    if (open) setDeletionProject(projectsRef.current.find((project) => project.projectId === activeProjectIdRef.current) ?? null)
+  const changeDeleteProjectOpen = React.useCallback((open: boolean, projectId?: string) => {
+    if (open) setDeletionProject(projectsRef.current.find((project) => project.projectId === (projectId ?? activeProjectIdRef.current)) ?? null)
     setDeleteProjectOpen(open)
   }, [])
 
@@ -360,6 +364,13 @@ export function useWorkbenchProjects({ drawerOpen, notify, setBusyAction }: Work
     renameCurrentProject,
     renameProjectName,
     renameProjectOpen,
+    openProjectRename: (projectId: string) => {
+      const target = projectsRef.current.find((project) => project.projectId === projectId)
+      if (!target) return
+      setRenameProjectTarget(target)
+      setRenameProjectName(target.displayName)
+      setRenameProjectOpen(true)
+    },
     selectProject,
     setDeleteProjectOpen: changeDeleteProjectOpen,
     setNewProjectName,

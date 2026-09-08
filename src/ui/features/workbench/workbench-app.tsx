@@ -52,7 +52,7 @@ export default function App() {
   const {
     activeProject, activeProjectId, createProject, createProjectFromScreenplay,
     deleteCurrentProject, deleteProjectOpen, deletionProject, fileInputRef, focusProjectFromKey,
-    newProjectName, newProjectOpen, openDirectory, projectButtonRefs,
+    newProjectName, newProjectOpen, openDirectory, projectButtonRefs, openProjectRename,
     projects, projectsLoading, readProjectSelectionIntent, refreshActiveProjectState,
     refreshProjects, renameCurrentProject, renameProjectName, renameProjectOpen,
     selectProject, setDeleteProjectOpen, setNewProjectName, setNewProjectOpen,
@@ -250,24 +250,18 @@ export default function App() {
           <WorkbenchCommandSidebar
             activeProjectId={activeProjectId}
             multi={multi}
-            deleteLabel={deleteTarget ? `删除${deleteTarget}` : '删除当前选中项'}
             deleteDisabled={(!parentSelected && !activeProject) || multi.deleteBlocked || multi.mutationBlocked || Boolean(busyAction)}
             destination={destination}
             destinationButtonRefs={destinationButtonRefs}
             fileInputRef={fileInputRef}
             onCreate={() => setNewProjectOpen(true)}
-            onDelete={() => parentSelected ? multi.remove() : setDeleteProjectOpen(true)}
+            onDelete={(projectId) => setDeleteProjectOpen(true, projectId)}
             onImportScreenplay={(file) => void createProjectFromScreenplay(file).then((id) => { if (id) void multi.navigate(id) })}
             onDirectory={(projectId, kind) => {
               void multi.navigate(projectId).then((selected) => { if (selected) return workspaceAdapter.openProjectDirectory({ projectId, kind }) })
                 .catch((error: Error) => notify(error.message, 'warning'))
             }}
-            onRename={() => {
-              if (multi.activeGroup) { multi.rename(); return }
-              if (!activeProject) return
-              setRenameProjectName(activeProject.displayName)
-              setRenameProjectOpen(true)
-            }}
+            onRename={openProjectRename}
             projects={projects}
             projectsLoading={projectsLoading}
             renameDisabled={(!parentSelected && !activeProject) || (!parentSelected && monitoredProjectBusy) || multi.mutationBlocked || Boolean(busyAction) || Boolean(multi.activeGroup?.deleting)}
@@ -480,8 +474,8 @@ export default function App() {
             remove: {
               open: deleteProjectOpen,
               projectName: deletionProject?.projectId === activeProjectId ? deleteTarget : deletionProject?.displayName ?? '',
-              projectIsIsolated: activeProjectIsIsolated,
-              projectHasRunningTask: projectBusy,
+              projectIsIsolated: deletionProject?.storageMode === 'isolated-project',
+              projectHasRunningTask: deletionProject?.projectId === activeProjectId ? projectBusy : Boolean(deletionProject && ['running', 'queued', 'pausing', 'recovering', 'unknown'].includes(String(deletionProject.statusSummary.state))),
               setOpen: setDeleteProjectOpen,
               submit: () => void deleteCurrentProject({ onDeleted: removeDeletedProjectState }),
             },
