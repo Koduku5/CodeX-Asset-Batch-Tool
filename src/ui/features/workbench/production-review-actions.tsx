@@ -6,14 +6,49 @@ import { EvidenceList } from "./production-workbench-evidence"
 import { categories, type ProductionWorkbenchAsset, type ProductionReview, type ReviewCommand, type ReviewMutation } from "./production-workbench-types"
 
 type Action = "assign" | "detach" | "independent" | "merge" | "split" | "delete" | "rename" | "category" | "reuse" | "reference"
+export type ReviewEditorAction = "detach" | "merge" | "split" | "reference"
 const actionNames: Record<Action, string> = { assign: "归入已有实体", detach: "从当前实体剥离", independent: "保持独立", merge: "合并重复造型", split: "拆分误合并", delete: "不纳入本季", rename: "修改资产名称", category: "修改类别", reuse: "重新选择复用造型", reference: "选择新造型的参考" }
 const selectClass = "min-h-10 w-full min-w-0 rounded-lg border bg-background px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring"
 
+export function QueuePairRelationDialog({ assets, busy, mutationError, mutate, onClose }: {
+  assets: [ProductionWorkbenchAsset, ProductionWorkbenchAsset]; busy: boolean; mutationError: string; mutate: ReviewMutation; onClose: () => void
+}) {
+  const [action, setAction] = React.useState<"assign" | "merge">("assign")
+  const [targetKey, setTargetKey] = React.useState(assets[1].key)
+  const [keepKey, setKeepKey] = React.useState(assets[0].key)
+  const [pending, setPending] = React.useState(false)
+  const target = assets.find((asset) => asset.key === targetKey)!
+  const source = assets.find((asset) => asset.key !== targetKey)!
+  const kept = assets.find((asset) => asset.key === keepKey)!
+  const compatible = assets[0].category === assets[1].category && assets.every((asset) => asset.draftAssetId)
+  const unresolved = action === "assign" && target.identity?.decision === "pending"
+  const disabled = busy || pending || !compatible || unresolved
+  const submit = async () => {
+    if (disabled) return
+    setPending(true)
+    const command = action === "assign" ? { type: "assign_entity", draftAssetId: source.draftAssetId, targetDraftAssetId: target.draftAssetId }
+      : { type: "merge_duplicate", draftAssetIds: assets.map((asset) => asset.draftAssetId!), keepDraftAssetId: kept.draftAssetId }
+    try { if (await mutate(command)) onClose() } finally { setPending(false) }
+  }
+  return <Dialog open onOpenChange={(open) => { if (!open && !busy && !pending) onClose() }}><DialogContent className="studio-control-theme dark max-w-2xl">
+    <DialogTitle>修正所选两项的关系</DialogTitle><DialogDescription>仅处理下方勾选的两项。保存后可通过工作台撤销。</DialogDescription>
+    <div className="grid gap-3 sm:grid-cols-2">{assets.map((asset) => <div key={asset.key} className="min-w-0 space-y-1 rounded-xl border bg-muted/20 p-3"><strong className="block break-words">{asset.assetName}</strong><p className="text-xs text-muted-foreground">主体：{asset.entityName}{asset.isReuse ? " · 复用" : ""}</p></div>)}</div>
+    <label className="space-y-2 text-sm">关系操作<select aria-label="所选关系操作" className={selectClass} value={action} disabled={busy || pending} onChange={(event) => setAction(event.target.value as "assign" | "merge")}><option value="assign">归到同一实体，保留不同造型</option><option value="merge">合并为同一造型</option></select></label>
+    {action === "assign" ? <div className="space-y-3"><label className="space-y-2 text-sm">归到哪一方<select aria-label="归入方向" className={selectClass} value={targetKey} disabled={busy || pending} onChange={(event) => setTargetKey(event.target.value)}>{assets.map((asset) => <option key={asset.key} value={asset.key}>归入 {asset.assetName} 所属实体</option>)}</select></label><p className="rounded-lg border p-3 text-sm leading-6"><strong>{source.assetName}</strong> → <strong>{target.assetName}</strong> 所属实体。两种造型及各自制作说明保留。</p></div>
+      : <div className="space-y-3"><label className="space-y-2 text-sm">保留哪项名称与制作说明<select aria-label="合并保留项" className={selectClass} value={keepKey} disabled={busy || pending} onChange={(event) => setKeepKey(event.target.value)}>{assets.map((asset) => <option key={asset.key} value={asset.key}>{asset.assetName}</option>)}</select></label><p className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border p-3 text-sm leading-6">{kept.productionNotes || "这项尚未生成制作说明。"}</p><p className="text-xs text-muted-foreground">合并两项的原文和出场依据，沿用所选项已有说明。</p></div>}
+    {assets.some((asset) => asset.isReuse) && <p className="text-xs text-muted-foreground">只修正本季引用关系，不改写来源资产的名称、制作说明或历史图片。</p>}
+    {!compatible && <p role="status" className="text-sm text-destructive">只能处理两个同类别的本季可编辑条目。</p>}
+    {unresolved && <p role="status" className="text-sm text-destructive">目标实体尚未确认，请先核对其身份或选择另一方向。</p>}
+    {mutationError && <p role="alert" className="text-sm text-destructive">{mutationError}</p>}
+    <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy || pending} onClick={onClose}>取消</Button><Button disabled={disabled} onClick={() => void submit()}>{busy || pending ? "正在保存…" : "保存关系"}</Button></div>
+  </DialogContent></Dialog>
+}
+
 export function ReviewActionDialog({ asset, assets, review, initialIds, initialAction, busy, mutationError, mutate, onClose }: {
-  asset: ProductionWorkbenchAsset; assets: ProductionWorkbenchAsset[]; review: ProductionReview; initialIds: string[]; initialAction?: "merge"
+  asset: ProductionWorkbenchAsset; assets: ProductionWorkbenchAsset[]; review: ProductionReview; initialIds: string[]; initialAction?: ReviewEditorAction
   busy: boolean; mutationError: string; mutate: ReviewMutation; onClose: () => void
 }) {
-  const [action, setAction] = React.useState<Action>(initialAction ?? "assign")
+  const [action] = React.useState<Action>(initialAction ?? "merge")
   const [target, setTarget] = React.useState("")
   const [visualId, setVisualId] = React.useState("")
   const [chosen, setChosen] = React.useState<string[]>(() => [...new Set([asset.draftAssetId!, ...initialIds])])
@@ -30,12 +65,6 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, initialA
   const referenceEntities = review.entityTargets.filter((item) => item.entityId === asset.identity?.entityId && item.visuals.length > 0)
   const savedReference = referenceEntities.flatMap((item) => item.visuals).find((item) => item.visualId === asset.referenceVisualId
     && (!asset.referenceVisualVersion || item.visualVersion === asset.referenceVisualVersion))
-  const changeAction = (next: Action) => {
-    setAction(next); setError("")
-    const referenceEntity = next === "reference" ? referenceEntities.find((item) => item.visuals.some((entry) => entry.visualId === savedReference?.visualId)) : null
-    setTarget(referenceEntity?.key ?? "")
-    setVisualId(referenceEntity && savedReference ? `${savedReference.visualId}:${savedReference.visualVersion}` : "")
-  }
   const entity = targets.find((item) => item.key === target)
   const visual = entity?.visuals.find((item) => `${item.visualId}:${item.visualVersion}` === visualId)
   const selectedRows = rows.filter((item) => chosen.includes(item.draftAssetId!))
@@ -79,10 +108,9 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, initialA
   }
   return <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose() }}>
     <DialogContent className="studio-control-theme dark max-w-2xl" onEscapeKeyDown={(event) => { if (busy) event.preventDefault() }}>
-      <DialogTitle>{initialAction === "merge" ? "合并为同一造型" : `修正 ${asset.assetName} 的关系`}</DialogTitle>
+      <DialogTitle>{action === "merge" ? "合并为同一造型" : `${actionNames[action]} · ${asset.assetName}`}</DialogTitle>
       <DialogDescription>保存后立即更新本季审核清单，可撤销上一次操作。</DialogDescription>
       <form onSubmit={(event) => void submit(event)}><fieldset className="space-y-5" disabled={busy}>
-        {!initialAction && <label className="block space-y-2 text-sm font-medium">要处理什么<select aria-label="关系处理方式" className={selectClass} value={action} disabled={busy} onChange={(event) => changeAction(event.target.value as Action)}>{Object.entries(actionNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
         {isReadOnlyEdit && <p role="status" className="rounded-lg border p-3 text-sm text-muted-foreground">这项使用来源造型的资料，不能直接改写。若匹配错误，请先“从当前实体剥离”或“重新选择复用造型”。</p>}
         {action === "reference" && !isReadOnlyEdit && <div className="space-y-2 rounded-lg border p-3 text-sm">
           <p>{asset.referenceUnresolved ? "尚未确认参考：请明确选择来源造型。" : savedReference ? `当前制作参考：${savedReference.assetName}${asset.identity?.referenceVisualId ? "（手动选择）" : "（默认参考）"}` : "这项尚未关联可用的历史参考。"}</p>
