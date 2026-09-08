@@ -24,6 +24,7 @@ type ControllerOptions = {
   stages: JsonRecord[]
   notify: Notify
   onProjectRefresh: () => Promise<void>
+  onOpenProductionWorkbench?: () => void
 }
 
 export function useScreenplayPipelineController({
@@ -32,6 +33,7 @@ export function useScreenplayPipelineController({
   stages,
   notify,
   onProjectRefresh,
+  onOpenProductionWorkbench,
 }: ControllerOptions) {
   const [status, setStatus] = React.useState<JsonRecord | null>(null)
   const [review, setReview] = React.useState<JsonRecord | null>(null)
@@ -114,35 +116,11 @@ export function useScreenplayPipelineController({
     }
   }, [notify, projectId, rememberCandidates, selectionIsCurrent, selectionRequest])
 
-  const sealReviewResult = React.useCallback(async (nextReview: JsonRecord, announce = true) => {
-    const sourceRevision = revisionReference(nextReview)
-    if (!projectId || !sourceRevision || reviewCases(nextReview).length > 0) return false
-    const request = selectionRequest()
-    const revisionId = String(sourceRevision.revisionId ?? "current")
-    setReviewBusy(true)
-    try {
-      await controlAdapter.sealScreenplayReview({
-        projectId,
-        sourceRevision,
-        operationId: `review-seal-${projectId}-${revisionId}`,
-      })
-      if (!selectionIsCurrent(request)) return false
-      setReviewApproved(true)
-      setReviewDialogOpen(false)
-      setReview(null)
-      await onProjectRefresh()
-      await refreshStatus(true)
-      if (announce) notify("人工审核结果已确认，可以继续后续阶段")
-      return true
-    } catch (error) {
-      if (!selectionIsCurrent(request)) return false
-      await onProjectRefresh().catch(() => undefined)
-      notify(safeMessage(error, "确认人工审核结果失败"), "error")
-      return false
-    } finally {
-      if (selectionIsCurrent(request)) setReviewBusy(false)
-    }
-  }, [notify, onProjectRefresh, projectId, refreshStatus, selectionIsCurrent, selectionRequest])
+  const openProductionWorkbench = React.useCallback(() => {
+    setReviewDialogOpen(false)
+    if (onOpenProductionWorkbench) onOpenProductionWorkbench()
+    else notify("请打开出图队列工作台核对后继续")
+  }, [notify, onOpenProductionWorkbench])
 
   const submitReviewCommand = React.useCallback(async (command: ReviewCommand) => {
     const sourceRevision = revisionReference(review)
@@ -215,11 +193,9 @@ export function useScreenplayPipelineController({
 
   React.useEffect(() => {
     if (!stageComplete("analysis") && !reviewApproved && allMergeBlocksCommitted(status) && !review && !reviewBusy) {
-      void loadReview().then((next) => {
-        if (next && reviewCases(next).length === 0) void sealReviewResult(next, false)
-      })
+      void loadReview()
     }
-  }, [loadReview, review, reviewApproved, reviewBusy, sealReviewResult, stageComplete, status])
+  }, [loadReview, review, reviewApproved, reviewBusy, stageComplete, status])
 
   React.useEffect(() => {
     if (!review) setReviewDialogOpen(false)
@@ -272,17 +248,20 @@ export function useScreenplayPipelineController({
 
   const approveReview = React.useCallback(async () => {
     if (!review || cases.length > 0) return
-    await sealReviewResult(review)
-  }, [cases.length, review, sealReviewResult])
+    openProductionWorkbench()
+  }, [cases.length, review, openProductionWorkbench])
 
   return {
     projectId, screenplayAvailable, notify, onProjectRefresh,
     status, setStatus, review, loading, setLoading, scheduling, setScheduling,
     reviewBusy, stageBusy, setStageBusy, reviewApproved,
     selectedAssetIds, setSelectedAssetIds, mergeName, setMergeName,
-    reviewDialogOpen, setReviewDialogOpen, candidateCache,
+    reviewDialogOpen, setReviewDialogOpen: (next: boolean) => {
+      if (next) openProductionWorkbench()
+      else setReviewDialogOpen(false)
+    }, candidateCache,
     stageComplete, selectionRequest, selectionIsCurrent, refreshStatus,
-    loadReview, sealReviewResult, submitReviewCommand, undo, approveReview,
+    loadReview, openProductionWorkbench, submitReviewCommand, undo, approveReview,
     episodes, mergeBlocks, committedBlocks, completedEpisodes, progress,
     lifecycle, schedulerActive, assets, cases, unresolvedCandidateIds,
     visibleAssets, mergeSelection, mergeAllowed, deliveryFinished,

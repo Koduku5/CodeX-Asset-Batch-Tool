@@ -4,7 +4,6 @@ import { safeMessage } from "@/features/workbench/workbench-utils"
 import {
   allMergeBlocksCommitted,
   operationId,
-  record,
   reviewCases,
 } from "@/features/workbench/screenplay-pipeline-model"
 import { PIPELINE_STAGE_DESCRIPTOR_BY_ID } from "@/../shared/pipeline-stage-descriptors.mjs"
@@ -14,35 +13,20 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     projectId, notify, onProjectRefresh, status, setStatus, review,
     setLoading, scheduling, setScheduling, setStageBusy, reviewApproved,
     stageComplete, selectionRequest, selectionIsCurrent, refreshStatus,
-    loadReview, sealReviewResult, cases, lifecycle, assets,
-    setReviewDialogOpen,
+    loadReview, cases, lifecycle, openProductionWorkbench,
   } = controller
 
-  const finishDelivery = async () => {
-    if (!projectId) return
-    const request = selectionRequest()
-    setStageBusy("delivery")
-    try {
-      const result = await controlAdapter.finishScreenplayPipeline({
-        projectId,
-        operationId: operationId("finish-delivery"),
-      })
-      if (!selectionIsCurrent(request)) return
-      await onProjectRefresh()
-      await refreshStatus(true)
-      const delivered = record(result.excel)
-      notify(`世界观、制作说明和最终 Excel 已完成，共 ${String(delivered?.assetCount ?? assets.length)} 项正式资产`)
-    } catch (error) {
-      if (!selectionIsCurrent(request)) return
-      await onProjectRefresh().catch(() => undefined)
-      notify(safeMessage(error, "一键完成交付失败"), "error")
-    } finally {
-      if (selectionIsCurrent(request)) setStageBusy(null)
-    }
+  const stopAtWorkbench = () => {
+    openProductionWorkbench()
+    notify(cases.length > 0
+      ? `请在工作台处理 ${cases.length} 个待确认资产并核对队列`
+      : "请在工作台核对队列，再点击生成世界观及制作说明")
   }
+  const readyForWorkbench = () => Boolean(review) || reviewApproved || stageComplete("analysis") || allMergeBlocksCommitted(status)
 
-  const runPipeline = async ({ finishWhenUnblocked = true } = {}) => {
+  const runPipeline = async () => {
     if (!projectId) return
+    if (readyForWorkbench()) return stopAtWorkbench()
     const request = selectionRequest()
     setScheduling(true)
     try {
@@ -63,14 +47,10 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       const nextReview = await loadReview()
       if (!nextReview) return
       const unresolved = reviewCases(nextReview)
-      if (unresolved.length > 0) {
-        notify(`候选提取与逐块归并已完成，还有 ${unresolved.length} 个结果需要人工审核`, "warning")
-        return
-      }
-      if (await sealReviewResult(nextReview, false)) {
-        if (finishWhenUnblocked) await finishDelivery()
-        else notify("分析与消解已完成，没有需要人工处理的不确定项")
-      }
+      openProductionWorkbench()
+      notify(unresolved.length > 0
+        ? `提取与归并已完成，请在工作台处理 ${unresolved.length} 个待确认结果`
+        : "提取与归并已完成，请核对队列后显式生成世界观及制作说明", unresolved.length > 0 ? "warning" : undefined)
     } catch (error) {
       if (!selectionIsCurrent(request)) return
       notify(safeMessage(error, "候选提取或逐块归并失败"), "error")
@@ -95,6 +75,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
 
   const continuePipeline = async () => {
     if (!projectId) return
+    if (readyForWorkbench()) return stopAtWorkbench()
     const request = selectionRequest()
     setScheduling(true)
     try {
@@ -111,12 +92,8 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       if (!next || !allMergeBlocksCommitted(next)) return
       const nextReview = await loadReview()
       if (!nextReview) return
-      const unresolved = reviewCases(nextReview)
-      if (unresolved.length > 0) {
-        notify(`还有 ${unresolved.length} 个归并结果需要人工审核`, "warning")
-        return
-      }
-      if (await sealReviewResult(nextReview, false)) await finishDelivery()
+      openProductionWorkbench()
+      notify(reviewCases(nextReview).length > 0 ? "提取与归并已恢复完成，请在工作台处理待确认项" : "提取与归并已恢复完成，请核对队列后显式生成世界观及制作说明")
     } catch (error) {
       if (selectionIsCurrent(request)) notify(safeMessage(error, "继续流水线失败"), "error")
     } finally {
@@ -181,147 +158,36 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     }
   }
 
-  const runWorldStage = async () => {
-    if (!projectId) return
-    const request = selectionRequest()
-    setStageBusy("world-overview")
-    try {
-      await controlAdapter.generateScreenplayWorldOverview({
-        projectId,
-        operationId: `world-overview-${projectId}`,
-      })
-      if (!selectionIsCurrent(request)) return
-      await onProjectRefresh()
-      notify("世界观总览已生成")
-    } catch (error) {
-      if (!selectionIsCurrent(request)) return
-      await onProjectRefresh().catch(() => undefined)
-      notify(safeMessage(error, "生成世界观总览失败"), "error")
-    } finally {
-      if (selectionIsCurrent(request)) setStageBusy(null)
-    }
-  }
-
-  const runProductionNotesStage = async () => {
-    if (!projectId) return
-    const request = selectionRequest()
-    setStageBusy("asset-visual-specs")
-    try {
-      const result = await controlAdapter.generateScreenplayProductionNotes({
-        projectId,
-        operationId: `production-notes-${projectId}`,
-      })
-      if (!selectionIsCurrent(request)) return
-      await onProjectRefresh()
-      notify(`制作说明已生成，当前正式资产 JSON 已发布，共 ${String(result.assetCount ?? assets.length)} 项资产`)
-    } catch (error) {
-      if (!selectionIsCurrent(request)) return
-      await onProjectRefresh().catch(() => undefined)
-      notify(safeMessage(error, "生成制作说明失败"), "error")
-    } finally {
-      if (selectionIsCurrent(request)) setStageBusy(null)
-    }
-  }
-
-  const runExcelStage = async () => {
-    if (!projectId) return
-    const request = selectionRequest()
-    setStageBusy("excel")
-    try {
-      const result = await controlAdapter.generateScreenplayExcel({
-        projectId,
-        operationId: `excel-${projectId}`,
-      })
-      if (!selectionIsCurrent(request)) return
-      await onProjectRefresh()
-      await refreshStatus(true)
-      notify(`最终 Excel 已生成，共 ${String(result.assetCount ?? assets.length)} 项正式资产`)
-    } catch (error) {
-      if (!selectionIsCurrent(request)) return
-      await onProjectRefresh().catch(() => undefined)
-      notify(safeMessage(error, "生成最终 Excel 失败"), "error")
-    } finally {
-      if (selectionIsCurrent(request)) setStageBusy(null)
-    }
-  }
-
-  const openOrLoadReview = async () => {
-    const next = review ?? (allMergeBlocksCommitted(status) ? await loadReview() : null)
-    if (next) setReviewDialogOpen(true)
-    return next
-  }
-
   const startOrContinue = async () => {
+    if (!projectId) return
+    // Completing a previously committed Excel transaction is recovery, not a new delivery.
+    if (stageComplete("excel") && lifecycle !== "completed") return recover()
+    if (readyForWorkbench()) return stopAtWorkbench()
     if (lifecycle === "paused") return continuePipeline()
-    if (review) {
-      if (cases.length > 0) {
-        setReviewDialogOpen(true)
-        notify(`请先处理 ${cases.length} 个待确认资产`, "warning")
-      } else if (await sealReviewResult(review, false)) {
-        await finishDelivery()
-      }
-      return
-    }
-    if (!stageComplete("analysis") && !reviewApproved) {
-      await runPipeline()
-      return
-    }
-    if (stageComplete("excel") && lifecycle !== "completed") return runExcelStage()
-    if (!stageComplete("excel")) await finishDelivery()
+    await runPipeline()
   }
 
   const activateStage = async (stageId: string) => {
     const descriptor = PIPELINE_STAGE_DESCRIPTOR_BY_ID[stageId]
-    if (!descriptor || descriptor.action === null) return
-    const prerequisiteIsComplete = (prerequisiteId: string) => (
-      stageComplete(prerequisiteId) || (prerequisiteId === "analysis" && reviewApproved)
-    )
-    const missingPrerequisite = descriptor.prerequisiteIds.find((prerequisiteId: string) => (
-      !prerequisiteIsComplete(prerequisiteId)
-    ))
-    if (missingPrerequisite) {
-      if (stageId === "world-overview" && missingPrerequisite === "analysis") {
-        const nextReview = await openOrLoadReview()
-        notify(nextReview ? "请先完成人工审核并确认审核结果" : "请先完成分析与消解", "warning")
-        return
-      }
-      notify(`请先完成${PIPELINE_STAGE_DESCRIPTOR_BY_ID[missingPrerequisite]?.label ?? "前一步骤"}`, "warning")
-      return
+    if (!descriptor || descriptor.action === null || !projectId) return
+    if (["world-overview", "asset-visual-specs", "excel"].includes(stageId)) {
+      if (stageId === "excel" && stageComplete("excel") && lifecycle !== "completed") return recover()
+      return stopAtWorkbench()
     }
     if (stageId === "split") {
       if (stageComplete("split")) return void notify("剧本切分已经完成")
       return runSplitStage()
     }
     if (stageId === "analysis") {
-      if (review) {
-        setReviewDialogOpen(true)
-        notify(cases.length > 0
-          ? `提取与归并已完成，还有 ${cases.length} 个资产待审核`
-          : "提取与归并已完成，请确认人工审核结果")
-        return
-      }
-      if (stageComplete("analysis") || reviewApproved) return void notify("分析与消解已经完成")
-      return runPipeline({ finishWhenUnblocked: false })
-    }
-    if (stageId === "world-overview") {
-      if (stageComplete("world-overview")) return void notify("世界观总览已经完成")
-      return runWorldStage()
-    }
-    if (stageId === "asset-visual-specs") {
-      if (stageComplete("asset-visual-specs")) {
-        return void notify("制作说明已经完成，当前正式资产 JSON 已发布")
-      }
-      return runProductionNotesStage()
-    }
-    if (stageId === "excel") {
-      if (stageComplete("excel") && lifecycle === "completed") return void notify("最终 Excel 已经生成")
-      await runExcelStage()
+      if (readyForWorkbench()) return stopAtWorkbench()
+      if (!stageComplete("split")) return void notify("请先完成剧本切分", "warning")
+      return runPipeline()
     }
   }
 
   return {
-    activateStage, cancel, continuePipeline, finishDelivery, pause, recover,
-    runPipeline, runExcelStage, startOrContinue,
+    activateStage, cancel, continuePipeline, pause, recover,
+    runPipeline, startOrContinue,
   }
 }
 

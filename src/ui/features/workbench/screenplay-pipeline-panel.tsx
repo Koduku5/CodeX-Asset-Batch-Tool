@@ -21,6 +21,7 @@ export const ScreenplayPipelinePanel = React.forwardRef<
   stages = [],
   notify,
   onProjectRefresh,
+  onOpenProductionWorkbench,
   onTaskControlChange,
   onProgressChange,
   headless = false,
@@ -31,6 +32,7 @@ export const ScreenplayPipelinePanel = React.forwardRef<
     stages,
     notify,
     onProjectRefresh,
+    onOpenProductionWorkbench,
   })
   const actions = useScreenplayPipelineActions(controller)
 

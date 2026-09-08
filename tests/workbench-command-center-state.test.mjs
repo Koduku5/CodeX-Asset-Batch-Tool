@@ -408,11 +408,11 @@ test('screenplay pipeline controller keeps the six cards intact and opens review
   assert.match(source, /cancelScreenplayPipeline/u);
   assert.match(source, /applyScreenplayReviewCommand/u);
   assert.match(source, /undoScreenplayReview/u);
-  assert.match(source, /sealScreenplayReview/u);
-  assert.match(source, /generateScreenplayWorldOverview/u);
-  assert.match(source, /generateScreenplayProductionNotes/u);
+  assert.doesNotMatch(source, /sealScreenplayReview/u);
+  assert.doesNotMatch(source, /generateScreenplayWorldOverview/u);
+  assert.doesNotMatch(source, /generateScreenplayProductionNotes/u);
   assert.match(source, /generateScreenplayExcel/u);
-  assert.match(source, /finishScreenplayPipeline/u);
+  assert.doesNotMatch(source, /finishScreenplayPipeline/u);
   assert.match(source, /type: "confirm"/u);
   assert.match(source, /type: "delete"/u);
   assert.match(source, /type: "rename"/u);
@@ -442,10 +442,10 @@ test('screenplay pipeline controller keeps the six cards intact and opens review
   assert.match(source, /selectionIsCurrent\(request\)/u);
   assert.match(source, /records\(record\(status\?\.run\)\?\.activeCalls\)\.length > 0/u);
   assert.match(source, /const deliveryFinished = lifecycle === "completed"/u);
-  assert.match(source, /stageComplete\("excel"\) && lifecycle !== "completed"[\s\S]*runExcelStage\(\)/u);
+  assert.match(source, /stageComplete\("excel"\) && lifecycle !== "completed"[\s\S]*recover\(\)/u);
   assert.match(styles, /\.screenplay-pipeline \{[\s\S]*radial-gradient/u);
   assert.match(styles, /\.screenplay-control-button\.is-primary/u);
   assert.match(source, /确认人工审核结果/u);
   assert.doesNotMatch(source, /生成世界观、制作说明与最终 Excel/u);
-  assert.doesNotMatch(source, /startTask|\/tasks|Prompt Studio|图库|出图/u);
+  assert.doesNotMatch(source, /startTask|\/tasks|Prompt Studio|图库/u);
 });
