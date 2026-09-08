@@ -15,6 +15,7 @@ import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage
 import { emptyImportance } from '../../engine/scripts/lib/asset-importance.mjs';
 import { workbenchEvidence } from './production-workbench-evidence.mjs';
 import { projectWorkbenchReview, unavailableWorkbenchReview } from './production-workbench-review.mjs';
+import { reviewedFormalReference } from './gallery/modern-formal-identity.mjs';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const stableEntity = (projectId, key) => `entity-${digest([projectId, key]).slice(0, 32)}`;
@@ -63,7 +64,7 @@ const partitionAssets = (partition, byCandidate) => (partition?.groups ?? []).ma
   scriptSetting: [...new Set(group.candidateIds.map((id) => byCandidate.get(id)?.scriptSetting).filter(Boolean))].join('\n\n')
 }));
 
-export async function readProductionWorkbench(inputProject) {
+export async function readProductionWorkbench(inputProject, { workspaceRoot } = {}) {
   const project = { ...inputProject, projectRoot: await canonicalProjectRoot(inputProject.projectRoot) };
   const cacheRoot = await resolveProjectScreenplayRoot(project.projectRoot);
   const storage = screenplayStoragePaths(cacheRoot);
@@ -86,8 +87,9 @@ export async function readProductionWorkbench(inputProject) {
   const unsealed = draft?.assets ?? partitionAssets(source.partition, byCandidate);
   const rows = formal?.document.assets ?? seal?.assets ?? unsealed;
   const matchingRoot = join(cacheRoot, 'asset-matching');
-  const frozen = (await readIdentityJson(project.projectRoot, join(matchingRoot, 'series-review-snapshot.json'))).value
+  const savedFrozen = (await readIdentityJson(project.projectRoot, join(matchingRoot, 'series-review-snapshot.json'))).value
     ?? (await readIdentityJson(project.projectRoot, join(matchingRoot, 'series-snapshot.json'))).value;
+  const frozen = savedFrozen?.sourceFingerprint === source.document?.sourceFingerprint ? savedFrozen : null;
   const seasonUsage = (await readIdentityJson(project.projectRoot, join(matchingRoot, 'season-usage.json'))).value;
   const catalog = source.document ? await readNarrativeCatalog(project.projectRoot) : null;
   const assets = rows.map((asset, index) => {
@@ -102,13 +104,14 @@ export async function readProductionWorkbench(inputProject) {
     const entityId = binding?.entityId || identity?.entityId || stableEntity(project.projectId,
       owner?.entity?.localId ?? identity?.identityCandidateId ?? asset.draftAssetId ?? asset.assetId);
     const isReuse = identity?.decision === 'reuse';
-    const historical = isReuse && frozen?.sourceFingerprint === source.document?.sourceFingerprint
+    const historical = isReuse && frozen && frozen.sourceFingerprint === source.document?.sourceFingerprint
       ? frozen.snapshot?.visuals.find((item) => item.visualId === identity.visualId
         && item.entityId === identity.entityId && item.version === identity.visualVersion) : null;
     const reason = source.reason ?? (!candidateIds.length ? '当前生产条目没有已确认的剧本候选关联。'
       : candidates.length !== candidateIds.length ? '条目的部分来源候选缺失，暂不显示不完整的证据。' : null);
     return { ...baseAsset({ ...asset, draftAssetId: asset.draftAssetId ?? sealed?.draftAssetId }, index), entityId,
       candidateIds, identity: identity ?? null,
+      ...reviewedFormalReference(identity, frozen?.snapshot),
       candidates: candidates.map((candidate) => ({ candidateId: candidate.candidateId, assetName: candidate.proposedName,
         category: candidate.category, scriptSetting: candidate.scriptSetting,
         ...workbenchEvidence({ asset: { candidateIds: [candidate.candidateId] }, candidates: [candidate],
@@ -128,5 +131,5 @@ export async function readProductionWorkbench(inputProject) {
     sourceKind: formal ? 'formal' : seal ? 'seal' : rows.length ? 'draft' : 'empty',
     revision: rows.length ? digest([formal?.sha256, seal?.sealHash, draft?.draftHash, source.partition?.partitionHash,
       catalog?.inputHash, worldOverview?.revision]) : null, assets, worldOverview,
-    review: projectWorkbenchReview({ draft, unsealed, source, assets, frozen, catalog, sealed: Boolean(seal || formal) }) };
+    review: await projectWorkbenchReview({ draft, unsealed, source, assets, frozen, catalog, sealed: Boolean(seal || formal), workspaceRoot }) };
 }

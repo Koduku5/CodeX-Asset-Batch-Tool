@@ -1,16 +1,18 @@
 import { workbenchEvidence } from './production-workbench-evidence.mjs';
 import { projectIdentityReviewCases } from './screenplay-pipeline/identity-review-service.mjs';
+import { createWorkbenchHistoricalEvidenceReader } from './production-workbench-historical-evidence.mjs';
 
 export const unavailableWorkbenchReview = () => ({ canEdit: false, canInitialize: false, sourceRevision: null, canUndo: false,
   cases: [], entityTargets: [] });
 
-export function projectWorkbenchReview({ draft, unsealed, source, assets, frozen, catalog, sealed }) {
+export async function projectWorkbenchReview({ draft, unsealed, source, assets, frozen, catalog, sealed, workspaceRoot }) {
   if (!source.document || source.reason || !source.partition) return unavailableWorkbenchReview();
   const byId = new Map(source.candidates.map((candidate) => [candidate.candidateId, candidate]));
   const activeIds = new Set(unsealed.flatMap((asset) => asset.candidateIds));
   const resolved = new Set(draft?.resolvedConflictIds ?? []);
   const sourceCases = projectIdentityReviewCases(source.partition, byId);
-  const cases = unsealed.flatMap((asset) => {
+  const historicalEvidence = createWorkbenchHistoricalEvidenceReader(workspaceRoot, frozen);
+  const cases = (await Promise.all(unsealed.map(async (asset) => {
     const groups = source.partition.groups.filter((group) => group.candidateIds.some((id) => asset.candidateIds.includes(id)));
     const conflictTypes = [...new Set(sourceCases.filter((item) => item.candidateIds.some((id) => asset.candidateIds.includes(id)))
       .flatMap((item) => item.conflictTypes.filter((type) => !resolved.has(`${item.caseId}::${type}`)))
@@ -39,15 +41,12 @@ export function projectWorkbenchReview({ draft, unsealed, source, assets, frozen
         && (!identity.visualId || visual.visualId === identity.visualId && visual.version === identity.visualVersion)) ?? [];
       for (const visual of historical) sides.push({ key: `historical:${visual.visualId}:${visual.version}`,
         candidateIds: [], draftAssetId: null, entityId: visual.entityId, assetName: visual.name, category: asset.category,
-        scriptSetting: visual.scriptSetting ?? '', occurrences: [], scriptEvidence: [], importanceEvidence: [],
-        importance: { version: 1, level: null, status: 'unassessed', reason: '', focus: '', tags: [], evidenceLocations: [],
-          assessmentId: null, source: 'model', stale: false },
-        evidenceUnavailableReason: '历史来源定义；本季出场依据请查看当前候选。' });
+        scriptSetting: visual.scriptSetting ?? '', ...await historicalEvidence(visual) });
     }
     return [{ caseId: `workbench-${asset.draftAssetId}`, draftAssetIds: [...new Set(sides.map((side) => side.draftAssetId).filter(Boolean))],
       conflictTypes, sides, comparisonUnavailableReason: sides.length < 2
         ? '原判断没有保存另一比较对象。请明确选择需要对照的条目，不按名称推测。' : null }];
-  });
+  }))).flat();
   const local = new Map();
   for (const row of assets) {
     const asset = unsealed.find((item) => item.draftAssetId === row.draftAssetId);
