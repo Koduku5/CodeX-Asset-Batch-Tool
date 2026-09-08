@@ -2,6 +2,8 @@ import { getImageDerivationPreset, listImageDerivationPresets, makeImageDerivati
 import { makeProductId, normalizeProductParameters, productInstruction } from '../../engine/scripts/lib/image-revision/product-contracts.mjs';
 
 import { normalizeStyleTarget, matchesStyleTarget, resolveStyleDerivation } from './gallery-style-derivation.mjs';
+import { validateImageDerivationPresetSnapshot } from '../../engine/scripts/lib/image-revision/derivation-presets.mjs';
+import { canonicalSha256 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 
 export function createGalleryProductDerivation({
   assertProjectId, normalizeImageIds, resolveSelection, resolveDurableQueue,
@@ -20,7 +22,7 @@ export function createGalleryProductDerivation({
     targets: items.map((item) => ({ sourceImageId: item.sourceReference.imageId,
       imageId: item.imageId, groupId: item.imageOwner.productId, purpose: item.outputPurpose }))
   });
-  const normalize = ({ projectId, imageIds, presetId = null, instruction, parameters, target }) => {
+  const normalize = ({ projectId, imageIds, presetId = null, presetSnapshot, instruction, parameters, target }) => {
     const id = assertProjectId(projectId);
     const ids = normalizeImageIds(imageIds);
     if (ids.length !== 1) fail('SINGLE_DERIVATION_REQUIRED', '请选择一个具体图片版本发起衍生');
@@ -28,7 +30,7 @@ export function createGalleryProductDerivation({
     try {
       styleTarget = normalizeStyleTarget(target, fail);
       if (styleTarget && presetId) fail('INVALID_DERIVATION_TARGET', '新造型不能同时使用补充图片预设');
-      preset = presetId ? getImageDerivationPreset(presetId) : null;
+      preset = presetSnapshot ? validateImageDerivationPresetSnapshot(presetSnapshot) : presetId ? getImageDerivationPreset(presetId) : null;
       text = productInstruction(instruction ?? preset?.buildPrompt({ basePrompt: '' }));
       params = normalizeProductParameters(parameters);
     } catch (cause) { fail('INVALID_DERIVATION_REQUEST', '请检查衍生预设、制作要求及画幅', { cause }); }
@@ -38,21 +40,24 @@ export function createGalleryProductDerivation({
     const { id, ids, preset, text, params, styleTarget } = normalize(request);
     const { project, sources } = await resolveSelection({ projectId: id, imageIds: ids });
     const source = sources[0];
-    if (preset && !(preset.acceptedSourceAssetTypes ?? [preset.assetType]).includes(source.effectiveAssetType ?? source.assetType)) {
+    if (preset && preset.kind !== 'saved-preset' && !(preset.acceptedSourceAssetTypes ?? [preset.assetType]).includes(source.effectiveAssetType ?? source.assetType)) {
       fail('DERIVATION_ASSET_UNSUPPORTED', '预设不支持选中图片的类型', { status: 409 });
     }
     const { styles } = await galleryService.listStyles({ projectId: id });
     const style = styles.find((item) => item.images.some((image) => image.imageId === source.imageId));
     const selected = style?.images.find((image) => image.imageId === source.imageId);
     if (!selected) fail('DERIVATION_SOURCE_STYLE_UNAVAILABLE', '选定图片缺少可确认的造型归属', { status: 409 });
-    const imageOwner = { version: 1, productId: makeProductId(identityKey, source.imageId),
-      galleryStyleId: style.galleryStyleId, purpose: preset?.outputPurpose ?? 'supplementary' };
+    if (preset?.kind === 'saved-preset' && (source.imageId !== style.currentImageId || selected.outputPurpose !== 'primary'
+      || selected.integrityStatus !== 'available')) fail('DERIVATION_CURRENT_MAIN_REQUIRED', '只能对当前有效主图应用预设', { status: 409 });
+    const imageOwner = { version: 1, productId: preset?.kind === 'saved-preset'
+      ? `grp-${canonicalSha256(['saved-preset-product-v1', style.galleryStyleId, preset.id])}` : makeProductId(identityKey, source.imageId),
+      galleryStyleId: style.galleryStyleId, purpose: preset?.kind === 'saved-preset' ? 'supplementary' : preset?.outputPurpose ?? 'supplementary' };
     const targetFields = styleTarget ? await resolveStyleDerivation({ galleryService, projectId: id, batchId: identityKey, source, sourceStyle: style, target: styleTarget, fail }) : {};
     return { skillRoot: project.projectRoot, batchId, requests: [{
       assetKey: source.assetKey, assetId: source.assetId, assetName: source.assetName, assetType: source.assetType,
       parentImageId: null, sourcePath: source.sourcePath, sourceSha256: source.sha256, sourceSize: source.size,
       projectRootIdentity: source.rootIdentity, basePrompt: source.prompt ?? '', revisionInstruction: text,
-      operation: 'derivation', presetSnapshot: preset ? makeImageDerivationPresetSnapshot(preset) : null,
+      operation: 'derivation', presetSnapshot: preset?.kind === 'saved-preset' ? preset : preset ? makeImageDerivationPresetSnapshot(preset) : null,
       imageOwner, ...targetFields, parameters: params, sourceReference: { imageId: source.imageId,
         galleryStyleId: style.galleryStyleId, productId: selected.groupId, sha256: source.sha256, size: source.size }
     }] };

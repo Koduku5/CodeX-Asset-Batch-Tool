@@ -538,6 +538,7 @@ export const createServerServices = (options = {}) => {
     productionCoordinatorEnabled: imagegenProductionEnabled
   }) : null;
   const galleryRevisionService = softwareWorkspace ? createGalleryRevisionService({
+    readPresetState: () => promptPresetStateStore?.get() ?? null,
     galleryService,
     galleryImportService,
     revisionReferenceStore: galleryRevisionReferenceStore,

@@ -11,7 +11,7 @@ export const IMAGE_ID = /^img-[a-f0-9]{64}$/u;
 export { IMAGE_GROUP_ID };
 export const BATCH_ID = /^rev-batch-[a-f0-9]{32}$/u;
 export const ASSET_TYPES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props', 'external']);
-export const DERIVATION_PRESET_ID = /^[a-z][a-z0-9-]{0,63}$/u;
+export const DERIVATION_PRESET_ID = /^[a-z0-9][a-z0-9._-]{0,159}$/u;
 
 const BACKENDS = new Set(['builtin', 'api', 'imported', 'other']);
 const ORIGIN_KINDS = new Set([
@@ -397,7 +397,7 @@ export const createGalleryDtoValidators = ({
   const validateDerivationPreset = (value, label = '图片衍生预设') => {
     if (!hasOnlyKeys(value, [
       'id', 'version', 'title', 'assetType', 'sourcePurpose', 'outputPurpose', 'description'
-    ], ['acceptedSourceAssetTypes', 'instruction']) || !Number.isSafeInteger(value.version) || value.version < 1) {
+    ], ['acceptedSourceAssetTypes', 'instruction', 'aspectRatio']) || !Number.isSafeInteger(value.version) || value.version < 1) {
       fail('INVALID_RESPONSE', `${label}无效`);
     }
     const assetType = enumValue(value.assetType, ASSET_TYPES, `${label}.assetType`);
@@ -412,19 +412,20 @@ export const createGalleryDtoValidators = ({
     return Object.freeze({
       id: responseId(value.id, `${label}.id`, DERIVATION_PRESET_ID),
       version: value.version,
-      title: boundedText(value.title, `${label}.title`, { max: 128 }),
+      title: boundedText(value.title, `${label}.title`, { max: 160 }),
       assetType,
       acceptedSourceAssetTypes: Object.freeze([...acceptedSourceAssetTypes]),
       sourcePurpose: responseId(value.sourcePurpose, `${label}.sourcePurpose`, OUTPUT_PURPOSE_PATTERN),
-      outputPurpose: responseId(value.outputPurpose, `${label}.outputPurpose`, OUTPUT_PURPOSE_PATTERN),
+      outputPurpose: boundedText(value.outputPurpose, `${label}.outputPurpose`, { max: 80 }),
       description: boundedText(value.description, `${label}.description`, { max: 1000 }),
-      ...(value.instruction === undefined ? {} : { instruction: boundedText(value.instruction, `${label}.instruction`, { max: 20000 }) })
+      ...(value.aspectRatio === undefined ? {} : { aspectRatio: boundedText(value.aspectRatio, `${label}.aspectRatio`, { max: 8 }) }),
+      ...(value.instruction === undefined ? {} : { instruction: boundedText(value.instruction, `${label}.instruction`, { max: 30000 }) })
     });
   };
 
   const validateDerivationPresetList = (value) => {
     if (!exactKeys(value, ['version', 'presets']) || value.version !== 1
-      || !Array.isArray(value.presets) || value.presets.length < 1) {
+      || !Array.isArray(value.presets) || value.presets.length > 200) {
       fail('INVALID_RESPONSE', '图片衍生预设列表无效');
     }
     const presets = value.presets.map((preset, index) => (

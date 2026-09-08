@@ -178,7 +178,7 @@ export const createGalleryApiRouteHandler = (context) => {
       try {
         sendJson(response, 200, {
           ok: true,
-          data: services.galleryRevisionService.listDerivationPresets({ projectId })
+            data: await services.galleryRevisionService.listDerivationPresets({ projectId })
         });
       } catch (error) {
         throw serviceHttpError(error);

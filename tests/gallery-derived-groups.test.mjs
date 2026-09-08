@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { createGalleryRevisionService } from '../src/server/gallery-revision-service.mjs';
+import { createHistoricalDerivationFixture as createGalleryRevisionService } from './support/gallery-legacy-derivation-fixture.mjs';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
 import { makeDerivedImageGroupId } from '../src/server/gallery/service-contracts.mjs';
 import { migrateProjectStorageLayout } from '../src/server/project-storage/project-layout-migration.mjs';

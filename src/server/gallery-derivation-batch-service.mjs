@@ -48,7 +48,7 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
             }
             item.frozen = await prepareItem({ projectId, imageIds: [item.selectedImageId],
               instruction: batch.request.instruction, parameters: batch.request.parameters,
-              presetId: batch.request.presetId, target: demand.target },
+              presetId: batch.request.presetId, presetSnapshot: batch.request.presetSnapshot, target: demand.target },
             { batchId: batch.batchId, identityKey: `${batch.batchId}:${item.itemId}` });
             await save();
             return true;
@@ -90,12 +90,21 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
       const { styles } = await galleryService.listStyles({ projectId: input.projectId });
       const labels = validateDemandCatalog(request, styles, fail);
       const now = new Date().toISOString();
-      store.batches.push({ batchId, projectRootIdentity: project.rootIdentity, requestFingerprint,
+      const batch = { batchId, projectRootIdentity: project.rootIdentity, requestFingerprint,
         request, state: 'running', createdAt: now, updatedAt: now,
         items: request.items.map((item, index) => ({
           itemId: canonicalSha256(['derivation-demand', batchId, index]).slice(0, 32),
           ...labels[index], selectedImageId: item.source.imageId ?? null, frozen: null, error: ''
-        })) });
+        })) };
+      // Freeze every new saved-preset request before publishing the batch, so
+      // recovery never re-resolves a changed preset or a changed main image.
+      if (request.presetSnapshot) {
+        for (const item of batch.items) item.frozen = await prepareItem({ projectId: input.projectId,
+          imageIds: [item.selectedImageId], presetId: request.presetId, presetSnapshot: request.presetSnapshot,
+          instruction: request.instruction, parameters: request.parameters },
+        { batchId, identityKey: `${batchId}:${item.itemId}` });
+      }
+      store.batches.push(batch);
       await save();
     });
     await reconcile({ projectId: input.projectId });
