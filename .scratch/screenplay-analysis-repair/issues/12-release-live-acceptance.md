@@ -29,4 +29,4 @@ Parent: [正式规格](../../three-episode-user-review/spec.md)
 
 2026-09-09：用户调用 implement，按已提出的 12 项拆分发布并进入实施。共同约束和最终需求以正式规格为准；本状态不代表实施或验收完成。
 
-2026-09-10 收口：验收记录见 [当前发行与真实 APP 验收记录](../release-acceptance-current.md)。当前有效规则、共享 MD、SDK 路由／提示词入口、图片 App Server 下游和旧执行器排除均已核对；原三集／五集隔离 APP 的真实分析、失败继续／取消、CURRENT BATCH、身份／关系／证据、重要性、制作说明和图片消费证据已保存。当前 SDK 的真实调用使用隔离 `CODEX_HOME` 复核；五集 056 的历史路由／提示词调用属于已撤回的 App Server 版本，只保留冻结及图片下游证据，不能被误报为当前 SDK 效果。修复后定向套件、typecheck、server import/syntax 和 packaging boundary 均通过。最终 release 必须以提交后的干净源码重新构建并填写 manifest；未重复的完整 Node 套件仍明确记录其修复前 8 个 fixture 的历史结果，不能用历史初跑冒充当前全绿。
+2026-09-10 收口：验收记录见 [当前发行与真实 APP 验收记录](../release-acceptance-current.md)。当前有效规则、共享 MD、SDK 路由／提示词入口、图片 App Server 下游和旧执行器排除均已核对；原三集／五集隔离 APP 的真实分析、失败继续／取消、CURRENT BATCH、身份／关系／证据、重要性、制作说明和图片消费证据已保存。当前 SDK 的真实调用使用隔离 `CODEX_HOME` 复核；五集 056 的历史路由／提示词调用属于已撤回的 App Server 版本，只保留冻结及图片下游证据，不能被误报为当前 SDK 效果。修复后定向套件、typecheck、server import/syntax 和 packaging boundary 均通过。最终包 `artifacts/release/KA-Asset-Batch-2.0.0-final-20260910-r3` 已在最终干净提交上构建，并通过 `RequireCleanSourceMatch`；未重复的完整 Node 套件仍明确记录其修复前 8 个 fixture 的历史结果，不能用历史初跑冒充当前全绿。

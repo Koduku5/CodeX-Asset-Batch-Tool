@@ -58,9 +58,10 @@
 
 `concept-consumption-audit.json` 核对正式资产、冻结队列、路由输入和 builtin request 使用同一份苏宇制作说明；`concept-builtin-generation-run-status.json` 记录项目 056 的 4 项任务全部完成并进入图库。`evidence-concept-suyu-completed-ui.json/png` 和 `evidence-concept-alias-final-ui.json/png` 记录概念设计、别称和最终状态。这里的 056 路由／提示词请求运行于已撤回的 App Server 版本，不能替代当前 SDK 的路由／提示词证明；它只保留图片下游和冻结输入的历史可追溯性。
 
-## 尚需在最终提交后执行的动作
+## 本次收口结果
 
-1. 在当前工作树提交后，重新运行完整 `npm run test:node`，避免把修复前的 8 个 fixture 失败误报成当前失败。
-2. 用提交后的干净源码运行 `packaging/build-release.ps1`，再用 `packaging/verify-release.ps1`／`Assert-ReleasePayload -RequireCleanSourceMatch` 核对发行清单、规则读取路径和旧入口排除。
-3. 把最终 commit、release 目录、manifest 的文件数／字节数写回本记录；若未重新运行完整真实 APP，保留上面的证据边界，不把历史 App Server 路由结果改写成 SDK 结果。
-
+- 已在包含本记录的最终干净提交上构建发行包 `artifacts/release/KA-Asset-Batch-2.0.0-final-20260910-r3`；manifest 的 source revision 与该提交完全一致。
+- `packaging/verify-release.ps1` 的 `Assert-ReleasePayload -ExpectedVersion 2.0.0 -SourceRoot . -RequireCleanSourceMatch` 已通过：manifest 15,290 条、payload 15,291 文件、manifest 字节 1,266,897,923、payload 字节 1,269,985,778；source `dirty=false` 且 revision 与当前源码一致。
+- 发行包中的 Node／Python runtime、生产依赖、共享 Markdown 和 sidecar 入口均由构建脚本生成；旧 executable engine／Skill 目录仍通过发行边界检查排除。
+- 修复后可收敛定向回归为 29/29（身份／消解恢复／系列管线）、64/64（SDK／配置／图像窗口／服务恢复），发行边界 12/12；`npm run typecheck`、`npm run check:server` 和 `git diff --check` 通过。完整 Node 初跑发生在最后八个 fixture 修复前，为 2,700 项中 2,688 通过、8 失败、4 跳过；这 8 个失败文件已逐个定向复跑通过，未把旧初跑结果冒充当前完整套件绿灯。
+- 最终源码和发行包都没有重新执行整轮真实三集／五集模型分析；真实 APP 结果采用上文保存的隔离运行，当前 SDK 则用隔离 `CODEX_HOME` 做了三次真实 SDK 调用。这个证据边界保持不变：历史 056 的路由／提示词实跑属于撤回的 App Server 版本，只证明冻结和图片下游，不能证明当前 SDK 模型效果。
