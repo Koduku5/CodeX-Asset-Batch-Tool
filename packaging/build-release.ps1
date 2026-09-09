@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$Version,
     [string]$OutputRoot,
@@ -240,15 +240,15 @@ $requiredFiles = @(
     'sidecar\src\server\gallery-service.mjs',
     'sidecar\src\server\gallery-revision-service.mjs',
     'sidecar\src\server\gallery-revision-supervisor.mjs',
-    'sidecar\src\server\gallery-revision-handoff.mjs',
+    'sidecar\src\server\imagegen-app-server-attempt.mjs',
+    'sidecar\src\server\imagegen-production-lane-ports.mjs',
+    'sidecar\src\server\managed-codex-workspace.mjs',
     'sidecar\src\server\gallery\blob-store.mjs',
     'sidecar\src\server\gallery\gallery-index.mjs',
     'sidecar\src\server\gallery\index-cache.mjs',
     'sidecar\src\server\gallery\list-contracts.mjs',
     'sidecar\src\server\gallery\thumbnail-store.mjs',
     'sidecar\src\server\routes\api\gallery-api-routes.mjs',
-    'sidecar\src\server\codex-agent\asset-engine-resolver-client.mjs',
-    'sidecar\src\server\codex-agent\asset-engine-version.mjs',
     'sidecar\engine\scripts\lib\api_batch\gallery_receipt.py',
     'sidecar\engine\scripts\lib\image-job\gallery-receipt.mjs',
     'sidecar\engine\scripts\lib\image-job\pooled-worker.mjs',
@@ -259,56 +259,32 @@ $requiredFiles = @(
     'sidecar\engine\scripts\lib\image-revision\queue-contracts.mjs',
     'sidecar\engine\scripts\pipeline\imagegen_worker.mjs',
     'sidecar\engine\scripts\pipeline\record_imagegen_prompt_evidence.mjs',
-    'sidecar\engine\scripts\pipeline\asset_engine.py',
-    'sidecar\engine\asset_evidence_compiler\project_pipeline.py',
-    'sidecar\engine\asset_evidence_compiler\formal_publisher.py',
-    'sidecar\engine\asset_evidence_compiler\schema.sql',
-    'sidecar\engine\asset_evidence_compiler\semantic_schema.sql',
-    'sidecar\engine\asset_evidence_compiler\clause_evidence.py',
-    'sidecar\engine\asset_evidence_compiler\disjoint_set.py',
-    'sidecar\engine\asset_evidence_compiler\schema_cache.py',
-    'sidecar\engine\asset_evidence_compiler\semantic_contract.py',
-    'sidecar\engine\asset_evidence_compiler\semantic_resolver.py',
-    'sidecar\engine\asset_evidence_compiler\stage_repository.py',
-    'sidecar\engine\asset_evidence_compiler\observation_delta_v3.py',
-    'sidecar\engine\asset_evidence_compiler\observation_delta_v3_prompt.py',
-    'sidecar\engine\asset_evidence_compiler\observation_receipt_builder.py',
-    'sidecar\engine\asset_evidence_compiler\observation-delta-v3-receipt.schema.json',
-    'sidecar\engine\asset_evidence_compiler\observation-expanded-receipt.schema.json',
-    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\SKILL.md',
-    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\agents\openai.yaml',
-    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\characters-extras.md',
-    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\creatures.md',
-    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\scenes.md',
-    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\props.md',
-    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\compiler-observation-contract.md',
-    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\observation-category-ontology.md',
-    'sidecar\skills\.agents\skills\ka-episode-asset-analysis\references\observation-mode.md',
-    'sidecar\skills\.agents\skills\ka-world-overview-synthesis\SKILL.md',
-    'sidecar\skills\.agents\skills\ka-world-overview-synthesis\agents\openai.yaml',
-    'sidecar\skills\.agents\skills\ka-asset-visual-specs\SKILL.md',
-    'sidecar\skills\.agents\skills\ka-asset-visual-specs\agents\openai.yaml',
-    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\characters.md',
-    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\creatures.md',
-    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\extras-npcs.md',
-    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\scenes.md',
-    'sidecar\skills\.agents\skills\ka-asset-visual-specs\references\props.md',
-    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\SKILL.md',
-    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\agents\openai.yaml',
-    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\ticket-contract.md',
-    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\supervisor.md',
-    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\worker.md',
-    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\references\gallery-worker.md',
-    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\scripts\invoke-worker.ps1',
-    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\scripts\ticket-contract.psm1',
-    'sidecar\skills\.agents\skills\ka-imagegen-orchestrator\scripts\validate-ticket.ps1',
-    'sidecar\skills\registry.json',
+    'sidecar\src\server\software-workspace\screenplay-prompts-initialization.mjs',
     'sidecar\dist\renderer\index.html',
     'sidecar\node_modules\@openai\codex-sdk\package.json',
     'sidecar\node_modules\@openai\codex\bin\codex.js',
     'sidecar\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\codex-package.json',
     'sidecar\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe'
 )
+$analysisAssetDirectories = @(
+    Get-ChildItem -LiteralPath (Join-Path $sourceRoot 'engine\assets') -Directory |
+        Where-Object {
+            $markdown = @(Get-ChildItem -LiteralPath $_.FullName -Filter '*.md' -File)
+            $subdirectories = @(Get-ChildItem -LiteralPath $_.FullName -Directory)
+            $markdown.Count -gt 0 -and $subdirectories.Count -gt 0
+        }
+)
+if ($analysisAssetDirectories.Count -ne 1) {
+    throw "Unable to identify the single screenplay analysis rules directory under $sourceRoot\engine\assets."
+}
+$analysisAssetFiles = @(
+    Get-ChildItem -LiteralPath $analysisAssetDirectories[0].FullName -Recurse -File |
+        ForEach-Object {
+            $relative = $_.FullName.Substring($sourceRoot.Length).TrimStart('\')
+            "sidecar\$relative"
+        }
+)
+$requiredFiles += $analysisAssetFiles
 foreach ($relativePath in $requiredFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $releaseRoot $relativePath) -PathType Leaf)) {
         throw "Release directory is missing required file: $relativePath"
@@ -369,20 +345,6 @@ try {
 } finally {
     $env:KA_PYTHON_RUNTIME = $previousGalleryPythonRuntime
 }
-$skillRegistry = Join-Path $sidecarRoot 'skills\registry.json'
-$episodeAssetSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-episode-asset-analysis\SKILL.md'
-$worldOverviewSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-world-overview-synthesis\SKILL.md'
-$assetVisualSpecSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-asset-visual-specs\SKILL.md'
-$imagegenOrchestratorSkill = Join-Path $sidecarRoot 'skills\.agents\skills\ka-imagegen-orchestrator\SKILL.md'
-function Assert-PackagedSkillFingerprint {
-    param([string]$SkillPath, [string]$SkillName, [string]$Entry, [string]$FailureMessage)
-    & $releaseNode -e 'const fs=process.getBuiltinModule(process.argv[1]),c=process.getBuiltinModule(process.argv[2]);const r=JSON.parse(fs.readFileSync(process.argv[3],process.argv[5]));const s=fs.readFileSync(process.argv[4],process.argv[5]).replaceAll(String.fromCharCode(13,10),String.fromCharCode(10));const x=r.skills[process.argv[6]];if(!x||!Number.isSafeInteger(x.revision)||x.revision<1||x.entry!==process.argv[9]||c.createHash(process.argv[7]).update(s).digest(process.argv[8])!==x.sha256)process.exit(1)' 'node:fs' 'node:crypto' $skillRegistry $SkillPath 'utf8' $SkillName 'sha256' 'hex' $Entry
-    if ($LASTEXITCODE -ne 0) { throw $FailureMessage }
-}
-Assert-PackagedSkillFingerprint $episodeAssetSkill 'ka-episode-asset-analysis' '.agents/skills/ka-episode-asset-analysis/SKILL.md' 'Packaged native ka-episode-asset-analysis Skill fingerprint is invalid.'
-Assert-PackagedSkillFingerprint $worldOverviewSkill 'ka-world-overview-synthesis' '.agents/skills/ka-world-overview-synthesis/SKILL.md' 'Packaged native ka-world-overview-synthesis Skill fingerprint is invalid.'
-Assert-PackagedSkillFingerprint $assetVisualSpecSkill 'ka-asset-visual-specs' '.agents/skills/ka-asset-visual-specs/SKILL.md' 'Packaged native ka-asset-visual-specs Skill fingerprint is invalid.'
-Assert-PackagedSkillFingerprint $imagegenOrchestratorSkill 'ka-imagegen-orchestrator' '.agents/skills/ka-imagegen-orchestrator/SKILL.md' 'Packaged native ka-imagegen-orchestrator Skill fingerprint is invalid.'
 if ($sourceRevision -and -not $AllowDirty) {
     $finalSourceRevision = (& git -C $sourceRoot rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Unable to re-check the Git revision after the release build.' }

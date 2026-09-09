@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { narrativeEventOutputSchema } from './narrative-assessment.mjs';
 import { episodeNarrativeOutputSchema } from './episode-narrative.mjs';
+import { personFactsSchema } from './person-facts.mjs';
 
 export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
   'characters', 'extras', 'scenes', 'props', 'creatures'
@@ -8,7 +9,10 @@ export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
 export const EPISODE_CANDIDATE_CATEGORY_TOKENS = Object.freeze({
   characters: 'CHAR', extras: 'CROWD', scenes: 'SCENE', props: 'PROP', creatures: 'CREATURE'
 });
-export const episodeExtractionTasks = (version) => version >= 8
+export const CURRENT_EPISODE_SCHEMA_VERSION = 12;
+export const episodeExtractionTasks = (version) => version >= 10
+  ? ['people', 'scene_props', 'creatures', 'narrative'] : version >= 9
+  ? ['characters', 'extras', 'scene_props', 'creatures', 'narrative'] : version >= 8
   ? [...EPISODE_CANDIDATE_CATEGORIES, 'narrative'] : [...EPISODE_CANDIDATE_CATEGORIES];
 
 const occurrenceFactSchema = Object.freeze({
@@ -59,8 +63,8 @@ const episodeCandidateOutputSchemaForVersion = ({
 });
 
 export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFingerprint, version = 5 }) => {
-  if (category === 'narrative' && version === 8) return episodeNarrativeOutputSchema({
-    episodeIndex, sourceFingerprint, quoteSchema: occurrenceFactSchema
+  if (category === 'narrative' && version >= 8) return episodeNarrativeOutputSchema({
+    episodeIndex, sourceFingerprint, quoteSchema: occurrenceFactSchema, version
   });
   const schema = episodeCandidateOutputSchemaForVersion({ episodeIndex, category, sourceFingerprint, version });
   if (version === 4) return schema;
@@ -73,6 +77,12 @@ export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFin
     visual.required.push('occurrenceFacts');
   }
   const evidence = { type: 'array', minItems: 1, maxItems: 100, items: occurrenceFactSchema };
+  if (version >= 9) visual.properties.evidence = { ...visual.properties.evidence, minItems: 0 };
+  if (version >= 11) {
+    visual.properties.visualDescription = { type: 'string', maxLength: 4000 };
+    visual.properties.scriptSettingEvidence = { ...evidence, minItems: 0 };
+    visual.required.push('visualDescription', 'scriptSettingEvidence');
+  }
   schema.properties.entities = {
     type: 'array', maxItems: 1000,
     items: {
@@ -84,12 +94,25 @@ export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFin
           type: 'object', additionalProperties: false, required: ['name', 'evidence'],
           properties: { name: { type: 'string', minLength: 1, maxLength: 200 }, evidence }
         } },
-        evidence,
+        evidence: version >= 9 ? { ...evidence, minItems: 0 } : evidence,
         visualForms: { type: 'array', minItems: 1, maxItems: 100, items: visual }
       }
     }
   };
   delete schema.properties.candidates;
+  if (version >= 9 && category === 'scene_props') {
+    schema.properties.entities.items.properties.category = { type: 'string', enum: ['scenes', 'props'] };
+    schema.properties.entities.items.required.push('category');
+  }
+  if (version >= 10 && category === 'people') {
+    schema.properties.entities.items.properties.category = { type: 'string', enum: ['characters', 'extras'] };
+    schema.properties.entities.items.properties.subjectKind = { type: 'string', enum: ['individual', 'group', 'unknown'] };
+    schema.properties.entities.items.required.push('category', 'subjectKind');
+  }
+  if (version >= 12 && category === 'people') {
+    Object.assign(schema.properties.entities.items.properties, personFactsSchema(evidence));
+    schema.properties.entities.items.required.push('identityFacts', 'relationships');
+  }
   schema.required = ['episodeIndex', 'category', 'sourceFingerprint', 'entities'];
   if (version >= 6 && version < 8) {
     schema.properties.narrativeEvents = { type: 'array', maxItems: 1000, items: narrativeEventOutputSchema };

@@ -1,5 +1,6 @@
 import { fail } from './contracts.mjs';
 import { extractEpisodeCandidates } from './episode-candidate-extraction.mjs';
+import { assertEpisodeQueueOpen } from './episode-failure-gate.mjs';
 import { withEpisodeExtractionClaim } from './episode-extraction-state.mjs';
 import { readMergeBlocks } from './first-merge-block-state.mjs';
 import { tryAcquireProjectMergeClaim } from './merge-lock-execution.mjs';
@@ -27,8 +28,6 @@ export const createScreenplayAnalysisExecutionController = ({
   withFrozenProjectSource,
   prepareCapacityWaitAuthorization,
   promptedEpisodeSession,
-  promptedCategoryTurn,
-  reconcileCategoryTurn,
   runMergeBlock,
   partitionMaybeFault
 }) => {
@@ -62,12 +61,11 @@ export const createScreenplayAnalysisExecutionController = ({
               episodeIndex,
               operationId,
               runEpisodeSession: promptedEpisodeSession,
-              runCategoryTurn: promptedCategoryTurn,
-              reconcileCategoryTurn,
               recoverOnly,
-              authorizeCategoryAttempt: () => assertScreenplayCallActive(
-                project.projectRoot, document, blocks, admission, { newWork: true }
-              ),
+              authorizeCategoryAttempt: async ({ startingEpisode }) => {
+                await assertScreenplayCallActive(project.projectRoot, document, blocks, admission, { newWork: true });
+                if (startingEpisode) await assertEpisodeQueueOpen(project.projectRoot, document, episodeIndex);
+              },
               authorizeCompletion: () => assertScreenplayCallActive(
                 project.projectRoot, document, blocks, admission
               ),
@@ -119,8 +117,6 @@ export const createScreenplayAnalysisExecutionController = ({
     workspace,
     openProjectSession: openScheduledProject,
     runEpisodeSession: promptedEpisodeSession,
-    runCategoryTurn: promptedCategoryTurn,
-    reconcileCategoryTurn,
     runMergeBlock,
     partitionMaybeFault
   });

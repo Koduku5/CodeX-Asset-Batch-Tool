@@ -1,6 +1,6 @@
 import { MultiSeasonProjects } from '../../multi-season-projects.mjs';
 import { deleteManagedProject } from './project-deletion-operation.mjs';
-import { preflightSeasonMigration } from '../../season-migration-preflight.mjs';
+import { preflightSeasonMigration, SeasonMigrationError } from '../../season-migration-preflight.mjs';
 
 export const handleMultiSeasonApiRoute = async ({ request, response, pathname, services, context }) => {
   if (!pathname.startsWith('/api/multi-season-projects')) return false;
@@ -47,6 +47,7 @@ export const handleMultiSeasonApiRoute = async ({ request, response, pathname, s
       }
     }
   } catch (error) {
+    if (error instanceof SeasonMigrationError) throw new HttpError(error.status, error.code, error.message);
     const converted = serviceHttpError(error);
     if (converted !== error) throw converted;
     throw workspaceHttpError(error);

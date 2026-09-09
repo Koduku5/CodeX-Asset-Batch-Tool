@@ -15,6 +15,7 @@ import { createExternalAssetRegistrationService } from '../src/server/external-a
 import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
 import { EXTERNAL_ASSET_WORKBOOK_LAYOUT } from '../engine/scripts/lib/workbook/external-asset-registration.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
+import { lockExternalTestProduction } from './fixtures/lock-external-production.mjs';
 
 const run = promisify(execFile);
 const prepareQueue = async (projectRoot) => {
@@ -113,6 +114,7 @@ test('real external workbook import feeds queue and series sync, with or without
   });
   await imported.registerWorkbook({ projectId: project.projectId, filename: '修正版.xlsx',
     stream: Readable.from([Buffer.from(xlsx.data)]) });
+  await lockExternalTestProduction(project, root);
   const queuePath = await prepareQueue(project.projectRoot);
   const queueBefore = await readFile(queuePath);
   const queue = JSON.parse(queueBefore);

@@ -1,6 +1,9 @@
 import {
   collectCodexAppServerV0150ImageGenerationEvidenceFromThreadRead
 } from './codex-app-server/image-generation-evidence.mjs';
+import {
+  VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL
+} from './codex-app-server/image-generation-evidence-protocol.mjs';
 
 const TRANSIENT_THREAD_READ_CODES = new Set([
   'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_NOT_TERMINAL',
@@ -66,3 +69,28 @@ export const recoverImagegenEvidenceFromThreadRead = ({
   completedAtMs: Math.max(startedAtMs, completedAtMs),
   protocolToken
 });
+
+// This transfers only the old local execution lease to RecoveryPort. Account
+// capacity and publication still require their existing exact recovery authority.
+export const hasTerminalImagegenRecoveryReceipt = async ({ client, receipt, nowMs, requireNoImage = false }) => {
+  if (receipt.state === 'image_recorded') return !requireNoImage;
+  if (receipt.state !== 'image_started' || typeof client.readThread !== 'function'
+    || !receipt.threadId || !receipt.turnId || !receipt.itemId) return false;
+  const startedAtMs = Date.parse(receipt.imageStartedAt ?? receipt.turnStartedAt);
+  if (!Number.isSafeInteger(startedAtMs) || startedAtMs < 0) return false;
+  try {
+    const threadReadResponse = await readImagegenThreadBeforeDeadline({
+      client, threadId: receipt.threadId, remainingMs: 5_000,
+      createDeadlineError: () => new Error('terminal recovery read deadline reached')
+    });
+    const evidence = recoverImagegenEvidenceFromThreadRead({
+      threadId: receipt.threadId, turnId: receipt.turnId, itemId: receipt.itemId,
+      threadReadResponse, startedAtMs, completedAtMs: Math.max(startedAtMs, nowMs),
+      protocolToken: VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL
+    });
+    return !requireNoImage || (evidence.status === 'failed' && evidence.savedPath === null);
+  } catch {
+    // Active, unavailable, ambiguous, or mismatched snapshots retain ownership.
+    return false;
+  }
+};

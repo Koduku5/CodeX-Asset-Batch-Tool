@@ -17,7 +17,6 @@ import {
   createBrowserSessionSecurity,
   validateBrowserSessionRequest
 } from './browser-session-security.mjs';
-import { PendingAssetServiceError } from './pending-asset-service.mjs';
 import { PipelineTaskRunnerError } from './pipeline-task-runner.mjs';
 import { readProjectCardSnapshots } from './project-card-snapshot-service.mjs';
 import {
@@ -139,7 +138,7 @@ const routeContext = Object.freeze({
   CodexAppServerStatusError,
   HttpError,
   MAX_BATCH_BODY_BYTES,
-  PendingAssetServiceError,
+
   PipelineTaskRunnerError,
   canvasHttpError,
   cleanString,
@@ -302,11 +301,15 @@ if (isMain) {
     || createBrowserCapabilityToken();
   const browserAllowedOrigin = process.env.KA_BROWSER_ALLOWED_ORIGIN
     || `http://127.0.0.1:${port}`;
-  createApplicationServer({
+  const server = createApplicationServer({
     browserMode: true,
     browserCapabilityToken,
     browserAllowedOrigin
-  }).listen(port, '127.0.0.1', () => {
+  });
+  server.listen(port, '127.0.0.1', () => {
     console.log(`KA Asset Batch: http://127.0.0.1:${port}`);
+    void server.prewarmServices().then(results => {
+      for (const result of results) if (result.status === 'rejected') console.error('APP startup service failed:', result.reason);
+    }).catch(error => console.error('APP startup failed:', error));
   });
 }

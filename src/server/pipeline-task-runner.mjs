@@ -1,16 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
 import {
-  DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH,
   PIPELINE_TASK_ACTIONS,
   pipelinePhaseForTaskAction,
   resolvePipelineActionSpec
 } from './pipeline-task/action-specs.mjs';
-import {
-  authorizeSnapshotPlannedTask,
-  requiresSnapshotTaskPlanning
-} from './pipeline-task/snapshot-task-authorization.mjs';
-import { getSnapshot as readWorkbenchSnapshotDefault } from './workbench-snapshot.mjs';
 import {
   ACTIVE_STATUSES,
   DEFAULT_MAX_LOG_CHARACTERS,
@@ -26,17 +20,11 @@ import {
   samePath
 } from './pipeline-task/contracts.mjs';
 import {
-  ANALYSIS_RESUME_ACTIONS,
   canonicalSoftwareScriptsRoot,
-  canonicalSoftwareSkillsRegistryPath,
   canonicalProjectRoot,
-  normalizeSoftwareSkillsRegistryPath,
-  resumableAnalysisEpisode,
   resolveRuntimeFile,
-  rootPathFromResolution,
-  unresolvedPendingAssetCount
+  rootPathFromResolution
 } from './pipeline-task/runtime-resolution.mjs';
-import { readCodexRuntimeConfig } from './codex-runtime-config.mjs';
 import {
   projectExecutionChildEnvironment,
   runWithProjectExecutionContext
@@ -47,7 +35,7 @@ import {
 } from './pipeline-task/process-tree.mjs';
 import { assertUpstreamPipelineActionEnabled } from './pipeline-task/upstream-pipeline-gate.mjs';
 
-export { DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH, PIPELINE_TASK_ACTIONS };
+export { PIPELINE_TASK_ACTIONS };
 export { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
 
 const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
@@ -55,14 +43,11 @@ const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
 export function createPipelineTaskRunner({
   resolveProjectRoot,
   materializeProjectRuntime,
-  softwareSkillsRegistryPath = DEFAULT_SOFTWARE_SKILLS_REGISTRY_PATH,
   spawnImpl = nodeSpawn,
   now = () => new Date(),
   createTaskId = () => `task-${randomUUID()}`,
   maxLogCharacters,
   maxRetainedTasks,
-  readRuntimeConfig = readCodexRuntimeConfig,
-  readWorkbenchSnapshot = readWorkbenchSnapshotDefault,
   environment = process.env,
   terminateProcessTree = defaultTerminateProcessTree,
   releaseProjectExecution = async () => {},
@@ -70,14 +55,11 @@ export function createPipelineTaskRunner({
   withProjectExecution = async (_projectId, operation) => operation(),
   withProjectDeletionExecution = async (_projectId, operation) => operation(),
   withApiBatchExecution = async (_projectId, _apiBatchOperation, operation) => operation(),
-  withExternalAssetRegistrationExecution = async (_projectId, operation) => operation(),
-  assertTaskActionEnabled = assertUpstreamPipelineActionEnabled
+  withExternalAssetRegistrationExecution = async (_projectId, operation) => operation()
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof materializeProjectRuntime !== 'function') throw new TypeError('materializeProjectRuntime must be a function');
   if (typeof spawnImpl !== 'function') throw new TypeError('spawnImpl must be a function');
-  if (typeof readRuntimeConfig !== 'function') throw new TypeError('readRuntimeConfig must be a function');
-  if (typeof readWorkbenchSnapshot !== 'function') throw new TypeError('readWorkbenchSnapshot must be a function');
   if (typeof terminateProcessTree !== 'function') throw new TypeError('terminateProcessTree must be a function');
   if (typeof releaseProjectExecution !== 'function' || typeof renewProjectExecution !== 'function'
     || typeof withProjectExecution !== 'function'
@@ -86,13 +68,7 @@ export function createPipelineTaskRunner({
     || typeof withExternalAssetRegistrationExecution !== 'function') {
     throw new TypeError('project execution coordination functions must be functions');
   }
-  if (typeof assertTaskActionEnabled !== 'function') {
-    throw new TypeError('assertTaskActionEnabled must be a function');
-  }
   if (typeof now !== 'function' || typeof createTaskId !== 'function') throw new TypeError('clock and task id factory must be functions');
-  const configuredSoftwareSkillsRegistryPath = normalizeSoftwareSkillsRegistryPath(
-    softwareSkillsRegistryPath
-  );
   const logLimit = boundedInteger(maxLogCharacters, DEFAULT_MAX_LOG_CHARACTERS, 256, 64 * 1024, 'maxLogCharacters');
   const taskLimit = boundedInteger(maxRetainedTasks, DEFAULT_MAX_RETAINED_TASKS, 8, 2048, 'maxRetainedTasks');
   const tasks = new Map();
@@ -262,53 +238,13 @@ export function createPipelineTaskRunner({
         materializedRuntime?.scriptsRoot,
         verifiedRoot
       );
-      const resumeAnalysisEpisode = ANALYSIS_RESUME_ACTIONS.has(task.action)
-        ? await resumableAnalysisEpisode(verifiedRoot)
-        : null;
-      const sequenceSnapshot = requiresSnapshotTaskPlanning(task.action)
-        ? await readWorkbenchSnapshot(verifiedRoot)
-        : null;
-      if (sequenceSnapshot) authorizeSnapshotPlannedTask({ task, snapshot: sequenceSnapshot });
-      const pipelinePhase = sequenceSnapshot?.pipeline?.phase;
-      const analysisStage = Array.isArray(sequenceSnapshot?.pipeline?.stages)
-        ? sequenceSnapshot.pipeline.stages.find((stage) => stage?.id === 'analysis')
-        : null;
-      const resetInterruptedAnalysis = pipelinePhase === 'analysis'
-        && analysisStage?.state === 'active'
-        && !Number.isInteger(resumeAnalysisEpisode);
-      const spec = resolvePipelineActionSpec(task.action, {
-        pipelinePhase,
-        resetInterruptedAnalysis
-      });
-      if (!spec) {
-        throw new PipelineTaskRunnerError(
-          'PIPELINE_NOT_STARTABLE',
-          '当前项目阶段不允许重新启动完整流水线',
-          { status: 409 }
-        );
-      }
-      task.runtimeConfig = spec.requiresSoftwareSkills ? await readRuntimeConfig() : null;
+      const spec = resolvePipelineActionSpec(task.action);
+      task.runtimeConfig = null;
       const runtimeFiles = [];
       for (const segments of spec.requiredFiles) {
         runtimeFiles.push(await resolveRuntimeFile(verifiedRoot, segments, softwareScriptsRoot));
       }
-      const softwareSkillsRegistry = spec.requiresSoftwareSkills
-        ? await canonicalSoftwareSkillsRegistryPath(
-          configuredSoftwareSkillsRegistryPath,
-          verifiedRoot
-        )
-        : null;
-      if (Number.isInteger(resumeAnalysisEpisode)) {
-        appendLog(task, `检测到第 ${resumeAnalysisEpisode} 集分析恢复状态，跳过剧本拆分并继续逐集分析\n`);
-      }
-      const commands = spec.makeCommands(verifiedRoot, runtimeFiles, softwareSkillsRegistry, {
-        workbookEpisodeStart: task.workbookEpisodeStart,
-        workbookEpisodeEnd: task.workbookEpisodeEnd,
-        workbookAssetTypes: task.workbookAssetTypes,
-        runtimeConfig: task.runtimeConfig,
-        resumeAnalysisEpisode,
-        softwareScriptsRoot
-      });
+      const commands = spec.makeCommands(verifiedRoot, runtimeFiles);
       const initialExecutionPhase = commands.find((command) => command.pipelineStage)?.pipelineStage
         ?? pipelinePhaseForTaskAction(task.action);
       if (task.executionLease && initialExecutionPhase) {
@@ -327,15 +263,6 @@ export function createPipelineTaskRunner({
             phase: command.pipelineStage,
             taskId: task.taskId
           });
-        }
-        if (command.checkpoint === 'pending-assets') {
-          const pendingCount = await unresolvedPendingAssetCount(verifiedRoot);
-          if (pendingCount > 0) {
-            appendLog(task, `检测到 ${pendingCount} 项待确认资产；已完成全部单集分析和世界观总览，流水线在资产设定与制表前安全等待人工确认。\n`);
-            prepareFinalization(task, 'paused', null);
-            return;
-          }
-          continue;
         }
         const result = await executeCommand(task, command);
         if (task.pauseRequested) return;
@@ -367,10 +294,8 @@ export function createPipelineTaskRunner({
   };
 
   const startTask = (input, { executionLease = null } = {}) => {
-    const {
-      projectId, action, workbookEpisodeStart, workbookEpisodeEnd, workbookAssetTypes
-    } = assertStartInput(input);
-    assertTaskActionEnabled(action);
+    const { projectId, action } = assertStartInput(input);
+    assertUpstreamPipelineActionEnabled(action);
     if (shuttingDown) {
       throw new PipelineTaskRunnerError('TASK_RUNNER_STOPPING', '软件正在退出，不能启动新任务', { status: 503 });
     }
@@ -389,9 +314,6 @@ export function createPipelineTaskRunner({
       taskId,
       projectId,
       action,
-      workbookEpisodeStart,
-      workbookEpisodeEnd,
-      workbookAssetTypes,
       status: 'queued',
       queuedAt: isoTimestamp(now),
       startedAt: null,

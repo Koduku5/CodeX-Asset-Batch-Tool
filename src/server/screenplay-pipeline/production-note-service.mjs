@@ -74,6 +74,7 @@ export const generateProductionNoteForAsset = async ({
   addProductionNotes,
   readPrompt,
   runProductionNoteTurn,
+  attemptLimit = 6,
   authorizeNewWork = async () => {},
   authorizeCompletion = async () => {},
   commit = async (operation) => {
@@ -103,12 +104,15 @@ export const generateProductionNoteForAsset = async ({
     category: asset.category,
     assetName: asset.assetName,
     scriptSetting: asset.scriptSetting,
+    ...(asset.identityFacts ? { identityFacts: structuredClone(asset.identityFacts) } : {}),
+    ...(asset.relationships ? { relationships: structuredClone(asset.relationships) } : {}),
     genre: genre.trim(),
     content: content.replace(/\r\n?/gu, '\n').trim()
   });
+  if (!Number.isSafeInteger(attemptLimit) || attemptLimit < 1 || attemptLimit > 6) fail('PRODUCTION_NOTE_RETRIES_EXHAUSTED', '制作说明重试额度已耗尽');
   let productionNotes;
   let lastTurnError;
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
+  for (let attempt = 1; attempt <= attemptLimit; attempt += 1) {
     await authorizeNewWork();
     const prompt = await readPrompt();
     await authorizeNewWork();
@@ -124,12 +128,12 @@ export const generateProductionNoteForAsset = async ({
       productionNotes = productionNotesFromResponse(response);
       break;
     } catch (error) {
-      if (error?.outcomeUnknown === true) throw error;
+      if (error?.outcomeUnknown === true || ['SCREENPLAY_RUN_CANCELLED', 'SCREENPLAY_RUN_PAUSED', 'SCREENPLAY_RUN_FENCE_RETIRED', 'SCREENPLAY_RUN_FENCED'].includes(error?.code)) throw error;
       lastTurnError = error;
     }
   }
   if (productionNotes === undefined) {
-    fail('PRODUCTION_NOTE_RETRIES_EXHAUSTED', '制作说明三次独立 turn 均未成功', lastTurnError);
+    fail('PRODUCTION_NOTE_RETRIES_EXHAUSTED', '制作说明重试额度已耗尽，请继续重试或取消', lastTurnError);
   }
   const expectedAsset = structuredClone(asset);
   const saved = await commit(() => addProductionNotes({

@@ -7,6 +7,7 @@ import { preflightSeasonMigration, seasonalAssetId, migrationFiles } from '../sr
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { handleMultiSeasonApiRoute } from '../src/server/routes/api/multi-season-api-routes.mjs';
 import { validateSeasonMigrationPreview } from '../src/ui/services/season-migration-contract.mjs';
+import { HttpError, serviceHttpError, workspaceHttpError, exactRequestKeys } from '../src/server/server-http.mjs';
 
 const put = async (path, value) => { await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, JSON.stringify(value)); };
 async function fixture(t) {
@@ -79,4 +80,22 @@ test('public preview does not acquire a maintenance lease or mutate project file
   assert.equal(validateSeasonMigrationPreview(response.data).projectId, f.project.projectId);
   await f.put('.ka/state/gallery/current-publication.json', { version: 1, phase: 'installing' });
   await assert.rejects(preflightSeasonMigration(f.project, 1), { code: 'SEASON_EXECUTION_PENDING' });
+});
+
+test('public preflight reports actionable migration conflicts without publishing unknown exceptions', async (t) => {
+  const f = await fixture(t);
+  await f.put('cache/screenplay/asset-identity-usage.json', { version: 1, assets: [] });
+  const services = { ensureReady: async () => {},
+    softwareWorkspace: { workspaceRoot: f.project.projectRoot, getProject: async () => f.project },
+    taskRunner: { withProjectIdle: () => assert.fail('preflight must be read only') } };
+  const invoke = () => handleMultiSeasonApiRoute({ request: { method: 'POST' }, response: {},
+    pathname: '/api/multi-season-projects/preflight', services,
+    context: { HttpError, serviceHttpError, workspaceHttpError, exactRequestKeys,
+      requireMethod: () => {}, readJsonBody: async () => ({ projectId: f.project.projectId, seasonNumber: 1 }),
+      sendJson: () => assert.fail('preflight must reject missing identity') } });
+  await assert.rejects(invoke(), (error) => error instanceof HttpError && error.status === 409
+    && error.code === 'SEASON_IDENTITY_UNCONFIRMED' && error.message.includes('请先完成身份确认'));
+  const unknown = Object.assign(new Error('private failure details'), { code: 'SEASON_UNKNOWN', status: 409 });
+  services.softwareWorkspace.getProject = async () => { throw unknown; };
+  await assert.rejects(invoke(), (error) => error === unknown && !(error instanceof HttpError));
 });

@@ -6,6 +6,7 @@ import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 export const GLOBAL_AGENT_SESSION_LIMIT = 12;
 export const GLOBAL_EPISODE_TICKET_LIMIT = GLOBAL_AGENT_SESSION_LIMIT;
 export const DEFAULT_PROJECT_EPISODE_TICKET_LIMIT = 3;
+export const PRODUCTION_NOTE_CONCURRENCY = 3;
 
 export const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 export const AGENT_WORK_KINDS = new Set(['episode', 'merge', 'world', 'production_note']);

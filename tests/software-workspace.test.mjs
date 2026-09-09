@@ -445,6 +445,33 @@ test('customized shared assets gain the independent narrative prompt without rep
   assert.equal(await readFile(target, 'utf8'), 'user customized narrative');
 });
 
+test('image customization does not freeze untouched screenplay rules, while edited Markdown survives upgrades', async t => {
+  const fixture = await createFixture(t);
+  const bundled = join(fixture.packageRoot, 'assets', '剧本资产分析', '候选提取');
+  await mkdir(bundled, { recursive: true });
+  await writeFile(join(bundled, 'characters.md'), 'character v1');
+  await writeFile(join(bundled, 'scenes.md'), 'scene v1');
+  const paths = await fixture.workspace.initialize();
+  const shared = join(paths.sharedAssetsRoot, '剧本资产分析', '候选提取');
+  const customImage = join(paths.sharedAssetsRoot, 'prompts', 'catalog.json');
+  await writeFile(customImage, 'user image settings');
+  const restart = () => createSoftwareWorkspace({ softwareRoot: fixture.softwareRoot,
+    packageRoot: fixture.packageRoot }).initialize();
+  await writeFile(join(bundled, 'characters.md'), 'character v2');
+  await writeFile(join(bundled, 'scenes.md'), 'scene v2');
+  await writeFile(join(bundled, '..', '剧情重要性.md'), 'new importance task');
+  await restart();
+  assert.equal(await readFile(join(shared, 'characters.md'), 'utf8'), 'character v2');
+  assert.equal(await readFile(join(shared, '..', '剧情重要性.md'), 'utf8'), 'new importance task');
+  await writeFile(join(shared, 'characters.md'), 'user character rule');
+  await writeFile(join(bundled, 'characters.md'), 'character v3');
+  await writeFile(join(bundled, 'scenes.md'), 'scene v3');
+  await restart();
+  assert.equal(await readFile(join(shared, 'characters.md'), 'utf8'), 'user character rule');
+  assert.equal(await readFile(join(shared, 'scenes.md'), 'utf8'), 'scene v3');
+  assert.equal(await readFile(customImage, 'utf8'), 'user image settings');
+});
+
 test('runtime materialization keeps one software script root and removes project copies', async (t) => {
   const fixture = await createFixture(t);
   await mkdir(join(fixture.packageRoot, 'scripts', 'pipeline', '__pycache__'));

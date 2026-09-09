@@ -1,9 +1,6 @@
 import { classifyTransientPipelineLockOwner } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 
 const ACTIVE_TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
-const RESUMABLE_PIPELINE_ACTIONS = new Set([
-  'analyze-screenplay', 'build-scoped-workbook', 'run-full-pipeline'
-]);
 const API_BATCH_LOCKS = Object.freeze({
   generate: Object.freeze({ key: 'api_batch', operation: 'generate' }),
   directory_redraw: Object.freeze({ key: 'directory_redraw', operation: 'directory_redraw' })
@@ -96,7 +93,6 @@ const lockBlocks = async (
     && lock.kind === 'image_generation_batch');
 };
 
-export const isResumablePipelineAction = (action) => RESUMABLE_PIPELINE_ACTIONS.has(action);
 
 export async function projectExecutionBlocked({
   mainLock,

@@ -31,6 +31,10 @@ export const turnIdentityIsValid = (value) => exactKeys(value, ['threadId', 'tur
     typeof id === 'string' && id.length > 0 && id.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(id)
   ));
 export const interruptionIsValid = (value) => {
+  if (['dispatch_prevented', 'dispatch_outcome_unknown'].includes(value?.status)) {
+    return exactKeys(value, ['status', 'threadId', 'turnId']) && value.turnId === null
+      && (value.threadId === null || typeof value.threadId === 'string' && value.threadId.length > 0 && value.threadId.length <= 512);
+  }
   if (value?.status === 'interrupt_requested_before_identity') {
     return exactKeys(value, ['status', 'threadId', 'turnId'])
       && value.threadId === null && value.turnId === null;
@@ -45,14 +49,14 @@ export const interruptionIsValid = (value) => {
     && ['completed', 'interrupted', 'failed'].includes(value.turnStatus);
 };
 const exactInterruptionKey = ({ status, threadId, turnId }) => (
-  status === 'interrupt_requested_before_identity' ? null : `${threadId}\0${turnId}`
+  threadId === null ? null : `${threadId}\0${turnId}`
 );
 const nonTerminalInterruptionStrength = ({ status }) => (
   status === 'outcome_unknown' ? 2 : 1
 );
 const mergeExactInterruption = (current, candidate) => {
   if (sameJson(current, candidate)) return current;
-  if (current.status === 'terminal_reconciled') {
+  if (['terminal_reconciled', 'dispatch_prevented'].includes(current.status)) {
     if (candidate.status === 'terminal_reconciled'
       && current.turnStatus !== candidate.turnStatus) {
       fail(
@@ -62,7 +66,7 @@ const mergeExactInterruption = (current, candidate) => {
     }
     return current;
   }
-  if (candidate.status === 'terminal_reconciled') return structuredClone(candidate);
+  if (['terminal_reconciled', 'dispatch_prevented'].includes(candidate.status)) return structuredClone(candidate);
   return nonTerminalInterruptionStrength(candidate) > nonTerminalInterruptionStrength(current)
     ? structuredClone(candidate)
     : current;
@@ -104,7 +108,9 @@ export const mergeCancelInterruptions = (current, candidates) => {
       merged[existingIndex] = mergeExactInterruption(merged[existingIndex], result);
     }
   }
-  return merged;
+  return merged.filter(result => !(result.status === 'dispatch_outcome_unknown' && result.threadId !== null
+    && candidates.some(candidate => candidate.threadId === result.threadId && candidate.status === 'terminal_reconciled')
+    && candidates.filter(candidate => candidate.threadId === result.threadId).every(candidate => candidate.status === 'terminal_reconciled')));
 };
 export const completionIsValid = (value) => exactKeys(value, [
   'assetCount', 'formalAssetsSha256', 'workbookSha256', 'worldOverviewSha256'

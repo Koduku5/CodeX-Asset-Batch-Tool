@@ -9,6 +9,7 @@ import {
   PromptPresetContext,
   type PromptPresetContextValue,
 } from "@/features/prompt-studio/presets/prompt-preset-context"
+import { PresetPersistenceBanner } from "@/features/prompt-studio/presets/preset-persistence-banner"
 import { usePromptPresetState } from "@/features/prompt-studio/presets/use-prompt-preset-state"
 import type { FileSelectionRequest, Notify } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
@@ -110,28 +111,8 @@ export function PromptStudioDrawer({
         tabIndex={-1}
         className={cn("studio-control-theme flex min-w-0 flex-col overflow-visible bg-background outline-none", className)}
       >
-        {persistenceStatus.kind !== "saved" && (
-          <div
-            role={persistenceStatus.kind === "error" || persistenceStatus.kind === "recovery-error" ? "alert" : "status"}
-            aria-live="polite"
-            className={cn(
-              "flex shrink-0 items-center justify-between gap-3 border-b px-5 py-2 text-xs",
-              persistenceStatus.kind === "error" || persistenceStatus.kind === "recovery-error"
-                ? "border-destructive/30 bg-destructive/5 text-destructive"
-                : "bg-muted/40 text-muted-foreground",
-            )}
-          >
-            <span className="min-w-0 flex-1">{persistenceStatus.message}</span>
-            {(persistenceStatus.kind === "error" || persistenceStatus.kind === "recovery-error") && (
-              <div className="flex shrink-0 items-center gap-2">
-                <Button variant="outline" size="sm" onClick={retryPersistence}>重试</Button>
-                {persistenceStatus.kind === "recovery-error" && (
-                  <Button size="sm" onClick={recoverPersistenceWithCurrentState}>用当前状态恢复</Button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+        <PresetPersistenceBanner persistenceStatus={persistenceStatus}
+          retryPersistence={retryPersistence} recoverPersistenceWithCurrentState={recoverPersistenceWithCurrentState} />
         <Tabs value={normalizedTab} onValueChange={selectTab} className="relative min-h-0 flex-1 gap-0 overflow-visible">
           <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex min-w-0 items-start justify-center px-4">
             <Button variant="outline" size="sm" className="prompt-return-monitor pointer-events-auto absolute left-3 top-1" onClick={onClose}><ArrowLeft />返回监听</Button>

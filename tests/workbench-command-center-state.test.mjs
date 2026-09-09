@@ -383,7 +383,7 @@ test('screenplay UI restores the six stage cards and routes them to the dedicate
   assert.doesNotMatch(app, /upstreamStagesAvailable/u);
   assert.match(app, /<ScreenplayPipelinePanel[\s\S]*headless/u);
   assert.match(app, /batch=\{screenplayRuntime\.displayedBatch\}/u);
-  assert.match(screenplayRuntime, /currentBatch\.phase === "idle" && progress/u);
+  assert.match(screenplayRuntime, /selectCurrentBatchPresentation\(\{ generation: currentBatch, screenplay: progress \}\)/u);
   assert.match(screenplayRuntime, /controlsActive = available && currentBatch\.phase === "idle"/u);
   assert.match(app, /screenplayTaskControl: screenplayRuntime\.controlsActive \?/u);
   assert.doesNotMatch(app, /deliveryComplete=/u);
@@ -432,7 +432,6 @@ test('screenplay pipeline controller keeps the six cards intact and opens review
   assert.match(source, /if \(headless\) return \(/u);
   assert.match(source, /onProgressChange/u);
   assert.match(source, /等待人工审核/u);
-  assert.match(source, /cases\.length > 0 && !reviewDialogOpen/u);
   assert.match(source, /fixed top-4 left-1\/2/u);
   assert.match(source, /<Dialog open=\{reviewDialogOpen\}/u);
   assert.match(source, /人工审核归并结果/u);

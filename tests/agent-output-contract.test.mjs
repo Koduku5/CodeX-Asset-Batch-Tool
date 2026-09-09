@@ -6,7 +6,6 @@ import { classificationModelOutput, referenceModelOutput } from '../src/server/p
 import { episodeCandidateOutputSchema } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 import { mergeAgentOutputSchema } from '../src/server/screenplay-pipeline/first-merge-contracts.mjs';
 import { createScreenplayCodexTurnPorts } from '../src/server/screenplay-codex-turn-ports.mjs';
-import { runAssetExtractionAction } from '../src/server/codex-agent/asset-extraction-action.mjs';
 
 test('candidate answer binds to its dispatched episode; a forged binding cannot reach the result', () => {
   const schema = episodeCandidateOutputSchema({
@@ -23,7 +22,6 @@ test('candidate answer binds to its dispatched episode; a forged binding cannot 
   assert.deepEqual(output.project(result), { entities: [] });
   assert.ok(schema.properties.episodeIndex, 'the durable schema is unchanged');
 });
-
 test('merge bindings are restored per operation while candidate selection remains model-owned', () => {
   const invocation = { inputFingerprint: 'a'.repeat(64), rules: { fingerprint: 'b'.repeat(64) } };
   const schema = mergeAgentOutputSchema({ invocation,
@@ -81,51 +79,25 @@ test('wire metadata projection does not strip same-named semantic fields or unio
 });
 
 test('the real screenplay port sends only semantic fields and returns the bound durable answer', async () => {
+  const turn = { id: 'turn-1', status: 'completed', items: [{ type: 'agentMessage', text: '{"entities":[]}' }] };
+  const client = {
+    startThread: async () => ({ thread: { id: 'thread-1' } }),
+    startTurn: async ({ outputSchema }) => {
+      assert.deepEqual(Object.keys(outputSchema.properties), ['entities']);
+      return { turn };
+    },
+    readThread: async () => ({ thread: { id: 'thread-1', turns: [turn] } }),
+    subscribeNotifications: () => () => {}
+  };
   const ports = createScreenplayCodexTurnPorts({
-    createCodex: async () => ({ startThread: () => ({
-      runStreamed: async (_, { outputSchema }) => {
-        assert.deepEqual(Object.keys(outputSchema.properties), ['entities']);
-        return { events: (async function* () {
-          yield { type: 'thread.started', thread_id: 'thread-1' };
-          yield { type: 'item.completed', item: { type: 'agent_message', text: '{"entities":[]}' } };
-          yield { type: 'turn.completed' };
-        })() };
-      }
-    }) }),
-    readRuntimeConfig: async () => ({}), resolveTurnId: async () => 'turn-1',
+    withAppServerClient: operation => operation(client),
+    readRuntimeConfig: async () => ({}),
     workingDirectory: process.cwd()
   });
-  const identity = { episodeIndex: 30, category: 'characters', sourceFingerprint: 'a'.repeat(64) };
-  const result = await ports.runCategoryTurn({
+  const identity = { episodeIndex: 30, category: 'people', sourceFingerprint: 'a'.repeat(64) };
+  const result = await ports.runMergeTurn({
     ...identity, episode: { text: '本集原文' }, prompt: '提取角色',
-    outputSchema: episodeCandidateOutputSchema({ ...identity, version: 8 })
+    outputSchema: episodeCandidateOutputSchema({ ...identity, version: 12 })
   });
-  assert.deepEqual(result.output, { ...identity, entities: [] });
-});
-
-test('extraction dispatch binds packet metadata before committing, without sending it as output fields', async () => {
-  const schema = { type: 'object', additionalProperties: false,
-    required: ['v', 'k', 'p', 'h'], properties: {
-      v: { type: 'integer', enum: [3] }, k: { type: 'string', enum: ['observation_delta_v3'] },
-      p: { type: 'string' }, h: { type: 'array', items: { type: 'string' } }
-    } };
-  let committed;
-  await runAssetExtractionAction({
-    projectRoot: process.cwd(), softwareSkills: { skillsRoot: process.cwd() },
-    concurrency: 1, codex: {}, resetIdleTimer() {}, emitProgress() {},
-    verifySkills: async () => {}, signal: null,
-    runThread: async ({ sdkOutputSchema }) => {
-      assert.deepEqual(Object.keys(sdkOutputSchema.properties), ['h']);
-      return '{"h":[]}';
-    },
-    runAssetEngine: async ({ command, stage, payload }) => {
-      if (command === 'inputs') return { ok: true, stage, items: stage === 'observation' ? [{
-        itemId: 'packet-1', inputSha256: 'a'.repeat(64), status: 'PENDING', prompt: '提取本包',
-        outputSchema: schema, sdkOutputSchema: schema, outputBindings: { p: 'packet-1' }
-      }] : [] };
-      if (command === 'commit') committed = payload;
-      return { ok: true, stage, episodes: 1, assets: {}, runId: 'run-1' };
-    }
-  });
-  assert.deepEqual(committed.receipt, { v: 3, k: 'observation_delta_v3', p: 'packet-1', h: [] });
+  assert.deepEqual(result, { ...identity, entities: [] });
 });

@@ -17,6 +17,8 @@ const PIPELINE_COMMANDS = Object.freeze({
   schedule: Object.freeze({ suffix: '/schedule', method: 'POST', label: '运行候选提取与逐块归并' }),
   pause: Object.freeze({ suffix: '/pause', method: 'POST', label: '暂停剧本流水线' }),
   continue: Object.freeze({ suffix: '/continue', method: 'POST', label: '继续剧本流水线' }),
+  retryMerge: Object.freeze({ suffix: '/retry-merge', method: 'POST', label: '重试已阻塞归并' }),
+  retryExtraction: Object.freeze({ suffix: '/retry-extraction', method: 'POST', label: '继续重试失败的候选提取' }),
   cancel: Object.freeze({ suffix: '', method: 'DELETE', label: '取消剧本流水线' }),
   recover: Object.freeze({ suffix: '/recover', method: 'POST', label: '恢复剧本流水线' }),
   review: Object.freeze({ suffix: '/review', method: 'POST', label: '读取人工审核' }),

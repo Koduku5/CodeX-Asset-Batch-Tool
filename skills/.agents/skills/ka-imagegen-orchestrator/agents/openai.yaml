@@ -1,7 +1,0 @@
-interface:
-  display_name: "KA 内置出图调度"
-  short_description: "用本地票据监督并发内置出图任务"
-  default_prompt: "使用 $ka-imagegen-orchestrator 接管软件生成的内置出图调度票据。"
-
-policy:
-  allow_implicit_invocation: false

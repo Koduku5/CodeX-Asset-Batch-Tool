@@ -1,5 +1,6 @@
 import { fail } from './contracts.mjs';
 import { extractEpisodeCandidates } from './episode-candidate-extraction.mjs';
+import { assertEpisodeQueueOpen, episodeHasUnresolvedFailure } from './episode-failure-gate.mjs';
 import { readEpisodeExtractionStates, withEpisodeExtractionClaim } from './episode-extraction-state.mjs';
 import { readMergeBlocks } from './first-merge-block-state.mjs';
 import { acquireProjectMergeClaim } from './merge-lock-execution.mjs';
@@ -25,8 +26,10 @@ import {
   withScreenplaySchedulerOwner
 } from './scheduler-state.mjs';
 import { createSchedulerMergeReadiness } from './scheduler-merge-readiness.mjs';
+import { createSchedulerRequestQueue } from './scheduler-request-queue.mjs';
 import {
   createEpisodeChanges,
+  createProjectRunControl,
   PROJECT_LOCAL_EXIT_CODES,
   scheduledEpisodeOperationId
 } from './scheduler-coordinator-support.mjs';
@@ -35,43 +38,13 @@ export const createScreenplaySchedulerCoordinator = ({
   workspace,
   openProjectSession,
   runEpisodeSession,
-  runCategoryTurn,
-  reconcileCategoryTurn,
   runMergeBlock,
   partitionMaybeFault = null
 }) => {
   const activeProjectRuns = new Map();
   const retiredProjectAdmissions = new Map();
   const registerProjectRun = (projectId, session, signal) => {
-    let closePromise = null;
-    const idleWaiters = new Set();
-    const control = {
-      projectId,
-      session,
-      stopped: false,
-      active: new Set(),
-      signal,
-      close() {
-        closePromise ??= session.close();
-        return closePromise;
-      }
-    };
-    control.track = (promise) => {
-      control.active.add(promise);
-      promise.finally(() => {
-        control.active.delete(promise);
-        if (control.active.size === 0) {
-          for (const resolve of idleWaiters) resolve();
-          idleWaiters.clear();
-        }
-      }).catch(() => undefined);
-      return promise;
-    };
-    control.waitForIdle = async () => {
-      while (control.active.size > 0) {
-        await new Promise((resolve) => { idleWaiters.add(resolve); });
-      }
-    };
+    const control = createProjectRunControl(projectId, session, signal);
     const controls = activeProjectRuns.get(projectId) ?? new Set();
     controls.add(control);
     activeProjectRuns.set(projectId, controls);
@@ -157,6 +130,7 @@ export const createScreenplaySchedulerCoordinator = ({
           const { project: sourceProject, document } = project.session.context;
           const blocks = await readMergeBlocks(sourceProject.projectRoot, document);
           await assertScreenplayRunWritable(sourceProject.projectRoot, document, blocks);
+          if (ticket.state === null) await assertEpisodeQueueOpen(sourceProject.projectRoot, document, ticket.episodeIndex);
         }
       }, async () => {
         const { project: sourceProject, document } = project.session.context;
@@ -180,12 +154,11 @@ export const createScreenplaySchedulerCoordinator = ({
               episodeIndex: ticket.episodeIndex,
               operationId,
               runEpisodeSession,
-              runCategoryTurn,
-              reconcileCategoryTurn,
               recoverOnly: ticket.state !== null,
-              authorizeCategoryAttempt: () => assertScreenplayCallActive(
-                sourceProject.projectRoot, document, blocks, admission, { newWork: true }
-              ),
+              authorizeCategoryAttempt: async ({ startingEpisode }) => {
+                await assertScreenplayCallActive(sourceProject.projectRoot, document, blocks, admission, { newWork: true });
+                if (startingEpisode) await assertEpisodeQueueOpen(sourceProject.projectRoot, document, ticket.episodeIndex);
+              },
               authorizeCompletion: () => assertScreenplayCallActive(
                 sourceProject.projectRoot, document, blocks, admission
               ),
@@ -199,9 +172,10 @@ export const createScreenplaySchedulerCoordinator = ({
           )
         );
       });
-      promise = project.control.track(promise).catch((error) => (
-        handleProjectExit(project.control, error)
-      )).finally(() => {
+      promise = project.control.track(promise).catch((error) => {
+        if (error?.code === 'EPISODE_QUEUE_BLOCKED') { project.pending.unshift(ticket); return null; }
+        return handleProjectExit(project.control, error);
+      }).finally(() => {
         project.active -= 1;
         project.session.activeEpisodes.delete(ticket.episodeIndex);
         active.delete(promise);
@@ -213,9 +187,20 @@ export const createScreenplaySchedulerCoordinator = ({
     while (projects.some(({ pending, control }) => !control.stopped && pending.length > 0)
       || active.size > 0) {
       while (active.size < GLOBAL_EPISODE_TICKET_LIMIT) {
+        for (const entry of projects.filter(entry => !entry.control.stopped && entry.pending.length > 0)) {
+          const { project: sourceProject, document } = entry.session.context;
+          const states = await readEpisodeExtractionStates(sourceProject.projectRoot, document);
+          const unresolved = states.some(episodeHasUnresolvedFailure);
+          entry.nextTicket = entry.pending.findIndex(ticket => {
+            const current = states.find(state => state.episodeIndex === ticket.episodeIndex);
+            ticket.state = current ?? null;
+            return !unresolved || current?.session?.parentThreadId || episodeHasUnresolvedFailure(current);
+          });
+        }
         const project = projects.filter((entry) => (
           !entry.control.stopped
           && entry.pending.length > 0
+          && entry.nextTicket >= 0
           && entry.active < entry.episodeTicketLimit
         )).sort((left, right) => (
           left.episodeLastGrantedSequence - right.episodeLastGrantedSequence
@@ -225,7 +210,7 @@ export const createScreenplaySchedulerCoordinator = ({
         if (!project) break;
         launchSequence += 1;
         project.episodeLastGrantedSequence = launchSequence;
-        launch(project, project.pending.shift());
+        launch(project, project.pending.splice(project.nextTicket, 1)[0]);
       }
       if (active.size > 0) {
         try {
@@ -235,7 +220,7 @@ export const createScreenplaySchedulerCoordinator = ({
           await Promise.allSettled(active);
           break;
         }
-      }
+      } else break;
     }
     if (failure) throw failure;
     return Object.freeze({ maximumActiveEpisodes });
@@ -303,7 +288,7 @@ export const createScreenplaySchedulerCoordinator = ({
             blockId: ready.blockId,
             operationId,
             expectedPredecessor: ready.predecessor,
-            expectedRunFence: ready.runFence,
+            expectedRunFence: admission.runFence,
             runFence: admission.runFence,
             authorizeCompletion: () => assertScreenplayCallActive(
               sourceProject.projectRoot, document, blocks, admission
@@ -393,7 +378,7 @@ export const createScreenplaySchedulerCoordinator = ({
     return Object.freeze({ maximumActiveMerges });
   };
 
-  const run = async ({ projectId = null, operationId }) => withScreenplaySchedulerOwner(
+  const executeRun = async ({ projectId = null, operationId }) => withScreenplaySchedulerOwner(
     workspace.workspaceRoot,
     operationId,
     async () => {
@@ -518,6 +503,7 @@ export const createScreenplaySchedulerCoordinator = ({
     }
   );
 
+  const requests = createSchedulerRequestQueue(executeRun);
   const quiesceProject = async (projectId) => {
     const state = await readScreenplaySchedulerState(workspace.workspaceRoot);
     const admitted = state.projects.find((project) => project.projectId === projectId);
@@ -538,5 +524,5 @@ export const createScreenplaySchedulerCoordinator = ({
     return Object.freeze({ projectId, quiesced: true });
   };
 
-  return Object.freeze({ quiesceProject, run, syncMergeReadiness });
+  return Object.freeze({ quiesceProject, run: requests.run, queuedFor: requests.queuedFor, syncMergeReadiness });
 };

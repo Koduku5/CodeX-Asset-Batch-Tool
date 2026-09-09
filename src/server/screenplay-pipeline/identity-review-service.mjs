@@ -18,10 +18,10 @@ import { exactKeys, MERGE_REVIEW_REASONS, sameJson } from './first-merge-contrac
 import { assertPartitionChainForPlan } from './merge-block-runner.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
-import { readProductionContent } from '../production-workbench-storage.mjs';
+import { assertDistinctReviewNames, assertReviewIsMutable } from './identity-review-guards.mjs';
 import { withIdentityReviewOwner } from './merge-lock-execution.mjs';
 import { readSeriesNumberingContext } from './series-run.mjs';
-import { applyReviewRelationshipCommand, assertReuseWritable, detachReviewEntity } from './identity-review-relations.mjs';
+import { applyReviewRelationshipCommand, assertReuseWritable, detachReviewEntity, reviewAnchorMatchesCategory } from './identity-review-relations.mjs';
 import { readReviewSeriesSource, assertReviewSeriesIdentity } from './identity-review-series-source.mjs';
 
 const ALL_REVIEW_CONFLICT_TYPES = MERGE_REVIEW_REASONS;
@@ -93,6 +93,7 @@ const unresolvedCases = (partition, candidateById) => {
     }
     return {
       caseId: `review-${group.groupId}`,
+      ...(group.reviewRationale ? { reviewRationale: group.reviewRationale } : {}),
       category: group.category,
       candidateIds: [...group.candidateIds],
       conflictTypes: conflictTypes.sort((left, right) => (
@@ -182,7 +183,7 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
   if (exactKeys(command, ['draftAssetId', 'identity', 'type']) && command.type === 'set_identity') {
     const asset = requireAsset(assets, command.draftAssetId);
     if (!validAssetIdentity(command.identity)
-      || !canAssignCandidateCategory(candidateById.get(command.identity.identityCandidateId), asset.category)
+      || !reviewAnchorMatchesCategory(assets, candidateById, command.identity.identityCandidateId, asset.category)
       || !compatibleActorSubjects([candidateById.get(command.identity.identityCandidateId),
         ...asset.candidateIds.map((id) => candidateById.get(id))])) {
       fail('IDENTITY_REVIEW_COMMAND_INVALID', '实体或视觉归属无效');
@@ -228,11 +229,18 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
   } else if (exactKeys(command, ['category', 'draftAssetId', 'type'])
     && command.type === 'change_category') {
     const asset = requireAsset(assets, command.draftAssetId);
-    assertReuseWritable(asset);
+    // Confirming the existing category never changes a reused definition.
+    if (asset.category !== command.category) assertReuseWritable(asset);
     if (!EPISODE_CANDIDATE_CATEGORIES.includes(command.category)) {
       fail('IDENTITY_REVIEW_COMMAND_INVALID', '视觉资产类别无效');
     }
+    if (asset.category !== command.category && asset.identity) {
+      const pending = asset.identity.decision === 'pending' || Boolean(asset.identity.entityId);
+      detachReviewEntity(assets, asset);
+      if (pending) asset.identity.decision = 'pending';
+    }
     asset.category = command.category;
+    asset.importanceStale = true;
     touchedCandidateIds = [...asset.candidateIds];
     resolvedConflictTypes = ['category'];
   } else if (exactKeys(command, ['assetName', 'draftAssetIds', 'type'])
@@ -316,18 +324,6 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
     fail('IDENTITY_REVIEW_COMMAND_INVALID', '审核公共命令结构或类型无效');
   }
   return { assets, deletedCandidateIds, touchedCandidateIds, resolvedConflictTypes };
-};
-
-const assertReviewIsMutable = async (projectRoot, document) => {
-  if (await new IdentitySealStore(projectRoot).readCurrent() !== null) {
-    fail('IDENTITY_REVIEW_ALREADY_SEALED', '正式视觉资产身份已经封存，draft 不得继续修改');
-  }
-  const content = await readProductionContent(projectRoot);
-  if (content?.authority === `screenplay:${document.sourceFingerprint}`
-    && (content.job?.status === 'running' || content.job?.outcomeUnknown
-      || ['publishing', 'failed'].includes(content.lock?.state))) {
-    fail('PRODUCTION_CONTENT_BUSY', '制作内容正在生成或等待原任务核对，结束后可继续修改资产关系');
-  }
 };
 
 export const startIdentityReview = async ({ projectRoot, document, maybeFault }) => {
@@ -487,6 +483,7 @@ export const sealIdentityReviewUnderOwner = async ({
   if (remainingCases.length > 0 || pendingBindings(source, authority.partition, authority.candidateById).length > 0) {
     fail('IDENTITY_REVIEW_UNRESOLVED', '仍有未解决的身份、视觉形态、制作资格、类别或名称冲突');
   }
+  assertDistinctReviewNames(source.assets);
   const numbering = project ? await readSeriesNumberingContext(project) : {};
   const sourcePlan = source.assets.map((asset, offset) => {
     const candidates = asset.candidateIds.map((candidateId) => authority.candidateById.get(candidateId));

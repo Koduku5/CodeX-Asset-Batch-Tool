@@ -68,7 +68,7 @@ const assertInitializeResponse = (value, expectedCodexHome, platform) => {
     throw new TypeError('initialize response does not match the App Server v2 contract');
   }
   if (!samePath(value.codexHome, expectedCodexHome, platform)) {
-    throw new TypeError('App Server CODEX_HOME does not match the discovered Desktop identity');
+    throw new TypeError('App Server CODEX_HOME does not match the configured runtime directory');
   }
 };
 

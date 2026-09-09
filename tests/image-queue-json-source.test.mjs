@@ -34,6 +34,7 @@ import {
   makeImageQueueScopeCandidates
 } from '../engine/scripts/lib/image_queue_item_builder.mjs';
 import { selectLazyClassificationScope } from '../src/server/prompt-branch-classification/lazy-scope.mjs';
+import { lockExternalTestProduction } from './fixtures/lock-external-production.mjs';
 
 const run = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -189,6 +190,7 @@ test('image queue reads the current formal asset fields without treating Excel a
       ]))
     ]);
 
+    await lockExternalTestProduction({ projectId: 'json-queue', projectRoot: project });
     const templates = Object.fromEntries(sheets.map((sheet) => [sheet, `${sheet}固定模板`]));
     const queueEnvironment = {
       ...process.env,
@@ -513,6 +515,9 @@ test('image queue reads the current formal asset fields without treating Excel a
     await writeJson(storage.imageQueue, candidateQueue);
 
     await writeJson(storage.formalAssets, createCurrentFormalAssetsDocument([]));
+    // This final case is an internal empty catalog; a zero-row external import
+    // is intentionally not eligible for the user-facing publication lock.
+    await rm(storage.externalAssetRegistration);
     await run(process.execPath, [queueBuilder, project, '--api-prompts-env'], {
       env: queueEnvironment,
       windowsHide: true

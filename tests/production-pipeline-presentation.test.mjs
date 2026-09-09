@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PIPELINE_STAGE_DESCRIPTORS } from '../src/shared/pipeline-stage-descriptors.mjs';
-import { productionPipelineStages, stageInteractionDisabled, stageOpensProductionWorkbench } from '../src/ui/features/workbench/production-pipeline-presentation.mjs';
+import * as presentation from '../src/ui/features/workbench/production-pipeline-presentation.mjs';
+const { productionPipelineStages, stageInteractionDisabled, stageOpensProductionWorkbench } = presentation;
 
 const stages = PIPELINE_STAGE_DESCRIPTORS.map((stage) => ({ ...stage, state: 'complete' }));
 const externalStages = stages.map((stage) => ({ ...stage, state: stage.externalRegistrationState ?? stage.state }));
@@ -53,4 +54,99 @@ test('external source skips extraction but describes table checks without claimi
   assert.equal(review(shown).label, '核验');
   assert.equal(shown[1].label, '资产提取与消解');
   assert.equal(shown[3].label, '制作说明');
+});
+
+test('monitor uses current review groups and follows background content generation through lock', () => {
+  const draft = data('idle', 'draft');
+  draft.production.progress = { total: 91, completed: 37, failed: 0 };
+  draft.review = { sourceRevision: { revisionId: 'current' }, cases: [{ caseId: 'remaining' }] };
+  draft.production.phase = 'review';
+  let shown = presentation.productionCurrentBatch(draft);
+  assert.match(shown.message, /1.*待确认/u);
+  draft.review.cases = [];
+  draft.production.phase = 'generating';
+  shown = presentation.productionCurrentBatch(draft);
+  assert.equal(shown.state, 'running');
+  assert.equal(shown.completed, 37);
+  assert.deepEqual(shown.progress, { mode: 'determinate', done: 37, total: 91, percent: 41 });
+  draft.production.phase = 'editing';
+  draft.production.progress = { total: 91, completed: 91, failed: 0 };
+  assert.equal(presentation.productionCurrentBatch(draft).statusLabel, '待锁定');
+  draft.production.lock.state = 'failed';
+  draft.production.lock.error = '导出目录不可写';
+  assert.match(presentation.productionCurrentBatch(draft).message, /导出目录不可写/u);
+  draft.production.lock.state = 'published';
+  assert.equal(presentation.productionCurrentBatch(draft).state, 'complete');
+  assert.equal(presentation.productionCurrentBatch(null), null);
+  assert.equal(presentation.productionCurrentBatch(data('idle', 'external')), null);
+});
+
+test('active screenplay analysis owns the monitor title even when an older review is published', () => {
+  const old = data('published', 'draft');
+  old.review = { sourceRevision: { revisionId: 'old' }, cases: [] };
+  const status = { run: { lifecycle: 'running', activeCalls: [
+    { kind: 'episode', key: '2' }, { kind: 'episode', key: '3' }
+  ] }, episodes: [{ episodeIndex: 1 }, { episodeIndex: 2 }, { episodeIndex: 3 }, { episodeIndex: 4 }] };
+  assert.equal(presentation.analysisCurrentBatch(status).label, '正在提取第 2 至第 3 集候选');
+  assert.equal(presentation.productionCurrentBatch(old).state, 'complete');
+  status.run.activeCalls = [{ kind: 'merge', key: 'block-001' }];
+  assert.equal(presentation.analysisCurrentBatch(status).label, '正在消解');
+  status.analysisProgress = { phase: 'importance', state: 'running' };
+  assert.equal(presentation.analysisCurrentBatch(status).label, '评估重要性中');
+  status.run.lifecycle = 'cancelled';
+  assert.equal(presentation.analysisCurrentBatch(status).state, 'cancelled');
+  assert.equal(presentation.analysisCurrentBatch({ run: { lifecycle: 'completed', activeCalls: [] } }), null);
+  const shown = productionPipelineStages([{ id: 'analysis', state: 'active', label: '资产提取与消解' }], old);
+  assert.equal(shown[0].state, 'active');
+});
+
+test('active screenplay analysis remains visible above an older completed generation batch', async () => {
+  const { deriveCurrentBatchPresentation, selectCurrentBatchPresentation } = await import('../src/ui/services/current-batch-presentation.mjs');
+  const generation = deriveCurrentBatchPresentation({
+    activeTask: null,
+    run: { phase: 'completed', counts: { selected: 90, completed: 90, failed: 0 } },
+  });
+  const status = {
+    run: { lifecycle: 'running', activeCalls: [{ kind: 'episode', key: '3' }] },
+    episodes: [{ episodeIndex: 1 }, { episodeIndex: 2 }, { episodeIndex: 3 }],
+  };
+  const analysis = presentation.analysisCurrentBatch(status);
+  assert.equal(analysis.source, 'screenplay-analysis');
+  assert.equal(selectCurrentBatchPresentation({ generation, screenplay: analysis }), analysis);
+
+  status.run.activeCalls = [];
+  status.run.lifecycle = 'running';
+  const waiting = presentation.analysisCurrentBatch(status);
+  assert.equal(waiting.label, '等待分析调度');
+  assert.equal(selectCurrentBatchPresentation({ generation, screenplay: waiting }), waiting);
+
+  status.episodeExtractions = [{ status: 'waiting_user_disposition', lastFailure: { message: '重试预算已耗尽' } }];
+  const failed = presentation.analysisCurrentBatch(status);
+  assert.equal(failed.state, 'failed');
+  assert.equal(selectCurrentBatchPresentation({ generation, screenplay: failed }), failed);
+});
+
+test('unresolved episode outcomes show the real failure and require reconciliation instead of claiming idle or completed', () => {
+  const status = { run: { lifecycle: 'running', activeCalls: [] }, episodeExtractions: [{
+    status: 'reconciling_outcome', lastFailure: { code: 'APP_SERVER_RPC_ERROR', message: '会话记录暂不可读' }
+  }] };
+  const uncertain = presentation.analysisCurrentBatch(status);
+  assert.equal(uncertain.state, 'failed');
+  assert.match(uncertain.label, /核对/u);
+  assert.equal(uncertain.message, '会话记录暂不可读');
+  status.episodeExtractions[0].status = 'waiting_user_disposition';
+  assert.equal(presentation.analysisCurrentBatch(status).message, '会话记录暂不可读');
+});
+
+test('a previous verified publication cannot disable controls for the current unfinished analysis', async () => {
+  const { deriveScreenplayDeliveryStatus } = await import('../src/ui/features/workbench/screenplay-delivery-status.mjs');
+  const status = { run: { lifecycle: 'running', activeCalls: [{ kind: 'episode', key: '1' }] },
+    mergeBlocks: [{ status: 'waiting_members' }], productionPublication: { state: 'published', verified: true } };
+  const delivery = deriveScreenplayDeliveryStatus(status, true);
+  assert.equal(delivery.analysisOwnsControls, true);
+  assert.equal(delivery.deliveryFinished, false);
+  assert.equal(delivery.completionRecoveryRequired, false);
+  status.run.lifecycle = 'cancelled';
+  status.run.cancellationPending = true;
+  assert.equal(presentation.analysisCurrentBatch(status).label, '正在取消分析');
 });

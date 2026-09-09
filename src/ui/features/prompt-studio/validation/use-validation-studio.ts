@@ -6,6 +6,7 @@ import { promptCatalogAdapter } from "@/features/prompt-studio/prompt-studio-ada
 import type { JsonRecord, Notify } from "@/lib/app-types"
 import { safeMessage } from "@/lib/error-message"
 import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
+import { loadValidationImagePreview } from "@/services/validation-image-preview.mjs"
 
 export function useValidationStudio(notify: Notify) {
   const [style, setStyle] = React.useState("cg")
@@ -18,6 +19,8 @@ export function useValidationStudio(notify: Notify) {
   const [testImage, setTestImage] = React.useState<{ url: string; name: string } | null>(null)
   const [testStatus, setTestStatus] = React.useState("先完成解析，再点击出图测试")
   const validationGate = React.useRef(createLatestRequestGate())
+  const imageGate = React.useRef(createLatestRequestGate())
+  React.useEffect(() => () => imageGate.current.invalidate(), [])
 
   React.useEffect(() => () => {
     if (testImage?.url) URL.revokeObjectURL(testImage.url)
@@ -25,6 +28,7 @@ export function useValidationStudio(notify: Notify) {
 
   React.useEffect(() => {
     validationGate.current.invalidate()
+    imageGate.current.invalidate()
     setResult(null)
     setTestImage(null)
     setLoading(false)
@@ -37,6 +41,7 @@ export function useValidationStudio(notify: Notify) {
       return
     }
     const token = validationGate.current.begin()
+    imageGate.current.invalidate()
     const requested = { style, asset, referenceMode, productionNotes }
     setLoading(true)
     setTestImage(null)
@@ -83,17 +88,22 @@ export function useValidationStudio(notify: Notify) {
     }
   }
 
-  const receiveTestImage = (file: File) => {
+  const receiveTestImage = async (file: File) => {
+    const token = imageGate.current.begin()
     if (!file.type.startsWith("image/")) {
       notify("图片返回窗口只接受图片文件", "warning")
       return
     }
-    const url = URL.createObjectURL(file)
-    setTestImage((current) => {
-      if (current?.url) URL.revokeObjectURL(current.url)
-      return { url, name: file.name }
-    })
-    setTestStatus(`已收到测试图：${file.name}`)
+    try {
+      const preview = await loadValidationImagePreview(file) as { url: string; name: string }
+      if (!imageGate.current.isCurrent(token)) { URL.revokeObjectURL(preview.url); return }
+      setTestImage(preview)
+      setTestStatus(`已收到测试图：${file.name}`)
+    } catch (error) {
+      if (!imageGate.current.isCurrent(token)) return
+      setTestStatus("图片读取失败，已有预览保持不变")
+      notify(safeMessage(error, "图片读取失败"), "error")
+    }
   }
 
   return {

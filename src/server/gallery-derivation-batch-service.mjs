@@ -136,7 +136,10 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
         return { sourceLabel: item.sourceLabel, targetLabel: item.targetLabel, status,
           sourceImageId: item.selectedImageId, imageId: item.frozen?.imageId ?? null,
           targetStyleId: item.frozen?.imageOwner.galleryStyleId ?? null,
-          message: item.error || (state?.backend === 'api' ? state.error : '') || (status === 'waiting_reference' ? `等待 ${item.sourceLabel} 的有效参考图片`
+          message: status === 'cancelled' ? '已取消，未领取项不会继续派发'
+            : status === 'completed' ? '图片已生成，可在图库查看'
+              : batch.state === 'paused' && ['queued', 'waiting_reference'].includes(status) ? '已暂停，继续后恢复等待或派发'
+                : item.error || (state?.backend === 'api' ? state.error : '') || (status === 'waiting_reference' ? `等待 ${item.sourceLabel} 的有效参考图片`
             : execution?.message ?? '') };
       });
       const counts = Object.fromEntries(['waiting_reference', 'queued', 'active', 'completed', 'failed', 'cancelled'].map((status) => [status, items.filter((item) => item.status === status).length]));
@@ -145,12 +148,18 @@ export function createGalleryDerivationBatchService({ resolveProject, gallerySer
         : terminal ? counts.failed ? 'completed_with_failures' : 'completed'
           : batch.state === 'paused' ? counts.active ? 'pausing' : 'paused'
             : counts.active ? 'active' : counts.queued ? 'queued' : 'waiting_reference';
+      const controlMessage = { paused: '衍生批次已暂停，继续后恢复等待或派发',
+        pausing: '衍生批次暂停收尾中，在途任务仍需完成安全收尾',
+        cancelled: '衍生批次已取消，已完成图片保留',
+        cancelling: '衍生批次取消收尾中，未领取项停止，在途任务仍需完成安全收尾',
+        completed: '衍生批次已完成，可在图库查看图片',
+        completed_with_failures: '衍生批次处理结束，失败原因见需求明细' }[status];
       return { version: 1, projectId, batchId: batch.batchId, status, state: batch.state,
         createdAt: batch.createdAt, updatedAt: batch.updatedAt, total: items.length, ...counts, items,
         canPause: batch.state === 'running' && !terminal,
         canResume: batch.state === 'paused' && counts.completed !== items.length,
         canCancel: batch.state !== 'cancelled' && counts.completed !== items.length,
-        execution: execution ? { runtimeStatus: execution.runtimeStatus, message: execution.message,
+        execution: execution ? { runtimeStatus: execution.runtimeStatus, message: controlMessage ?? execution.message,
           canRedispatch: execution.canRedispatch, recovery: execution.recovery } : null,
         canRetry: batch.state !== 'cancelled' && (batch.items.some((item) => item.error)
           || batch.request.executionSnapshot?.backend === 'api' && batch.items.some((item) =>

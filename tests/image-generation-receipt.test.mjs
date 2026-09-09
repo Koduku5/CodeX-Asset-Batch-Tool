@@ -78,7 +78,6 @@ import {
   installPreparedImagegenOutput,
   prepareStagedImagegenOutputInstall,
 } from "../engine/scripts/lib/imagegen-output-staging.mjs";
-import { fixedValidationInputPaths } from "../engine/scripts/lib/workbook/validation-inputs.mjs";
 import {
   makeImagegenPromptEvidence,
   writeImagegenPromptEvidence,
@@ -144,13 +143,6 @@ const definitionSource = path.join(
   "assets",
   "图片生成",
   "内置imagegen字段.json",
-);
-const validationInputManifest = path.join(
-  repositoryRoot,
-  "engine",
-  "scripts",
-  "lib",
-  "asset_validation_inputs.json",
 );
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -285,10 +277,6 @@ const makeProject = async () => {
     mkdir(path.dirname(path.join(root, ...outputPath.split("/"))), { recursive: true }),
   ]);
   await copyFile(definitionSource, definitionTarget);
-  await copyFile(
-    validationInputManifest,
-    path.join(root, "scripts", "lib", "asset_validation_inputs.json"),
-  );
 
   const catalog = loadPromptCatalogSync();
   const characterTemplate = resolvePromptTemplate(catalog, {
@@ -377,39 +365,7 @@ const makeProject = async () => {
     items: [item],
     builtinPromptBatch: batch,
   };
-  const validationPaths = await fixedValidationInputPaths(cacheDir);
-  const validationFiles = await Promise.all(
-    validationPaths
-      .map((target) => path.relative(root, target).split(path.sep).join("/"))
-      .sort((left, right) => left.localeCompare(right, "zh-CN"))
-      .map(async (relativePath) => {
-        try {
-          return {
-            path: relativePath,
-            sha256: sha256(await readFile(path.join(root, ...relativePath.split("/")))),
-          };
-        } catch (error) {
-          if (error?.code === "ENOENT") return { path: relativePath, sha256: "missing" };
-          throw error;
-        }
-      }),
-  );
-  const validationReceipt = {
-    version: 1,
-    validatorProtocolVersion: 6,
-    snapshotFingerprint: "",
-    files: validationFiles,
-    validatedAt: "2026-08-09T01:02:30.000Z",
-  };
-  validationReceipt.snapshotFingerprint = canonicalSha256({ files: validationFiles });
-  queue.validationReceipt = {
-    version: validationReceipt.version,
-    validatorProtocolVersion: validationReceipt.validatorProtocolVersion,
-    snapshotFingerprint: validationReceipt.snapshotFingerprint,
-    validatedAt: validationReceipt.validatedAt,
-  };
   await Promise.all([
-    writeJson(path.join(cacheDir, ".validation_receipt.json"), validationReceipt),
     writeFile(path.join(cacheDir, "正式资产.json"), formalAssetsText, "utf8"),
     writeJson(path.join(cacheDir, "出图队列.json"), queue),
     writeJson(path.join(cacheDir, "出图进度.json"), {
@@ -573,7 +529,6 @@ test("built-in queue loading accepts seasonal IDs from current formal fields and
     productionNotes: item.productionNotes,
   }]);
   const formalAssetsText = `${JSON.stringify(formalAssets, null, 2)}\n`;
-  delete queue.validationReceipt;
   queue.eligibilityFingerprint = `formal:${sha256(formalAssetsText)}`;
   queue.assetRegistration = {
     version: 1,

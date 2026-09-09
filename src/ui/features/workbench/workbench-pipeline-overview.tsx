@@ -17,7 +17,6 @@ export type WorkbenchPipelineOverviewStudio = {
   busyAction: string | null
   currentStageLabel: string
   displayPipelineStages: JsonRecord[]
-  pendingAssetsReady: boolean
   screenplaySource: string
   showSummaryProgressPercent: boolean
   showVisualSpecsCard: boolean
@@ -47,7 +46,7 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
   const {
     activeProjectAvailable, projectBusy, pauseTaskAllowed, activeProjectId,
     pipelineActuallyRunning, activePipelineStageId, busyAction, currentStageLabel,
-    displayPipelineStages, pause, pendingAssetsReady, screenplaySource,
+    displayPipelineStages, pause, screenplaySource,
     showSummaryProgressPercent, showVisualSpecsCard, stageTimingDisplay, start,
     startTaskAction, startTaskAllowed, startTaskIntent, summaryProgress,
     visualSpecsTask, screenplayTaskControl,

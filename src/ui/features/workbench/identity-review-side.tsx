@@ -46,7 +46,7 @@ export function IdentityReviewSide({ side, role = "comparison", headerSlot, prim
       {episodes.length > 1 && <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">出场集数<select aria-label={`${side.assetName} 出场集数`} className="min-h-8 max-w-full rounded-lg border bg-background px-2 text-xs text-foreground" value={episode} onChange={(event) => setEpisode(event.target.value)}><option value="all">全部集数 · {side.occurrences.length} 条</option>{episodes.map((value) => <option key={value} value={String(value)}>第 {value} 集 · {side.occurrences.filter((item) => item.episodeIndex === value).length} 条</option>)}</select></label>}
       <EvidenceRows items={occurrences} empty="尚无已保存的逐次出场事实。" />
     </EvidenceDisclosure>
-    <EvidenceDisclosure onRead={onRead ? () => onRead("visual") : undefined} title="造型描述" icon={Shirt}><p className="max-h-[min(20rem,40dvh)] overflow-y-auto whitespace-pre-wrap break-words text-sm leading-7">{side.scriptSetting || "尚无已保存的造型描述。"}</p></EvidenceDisclosure>
+    <EvidenceDisclosure onRead={onRead ? () => onRead("visual") : undefined} title="造型描述" icon={Shirt}><p className="max-h-[min(20rem,40dvh)] overflow-y-auto whitespace-pre-wrap break-words text-sm leading-7">{(side.visualDescription ?? side.scriptSetting) || "剧本未提供明确的造型描述。"}</p></EvidenceDisclosure>
     {children}
   </article>
 }

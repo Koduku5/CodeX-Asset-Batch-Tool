@@ -18,27 +18,10 @@ import { DEFAULT_SOFTWARE_SCRIPTS_ROOT } from '../src/server/software-runtime-la
 
 const SOFTWARE_SCRIPTS_ROOT = await realpath(DEFAULT_SOFTWARE_SCRIPTS_ROOT);
 
-const TEST_RUNTIME_CONFIG = Object.freeze({
-  model: 'gpt-5.6-terra', reasoningEffort: 'medium', modelLabel: 'gpt-5.6-terra',
-  reasoningEffortLabel: 'medium', analysisConcurrency: 3, source: 'software-settings'
+const createPipelineTaskRunner = (options) => createBasePipelineTaskRunner({
+  ...options,
+  materializeProjectRuntime: async input => ({ ...(await options?.materializeProjectRuntime?.(input) ?? {}), scriptsRoot:SOFTWARE_SCRIPTS_ROOT })
 });
-const createPipelineTaskRunner = (options) => {
-  const materialize = options?.materializeProjectRuntime;
-  return createBasePipelineTaskRunner({
-    readRuntimeConfig: async () => TEST_RUNTIME_CONFIG,
-    // Keep exercising the dormant upstream implementation in this focused
-    // module suite. Production callers do not inject this capability and are
-    // fail-closed by the 1.3.0 upstream gate.
-    assertTaskActionEnabled: () => {},
-    ...options,
-    ...(typeof materialize === 'function' ? {
-      materializeProjectRuntime: async (input) => {
-        const result = await materialize(input);
-        return { ...(result ?? {}), scriptsRoot: result?.scriptsRoot ?? SOFTWARE_SCRIPTS_ROOT };
-      }
-    } : {})
-  });
-};
 
 const makeProjectRoot = async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-pipeline-task-'));
@@ -52,15 +35,6 @@ const makeProjectRoot = async () => {
     writeFile(path.join(root, '输出', '剧本资产制表.xlsx'), 'test workbook', 'utf8')
   ]);
   return root;
-};
-
-const makeSoftwareSkillsRegistry = async () => {
-  const softwareRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-software-skills-'));
-  const skillsRoot = path.join(softwareRoot, 'runtime', 'skills');
-  await mkdir(skillsRoot, { recursive: true });
-  const registryPath = path.join(skillsRoot, 'registry.json');
-  await writeFile(registryPath, '{"version":1,"skills":{}}\n', 'utf8');
-  return { softwareRoot, registryPath };
 };
 
 const makeChild = () => {
@@ -187,280 +161,17 @@ const makeAuthorityHarness = ({
   };
 };
 
-test('analysis preflight requires only the replacement asset-engine bridge', () => {
-  const required = resolvePipelineActionSpec('run-analysis-stage').requiredFiles
-    .map((segments) => segments.join('/'));
-  assert.equal(required.includes('scripts/pipeline/asset_engine.py'), true);
-  assert.equal(required.some((value) => /semantic_bridge|residual|coreference/u.test(value)), false);
-});
 
-test('only fixed script and Agent actions with fixed request fields are accepted', async (context) => {
-  const root = await makeProjectRoot();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    spawnImpl: () => makeChild()
-  });
 
-  assert.deepEqual(PIPELINE_TASK_ACTIONS, [
-    'environment-check',
-    'split',
-    'validate-and-build-workbook',
-    'build-builtin-queue',
-    'analyze-screenplay',
-    'build-world-overview',
-    'complete-asset-visual-specs',
-    'run-split-stage',
-    'run-analysis-stage',
-    'run-world-overview-stage',
-    'run-asset-visual-specs-stage',
-    'run-excel-stage',
-    'build-scoped-workbook',
-    'finalize-after-confirmation',
-    'run-full-pipeline'
-  ]);
-  for (const action of [
-    'generate',
-    'image-generation',
-    'shell',
-    '',
-    'classify-prompt-branches',
-    'claim-next-builtin-image',
-    'generate-next-builtin-image'
-  ]) {
-    assert.throws(
-      () => runner.startTask({ projectId: 'alpha', action }),
-      (error) => error instanceof PipelineTaskRunnerError && error.code === 'ACTION_NOT_ALLOWED'
-    );
-  }
-  assert.throws(
-    () => runner.startTask({ projectId: 'alpha', action: 'split', command: 'whoami' }),
-    (error) => error instanceof PipelineTaskRunnerError && error.code === 'TASK_INPUT_NOT_ALLOWED'
-  );
-  assert.throws(
-    () => runner.startTask({ projectId: 'alpha', action: 'split', analysisEpisodeLimit: 3 }),
-    (error) => error instanceof PipelineTaskRunnerError && error.code === 'TASK_INPUT_NOT_ALLOWED'
-  );
-  assert.throws(
-    () => runner.startTask({
-      projectId: 'alpha', action: 'build-scoped-workbook', workbookEpisodeStart: 0,
-      workbookEpisodeEnd: 3, workbookAssetTypes: ['characters']
-    }),
-    (error) => error instanceof PipelineTaskRunnerError && error.code === 'INVALID_WORKBOOK_SCOPE'
-  );
-  for (const forbiddenField of [
-    'prompt', 'model', 'path', 'args', 'pipelineSkillPath', 'softwareSkillsRegistryPath'
-  ]) {
-    assert.throws(
-      () => runner.startTask({
-        projectId: 'alpha',
-        action: 'analyze-screenplay',
-        [forbiddenField]: 'user-controlled-value'
-      }),
-      (error) => error instanceof PipelineTaskRunnerError && error.code === 'TASK_INPUT_NOT_ALLOWED'
-    );
-  }
-  assert.throws(
-    () => runner.startTask({ projectId: '../alpha', action: 'split' }),
-    (error) => error instanceof PipelineTaskRunnerError && error.code === 'INVALID_PROJECT_ID'
-  );
-  assert.throws(
-    () => createPipelineTaskRunner({
-      resolveProjectRoot: async () => root,
-      materializeProjectRuntime: async () => {},
-      softwareSkillsRegistryPath: 'relative/registry.json'
-    }),
-    /softwareSkillsRegistryPath must be an absolute path/u
-  );
-  assert.throws(
-    () => createPipelineTaskRunner({
-      resolveProjectRoot: async () => root,
-      materializeProjectRuntime: async () => {},
-      softwareSkillsRegistryPath: path.resolve('skills', '.agents', 'skills', 'SKILL.md')
-    }),
-    /softwareSkillsRegistryPath must identify skills\/registry\.json/u
-  );
-});
 
-test('an unavailable configured software Skill fails an Agent task before worker spawn', async (context) => {
-  const root = await makeProjectRoot();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const missingRegistry = path.join(
-    os.tmpdir(),
-    `missing-ka-skills-${Date.now()}`,
-    'skills',
-    'registry.json'
-  );
-  let spawnCount = 0;
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    softwareSkillsRegistryPath: missingRegistry,
-    spawnImpl: () => {
-      spawnCount += 1;
-      return makeChild();
-    },
-    createTaskId: () => 'task-missing-software-skill'
-  });
-  const task = runner.startTask({ projectId: 'alpha', action: 'analyze-screenplay' });
-  const failed = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'failed');
-  assert.equal(spawnCount, 0);
-  assert.match(failed.log.text, /软件级 Skill 注册表不可用/u);
-  assert.equal(failed.log.text.includes(missingRegistry), false);
-});
 
-test('standalone analysis safely splits the screenplay before starting the fixed Agent worker', async (context) => {
-  const root = await makeProjectRoot();
-  const software = await makeSoftwareSkillsRegistry();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  context.after(() => rm(software.softwareRoot, { recursive: true, force: true }));
-  const calls = [];
-  const children = [];
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    softwareSkillsRegistryPath: software.registryPath,
-    spawnImpl: (...args) => {
-      calls.push(args);
-      const child = makeChild();
-      children.push(child);
-      return child;
-    },
-    createTaskId: () => 'task-analysis-with-split'
-  });
-  const canonicalRoot = await realpath(root);
-  const canonicalRegistry = await realpath(software.registryPath);
-  const task = runner.startTask({ projectId: 'alpha', action: 'analyze-screenplay' });
-  await waitFor(() => calls.length, (length) => length === 1);
-  assert.equal(calls[0][0], 'powershell.exe');
-  assert.equal(path.basename(calls[0][1].at(-3)), 'asset_engine.py');
-  assert.equal(calls[0][1].at(-1), 'prepare');
-  children[0].emit('close', 0);
-  await waitFor(() => calls.length, (length) => length === 2);
-  assert.equal(calls[1][0], process.execPath);
-  assert.equal(path.basename(calls[1][1][0]), 'codex-agent-worker.mjs');
-  assert.deepEqual(calls[1][1].slice(1), [
-    'analyze-screenplay', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT,
-    'gpt-5.6-terra', 'medium', '3'
-  ]);
-  children[1].emit('close', 0);
-  const complete = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'succeeded');
-  assert.equal(complete.action, 'analyze-screenplay');
-});
 
-test('full pipeline resumes an interrupted episode without rerunning screenplay split', async (context) => {
-  const root = await makeProjectRoot();
-  const software = await makeSoftwareSkillsRegistry();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  context.after(() => rm(software.softwareRoot, { recursive: true, force: true }));
-  const cacheRoot = path.join(root, 'cache');
-  const resumeToken = 'resume-episode-3-token';
-  await mkdir(cacheRoot, { recursive: true });
-  await Promise.all([
-    writeFile(path.join(cacheRoot, '阅读进度.json'), `${JSON.stringify({
-      status: 'in_progress',
-      discoveredEpisodes: [1, 2, 3, 4],
-      completedEpisodes: [1, 2],
-      currentEpisode: 3,
-      currentSessionToken: resumeToken
-    }, null, 2)}\n`, 'utf8'),
-    writeFile(path.join(cacheRoot, '.pipeline.lock'), `${JSON.stringify({
-      kind: 'analysis_episode',
-      key: 'episode:3',
-      protocolVersion: 2,
-      leaseMode: 'durable',
-      token: resumeToken
-    }, null, 2)}\n`, 'utf8')
-  ]);
-  const calls = [];
-  const children = [];
-  const authority = makeAuthorityHarness({
-    phase: () => 'analysis',
-    stages: () => [{ id: 'analysis', state: 'active' }]
-  });
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    softwareSkillsRegistryPath: software.registryPath,
-    spawnImpl: (...args) => {
-      calls.push(args);
-      const child = makeChild();
-      children.push(child);
-      return child;
-    },
-    createTaskId: () => 'task-full-pipeline-resume',
-    ...authority.dependencies
-  });
-  const canonicalRoot = await realpath(root);
-  const canonicalRegistry = await realpath(software.registryPath);
-  const task = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
 
-  await waitFor(() => calls.length, (length) => length === 1);
-  assert.equal(
-    calls[0][1].some((value) => path.basename(value) === 'check_environment.ps1'),
-    true
-  );
-  children[0].emit('close', 0);
 
-  await waitFor(() => calls.length, (length) => length === 2);
-  assert.equal(calls[1][0], process.execPath);
-  assert.equal(path.basename(calls[1][1][0]), 'codex-agent-worker.mjs');
-  assert.deepEqual(calls[1][1].slice(1), [
-    'analyze-screenplay', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT,
-    'gpt-5.6-terra', 'medium', '3'
-  ]);
-  assert.equal(calls.some(([, args]) => args.some((value) => /extract_screenplay\.py$/u.test(value))), false);
-  const running = runner.getTask(task.taskId);
-  assert.match(running.log.text, /检测到第 3 集分析恢复状态/u);
 
-  children[1].emit('close', 1);
-  const failed = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'failed');
-  assert.equal(failed.exitCode, 1);
-});
 
-test('Agent actions spawn only the fixed local worker in the selected project', async (context) => {
-  const root = await makeProjectRoot();
-  const software = await makeSoftwareSkillsRegistry();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  context.after(() => rm(software.softwareRoot, { recursive: true, force: true }));
-  const calls = [];
-  const children = [];
-  let taskNumber = 0;
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    softwareSkillsRegistryPath: software.registryPath,
-    spawnImpl: (...args) => {
-      calls.push(args);
-      const child = makeChild();
-      children.push(child);
-      return child;
-    },
-    createTaskId: () => `task-agent-${++taskNumber}`
-  });
-  const canonicalRoot = await realpath(root);
-  const canonicalRegistry = await realpath(software.registryPath);
 
-  for (const action of ['build-world-overview']) {
-    const task = runner.startTask({ projectId: 'alpha', action });
-    await waitFor(() => calls.length, (length) => length === taskNumber);
-    const [executable, argumentsList, options] = calls.at(-1);
-    assert.equal(executable, process.execPath);
-    assert.equal(path.basename(argumentsList[0]), 'codex-agent-worker.mjs');
-    assert.equal(path.isAbsolute(argumentsList[0]), true);
-    assert.deepEqual(argumentsList.slice(1), [
-      action, canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT,
-      'gpt-5.6-terra', 'medium', '3'
-    ]);
-    assert.equal(options.cwd, canonicalRoot);
-    assert.equal(argumentsList.some((value) => /--model|--prompt|--add-dir/iu.test(value)), false);
-    children.at(-1).stdout.write('Codex Agent 已开始执行固定动作\n');
-    children.at(-1).emit('close', 0);
-    const complete = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'succeeded');
-    assert.equal(complete.action, action);
-  }
-});
+
 
 test('missing project runtime errors identify the safe relative file path', async (context) => {
   const root = await makeProjectRoot();
@@ -474,449 +185,23 @@ test('missing project runtime errors identify the safe relative file path', asyn
   );
 });
 
-test('run-full-pipeline executes the fixed non-image pipeline in order', async (context) => {
-  const root = await makeProjectRoot();
-  const software = await makeSoftwareSkillsRegistry();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  context.after(() => rm(software.softwareRoot, { recursive: true, force: true }));
-  const calls = [];
-  const children = [];
-  const authority = makeAuthorityHarness();
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    softwareSkillsRegistryPath: software.registryPath,
-    spawnImpl: (...args) => {
-      calls.push(args);
-      const child = makeChild();
-      children.push(child);
-      return child;
-    },
-    createTaskId: () => 'task-full-pipeline',
-    ...authority.dependencies
-  });
-  const canonicalRoot = await realpath(root);
-  const canonicalRegistry = await realpath(software.registryPath);
-  const expected = [
-    ['powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'check_environment.ps1'),
-      '-ProjectRoot', canonicalRoot, '-NoInstall'
-    ]],
-    ['powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'python.ps1'),
-      path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'asset_engine.py'),
-      canonicalRoot,
-      'prepare'
-    ]],
-    [process.execPath, ['analyze-screenplay', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT, 'gpt-5.6-terra', 'medium', '3']],
-    [process.execPath, ['build-world-overview', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT, 'gpt-5.6-terra', 'medium', '3']],
-    [process.execPath, ['complete-asset-visual-specs', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT, 'gpt-5.6-terra', 'medium', '3']],
-    ['powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'python.ps1'),
-      path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'validate_asset_records.py'),
-      canonicalRoot
-    ]],
-    ['powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-      path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'node.ps1'),
-      '-ProjectRoot', canonicalRoot,
-      path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'build_workbook.mjs'),
-      canonicalRoot
-    ]]
-  ];
 
-  const task = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
-  for (let index = 0; index < expected.length; index += 1) {
-    await waitFor(() => calls.length, (length) => length === index + 1);
-    const [executable, argumentsList, options] = calls[index];
-    assert.equal(executable, expected[index][0]);
-    assert.equal(options.cwd, canonicalRoot);
-    if (executable === process.execPath) {
-      assert.equal(path.basename(argumentsList[0]), 'codex-agent-worker.mjs');
-      assert.deepEqual(argumentsList.slice(1), expected[index][1]);
-    } else {
-      assert.deepEqual(argumentsList, expected[index][1]);
-    }
-    assert.equal(argumentsList.some((value) => /build_image_queue|classify-prompt-branches/iu.test(value)), false);
-    children[index].stdout.write(`step ${index + 1} complete\n`);
-    children[index].emit('close', 0);
-  }
 
-  const complete = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'succeeded');
-  assert.equal(complete.action, 'run-full-pipeline');
-  assert.equal(complete.exitCode, 0);
-  assert.match(complete.log.text, /step 7 complete/u);
-});
 
-test('authoritative continuation runs only the Excel action and rejects stages beyond the pipeline boundary', async (context) => {
-  const root = await makeProjectRoot();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const calls = [];
-  const children = [];
-  let phase = 'excel';
-  let taskNumber = 0;
-  const authority = makeAuthorityHarness({
-    phase: () => phase,
-    stages: () => [{ id: 'analysis', state: 'complete' }]
-  });
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    spawnImpl: (...args) => {
-      calls.push(args);
-      const child = makeChild();
-      children.push(child);
-      return child;
-    },
-    createTaskId: () => `task-planned-${++taskNumber}`,
-    ...authority.dependencies
-  });
 
-  const excel = authority.start(runner, {
-    projectId: 'alpha', action: 'validate-and-build-workbook'
-  });
-  for (let index = 0; index < 2; index += 1) {
-    await waitFor(() => calls.length, (length) => length === index + 1);
-    children[index].emit('close', 0);
-  }
-  await waitFor(() => runner.getTask(excel.taskId), (task) => task.status === 'succeeded');
-  assert.equal(calls.length, 2);
-  assert.match(calls[0][1].join(' '), /validate_asset_records\.py/u);
-  assert.match(calls[1][1].join(' '), /build_workbook\.mjs/u);
-  assert.equal(calls.some(([executable, args]) => executable === process.execPath
-    || args.some((value) => /extract_screenplay|check_environment/u.test(value))), false);
 
-  phase = 'waiting-generation';
-  const blocked = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
-  const failed = await waitFor(() => runner.getTask(blocked.taskId), (task) => task.status === 'failed');
-  assert.equal(calls.length, 2);
-  assert.match(failed.log.text, /当前项目状态不允许执行请求的流水线动作/u);
-});
 
-test('stale continuation actions and malformed phases fail before any child process starts', async (context) => {
-  const root = await makeProjectRoot();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  let phase = 'asset-visual-specs';
-  let pending = 1;
-  let taskNumber = 0;
-  const calls = [];
-  const authority = makeAuthorityHarness({
-    phase: () => phase,
-    pendingCount: () => pending,
-    stages: () => [{ id: 'analysis', state: 'complete' }]
-  });
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    spawnImpl: (...args) => {
-      calls.push(args);
-      return makeChild();
-    },
-    createTaskId: () => `task-stale-continuation-${++taskNumber}`,
-    ...authority.dependencies
-  });
 
-  const cases = [
-    { action: 'finalize-after-confirmation', nextPhase: 'asset-visual-specs', nextPending: 1 },
-    { action: 'validate-and-build-workbook', nextPhase: 'asset-visual-specs', nextPending: 0 },
-    { action: 'finalize-after-confirmation', nextPhase: 'excel', nextPending: 0 },
-    { action: 'run-full-pipeline', nextPhase: 'not-a-phase', nextPending: 0 }
-  ];
-  for (const item of cases) {
-    phase = item.nextPhase;
-    pending = item.nextPending;
-    const task = authority.start(runner, { projectId: 'alpha', action: item.action });
-    const failed = await waitFor(
-      () => runner.getTask(task.taskId),
-      (candidate) => candidate.status === 'failed'
-    );
-    assert.equal(failed.exitCode, null);
-  }
-  assert.equal(calls.length, 0);
-});
 
-test('finalization rechecks pending assets immediately before starting the visual worker', async (context) => {
-  const root = await makeProjectRoot();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(path.join(root, 'cache'), { recursive: true });
-  await writeFile(path.join(root, 'cache', '待确认记录.json'), JSON.stringify([{
-    pendingId: 'PENDING-CHAR-0123456789abcdef',
-    status: 'pending',
-    draftAsset: { assetName: '待确认角色' }
-  }]), 'utf8');
-  const calls = [];
-  const authority = makeAuthorityHarness({
-    phase: () => 'asset-visual-specs',
-    pendingCount: () => 0
-  });
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    spawnImpl: (...args) => {
-      calls.push(args);
-      return makeChild();
-    },
-    createTaskId: () => 'task-finalize-pending-race',
-    ...authority.dependencies
-  });
 
-  const task = authority.start(runner, {
-    projectId: 'alpha', action: 'finalize-after-confirmation'
-  });
-  const paused = await waitFor(
-    () => runner.getTask(task.taskId),
-    (candidate) => candidate.status === 'paused'
-  );
-  assert.match(paused.log.text, /1 项待确认资产/u);
-  assert.equal(calls.length, 0);
-});
 
-test('resumed pipeline renews its execution lease as planned stages advance', async (context) => {
-  const root = await makeProjectRoot();
-  const software = await makeSoftwareSkillsRegistry();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  context.after(() => rm(software.softwareRoot, { recursive: true, force: true }));
-  const renewals = [];
-  const releases = [];
-  const children = [];
-  const calls = [];
-  const authority = makeAuthorityHarness({
-    phase: () => 'world-overview',
-    stages: () => [{ id: 'analysis', state: 'complete' }],
-    onRenew: (patch) => renewals.push(patch)
-  });
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    softwareSkillsRegistryPath: software.registryPath,
-    releaseProjectExecution: async (lease) => { releases.push(lease); },
-    spawnImpl: (...args) => {
-      calls.push(args);
-      const child = makeChild();
-      children.push(child);
-      return child;
-    },
-    createTaskId: () => 'task-renewed-stages',
-    ...authority.dependencies
-  });
 
-  const task = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
-  for (let index = 0; index < 6; index += 1) {
-    await waitFor(() => children.length, (length) => length === index + 1);
-    children[index].emit('close', 0);
-  }
-  await waitFor(() => runner.getTask(task.taskId), (candidate) => candidate.status === 'succeeded');
-  assert.deepEqual(calls.slice(1, 3).map(([, argumentsList]) => argumentsList[1]), [
-    'analyze-screenplay', 'build-world-overview'
-  ]);
-  assert.deepEqual(renewals.map(({ phase }) => phase).filter(Boolean), [
-    'analysis', 'world-overview', 'asset-visual-specs', 'excel'
-  ]);
-  assert.equal(renewals[0].state, 'queued');
-  assert.equal(renewals.every(({ taskId }) => taskId === task.taskId), true);
-  assert.equal(renewals.filter(({ phase }) => phase).every(({ state }) => state === 'running'), true);
-  assert.equal(releases.length, 1);
-  assert.equal(releases[0].phase, 'excel');
-  assert.match(releases[0].token, /^token-renewed-/u);
-});
 
-test('full pipeline pauses at the human confirmation checkpoint and continuation starts after it', async (context) => {
-  const root = await makeProjectRoot();
-  const software = await makeSoftwareSkillsRegistry();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  context.after(() => rm(software.softwareRoot, { recursive: true, force: true }));
-  await mkdir(path.join(root, 'cache'), { recursive: true });
-  await writeFile(path.join(root, 'cache', '待确认记录.json'), JSON.stringify([{
-    pendingId: 'PENDING-CHAR-0123456789abcdef',
-    status: 'pending',
-    draftAsset: { assetName: '赵总' }
-  }]), 'utf8');
-  const calls = [];
-  const children = [];
-  let taskNumber = 0;
-  const authority = makeAuthorityHarness();
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    softwareSkillsRegistryPath: software.registryPath,
-    spawnImpl: (...args) => {
-      calls.push(args);
-      const child = makeChild();
-      children.push(child);
-      return child;
-    },
-    createTaskId: () => `task-confirmation-${++taskNumber}`,
-    ...authority.dependencies
-  });
 
-  const full = authority.start(runner, { projectId: 'alpha', action: 'run-full-pipeline' });
-  for (let index = 0; index < 4; index += 1) {
-    await waitFor(() => calls.length, (length) => length === index + 1);
-    children[index].emit('close', 0);
-  }
-  const paused = await waitFor(() => runner.getTask(full.taskId), (task) => task.status === 'paused');
-  assert.equal(calls.length, 4);
-  assert.match(paused.log.text, /1 项待确认资产/u);
-  assert.match(paused.log.text, /安全等待人工确认/u);
 
-  await writeFile(path.join(root, 'cache', '待确认记录.json'), JSON.stringify([{
-    pendingId: 'PENDING-CHAR-0123456789abcdef',
-    status: 'resolved',
-    decision: 'exclude',
-    appliedAt: '2026-08-06T00:00:00.000Z',
-    draftAsset: { assetName: '赵总' }
-  }]), 'utf8');
-  const continuationOffset = calls.length;
-  const continuation = authority.start(runner, {
-    projectId: 'alpha', action: 'finalize-after-confirmation'
-  });
-  for (let index = 0; index < 3; index += 1) {
-    await waitFor(() => calls.length, (length) => length === continuationOffset + index + 1);
-    children[continuationOffset + index].emit('close', 0);
-  }
-  const completed = await waitFor(
-    () => runner.getTask(continuation.taskId),
-    (task) => task.status === 'succeeded'
-  );
-  assert.equal(completed.action, 'finalize-after-confirmation');
-  assert.equal(path.basename(calls[continuationOffset][1][0]), 'codex-agent-worker.mjs');
-  assert.equal(calls[continuationOffset][1][1], 'complete-asset-visual-specs');
-  assert.match(calls[continuationOffset + 1][1].join(' '), /validate_asset_records\.py/u);
-  assert.match(calls[continuationOffset + 2][1].join(' '), /build_workbook\.mjs/u);
-});
 
-test('scoped workbook still runs the full analysis chain and only scopes the final workbook rows', async (context) => {
-  const root = await makeProjectRoot();
-  const software = await makeSoftwareSkillsRegistry();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  context.after(() => rm(software.softwareRoot, { recursive: true, force: true }));
-  const calls = [];
-  const children = [];
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    softwareSkillsRegistryPath: software.registryPath,
-    spawnImpl: (...args) => {
-      calls.push(args);
-      const child = makeChild();
-      children.push(child);
-      return child;
-    },
-    createTaskId: () => 'task-scoped-workbook'
-  });
-  const canonicalRoot = await realpath(root);
-  const canonicalRegistry = await realpath(software.registryPath);
-  const task = runner.startTask({
-    projectId: 'alpha', action: 'build-scoped-workbook', workbookEpisodeStart: 2,
-    workbookEpisodeEnd: 5, workbookAssetTypes: ['characters', 'scenes']
-  });
-  for (let index = 0; index < 7; index += 1) {
-    await waitFor(() => calls.length, (length) => length === index + 1);
-    children[index].emit('close', 0);
-  }
-  assert.deepEqual(calls[2][1].slice(1), [
-    'analyze-screenplay', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT,
-    'gpt-5.6-terra', 'medium', '3'
-  ]);
-  assert.deepEqual(calls[3][1].slice(1), [
-    'build-world-overview', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT,
-    'gpt-5.6-terra', 'medium', '3'
-  ]);
-  assert.deepEqual(calls[4][1].slice(1), [
-    'complete-asset-visual-specs', canonicalRoot, canonicalRegistry, SOFTWARE_SCRIPTS_ROOT,
-    'gpt-5.6-terra', 'medium', '3'
-  ]);
-  assert.deepEqual(calls[6][1].slice(-4), [
-    canonicalRoot, '--episode-start=2', '--episode-end=5', '--asset-types=characters,scenes'
-  ]);
-  const complete = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'succeeded');
-  assert.equal(complete.action, 'build-scoped-workbook');
-});
 
-test('validate-and-build-workbook waits for validation before starting workbook build', async (context) => {
-  const root = await makeProjectRoot();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const children = [];
-  const calls = [];
-  const authority = makeAuthorityHarness({ phase: () => 'excel' });
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    spawnImpl: (...args) => {
-      const child = makeChild();
-      children.push(child);
-      calls.push(args);
-      return child;
-    },
-    createTaskId: () => 'task-validate-workbook',
-    ...authority.dependencies
-  });
 
-  const task = authority.start(runner, {
-    projectId: 'alpha', action: 'validate-and-build-workbook'
-  });
-  await waitFor(() => runner.getTask(task.taskId), (value) => children.length === 1 && value.status === 'running');
-  const canonicalRoot = await realpath(root);
-  assert.deepEqual(calls[0][1].slice(-3), [
-    path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'python.ps1'),
-    path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'validate_asset_records.py'),
-    canonicalRoot
-  ]);
-
-  children[0].stdout.write('validation complete\n');
-  children[0].emit('close', 0);
-  await waitFor(() => calls.length, (length) => length === 2);
-  assert.equal(runner.getTask(task.taskId).status, 'running');
-  assert.deepEqual(calls[1][1].slice(-5), [
-    path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'node.ps1'),
-    '-ProjectRoot', canonicalRoot,
-    path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'build_workbook.mjs'),
-    canonicalRoot
-  ]);
-
-  children[1].stdout.write('workbook complete\n');
-  children[1].emit('close', 0);
-  const complete = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'succeeded');
-  assert.equal(complete.exitCode, 0);
-  assert.match(complete.log.text, /validation complete/u);
-  assert.match(complete.log.text, /workbook complete/u);
-});
-
-test('a failed sequence step prevents later commands and releases the project', async (context) => {
-  const root = await makeProjectRoot();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const children = [];
-  let taskNumber = 0;
-  const authority = makeAuthorityHarness({ phase: () => 'excel' });
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    spawnImpl: () => {
-      const child = makeChild();
-      children.push(child);
-      return child;
-    },
-    createTaskId: () => `task-sequence-failure-${++taskNumber}`,
-    ...authority.dependencies
-  });
-
-  const failedTask = authority.start(runner, {
-    projectId: 'alpha', action: 'validate-and-build-workbook'
-  });
-  await waitFor(() => children.length, (length) => length === 1);
-  children[0].emit('close', 7);
-  const failed = await waitFor(() => runner.getTask(failedTask.taskId), (value) => value.status === 'failed');
-  assert.equal(failed.exitCode, 7);
-  assert.equal(children.length, 1);
-
-  const nextTask = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
-  await waitFor(() => children.length, (length) => length === 2);
-  children[1].emit('close', 0);
-  await waitFor(() => runner.getTask(nextTask.taskId), (value) => value.status === 'succeeded');
-});
 
 test('builtin queue build uses only the fixed node wrapper and queue claims are not exposed', async (context) => {
   const root = await makeProjectRoot();
@@ -955,35 +240,9 @@ test('builtin queue build uses only the fixed node wrapper and queue claims are 
   assert.equal(calls.length, 1);
 });
 
-test('a synchronous spawn error in a later sequence step cannot leave the task running', async (context) => {
-  const root = await makeProjectRoot();
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const first = makeChild();
-  let spawnCount = 0;
-  const authority = makeAuthorityHarness({ phase: () => 'excel' });
-  const runner = createPipelineTaskRunner({
-    resolveProjectRoot: async () => root,
-    materializeProjectRuntime: async () => {},
-    spawnImpl: () => {
-      spawnCount += 1;
-      if (spawnCount === 1) return first;
-      throw new Error('second command could not start');
-    },
-    createTaskId: () => 'task-sequence-spawn-error',
-    ...authority.dependencies
-  });
 
-  const task = authority.start(runner, {
-    projectId: 'alpha', action: 'validate-and-build-workbook'
-  });
-  await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'running');
-  first.emit('close', 0);
-  const failed = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'failed');
-  assert.equal(failed.exitCode, null);
-  assert.match(failed.log.text, /second command could not start/u);
-});
 
-test('split uses the project snapshot wrappers with an argument array and returns a redacted DTO', async (context) => {
+test('queue build uses the project snapshot wrappers with an argument array and returns a redacted DTO', async (context) => {
   const root = await makeProjectRoot();
   context.after(() => rm(root, { recursive: true, force: true }));
   const child = makeChild();
@@ -1011,7 +270,7 @@ test('split uses the project snapshot wrappers with an argument array and return
     createTaskId: () => 'task-split-1'
   });
 
-  const accepted = runner.startTask({ projectId: 'alpha', action: 'split' });
+  const accepted = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   assert.equal(accepted.status, 'queued');
   assert.equal(accepted.startedAt, null);
   await waitFor(() => runner.getTask(accepted.taskId), (task) => calls.length === 1 && task.status === 'running');
@@ -1026,10 +285,10 @@ test('split uses the project snapshot wrappers with an argument array and return
     '-ExecutionPolicy',
     'Bypass',
     '-File',
-    path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'python.ps1'),
-    path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'asset_engine.py'),
-    canonicalRoot,
-    'prepare'
+    path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'node.ps1'),
+    '-ProjectRoot', canonicalRoot,
+    path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'build_image_queue.mjs'),
+    canonicalRoot
   ]);
   assert.equal(options.cwd, canonicalRoot);
   assert.equal(options.shell, false);
@@ -1038,8 +297,8 @@ test('split uses the project snapshot wrappers with an argument array and return
   assert.equal(options.env.API_KEY, undefined);
   assert.equal(options.env.ACCESS_TOKEN, undefined);
   assert.equal(options.env.PATH, 'C:\\Windows\\System32');
-  assert.equal(options.env.KA_ASSET_CACHE_FIRST_PROMPT, '1');
-  assert.equal(options.env.KA_ASSET_ENGINE_VERSION, 'v4-shadow');
+  assert.equal(options.env.KA_ASSET_CACHE_FIRST_PROMPT, undefined);
+  assert.equal(options.env.KA_ASSET_ENGINE_VERSION, undefined);
   assert.equal(options.env.KA_NODE_MODULES, 'C:\\runtime\\node_modules');
   assert.equal(options.env.KA_NODE_RUNTIME, 'C:\\runtime\\node.exe');
   assert.equal(options.env.KA_PYTHON_RUNTIME, 'C:\\runtime\\python.exe');
@@ -1081,15 +340,15 @@ test('one project can have only one queued or running task while other projects 
     createTaskId: () => `task-busy-${++taskNumber}`
   });
 
-  const alpha = runner.startTask({ projectId: 'alpha', action: 'split' });
+  const alpha = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   assert.equal(runner.hasActiveTask('alpha'), true);
   assert.throws(
-    () => runner.startTask({ projectId: 'alpha', action: 'environment-check' }),
+    () => runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' }),
     (error) => error instanceof PipelineTaskRunnerError
       && error.status === 409
       && error.code === 'PROJECT_TASK_BUSY'
   );
-  const beta = runner.startTask({ projectId: 'beta', action: 'split' });
+  const beta = runner.startTask({ projectId: 'beta', action: 'build-builtin-queue' });
   await waitFor(() => children.length, (length) => length === 2);
   children[0].emit('close', 0);
   children[1].emit('close', 0);
@@ -1098,13 +357,13 @@ test('one project can have only one queued or running task while other projects 
   assert.equal(completeBeta.exitCode, 0);
   assert.equal(runner.hasActiveTask('alpha'), false);
 
-  const nextAlpha = runner.startTask({ projectId: 'alpha', action: 'environment-check' });
+  const nextAlpha = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   await waitFor(() => children.length, (length) => length === 3);
-  assert.equal(nextAlpha.action, 'environment-check');
+  assert.equal(nextAlpha.action, 'build-builtin-queue');
   assert.deepEqual(calls[2][1].slice(-5), [
-    '-File',
-    path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'check_environment.ps1'),
-    '-ProjectRoot', await realpath(root), '-NoInstall'
+    path.join(SOFTWARE_SCRIPTS_ROOT, 'commands', 'node.ps1'),
+    '-ProjectRoot', await realpath(root),
+    path.join(SOFTWARE_SCRIPTS_ROOT, 'pipeline', 'build_image_queue.mjs'), await realpath(root)
   ]);
   children[2].emit('close', 0);
   await waitFor(() => runner.getTask(nextAlpha.taskId), (task) => task.status === 'succeeded');
@@ -1133,7 +392,7 @@ test('running tasks can be paused and shutdown interrupts every child before rej
     createTaskId: () => `task-pause-${++taskNumber}`
   });
 
-  const first = runner.startTask({ projectId: 'alpha', action: 'split' });
+  const first = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   await waitFor(() => runner.getTask(first.taskId), (task) => task.status === 'running');
   const pausing = await runner.pauseTask(first.taskId);
   assert.equal(pausing.status, 'pausing');
@@ -1141,7 +400,7 @@ test('running tasks can be paused and shutdown interrupts every child before rej
   assert.match(pausing.log.text, /用户暂停/u);
   assert.deepEqual(signals, ['SIGTERM']);
   assert.throws(
-    () => runner.startTask({ projectId: 'alpha', action: 'environment-check' }),
+    () => runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' }),
     (error) => error instanceof PipelineTaskRunnerError && error.code === 'PROJECT_TASK_BUSY'
   );
   children[0].emit('close', null);
@@ -1149,13 +408,13 @@ test('running tasks can be paused and shutdown interrupts every child before rej
   assert.equal(runner.hasActiveTask('alpha'), false);
   assert.ok(paused.finishedAt);
 
-  const second = runner.startTask({ projectId: 'beta', action: 'split' });
+  const second = runner.startTask({ projectId: 'beta', action: 'build-builtin-queue' });
   await waitFor(() => runner.getTask(second.taskId), (task) => task.status === 'running');
   await runner.shutdown();
   assert.equal(runner.getTask(second.taskId).status, 'paused');
   assert.match(runner.getTask(second.taskId).log.text, /软件正在退出/u);
   assert.throws(
-    () => runner.startTask({ projectId: 'gamma', action: 'split' }),
+    () => runner.startTask({ projectId: 'gamma', action: 'build-builtin-queue' }),
     (error) => error instanceof PipelineTaskRunnerError && error.code === 'TASK_RUNNER_STOPPING'
   );
   assert.equal(children.length, 2);
@@ -1179,7 +438,7 @@ test('a paused task keeps the project occupied until both its parent and tree te
     },
     createTaskId: () => 'task-wait-for-tree-termination'
   });
-  const task = runner.startTask({ projectId: 'alpha', action: 'split' });
+  const task = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'running');
 
   await runner.pauseTask(task.taskId);
@@ -1223,7 +482,7 @@ test('a paused task is not published until its project execution lease is releas
     })()
   });
   const task = runner.startTask(
-    { projectId: 'alpha', action: 'split' },
+    { projectId: 'alpha', action: 'build-builtin-queue' },
     { executionLease }
   );
   await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'running');
@@ -1234,7 +493,7 @@ test('a paused task is not published until its project execution lease is releas
   assert.equal(runner.getTask(task.taskId).status, 'pausing');
   assert.equal(runner.hasActiveTask('alpha'), true);
   assert.throws(
-    () => runner.startTask({ projectId: 'alpha', action: 'environment-check' }),
+    () => runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' }),
     (error) => error instanceof PipelineTaskRunnerError && error.code === 'PROJECT_TASK_BUSY'
   );
 
@@ -1242,7 +501,7 @@ test('a paused task is not published until its project execution lease is releas
   const paused = await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'paused');
   assert.equal(paused.finishedAt !== null, true);
   assert.equal(runner.hasActiveTask('alpha'), false);
-  const next = runner.startTask({ projectId: 'alpha', action: 'environment-check' });
+  const next = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   assert.equal(next.status, 'queued');
 });
 
@@ -1274,7 +533,7 @@ test('project-idle operations reject active tasks and block new tasks until the 
     }
   });
 
-  const active = runner.startTask({ projectId: 'alpha', action: 'split' });
+  const active = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   await assert.rejects(
     runner.withProjectIdle('alpha', async () => 'must not run'),
     (error) => error instanceof PipelineTaskRunnerError
@@ -1296,7 +555,7 @@ test('project-idle operations reject active tasks and block new tasks until the 
     (error) => error.code === 'PROJECT_TASK_BUSY'
   );
   assert.throws(
-    () => runner.startTask({ projectId: 'alpha', action: 'split' }),
+    () => runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' }),
     (error) => error instanceof PipelineTaskRunnerError
       && error.status === 409
       && error.code === 'PROJECT_TASK_BUSY'
@@ -1329,7 +588,7 @@ test('project-idle operations reject active tasks and block new tasks until the 
   assert.equal(await apiOperation, 'redrawn');
   assert.deepEqual(apiCoordination, [['alpha', 'directory_redraw']]);
 
-  const afterFailure = runner.startTask({ projectId: 'alpha', action: 'split' });
+  const afterFailure = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   await waitFor(() => children.length, (length) => length === 2);
   children[1].emit('close', 0);
   await waitFor(() => runner.getTask(afterFailure.taskId), (task) => task.status === 'succeeded');
@@ -1351,7 +610,7 @@ test('spawn errors and setup errors finish as failed tasks without leaking paths
     createTaskId: () => `task-error-${++taskNumber}`
   });
 
-  const processFailure = runner.startTask({ projectId: 'alpha', action: 'split' });
+  const processFailure = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   await waitFor(() => runner.getTask(processFailure.taskId), (task) => task.status === 'running');
   child.emit('error', new Error(`cannot start C:\\private\\tool.exe password=hunter2 PID 7654`));
   const failed = await waitFor(() => runner.getTask(processFailure.taskId), (task) => task.status === 'failed');
@@ -1359,7 +618,7 @@ test('spawn errors and setup errors finish as failed tasks without leaking paths
   const serialized = JSON.stringify(failed);
   for (const forbidden of ['C:\\private', 'hunter2', '7654']) assert.equal(serialized.includes(forbidden), false);
 
-  const setupFailure = runner.startTask({ projectId: 'missing', action: 'split' });
+  const setupFailure = runner.startTask({ projectId: 'missing', action: 'build-builtin-queue' });
   const setupResult = await waitFor(() => runner.getTask(setupFailure.taskId), (task) => task.status === 'failed');
   assert.equal(JSON.stringify(setupResult).includes(root), false);
 });
@@ -1375,7 +634,7 @@ test('task logs are bounded and report truncation', async (context) => {
     maxLogCharacters: 256,
     createTaskId: () => 'task-long-log'
   });
-  const task = runner.startTask({ projectId: 'alpha', action: 'split' });
+  const task = runner.startTask({ projectId: 'alpha', action: 'build-builtin-queue' });
   await waitFor(() => runner.getTask(task.taskId), (value) => value.status === 'running');
   child.stdout.write('x'.repeat(10_000));
   child.emit('close', 0);
@@ -1414,7 +673,7 @@ test('an API-provided project execution lease is internal and released after tas
   });
 
   const accepted = runner.startTask(
-    { projectId: 'alpha', action: 'split' },
+    { projectId: 'alpha', action: 'build-builtin-queue' },
     { executionLease }
   );
   assert.equal(JSON.stringify(accepted).includes(executionLease.executionId), false);
@@ -1427,4 +686,15 @@ test('an API-provided project execution lease is internal and released after tas
     Path: 'C:\\trusted-runtime',
     KA_PROJECT_EXECUTION_ID: executionLease.executionId
   });
+});
+
+test('retired upstream actions cannot dispatch even with a caller-supplied bypass',()=>{
+  let calls=0;
+  const runner=createBasePipelineTaskRunner({resolveProjectRoot:async()=>{calls++;},materializeProjectRuntime:async()=>{},assertTaskActionEnabled:()=>{},spawnImpl:()=>{calls++;}});
+  assert.deepEqual(PIPELINE_TASK_ACTIONS,['build-builtin-queue']);
+  for(const action of ['split','analyze-screenplay','build-world-overview','complete-asset-visual-specs','run-full-pipeline']) {
+    assert.equal(resolvePipelineActionSpec(action),null);
+    assert.throws(()=>runner.startTask({projectId:'alpha',action}));
+  }
+  assert.equal(calls,0);
 });

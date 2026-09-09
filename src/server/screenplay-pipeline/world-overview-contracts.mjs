@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { fail } from './contracts.mjs';
 
-export const WORLD_OVERVIEW_TEMPLATE_REVISION = 'complete-screenplay-world-overview-v1';
+export const WORLD_OVERVIEW_TEMPLATE_REVISION = 'complete-screenplay-world-genre-v2';
 const CAPABILITY_FINGERPRINT_DOMAIN = 'ka-world-model-capability-v1\0';
 
 export const worldIdentifierIsValid = (value) => typeof value === 'string' && value.length > 0

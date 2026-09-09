@@ -95,7 +95,7 @@ export async function readProductionWorkbenchSource(inputProject, { workspaceRoo
   const frozen = savedFrozen?.sourceFingerprint === source.document?.sourceFingerprint ? savedFrozen : null;
   const seasonUsage = (await readIdentityJson(project.projectRoot, join(matchingRoot, 'season-usage.json'))).value;
   const catalog = source.document ? await readNarrativeCatalog(project.projectRoot) : null;
-  const assets = rows.map((asset, index) => {
+  const projectedAssets = rows.map((asset, index) => {
     const sealed = seal?.assets.find((item) => item.assetId === asset.assetId && item.category === asset.category);
     const reviewed = unsealed.find((item) => item.draftAssetId === (asset.draftAssetId ?? sealed?.draftAssetId));
     const candidateIds = reviewed?.candidateIds ?? sealed?.candidateIds ?? asset.candidateIds ?? [];
@@ -126,6 +126,7 @@ export async function readProductionWorkbenchSource(inputProject, { workspaceRoo
       ...workbenchEvidence({ asset: { ...asset, candidateIds, importanceStale: reviewed?.importanceStale }, candidates, document: source.document, catalog,
         unavailableReason: reason }) };
   });
+  const assets = projectWorkbenchPersonFacts(projectedAssets, source.candidates, source.document, source.reason);
   const world = await new WorldOverviewStore(project.projectRoot).readCurrent();
   const worldOverview = world && world.sourceFingerprint === source.document?.sourceFingerprint
     && world.sourceSeal.sealId === seal?.sealId && world.sourceSeal.sealHash === seal?.sealHash
@@ -142,3 +143,4 @@ export async function readProductionWorkbench(project, options = {}) {
   const source = await readProductionWorkbenchSource(project, options);
   return (await readProductionContentView(project, source)).data;
 }
+import { projectWorkbenchPersonFacts } from './production-workbench-person-facts.mjs';

@@ -1,3 +1,5 @@
+import { nativeSessionFixture } from './fixtures/screenplay-native-session.mjs';
+import { resolutionAnswerFixture } from './fixtures/screenplay-resolution.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -48,22 +50,12 @@ const modelCapability = ({
   };
 };
 
-const emptyCategoryTurn = async (invocation) => {
-  const threadId = `${invocation.category}-thread-${invocation.attempt}`;
-  const turnId = `${invocation.category}-turn-${invocation.attempt}`;
-  await invocation.recordAttemptIdentity({ threadId, turnId });
-  return {
-    threadId,
-    turnId,
-    output: {
-      episodeIndex: invocation.episodeIndex,
-      category: invocation.category,
-      sourceFingerprint: invocation.sourceFingerprint,
-      ...(invocation.category === 'narrative' ? { narrativeEvents: [] } : { entities: [] })
-    },
-    toolCalls: []
-  };
-};
+const emptyNativeSession = nativeSessionFixture(task => task.category === 'narrative' ? { narrativeEvents: [] } : { entities: [] });
+const personNativeSession = nativeSessionFixture((task,input) => task.category === 'narrative' ? { narrativeEvents: [] }
+  : { entities: task.category === 'people' && input.episodeIndex === 1 ? [{ name: '林舟', category: 'characters', subjectKind: 'individual',
+    aliases: [], identityFacts: [], relationships: [], evidence: [{ sceneIndex: 1, text: '林舟' }], visualForms: [{ proposedName: '林舟', scriptSetting: '深色外套',
+      visualDescription: '深色外套', scriptSettingEvidence: [{ sceneIndex: 1, text: '林舟穿着深色外套，在雨夜登上钟楼。' }],
+      evidence: [{ sceneIndex: 1, text: '林舟穿着深色外套，在雨夜登上钟楼。' }], occurrenceFacts: [{ sceneIndex: 1, text: '林舟' }] }] }] : [] });
 
 const createFixture = async (context, overrides = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-world-'));
@@ -80,8 +72,8 @@ const createFixture = async (context, overrides = {}) => {
   const supervisorOptions = {
     workspace,
     worldTargetModel: 'verified-model',
-    runCategoryTurn: emptyCategoryTurn,
-    runMergeTurn: async () => ({ operations: [] }),
+    runEpisodeSession: emptyNativeSession,
+    runMergeTurn: async input => resolutionAnswerFixture(input, () => ({ operations: [] })),
     resolveWorldModelCapability: async () => {
       calls.resolve += 1;
       return modelCapability();
@@ -191,36 +183,12 @@ test('world analysis semantics live in the editable asset instead of business Ja
 test('world overview stays behind the formal identity seal and binds the complete screenplay once', async (context) => {
   const evidenceText = '林舟';
   const fixture = await createFixture(context, {
-    runCategoryTurn: async (invocation) => {
-      const threadId = `${invocation.category}-thread-${invocation.attempt}`;
-      const turnId = `${invocation.category}-turn-${invocation.attempt}`;
-      await invocation.recordAttemptIdentity({ threadId, turnId });
-      return {
-        threadId,
-        turnId,
-        output: {
-          episodeIndex: invocation.episodeIndex,
-          category: invocation.category,
-          sourceFingerprint: invocation.sourceFingerprint,
-          ...(invocation.category === 'narrative' ? { narrativeEvents: [] } : { entities: invocation.episodeIndex === 1 && invocation.category === 'characters'
-            ? [{
-                name: '林舟',
-                aliases: [],
-                evidence: [{ sceneIndex: 1, text: evidenceText }],
-                visualForms: [{
-                  proposedName: '林舟',
-                  scriptSetting: '深色外套',
-                  evidence: [{ sceneIndex: 1, text: evidenceText }],
-                  occurrenceFacts: [{ sceneIndex: 1, text: evidenceText }]
-                }]
-              }]
-            : [] })
-        },
-        toolCalls: []
-      };
-    },
+    runEpisodeSession: personNativeSession,
     runMergeTurn: async (invocation) => {
-      const candidates = invocation.candidates;
+      if (invocation.forms) return { assessments: invocation.forms.map(form => ({ formId: form.formId,
+        status: 'assessed', level: 'general', reason: '人物在钟楼出现。', tags: [], focus: '', evidenceIds: form.evidenceIds })), links: [], requestedSceneIds: [] };
+      return resolutionAnswerFixture(invocation, input => {
+      const candidates = input.candidates;
       return {
         operations: candidates.length === 0 ? [] : [{
           type: 'group',
@@ -233,10 +201,11 @@ test('world overview stays behind the formal identity seal and binds the complet
           visualVersion: 0,
           decision: 'new',
           reviewReasons: [],
-          inputFingerprint: invocation.inputFingerprint,
-          rulesFingerprint: invocation.rulesFingerprint
+          inputFingerprint: input.inputFingerprint,
+          rulesFingerprint: input.rulesFingerprint
         }]
       };
+      });
     }
   });
   await assert.rejects(
@@ -341,15 +310,7 @@ test('cancel permanently fences review initialization, edits, undo, and formal i
 test('merge never retries an exact turn whose terminal outcome is unknown', async (context) => {
   let turns = 0;
   const fixture = await createFixture(context, {
-    runCategoryTurn: async (invocation) => {
-      const result = await emptyCategoryTurn(invocation);
-      if (invocation.episodeIndex === 1 && invocation.category === 'characters') {
-        const evidence = [{ sceneIndex: 1, text: '林舟' }];
-        result.output.entities = [{ name: '林舟', aliases: [], evidence,
-          visualForms: [{ proposedName: '林舟', scriptSetting: '深色外套', evidence, occurrenceFacts: evidence }] }];
-      }
-      return result;
-    },
+    runEpisodeSession: personNativeSession,
     runMergeTurn: async (_invocation, control) => {
       turns += 1;
       const identity = {
@@ -1251,7 +1212,7 @@ test('strict host validation rejects missing, extra, mistyped, and tool-using Ag
         projectId: fixture.projectId,
         operationId: `world-invalid-${label}`
       }), { code });
-      assert.equal(turns, 3);
+      assert.equal(turns, 6);
     });
   }
 });

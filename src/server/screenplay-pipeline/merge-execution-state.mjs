@@ -30,7 +30,7 @@ const validate = (value, binding) => {
     || typeof value.runFence?.runId !== 'string' || !value.runFence.runId
     || !EXECUTION_ID.test(value.runFence?.executionId ?? '')
     || !Number.isSafeInteger(value.runFence?.fenceEpoch) || value.runFence.fenceEpoch < 1
-    || !Number.isSafeInteger(value.attempt) || value.attempt < 1 || value.attempt > 3
+    || !Number.isSafeInteger(value.attempt) || value.attempt < 1
     || !STAGES.has(value.stage)
     || (['claimed', 'turn_started'].includes(value.stage)
       && (value.response !== null || value.reduction !== null))
@@ -107,6 +107,15 @@ export const recordMergeTurnStart = (projectRoot, binding, state) => write(
   binding,
   { ...state, stage: 'turn_started', response: null, reduction: null }
 );
+
+// Caller holds the project merge claim and has reconciled every journaled dispatch.
+export const resumeReconciledMatching = async (projectRoot, expected) => {
+  const current = await readMergeExecutionSnapshot(projectRoot, expected.blockId);
+  if (!sameJson(current, expected) || current?.stage !== 'turn_started') {
+    fail('MERGE_EXECUTION_STATE_INVALID', '消解恢复期间执行记录已变化');
+  }
+  return write(projectRoot, expected, { ...current, stage: 'claimed' });
+};
 
 export const recordMergeReduction = (projectRoot, binding, state, reduction) => write(
   projectRoot,

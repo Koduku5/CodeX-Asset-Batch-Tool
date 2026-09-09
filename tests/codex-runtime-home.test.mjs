@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, writeFile, readdir, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { initializeCodexRuntimeEnvironment } from '../src/server/codex-runtime-home.mjs';
+
+test('asset runtime seeds its own login once and never shares desktop task storage', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ka-runtime-home-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const desktop = join(root, 'desktop');
+  const app = join(root, 'app');
+  await mkdir(join(desktop, 'sessions'), { recursive: true });
+  await writeFile(join(desktop, 'auth.json'), '{"testLogin":"initial"}');
+  await writeFile(join(desktop, 'state_5.sqlite'), 'desktop-private-tasks');
+  await writeFile(join(desktop, 'config.toml'), 'developer_instructions="personal rules"');
+  const environment = { CODEX_HOME: desktop, USERPROFILE: root, PATH: 'test-path' };
+  const actual = await initializeCodexRuntimeEnvironment({ environment, applicationStateRoot: app });
+  assert.equal(actual.CODEX_HOME, join(app, 'codex'));
+  assert.equal(actual.KA_DESKTOP_CODEX_HOME, actual.CODEX_HOME);
+  assert.equal(environment.CODEX_HOME, desktop);
+  assert.equal(await readFile(join(actual.CODEX_HOME, 'auth.json'), 'utf8'), '{"testLogin":"initial"}');
+  assert.ok(!(await readdir(actual.CODEX_HOME)).includes('state_5.sqlite'));
+  assert.ok(!(await readdir(actual.CODEX_HOME)).includes('sessions'));
+  assert.ok(!(await readdir(actual.CODEX_HOME)).includes('config.toml'));
+  await writeFile(join(actual.CODEX_HOME, 'auth.json'), '{"testLogin":"app-refreshed"}');
+  await writeFile(join(desktop, 'auth.json'), '{"testLogin":"desktop-changed"}');
+  await initializeCodexRuntimeEnvironment({ environment, applicationStateRoot: app });
+  assert.equal(await readFile(join(actual.CODEX_HOME, 'auth.json'), 'utf8'), '{"testLogin":"app-refreshed"}');
+  await rm(join(actual.CODEX_HOME, 'auth.json'));
+  await initializeCodexRuntimeEnvironment({ environment, applicationStateRoot: app });
+  assert.ok(!(await readdir(actual.CODEX_HOME)).includes('auth.json'), 'logout must not silently seed login again');
+  assert.equal(await readFile(join(desktop, 'state_5.sqlite'), 'utf8'), 'desktop-private-tasks');
+});

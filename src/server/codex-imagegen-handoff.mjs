@@ -16,7 +16,6 @@ import { externalAssetRegistrationBinding } from '../../engine/scripts/lib/image
 import { forceCancelPreparedGeneration, preparedGenerationConcurrency, preparedGenerationPoolPath, verifyPreparedGenerationPoolSnapshot } from './codex-imagegen-handoff/pool-control.mjs';
 import { createImagegenRecoveryOperations } from './codex-imagegen-handoff/recovery-operations.mjs';
 import { createNativeImagegenDispatchOperations } from './codex-imagegen-handoff/native-dispatch.mjs';
-import { DEFAULT_SOFTWARE_SKILLS_ROOT } from './software-skill-layout.mjs';
 import { DEFAULT_SOFTWARE_SCRIPTS_ROOT } from './software-runtime-layout.mjs';
 import { createCodexImagegenHandoffSetup } from './codex-imagegen-handoff/service-setup.mjs';
 import {
@@ -57,27 +56,19 @@ export function createCodexImagegenHandoffService({
   beginProjectExecution,
   releaseProjectExecution = async () => false,
   withProjectExecution = async (_projectId, operation) => operation(),
-  softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT,
-  softwareSkillsRoot = DEFAULT_SOFTWARE_SKILLS_ROOT,
-  prepareOrchestratorWorkspace = null
+  softwareScriptsRoot = DEFAULT_SOFTWARE_SCRIPTS_ROOT
 } = {}) {
   if (typeof resolveProjectRoot !== 'function') throw new TypeError('resolveProjectRoot must be a function');
   if (typeof beginProjectExecution !== 'function') throw new TypeError('beginProjectExecution must be a function');
   if (typeof releaseProjectExecution !== 'function') throw new TypeError('releaseProjectExecution must be a function');
   if (typeof withProjectExecution !== 'function') throw new TypeError('withProjectExecution must be a function');
 
-  if (prepareOrchestratorWorkspace !== null && typeof prepareOrchestratorWorkspace !== 'function') {
-    throw new TypeError('prepareOrchestratorWorkspace must be a function');
-  }
   const {
     releaseBuiltinExecution,
-    resolveOrchestratorWorkingDirectory,
     resolveWorkerScriptsRoot
   } = createCodexImagegenHandoffSetup({
     releaseProjectExecution,
-    softwareScriptsRoot,
-    softwareSkillsRoot,
-    prepareOrchestratorWorkspace
+    softwareScriptsRoot
   });
 
   const activeExecutionLock = async (file) => {
@@ -504,22 +495,10 @@ export function createCodexImagegenHandoffService({
     HandoffError: CodexImagegenHandoffError, fail, releaseBuiltinExecution
   });
 
-  const {
-    createNativeBridgeHandoff,
-    createManagedImagegenExecution,
-    resolveNativeWorkerContext
-  } =
-    createNativeImagegenDispatchOperations({
-      inspect,
-      resolveProjectRoot,
-      resolveWorkerScriptsRoot,
-      resolveOrchestratorWorkingDirectory,
-      beginProjectExecution
-    });
+  const { createManagedImagegenExecution } = createNativeImagegenDispatchOperations({ inspect, beginProjectExecution });
 
   return Object.freeze({
     getStatus, pauseCurrent, resumeCurrent, cancelCurrent, recoverCurrent, abandonRecovery, discardQueue,
-    createNativeBridgeHandoff, createManagedImagegenExecution, releasePreparedManagedExecution,
-    resolveNativeWorkerContext
+    createManagedImagegenExecution, releasePreparedManagedExecution
   });
 }

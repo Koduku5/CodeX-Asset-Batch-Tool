@@ -1,26 +1,33 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { fail } from './contracts.mjs';
-import { EPISODE_CANDIDATE_CATEGORIES } from './episode-candidate-schema.mjs';
+import { CURRENT_EPISODE_SCHEMA_VERSION, episodeExtractionTasks } from './episode-candidate-schema.mjs';
 
 const MAX_PROMPT_BYTES = 256 * 1024;
 const DEFAULT_FILE_SYSTEM = Object.freeze({ lstat, open, realpath });
+export const BUNDLED_SCREENPLAY_PROMPT_ROOT = fileURLToPath(new URL('../../../engine/assets/', import.meta.url));
 
 const promptPath = (sharedAssetsRoot, task, category = null) => {
   if (typeof sharedAssetsRoot !== 'string' || !sharedAssetsRoot) {
     fail('SCREENPLAY_AGENT_PROMPT_INVALID', '剧本 Agent 提示资源根目录无效');
   }
   let segments;
-  if (task === 'candidate' && EPISODE_CANDIDATE_CATEGORIES.includes(category)) {
+  if (task === 'candidate' && category !== 'narrative' && episodeExtractionTasks(CURRENT_EPISODE_SCHEMA_VERSION).includes(category)) {
     segments = ['剧本资产分析', '候选提取', `${category}.md`];
   } else if (task === 'candidate' && category === 'narrative') {
     segments = ['剧本资产分析', '剧情事件.md'];
-  } else if (task === 'merge' && category === null) {
-    segments = ['剧本资产分析', '归并.md'];
+
+  } else if (task === 'episode_parent' && category === null) {
+    segments = ['剧本资产分析', '单集主会话.md'];
   } else if (task === 'entity_visual_merge' && category === null) {
     segments = ['剧本资产分析', '实体视觉归并.md'];
+  } else if (task === 'association_coverage' && category === null) {
+    segments = ['剧本资产分析', '关联覆盖.md'];
+  } else if (task === 'importance' && category === null) {
+    segments = ['剧本资产分析', '剧情重要性.md'];
   } else if (task === 'production_note' && category === null) {
     segments = ['剧本资产分析', '制作说明.md'];
   } else if (task === 'world' && category === null) {

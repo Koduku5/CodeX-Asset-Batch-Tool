@@ -22,7 +22,9 @@ import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pip
 import { readScreenplayAgentPrompt } from '../src/server/screenplay-pipeline/agent-prompt-resource.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 
-const CATEGORIES = ['characters', 'extras', 'scenes', 'props', 'creatures'];
+import { nativeSessionFixture } from './fixtures/screenplay-native-session.mjs';
+import { nativeEntitiesFixture } from './fixtures/screenplay-native-entities.mjs';
+import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agent-prompts.mjs';
 const PROMPT_DIRECTORY = join('剧本资产分析', '候选提取');
 
 const createFixture = async (context, runCategoryTurn) => {
@@ -31,33 +33,22 @@ const createFixture = async (context, runCategoryTurn) => {
   const engineRoot = join(root, 'engine');
   const promptRoot = join(engineRoot, 'assets', PROMPT_DIRECTORY);
   await mkdir(promptRoot, { recursive: true });
-  await Promise.all(CATEGORIES.map((category) => (
-    writeFile(join(promptRoot, `${category}.md`), `${category} prompt v1\n`, 'utf8')
-  )));
+  await installScreenplayAgentPromptFixtures(engineRoot);
   const workspace = createSoftwareWorkspace({
     softwareRoot: join(root, 'software'),
     engineRoot
   });
-  const controlledTurn = async (invocation) => {
-    const identity = {
-      threadId: `${invocation.category}-${invocation.attempt}-thread`,
-      turnId: `${invocation.category}-${invocation.attempt}-turn`
-    };
-    await invocation.recordAttemptIdentity(identity);
-    try {
-      return { ...identity, ...await runCategoryTurn(invocation, workspace) };
-    } catch (error) {
-      Object.assign(error, identity);
-      throw error;
-    }
-  };
+  const controlledTurn = nativeSessionFixture(async (task, input) => {
+    if (task.category === 'narrative') return { narrativeEvents: [] };
+    const answer = await runCategoryTurn({ ...input, category: task.category }, workspace);
+    return { entities: nativeEntitiesFixture(answer.output.candidates, task, input) };
+  });
   return {
     root,
     workspace,
     supervisor: createScreenplayPipelineSupervisor({
-      mergeProtocolVersion: 1, // Frozen v4 candidate compatibility.
       workspace,
-      runCategoryTurn: controlledTurn
+      runEpisodeSession: controlledTurn
     })
   };
 };
@@ -80,7 +71,7 @@ test('episode candidate keeps locatable occurrence facts while allowing an empty
         episodeIndex: invocation.episodeIndex,
         category: invocation.category,
         sourceFingerprint: invocation.sourceFingerprint,
-        candidates: invocation.category === 'characters' ? [{
+        candidates: invocation.category === 'people' ? [{
           proposedName: '林默',
           scriptSetting: '',
           occurrenceFacts: [occurrenceFactFor(invocation, '林默推门走进客厅。')]
@@ -104,15 +95,18 @@ test('episode candidate keeps locatable occurrence facts while allowing an empty
     operationId: 'extract-candidate-context'
   });
 
-  assert.equal(episodeInputs.length, 5);
+  assert.equal(episodeInputs.length, 3);
   assert.ok(episodeInputs.every((episode) => (
     JSON.stringify(episode) === JSON.stringify(episodeInputs[0])
   )));
   assert.deepEqual(Object.keys(episodeInputs[0]).sort(), [
     'episodeIndex', 'labelSpan', 'originalLabel', 'scenes', 'sourceSpan', 'text'
   ]);
-  assert.deepEqual(result.episode, episodeInputs[0]);
-  assert.deepEqual(result.candidates[0], {
+  const { text: episodeText, ...episodeMetadata } = episodeInputs[0];
+  assert.equal(episodeText, '第一集 初见\n第1场 客厅\n林默推门走进客厅。');
+  assert.deepEqual(result.episode, episodeMetadata);
+  assert.deepEqual(Object.fromEntries(['candidateId', 'episodeIndex', 'category', 'proposedName', 'scriptSetting',
+    'sourceFingerprint', 'sourceOrder', 'occurrenceFacts'].map(key => [key, result.candidates[0][key]])), {
     candidateId: 'CAND-EP0001-CHAR-0001',
     episodeIndex: 1,
     category: 'characters',
@@ -135,7 +129,7 @@ test('episode candidate derives canonical UTF-8 occurrence-fact spans from an ex
       episodeIndex: invocation.episodeIndex,
       category: invocation.category,
       sourceFingerprint: invocation.sourceFingerprint,
-      candidates: invocation.category === 'characters' ? [{
+      candidates: invocation.category === 'people' ? [{
         proposedName: '林默',
         scriptSetting: '',
         occurrenceFacts: [{
@@ -178,7 +172,7 @@ test('script setting length uses the JSON Schema Unicode code-point definition',
       episodeIndex: invocation.episodeIndex,
       category: invocation.category,
       sourceFingerprint: invocation.sourceFingerprint,
-      candidates: invocation.category === 'characters' ? [{
+      candidates: invocation.category === 'people' ? [{
         proposedName: '林默',
         scriptSetting,
         occurrenceFacts: [occurrenceFactFor(invocation, '林默推门走进客厅。')]
@@ -204,59 +198,6 @@ test('script setting length uses the JSON Schema Unicode code-point definition',
   assert.equal([...result.candidates[0].scriptSetting].length, 3000);
 });
 
-test('every category attempt rereads the editable prompt without persisting a prompt version', async (context) => {
-  const seenCharacterPrompts = [];
-  const fixture = await createFixture(context, async (invocation, workspace) => {
-    if (invocation.category === 'characters') {
-      seenCharacterPrompts.push(invocation.prompt);
-      if (invocation.attempt === 1) {
-        await writeFile(
-          join(workspace.sharedAssetsRoot, PROMPT_DIRECTORY, 'characters.md'),
-          'characters prompt v2\n',
-          'utf8'
-        );
-        const failure = new Error('retry with edited prompt');
-        failure.code = 'CONTROLLED_RETRY';
-        throw failure;
-      }
-    }
-    return {
-      output: {
-        episodeIndex: invocation.episodeIndex,
-        category: invocation.category,
-        sourceFingerprint: invocation.sourceFingerprint,
-        candidates: []
-      },
-      toolCalls: []
-    };
-  });
-  const created = await fixture.supervisor.createProject({
-    displayName: '候选提示实时读取',
-    screenplay: {
-      filename: 'episode.txt',
-      buffer: Buffer.from('第一集 初见\n第1场 客厅\n林默推门走进客厅。')
-    }
-  });
-  await fixture.supervisor.start({ projectId: created.projectId });
-
-  const result = await fixture.supervisor.extractEpisode({
-    projectId: created.projectId,
-    episodeIndex: 1,
-    operationId: 'extract-live-prompt'
-  });
-
-  assert.deepEqual(seenCharacterPrompts, ['characters prompt v1\n', 'characters prompt v2\n']);
-  assert.ok(result.checkpoints.every((checkpoint) => (
-    !Object.keys(checkpoint).some((key) => /prompt|templateRevision/iu.test(key))
-  )));
-  const projectRoot = join(fixture.workspace.projectsRoot, created.projectId);
-  const stored = JSON.parse(await readFile(join(
-    currentScreenplayStoragePaths(projectOwnerPath(projectRoot, 'screenplay')).coreferenceCandidates,
-    '第0001集.json'
-  ), 'utf8'));
-  assert.ok(!JSON.stringify(stored).includes('prompt v'));
-});
-
 test('prompt loading rejects a linked parent directory outside the editable resource root', async (context) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-prompt-parent-link-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -264,13 +205,13 @@ test('prompt loading rejects a linked parent directory outside the editable reso
   const analysisRoot = join(sharedAssetsRoot, '剧本资产分析');
   const outside = join(root, 'outside');
   await Promise.all([mkdir(analysisRoot, { recursive: true }), mkdir(outside, { recursive: true })]);
-  await writeFile(join(outside, 'characters.md'), 'outside prompt\n', 'utf8');
+  await writeFile(join(outside, 'people.md'), 'outside prompt\n', 'utf8');
   await symlink(outside, join(analysisRoot, '候选提取'), process.platform === 'win32' ? 'junction' : 'dir');
 
   await assert.rejects(readScreenplayAgentPrompt({
     sharedAssetsRoot,
     task: 'candidate',
-    category: 'characters'
+    category: 'people'
   }), { code: 'SCREENPLAY_AGENT_PROMPT_UNSAFE' });
 });
 
@@ -282,14 +223,14 @@ test('prompt loading binds the opened handle to the validated path across an ope
   const outside = join(root, 'outside.md');
   await mkdir(promptRoot, { recursive: true });
   await Promise.all([
-    writeFile(join(promptRoot, 'characters.md'), 'safe prompt\n', 'utf8'),
+    writeFile(join(promptRoot, 'people.md'), 'safe prompt\n', 'utf8'),
     writeFile(outside, 'raced outside prompt\n', 'utf8')
   ]);
 
   await assert.rejects(readScreenplayAgentPrompt({
     sharedAssetsRoot,
     task: 'candidate',
-    category: 'characters',
+    category: 'people',
     fileSystem: {
       lstat,
       realpath,

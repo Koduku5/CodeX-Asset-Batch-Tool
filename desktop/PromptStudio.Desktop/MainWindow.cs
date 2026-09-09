@@ -19,7 +19,6 @@ internal sealed partial class MainWindow : Window
     private readonly CancellationTokenSource _lifetime = new();
     private DesktopSidecar? _sidecar;
     private DesktopRpcBridge? _bridge;
-    private BuiltinGenerationCoordinator? _builtinGenerationCoordinator;
     private bool _closing;
 
     public MainWindow()
@@ -71,8 +70,6 @@ internal sealed partial class MainWindow : Window
 
             _sidecar = await sidecarTask;
             var webViewCore = await webViewTask;
-            _builtinGenerationCoordinator = new BuiltinGenerationCoordinator(_sidecar, _lifetime.Token);
-            _builtinGenerationCoordinator.Start();
             ConfigureWebView(webViewCore, _sidecar);
             _bridge = new DesktopRpcBridge(
                 _sidecar,
@@ -115,7 +112,7 @@ internal sealed partial class MainWindow : Window
         var expectedOrigin = sidecar.Origin.GetLeftPart(UriPartial.Authority);
         core.Settings.AreDefaultContextMenusEnabled = false;
         core.Settings.AreDevToolsEnabled = Environment.GetEnvironmentVariable("KA_PROMPT_STUDIO_DEVTOOLS") == "1";
-        core.Settings.AreDefaultScriptDialogsEnabled = false;
+        core.Settings.AreDefaultScriptDialogsEnabled = true;
         core.Settings.IsStatusBarEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;
         core.Settings.IsGeneralAutofillEnabled = false;
@@ -209,7 +206,6 @@ internal sealed partial class MainWindow : Window
         _closing = true;
         _lifetime.Cancel();
         _bridge?.Dispose();
-        _builtinGenerationCoordinator?.Dispose();
         _updateCoordinator.Dispose();
         _sidecar?.Dispose();
         _webView.Dispose();

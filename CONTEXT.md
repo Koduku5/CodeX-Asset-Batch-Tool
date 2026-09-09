@@ -10,11 +10,35 @@ This context describes how screenplay evidence becomes the asset catalog consume
 **Candidate Queue**:
 Per-episode entities and their distinct visual forms, including verbatim Script Settings and Key Evidence. Repeated appearances are not independent entities or visual forms.
 
+**单集分析任务**:
+针对一集完整剧本产出该集候选资料的工作单元；其内部的分类提取分工仍属于同一集，不构成另一集分析任务。
+
 **实体**:
 同一剧本系列中同一个人或对象；别名、代号和不同视觉不自动产生新实体。同名对象也不自动属于同一实体。
 
+**别称**:
+剧本中指向某人物的其他姓名、称呼或代号，附支持该指向的原文依据；称呼本身不自动证明职务或人物关系，例如“老师”这一称呼不必然证明教师职业。
+
+**人物身份事实**:
+有剧本依据的人物社会身份、职务或组织归属记录，保留陈述的必要限定；它描述人物是什么身份，不等同于人物的其他称呼或视觉造型。
+
+**人物关系事实**:
+有剧本依据的两个人物之间的关系记录，明确双方、关系含义及方向，并保留原文中的必要限定；同场出现或使用亲昵称呼本身不证明亲属、恋爱或敌对关系。
+
+**世界观总览**:
+对当前剧本大致题材与时代基调的简要定位，例如玄幻修仙、现代都市、古代架空或赛博朋克；为资产设计提供题材背景。
+
+**制作说明**:
+结合世界观题材与当前资产的剧本设定形成的概念设计，供下游提示词装填使用。它将剧本给出的身份、性格、外观或用途等信息转化为具体设计，可合理补足未定细节，同时遵守剧本已明确的设定。
+
 **视觉资产**:
 一个实体的一种已确认视觉设计。服装、形态、瞳色等设计差异可以形成不同视觉；出场动作、受冻或濒死等状态本身不构成独立视觉。
+
+**造型描述**:
+剧本明确写出的、属于当前资产视觉形态的原文描述，例如外貌、体态、服饰、颜色、材质或结构。职务身份、人物关系、内在性格、剧情动作及后续概念设计补全本身不属于造型描述；没有视觉原文时允许为空。
+
+**场景附属物**:
+随场景存在、属于该空间组成部分的物件，归属于场景的视觉内容；角色使用或触碰它本身不使其成为独立道具。
 
 **图库自由造型（旧方案）**:
 此前在正式资产清单之外登记、拥有独立主图和图片版本的外观设计。本轮方向不再通过预设衍生创建此类独立造型或自动登记为后续季复用对象；预设生成的补充图片继续归属原资产。
@@ -94,8 +118,20 @@ _Avoid_: Script setting, inferred mood, production notes
 The dedicated `出场事实.json` projection written when the Approved Asset Queue is sealed. It binds every Occurrence Fact to the final Asset ID and its source Identity Seal, while remaining separate from Current Formal Assets and the final workbook.
 
 **Merge Result**:
-The cross-episode entity and visual-form assignments proposed after all episode candidates are available. Entity identity and visual reuse are distinct judgments; uncertain items can still require human review.
+根据候选及原文依据提出的跨集实体与视觉关系。实体身份与视觉复用是不同判断，疑点仍可进入人工核对。
 _Avoid_: Formal assets
+
+**全剧身份消解**:
+结合剧集候选及原文依据，辨认跨集实体身份与视觉关系的工作；姓名相同、别名线索或程序分组本身不构成身份结论。此术语不规定材料交付时序、批次大小或模型会话数量。
+
+**候选比较组**:
+为了比较身份与视觉关系而暂时放在一起的候选集合。组内不一定是同一实体，组外也不一定是不同实体。
+
+**消解问题**:
+需要结合剧本依据共同判断的一项实体身份或视觉关系疑问，包含相关候选、正反线索及必要限定；它尚未表达已经确认的实体。
+
+**关联覆盖**:
+检查各候选及已提取身份指向是否获得跨集比较机会，并记录未找到关联和仍缺依据的指向；完成检查不等于证明所有身份判断正确。
 
 **Review Draft**:
 最终锁定前可编辑的资产身份、造型与来源归属。疑点处理完并生成世界观及制作说明后，仍可继续核对和修正。

@@ -1,3 +1,5 @@
+import { nativeSessionFixture } from './screenplay-native-session.mjs';
+import { coverageAnswerFixture, resolutionAnswerFixture } from './screenplay-resolution.mjs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -46,29 +48,35 @@ export async function createWorkbenchFixture(root, { ambiguous = false, worldPor
       return { status: 'completed', threadId: 'world-thread', turnId: 'world-turn', toolCalls: [],
         output: { genre: '悬疑', content: '密函与银线构成身份验证规则。\n城门守卫据此确认通行资格。' } };
     }),
-    runCategoryTurn: async (input) => {
+    runEpisodeSession: nativeSessionFixture((task, episode) => {
+      const input = { ...episode, category: task.category };
       calls.extraction++;
-      const invocation = { threadId: `extract-${input.category}-${input.episodeIndex}`, turnId: `turn-${input.category}-${input.episodeIndex}` };
-      await input.recordAttemptIdentity(invocation);
       const quote = (text) => ({ sceneIndex: input.episode.scenes[0].sceneIndex, text });
       const black = input.episodeIndex !== 2;
       const text = input.episodeIndex === 1 ? '小明穿黑色校服，袖口有银线。'
         : input.episodeIndex === 2 ? '小明换上白色礼服。' : ambiguous
           ? '黑帽男子穿黑色校服，银线与小明袖口相同。' : '小明再穿黑色校服，银线成为通关凭证。';
       const subject = ambiguous && input.episodeIndex === 3 ? '黑帽男子' : '小明';
-      const entities = input.category !== 'characters' ? [] : [{ name: subject, aliases: [], evidence: [quote(text)],
+      const entities = input.category !== 'people' ? [] : [{ name: subject, aliases: [], evidence: [quote(text)],
         visualForms: [{ proposedName: black ? `${subject}（黑色校服）` : '小明（白色礼服）',
           scriptSetting: text, evidence: input.episodeIndex === 1 ? [quote(text), quote('小明取出密函，银线显露他的身份。')] : [quote(text)] }] },
       ...(input.episodeIndex === 1 ? [{ name: '老王', aliases: [], evidence: [quote('老王穿灰色常服，认出密函上的印记。')],
         visualForms: [{ proposedName: '老王（灰色常服）', scriptSetting: '老王穿灰色常服，认出密函上的印记。',
           evidence: [quote('老王穿灰色常服，认出密函上的印记。')] }] }] : [])];
-      for (const entity of entities) for (const visual of entity.visualForms) visual.occurrenceFacts = visual.evidence;
-      return { ...invocation, toolCalls: [], output: { episodeIndex: input.episodeIndex, category: input.category,
-        sourceFingerprint: input.sourceFingerprint, ...(input.category === 'narrative' ? {
-          narrativeEvents: [{ summary: '服装特征与身份相连',
-            participants: [{ name: '小明', role: '展示身份', evidence: [quote(text)] }], evidence: [quote(text)] }]
-        } : { entities }) } };
-    },
+      for (const entity of entities) {
+        entity.category = 'characters'; entity.subjectKind = 'individual';
+        for (const visual of entity.visualForms) {
+          visual.occurrenceFacts = visual.evidence;
+          visual.scriptSettingEvidence = visual.evidence;
+          visual.visualDescription = visual.scriptSetting.includes('灰色常服') ? '灰色常服'
+            : visual.scriptSetting.includes('白色礼服') ? '白色礼服' : '黑色校服';
+        }
+      }
+      return input.category === 'narrative' ? {
+        narrativeEvents: [{ summary: '服装特征与身份相连',
+          participants: [{ name: '小明', role: '展示身份', evidence: [quote(text)] }], evidence: [quote(text)] }]
+      } : { entities };
+    }),
     runMergeTurn: async (input) => {
       if (input.forms) {
         calls.narrative++;
@@ -77,7 +85,16 @@ export async function createWorkbenchFixture(root, { ambiguous = false, worldPor
           evidenceIds: form.evidenceIds.filter((id) => input.evidence.some((item) => item.evidenceId === id)) })),
         links: [], requestedSceneIds: [] };
       }
+      if (input.phase === 'association_coverage') {
+        const answer = coverageAnswerFixture(input);
+        const hat = input.directory.find(item => item.name === '黑帽男子');
+        const name = input.directory.find(item => item.name === '小明');
+        if (hat && name) answer.results[0].associations.push({ leftCandidateId: hat.candidateId,
+          rightCandidateId: name.candidateId, clueIds: [], reason: '需要核对袖口银线与人物身份' });
+        return answer;
+      }
       calls.merge++;
+      return resolutionAnswerFixture(input, input => {
       const groups = new Map();
       for (const candidate of input.candidates) {
         const group = groups.get(candidate.proposedName) ?? [];
@@ -93,7 +110,9 @@ export async function createWorkbenchFixture(root, { ambiguous = false, worldPor
           entityId: old ? season.assets[0].entityId : '', visualId: old ? season.assets[0].visualId : '',
           visualVersion: old ? 1 : 0, decision: uncertain ? 'pending' : old ? 'reuse' : 'new', reviewReasons: uncertain ? ['identity'] : [],
           inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint };
-      }) };
+      }), ...(ambiguous && input.candidates.some(item => item.entity.name === '黑帽男子')
+        ? { status: 'source_insufficient', reason: '袖口银线相同，但原文未确认黑帽男子就是小明。' } : {}) };
+      });
     }
   });
   const created = await supervisor.createProject({ displayName: '工作台内部完整样例',

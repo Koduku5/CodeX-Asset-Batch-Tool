@@ -1,8 +1,10 @@
+import { retiredScreenplayActionError } from '../retired-screenplay-action.mjs';
 import { fail } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import {
   assertAgentMergeInvocationIntact,
   createAgentMergeInvocation,
+  mergeBindingFingerprint,
   sameJson
 } from './first-merge-contracts.mjs';
 import { mergeBlockStatus, readMergeBlocks } from './first-merge-block-state.mjs';
@@ -17,6 +19,7 @@ import {
 } from './merge-block-attempt-state.mjs';
 import { readMergeBlockInputs } from './merge-block-inputs.mjs';
 import { acquireProjectMergeClaim } from './merge-lock-execution.mjs';
+import { readScreenplayRun } from './run-control.mjs';
 import {
   adoptMergeReduction,
   clearMergeExecutionState,
@@ -68,7 +71,7 @@ const isNonRetryableMergeContractError = (error) => (
 );
 
 export const createMergeBlockRunner = ({
-  runMergeTurn = null, partitionMaybeFault = null, mergeMaybeFault = async () => {}
+  runMergeTurn = null, recoverMatchingTurn = null, partitionMaybeFault = null, mergeMaybeFault = async () => {}
 } = {}) => (
   async ({
     projectId = null,
@@ -93,6 +96,7 @@ export const createMergeBlockRunner = ({
     if (blocks === null) fail('MERGE_BLOCK_NOT_FROZEN', '归并块计划尚未冻结');
     const blockIndex = blocks.findIndex((item) => item.blockId === blockId);
     if (blockIndex < 0) fail('MERGE_BLOCK_NOT_FOUND', '归并块不属于当前冻结计划');
+    if (blocks[blockIndex].protocolVersion !== 2) throw retiredScreenplayActionError();
     const requiredEpisodeIndexes = blocks.slice(0, blockIndex + 1)
       .flatMap(({ members }) => members);
     const { episodeStates, candidateResults } = await readMergeBlockInputs(
@@ -173,7 +177,11 @@ export const createMergeBlockRunner = ({
       let previousBinding = null;
       let previousPrepared = null;
       let execution = null;
-      const snapshot = await readMergeExecutionSnapshot(projectRoot, blockId);
+      let snapshot = await readMergeExecutionSnapshot(projectRoot, blockId);
+      if (snapshot?.stage === 'turn_started' && recoverMatchingTurn) {
+        await recoverMatchingTurn({ projectRoot, snapshot, sourceFingerprint: document.sourceFingerprint, commit });
+        snapshot = await readMergeExecutionSnapshot(projectRoot, blockId);
+      }
       if (snapshot !== null) {
         const belongsToCurrentExecution = snapshot.operationId === binding.operationId
           && snapshot.inputFingerprint === binding.inputFingerprint
@@ -209,8 +217,29 @@ export const createMergeBlockRunner = ({
         }
       }
       const existingAttempt = await readMergeAttemptState(projectRoot, blockId);
+      let previousAttemptBinding = previousBinding;
       if (existingAttempt !== null
-        && !mergeAttemptMatchesBindings(existingAttempt, [binding, previousBinding])) {
+        && existingAttempt.operationId === binding.operationId
+        && !mergeAttemptMatchesBindings(existingAttempt, [binding, previousAttemptBinding])) {
+        // A recovered current-epoch receipt can coexist with an older failure
+        // budget. Recover only a fingerprint from authoritative run history;
+        // the source, candidates, rules and predecessor must all still match.
+        const run = await readScreenplayRun(projectRoot, document, blocks);
+        for (const operation of run.operations) {
+          const oldFence = operation.result.runFence;
+          if (!['pause', 'continue'].includes(operation.action)
+            || oldFence.fenceEpoch >= binding.runFence.fenceEpoch) continue;
+          const inputFingerprint = mergeBindingFingerprint({
+            ...prepared.invocation, runFence: oldFence
+          });
+          if (inputFingerprint === existingAttempt.inputFingerprint) {
+            previousAttemptBinding = { ...binding, inputFingerprint, runFence: oldFence };
+            break;
+          }
+        }
+      }
+      if (existingAttempt !== null
+        && !mergeAttemptMatchesBindings(existingAttempt, [binding, previousAttemptBinding])) {
         fail('MERGE_OPERATION_CONFLICT', '归并块 retry 状态已绑定其他 operation');
       }
       if (existingAttempt?.status === 'blocked') {
@@ -227,7 +256,8 @@ export const createMergeBlockRunner = ({
             inputFingerprint: prepared.invocation.inputFingerprint,
             errorCode: error?.code ?? 'MERGE_AGENT_FAILURE',
             errorMessage: error?.message,
-            previousBinding
+            exhausted: error?.retriesExhausted === true,
+            previousBinding: previousAttemptBinding
           });
         });
         if (attemptState.status === 'blocked') {
@@ -254,7 +284,7 @@ export const createMergeBlockRunner = ({
           projectRoot, executionBinding, returned, reduction
         ));
       };
-      if (previousBinding !== null) {
+      if (previousBinding !== null && execution !== null) {
         if (execution.stage === 'claimed') {
           execution = await authorizeNewWork(() => rebindUnsubmittedMergeClaim(
             projectRoot, previousBinding, binding, execution
@@ -274,7 +304,7 @@ export const createMergeBlockRunner = ({
           ));
         }
       }
-      while (attempts < 3) {
+      while (attempts < (existingAttempt?.failureLimit ?? 6)) {
         execution ??= await readMergeExecutionState(projectRoot, binding);
         execution ??= await authorizeNewWork(() => (
           recordMergeClaim(projectRoot, binding, attempts + 1)
@@ -297,8 +327,10 @@ export const createMergeBlockRunner = ({
             response = await runMergeTurn(agentInvocation, Object.freeze({
               attempt: execution.attempt,
               projectId,
+              operationId,
               recordInvocationIdentity,
               assertCanStart: () => authorizeNewWork(async () => {}),
+              commit,
               threadMode: execution.attempt === 1 ? 'initial' : 'new_thread'
             }));
             assertAgentMergeInvocationIntact(
@@ -318,7 +350,7 @@ export const createMergeBlockRunner = ({
             }
             if (error?.outcomeUnknown === true) {
               const uncertain = new Error(
-                'merge exact turn 尚未证明终态，禁止启动新的 attempt',
+                `merge exact turn 尚未证明终态，禁止启动新的 attempt：${error.code ?? 'UNKNOWN'} ${error.message ?? ''}`,
                 { cause: error }
               );
               uncertain.code = 'MERGE_TURN_OUTCOME_UNKNOWN';
@@ -326,6 +358,10 @@ export const createMergeBlockRunner = ({
               if (typeof error.threadId === 'string') uncertain.threadId = error.threadId;
               if (typeof error.turnId === 'string') uncertain.turnId = error.turnId;
               throw uncertain;
+            }
+            if (error?.code === 'SCREENPLAY_RUN_PAUSED') {
+              await commit(() => clearMergeExecutionState(projectRoot, blockId));
+              throw error;
             }
             attempts = await recordFailedAttempt(error);
             continue;

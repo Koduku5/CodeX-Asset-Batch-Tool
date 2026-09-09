@@ -50,6 +50,25 @@ const harness = (events = () => success(), options = {}) => {
   return { calls, runner };
 };
 
+test('saved processing speed controls SDK preparation concurrency without changing automatic retries', async () => {
+  for (const concurrency of [1, 2, 3]) {
+    let active = 0, peak = 0;
+    const { runner, calls } = harness(async function* () {
+      peak = Math.max(peak, ++active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        yield* success();
+      } finally { active--; }
+    }, {
+      readRuntimeConfig: async () => ({ model: 'configured-model', reasoningEffort: 'low', analysisConcurrency: concurrency })
+    });
+    const result = await runner.run({ session: session(Array.from({ length: 4 }, (_, i) => page(`角色:CHAR-${i + 1}`))) });
+    assert.equal(peak, concurrency);
+    assert.equal(calls.length, 4);
+    assert.equal(result.pageResults.length, 4);
+  }
+});
+
 test('SDK selects branches and fills fixed slots; host restores identity and compiles the final prompt', async () => {
   const { runner, calls } = harness();
   const state = session();

@@ -169,7 +169,7 @@ test('thread lifecycle wrappers reject unknown, unsafe, oversized, and nonclonea
   assert.throws(() => client.setThreadName('thread-1', 'bad\nname'), TypeError);
   assert.throws(() => client.setThreadName('thread-1', 'x'.repeat(121)), TypeError);
   assert.throws(() => client.unarchiveThread('bad\u0000id'), TypeError);
-  assert.throws(() => client.startThread({ model: 'gpt-5.6-sol' }), TypeError);
+  assert.throws(() => client.startThread({ model: 42 }), TypeError);
   assert.throws(() => client.startThread({ cwd: ['D:\\one'] }), TypeError);
   assert.throws(() => client.startThread(new Date()), TypeError);
   assert.throws(() => client.listThreads(new Map()), TypeError);
@@ -330,4 +330,19 @@ test('probe distinguishes ImageGen unavailability and handshake identity failure
   assert.equal(wrongHomeProbe.authorization, 'unknown');
   assert.equal(wrongHomeProbe.blockingCode, 'CODEX_APP_SERVER_HANDSHAKE_FAILED');
   assert.deepEqual(wrongHome.calls.map((call) => call[1]), ['initialize', 'initialized']);
+});
+
+test('native episode sessions can enable agents, resume their parent, and query only its descendants', async () => {
+  const fixture = createConnection({ ...readyResponses(), 'thread/resume': { thread: { id: 'parent' } } });
+  const client = createCodexAppServerClient({ connection: fixture.connection, experimentalApi: true });
+  await client.initialize();
+  await client.startThread({ cwd: 'D:\\project', approvalPolicy: 'never', sandbox: 'read-only',
+    config: { agents: { enabled: true, max_concurrent_threads_per_session: 4 }, features: { multi_agent: true } } });
+  await client.resumeThread('parent');
+  await client.listThreads({ ancestorThreadId: 'parent', limit: 20 });
+  assert.deepEqual(fixture.calls[0][2].capabilities, { experimentalApi: true });
+  assert.equal(fixture.calls.find((call) => call[1] === 'thread/start')[2].config.agents.max_concurrent_threads_per_session, 4);
+  assert.deepEqual(fixture.calls.find((call) => call[1] === 'thread/resume')[2], { threadId: 'parent' });
+  assert.deepEqual(fixture.calls.find((call) => call[1] === 'thread/list')[2], { ancestorThreadId: 'parent', limit: 20 });
+  assert.throws(() => client.listThreads({ parentThreadId: 'p', ancestorThreadId: 'p' }), /combine|组合/u);
 });

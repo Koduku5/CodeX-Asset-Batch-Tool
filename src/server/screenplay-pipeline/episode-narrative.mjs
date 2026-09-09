@@ -8,9 +8,9 @@ const object = (properties) => ({ type: 'object', additionalProperties: false,
 const text = { type: 'string', minLength: 1, maxLength: 4000, pattern: '\\S' };
 
 // Participants refer to original text, never to a sibling Agent's not-yet-created IDs.
-export const episodeNarrativeOutputSchema = ({ episodeIndex, sourceFingerprint, quoteSchema }) => ({
+export const episodeNarrativeOutputSchema = ({ episodeIndex, sourceFingerprint, quoteSchema, version = 8 }) => ({
   $schema: 'https://json-schema.org/draft/2020-12/schema',
-  $id: 'https://ka.local/schemas/episode-narrative/narrative/v8',
+  $id: `https://ka.local/schemas/episode-narrative/narrative/v${version}`,
   ...object({
     episodeIndex: { type: 'integer', const: episodeIndex },
     category: { type: 'string', const: 'narrative' },

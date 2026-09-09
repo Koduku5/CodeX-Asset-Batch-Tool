@@ -37,11 +37,15 @@ async function fixture(t) {
 
 test('editable generation injects reused notes, persists new notes, and reopens without publishing or redispatch', async (t) => {
   const f = await fixture(t);
+  f.approved.assets[1].identityFacts = [{ statement: '学生会长', qualification: '本届', evidence: [{ text: '原文身份依据' }] }];
+  f.approved.assets[1].relationships = [{ targetName: '母亲', targetEntityId: null, relation: '女儿', qualification: '', evidence: [{ text: '原文关系依据' }] }];
   let calls = 0;
   const service = f.service(async (invocation) => {
     calls++;
     assert.equal(invocation.input.assetId, 'draft-new');
     assert.equal(invocation.input.content, '当代校园。');
+    assert.deepEqual(invocation.input.identityFacts, f.approved.assets[1].identityFacts);
+    assert.deepEqual(invocation.input.relationships, f.approved.assets[1].relationships);
     await invocation.recordInvocationIdentity({ threadId: 'thread-new', turnId: 'turn-new' });
     return { output: { productionNotes: '白色礼服的完整制作说明' }, toolCalls: [] };
   });
@@ -58,24 +62,49 @@ test('editable generation injects reused notes, persists new notes, and reopens 
   await f.unchanged();
 });
 
-test('editable generation preserves successful entries after three failures and retries only missing entries after restart', async (t) => {
+test('editable generation preserves success after first plus five failures and only explicit continue grants five more', async (t) => {
   const f = await fixture(t), calls = [];
   await assert.rejects(f.service(async (invocation) => {
     calls.push(invocation.input.assetId);
-    if (invocation.input.assetId === 'draft-new') throw new Error('definite request rejection');
+    if (invocation.input.assetId === 'draft-new') {
+      while (!(await new ProductionNoteDraftStore(f.root).readCurrent()).document.entries.find(entry => entry.assetId === 'draft-existing').completed) {
+        await new Promise(resolve => setTimeout(resolve, 1));
+      }
+      const threadId = `rejected-thread-${calls.length}`;
+      await invocation.recordThreadIdentity({ threadId });
+      throw Object.assign(new Error('definite request rejection'), { threadId, outcomeUnknown: false });
+    }
     return { output: { productionNotes: '已完成说明' }, toolCalls: [] };
   }).generateProductionNoteDraft(f.request()), (error) => error.code === 'PRODUCTION_NOTES_PARTIALLY_FAILED'
     && error.failures.length === 1 && error.failures[0].assetId === 'draft-new');
   assert.equal(calls.filter((id) => id === 'draft-existing').length, 1);
-  assert.equal(calls.filter((id) => id === 'draft-new').length, 3);
+  assert.equal(calls.filter((id) => id === 'draft-new').length, 6);
+  await assert.rejects(f.service(async () => assert.fail('restart is not a new retry grant')).generateProductionNoteDraft(f.request({ operationId: 'inspect-restart' })),
+    { code: 'PRODUCTION_NOTES_PARTIALLY_FAILED' });
   const retried = [];
   const result = await f.service(async (invocation) => {
     retried.push(invocation.input.assetId);
     return { output: { productionNotes: '补齐后的说明' }, toolCalls: [] };
-  }).generateProductionNoteDraft(f.request({ operationId: 'retry-missing' }));
+  }).generateProductionNoteDraft(f.request({ operationId: 'retry-missing', retryOperationId: 'continue-five' }));
   assert.deepEqual(retried, ['draft-new']);
   assert.deepEqual(result.assets.map((a) => a.productionNotes), ['已完成说明', '补齐后的说明']);
   await f.unchanged();
+});
+
+for (const threadOnly of [false, true]) test(`a recovered production note preserves its original ${threadOnly ? 'thread-only' : 'exact turn'} identity without replacement`, async t => {
+  const f = await fixture(t);
+  const request = f.request({ initialNotesByAssetId: { 'draft-existing': '保留已完成说明' } });
+  await assert.rejects(f.service(async invocation => {
+    await invocation.recordThreadIdentity({ threadId: 'recover-thread' });
+    const persisted = await new ProductionNoteDraftStore(f.root).readCurrent();
+    assert.equal(persisted.document.entries.find(entry => entry.assetId === 'draft-new').uncertainDispatch.threadId, 'recover-thread');
+    if (!threadOnly) await invocation.recordInvocationIdentity({ threadId: 'recover-thread', turnId: 'recover-turn' });
+    throw Object.assign(new Error('connection lost'), { outcomeUnknown: true, threadId: 'recover-thread', ...(threadOnly ? {} : { turnId: 'recover-turn' }) });
+  }).generateProductionNoteDraft(request));
+  const result = await f.service(async () => assert.fail('must use exact completed receipt'), async identity => ({
+    status: 'terminal_reconciled', ...identity, turnId: 'recover-turn', turnStatus: 'completed', toolCalls: [], output: { productionNotes: '原请求完成的设计说明' }
+  })).generateProductionNoteDraft({ ...request, operationId: 'recover' });
+  assert.equal(result.assets.find(asset => asset.assetId === 'draft-new').productionNotes, '原请求完成的设计说明');
 });
 
 test('editable generation never redispatches an unknown exact turn until failed-terminal reconciliation', async (t) => {

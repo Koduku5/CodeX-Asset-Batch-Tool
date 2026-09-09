@@ -6,7 +6,7 @@ import { SeriesAssetLibrary, withSeriesPublication } from './series-assets.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { assertSafeTargetChain } from './software-workspace/path-safety.mjs';
 import { readCurrentFormalAssets } from './screenplay-pipeline/current-formal-assets.mjs';
-import { runProjectPipelineScript } from './codex-agent/pipeline-bridge.mjs';
+import { retiredScreenplayActionError } from './retired-screenplay-action.mjs';
 import { createSeriesGalleryService } from './series-gallery-service.mjs';
 import { readGalleryOutputLayout } from '../../engine/scripts/lib/gallery-output-layout.mjs';
 import { formalProductionFingerprint } from '../../engine/scripts/lib/formal-production-reference.mjs';
@@ -176,11 +176,7 @@ export function createSeriesProductionService({ workspace, galleryService,
     if (!project.seriesAssets?.enabled) return { assets: [], pending: [] };
     const activeReview = await readSeriesJson(project.projectRoot, join(project.projectRoot, '.ka/state/series/review-active.json'));
     if (activeReview && !activeReview.complete) {
-      if (!/^[a-f0-9]{64}$/u.test(activeReview.operationId)) throw new Error('跨季审核恢复记录无效');
-      const journal = await readSeriesJson(project.projectRoot, join(project.projectRoot,
-        '.ka/state/series/review-operations', `${activeReview.operationId}.json`));
-      await runProjectPipelineScript({ projectRoot: project.projectRoot, softwareScriptsRoot: join(workspace.engineRoot, 'scripts'),
-        runtime: 'python', script: 'series_review.py', argumentsList: [], input: JSON.stringify(journal.request), label: '跨季审核恢复' });
+      throw retiredScreenplayActionError();
     }
     const usage = await readReviewedSeriesProductionUsage(project)
       ?? await readSeriesJson(project.projectRoot, join(project.projectRoot, 'cache', 'screenplay', 'series-usage.json'));
@@ -432,9 +428,7 @@ export function createSeriesProductionService({ workspace, galleryService,
           usage.defaultsReviewed = true;
           await writeJsonFileAtomic(path, usage);
         } else {
-          await runProjectPipelineScript({ projectRoot: project.projectRoot, softwareScriptsRoot: join(workspace.engineRoot, 'scripts'),
-            runtime: 'python', script: 'series_review.py', argumentsList: [],
-            input: JSON.stringify({ ...input, requestId: input.requestId ?? randomUUID() }), label: '跨季审核' });
+          throw retiredScreenplayActionError();
         }
         await synchronize(projectId);
       });

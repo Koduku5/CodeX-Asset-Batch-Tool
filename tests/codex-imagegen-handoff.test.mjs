@@ -10,11 +10,11 @@ import {
   createCodexImagegenHandoffService
 } from '../src/server/codex-imagegen-handoff.mjs';
 import {
-  makeHandoffText,
   quotaSummary,
   validateLock,
   validateQueue
 } from '../src/server/codex-imagegen-handoff/contracts.mjs';
+import { preparedGenerationConcurrency } from '../src/server/codex-imagegen-handoff/pool-control.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { imagegenPoolStatePath } from '../engine/scripts/lib/imagegen-pool-state.mjs';
 import {
@@ -22,7 +22,6 @@ import {
   canonicalSha256,
   getBuiltinGenerationQuotaState
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
-import { IMAGEGEN_MANAGED_POOL_GENERATION } from '../src/server/imagegen-orchestrator-ticket.mjs';
 
 const SHEETS = ['角色', '生物', '群演', '场景', '道具'];
 const hex = (character) => character.repeat(64);
@@ -34,6 +33,34 @@ const PNG = Buffer.from(
   'base64'
 );
 const writeJson = (filename, value) => writeFile(filename, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+
+test('ImageGen window stays independent from the saved analysis processing speed', () => {
+  const queue = { builtinPromptBatch: { builtinConcurrency: 2, analysisConcurrency: 12 } };
+  const noPoolState = preparedGenerationConcurrency({
+    queue,
+    poolStateFile: null,
+    parseJsonFile: () => null,
+    HandoffError: CodexImagegenHandoffError,
+    fail: (code, message) => { throw new Error(`${code}: ${message}`); }
+  });
+  assert.deepEqual(noPoolState, { configured: 2, effective: 2 });
+
+  const throttledState = preparedGenerationConcurrency({
+    queue,
+    poolStateFile: {
+      version: 1,
+      configuredConcurrency: 2,
+      effectiveConcurrency: 1,
+      successStreak: 0,
+      throttledAt: '2026-09-10T00:00:00.000Z',
+      updatedAt: '2026-09-10T00:00:00.000Z'
+    },
+    parseJsonFile: (value) => value,
+    HandoffError: CodexImagegenHandoffError,
+    fail: (code, message) => { throw new Error(`${code}: ${message}`); }
+  });
+  assert.deepEqual(throttledState, { configured: 2, effective: 1 });
+});
 
 const makePreset = () => ({
   version: 8,
@@ -216,7 +243,7 @@ test('scoped queues fail closed when the frozen candidate snapshot reference is 
   }
 });
 
-test('v5 handoff creates a compact Skill ticket without exposing the worker protocol', async (context) => {
+test('managed dispatch works without a Skill directory or ticket', async (context) => {
   const fixture = await makeFixture(context);
   const summary = await fixture.service.getStatus({ projectId: 'project-a' });
   assert.equal(summary.version, 3);
@@ -227,37 +254,13 @@ test('v5 handoff creates a compact Skill ticket without exposing the worker prot
   });
   assert.deepEqual(summary.concurrency, { configured: 3, effective: 3 });
 
-  const handoff = await fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' });
-  assert.equal(fixture.executions.length, 1);
-  assert.equal(handoff.workingDirectory, await realpath(path.resolve('skills')));
-  const prefix = '$ka-imagegen-orchestrator supervisor --ticket ';
-  assert.equal(handoff.handoffText.startsWith(prefix), true);
-  assert.equal(handoff.handoffText.includes('\\\\'), false);
-  assert.doesNotMatch(
-    handoff.handoffText,
-    /KA_IMAGEGEN_WORKER_PAYLOAD|imagegen_worker|complete-and-next|fail-and-next|雾都档案|PRIVATE/u
-  );
-  const ticketPath = JSON.parse(handoff.handoffText.slice(prefix.length));
-  const ticket = JSON.parse(await readFile(ticketPath, 'utf8'));
-  assert.deepEqual(Object.keys(ticket), [
-    'version', 'kind', 'lane', 'projectId', 'projectName', 'dispatcherTitle', 'projectRoot',
-    'softwareScriptsRoot', 'executionId', 'concurrency', 'poolGeneration', 'controllerKey',
-    'dispatchAttemptId', 'poolCapacity', 'workerCount'
-  ]);
-  assert.equal(ticket.version, 3);
-  assert.equal(ticket.kind, 'ka-imagegen-orchestrator');
-  assert.equal(ticket.projectId, 'project-a');
-  assert.equal(ticket.projectName, '雾都档案');
-  assert.equal(ticket.lane, 'generation');
-  assert.equal(ticket.dispatcherTitle, '出图调度｜雾都档案｜运行中');
-  assert.equal(ticket.projectRoot, await realpath(fixture.projectRoot));
-  assert.equal(ticket.concurrency, 3);
-  assert.equal(ticket.poolGeneration, IMAGEGEN_MANAGED_POOL_GENERATION);
-  assert.equal(ticket.poolCapacity, 4);
-  assert.equal(ticket.workerCount, 1);
-  assert.match(ticket.controllerKey, /^[a-f0-9]{32}$/u);
-  assert.match(ticket.dispatchAttemptId, /^[a-f0-9]{32}$/u);
-  assert.match(ticket.executionId, /^execution-[a-f0-9]{32}$/u);
+  const execution = await fixture.service.createManagedImagegenExecution({ projectId: 'project-a' });
+  assert.equal(fixture.executions.length,1);
+  assert.equal(execution.lane,'generation');
+  assert.equal(execution.projectRoot,await realpath(fixture.projectRoot));
+  assert.equal(execution.workerCount,1);
+  assert.equal(Object.hasOwn(execution,'handoffText'),false);
+  await assert.rejects(readdir(path.join(fixture.storage.builtinGeneration,'调度票据')), {code:'ENOENT'});
 });
 
 test('handoff refuses a formal queue after current formal assets are replaced', async (context) => {
@@ -334,25 +337,19 @@ test('managed execution serializes the inspected project-root identity for the p
   assert.equal(execution.executionLease, lease);
 });
 
-test('maximum worker pool handoff remains below the desktop deep-link limit', () => {
-  const handoff = makeHandoffText({
-    ticketPath: `D:/${'ticket-root-segment/'.repeat(10)}execution-${'a'.repeat(32)}.json`
-  });
-  const deepLink = `codex://threads/new?prompt=${encodeURIComponent(handoff)}`;
-  assert.ok(deepLink.length < 28 * 1024, `deep link is ${deepLink.length} characters`);
-});
 
-test('handoff removes its dispatch ticket when the execution lease cannot be established', async (context) => {
+
+test('managed dispatch failure creates no ticket', async (context) => {
   const fixture = await makeFixture(context, {
     beginProjectExecution: async () => { throw new Error('injected lease failure'); }
   });
   await assert.rejects(
-    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    fixture.service.createManagedImagegenExecution({ projectId: 'project-a' }),
     (error) => error instanceof CodexImagegenHandoffError
-      && error.code === 'HANDOFF_PREPARATION_FAILED'
+      && error.code === 'MANAGED_EXECUTION_PREPARATION_FAILED'
   );
   const ticketRoot = path.join(fixture.storage.builtinGeneration, '调度票据');
-  assert.deepEqual(await readdir(ticketRoot), []);
+  await assert.rejects(readdir(ticketRoot), {code:'ENOENT'});
 });
 
 test('v5 cancellation revokes an orphaned worker claim without waiting for fail-and-next', async (context) => {
@@ -512,7 +509,7 @@ test('v4 queues are rejected until the selected categories are prepared as v5', 
   assert.equal(summary.status, 'blocked');
   assert.equal(summary.reasonCode, 'QUEUE_PREPARATION_REQUIRED');
   await assert.rejects(
-    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    fixture.service.createManagedImagegenExecution({ projectId: 'project-a' }),
     (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
   );
 });
@@ -574,7 +571,7 @@ test('pending external workbook registration is a valid configuration state, not
     total: 0, selected: 0, unselected: 0, pending: 0, completed: 0, failed: 0, active: 0
   });
   await assert.rejects(
-    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    fixture.service.createManagedImagegenExecution({ projectId: 'project-a' }),
     (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
   );
 });
@@ -897,7 +894,7 @@ test('a terminal queue cannot be dispatched or reused as ready work', async (con
   assert.equal(summary.reasonCode, 'QUEUE_TERMINAL');
   assert.equal(summary.counts.pending, 0);
   await assert.rejects(
-    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    fixture.service.createManagedImagegenExecution({ projectId: 'project-a' }),
     (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
   );
 });
@@ -953,7 +950,7 @@ test('a saved batch stops dispatching after its stable generation quota is exhau
     total: 1, selected: 1, unselected: 0, pending: 0, completed: 1, failed: 0, active: 0
   });
   await assert.rejects(
-    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    fixture.service.createManagedImagegenExecution({ projectId: 'project-a' }),
     (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
   );
 });
@@ -1010,7 +1007,7 @@ test('discarding a queue preserves progress while preventing automatic reuse', a
   assert.equal(summary.status, 'cancelled');
   assert.equal(summary.reasonCode, 'QUEUE_CANCELLED');
   await assert.rejects(
-    fixture.service.createNativeBridgeHandoff({ projectId: 'project-a' }),
+    fixture.service.createManagedImagegenExecution({ projectId: 'project-a' }),
     (error) => error instanceof CodexImagegenHandoffError && error.code === 'HANDOFF_NOT_READY'
   );
 });

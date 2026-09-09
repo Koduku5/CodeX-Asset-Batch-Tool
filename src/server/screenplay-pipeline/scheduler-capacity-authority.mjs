@@ -14,6 +14,7 @@ import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 import {
   AGENT_WORK_KINDS,
   GLOBAL_AGENT_SESSION_LIMIT,
+  PRODUCTION_NOTE_CONCURRENCY,
   MAX_CAPACITY_LOCK_BYTES,
   MAX_CAPACITY_WAITERS,
   OWNER_CLASSIFICATION_CONCURRENCY,
@@ -263,7 +264,8 @@ const tryAcquirePoolCapacity = async (
       const projectLimitFor = (queued) => {
         const queuedProject = state.projects.find((entry) => entry.projectId === queued.projectId);
         if (!queuedProject) return 0;
-        return ['merge', 'world'].includes(queued.pool) ? 1 : queuedProject.episodeTicketLimit;
+        return ['merge', 'world'].includes(queued.pool) ? 1
+          : queued.pool === 'production_note' ? PRODUCTION_NOTE_CONCURRENCY : queuedProject.episodeTicketLimit;
       };
       for (const queued of fairWaiters) {
         if (!firstWaiterByProject.has(queued.projectId)

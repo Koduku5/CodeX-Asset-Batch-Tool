@@ -424,154 +424,37 @@ test('desktop project opener resolves a project id and fixed directory kind serv
   assert.equal(openedRoots[1], await realpath(path.join(setupRoot, 'projects', 'alpha', '\u8f93\u51fa')));
 });
 
-test('desktop ImageGen supervisor exposes safe web status and keeps dispatch tickets native-only', async (context) => {
+test('desktop ImageGen status stays private and retired native handoff routes remain absent', async context => {
   const fixture = await startReadyImagegenDesktopServer(context);
-  const webHeaders = { origin: fixture.origin, 'x-ka-desktop-token': TOKEN };
-  const endpoint = '/desktop/builtin-generation/pending-actions';
+  const headers = { origin: fixture.origin, 'x-ka-desktop-token': TOKEN };
   const forbiddenRoots = [fixture.softwareRoot, fixture.projectRoot, SKILLS_ROOT, ENGINE_ROOT];
-
-  const status = await request(
-    fixture.port,
-    `/api/projects/${fixture.projectId}/imagegen-handoff`,
-    { headers: webHeaders }
-  );
+  const endpoint = '/api/projects/' + fixture.projectId + '/imagegen-handoff';
+  const status = await request(fixture.port, endpoint, { headers });
   assert.equal(status.status, 200, status.text);
-  assert.equal(status.body.ok, true);
-  assert.equal(status.body.data.projectId, fixture.projectId);
   assert.equal(status.body.data.status, 'ready');
-  assert.equal(status.body.data.reasonCode, 'READY');
   assert.equal(status.body.data.queueEstablished, true);
-  assert.equal(status.body.data.presetConfigured, true);
-  assert.equal(status.body.data.counts.total, 1);
   assert.equal(status.body.data.counts.pending, 1);
   assertNoHandoffDisclosure(status, forbiddenRoots);
-
-  const rejectedRequests = [
-    {
-      label: 'missing web token',
-      expectedStatus: 401,
-      expectedCode: 'DESKTOP_TOKEN_REQUIRED',
-      headers: { origin: fixture.origin, 'x-ka-native-token': NATIVE_TOKEN }
-    },
-    {
-      label: 'missing origin',
-      expectedStatus: 403,
-      expectedCode: 'DESKTOP_ORIGIN_REQUIRED',
-      headers: { 'x-ka-desktop-token': TOKEN, 'x-ka-native-token': NATIVE_TOKEN }
-    },
-    {
-      label: 'wrong origin',
-      expectedStatus: 403,
-      expectedCode: 'INVALID_DESKTOP_ORIGIN',
-      headers: {
-        origin: 'http://evil.invalid',
-        'x-ka-desktop-token': TOKEN,
-        'x-ka-native-token': NATIVE_TOKEN
-      }
-    },
-    {
-      label: 'missing native token',
-      expectedStatus: 401,
-      expectedCode: 'NATIVE_BRIDGE_TOKEN_REQUIRED',
-      headers: webHeaders
-    },
-    {
-      label: 'wrong native token',
-      expectedStatus: 401,
-      expectedCode: 'NATIVE_BRIDGE_TOKEN_REQUIRED',
-      headers: { ...webHeaders, 'x-ka-native-token': `${NATIVE_TOKEN}x` }
-    }
-  ];
-  for (const rejected of rejectedRequests) {
-    const response = await request(fixture.port, endpoint, {
-      headers: rejected.headers
-    });
-    assert.equal(response.status, rejected.expectedStatus, rejected.label);
-    assert.equal(response.body.ok, false, rejected.label);
-    assert.equal(response.body.error.code, rejected.expectedCode, rejected.label);
+  for (const [invalidHeaders, expectedStatus, expectedCode] of [
+    [{ origin: fixture.origin }, 401, 'DESKTOP_TOKEN_REQUIRED'],
+    [{ 'x-ka-desktop-token': TOKEN }, 403, 'DESKTOP_ORIGIN_REQUIRED'],
+    [{ ...headers, origin: 'http://evil.invalid' }, 403, 'INVALID_DESKTOP_ORIGIN']
+  ]) {
+    const response = await request(fixture.port, endpoint, { headers: invalidHeaders });
+    assert.equal(response.status, expectedStatus);
+    assert.equal(response.body.error.code, expectedCode);
     assertNoHandoffDisclosure(response, forbiddenRoots);
   }
-
-  const pending = await request(fixture.port, endpoint, {
-    headers: { ...webHeaders, 'x-ka-native-token': NATIVE_TOKEN }
-  });
-  assert.equal(pending.status, 200, pending.text);
-  assert.equal(pending.body.data.actions.length, 1);
-  assert.equal(pending.body.data.actions[0].projectId, fixture.projectId);
-  assert.equal(pending.body.data.actions[0].action, 'dispatch');
-  assertNoHandoffDisclosure(pending, forbiddenRoots);
-
-  const dispatchBody = JSON.stringify({ runId: pending.body.data.actions[0].runId });
-  const accepted = await request(
-    fixture.port,
-    `/desktop/projects/${fixture.projectId}/builtin-generation/dispatch`,
-    {
-      method: 'POST',
-      headers: {
-        ...webHeaders,
-        'x-ka-native-token': NATIVE_TOKEN,
-        'content-type': 'application/json',
-        'content-length': String(Buffer.byteLength(dispatchBody))
-      },
-      body: dispatchBody
-    }
-  );
-  assert.equal(accepted.status, 200, accepted.text);
-  assert.equal(accepted.body.ok, true);
-  assert.equal(accepted.body.data.projectId, fixture.projectId);
-  assert.equal(typeof accepted.body.data.handoffText, 'string');
-  assert.equal(
-    accepted.body.data.workingDirectory,
-    await realpath(path.join(
-      fixture.projectRoot,
-      '.ka',
-      'codex-projects',
-      fixture.projectId,
-      '内置出图安全测试'
-    ))
-  );
-  assert.match(accepted.body.data.handoffText, /^\$ka-imagegen-orchestrator supervisor --ticket /u);
-  assert.equal(accepted.body.data.handoffText.includes('KA_IMAGEGEN_WORKER_PAYLOAD'), false);
-  const ticketPath = JSON.parse(accepted.body.data.handoffText.replace(
-    '$ka-imagegen-orchestrator supervisor --ticket ',
-    ''
-  ));
-  assert.equal(path.relative(await realpath(fixture.projectRoot), ticketPath).startsWith('..'), false);
-  assert.equal(accepted.body.data.handoffText.includes('builtin-imagegen'), false);
-  for (const secret of [
-    'PRIVATE PROMPT',
-    'PRIVATE ASSET NAME',
-    'PRIVATE PRODUCTION NOTES',
-    'must-not-leak',
-    'OPENAI_API_KEY'
-  ]) assert.equal(accepted.body.data.handoffText.includes(secret), false);
-
-  const receiptBody = JSON.stringify({
-    runId: accepted.body.data.runId,
-    attemptId: accepted.body.data.attemptId,
-    sessionDispatched: false,
-    codexOpened: false,
-    dispatchMode: 'codex-desktop-task'
-  });
-  const failedDispatch = await request(
-    fixture.port,
-    `/desktop/projects/${fixture.projectId}/builtin-generation/dispatch-receipt`,
-    {
-      method: 'POST',
-      headers: {
-        ...webHeaders,
-        'x-ka-native-token': NATIVE_TOKEN,
-        'content-type': 'application/json',
-        'content-length': String(Buffer.byteLength(receiptBody))
-      },
-      body: receiptBody
-    }
-  );
-  assert.equal(failedDispatch.status, 200, failedDispatch.text);
-  assert.equal(failedDispatch.body.data.phase, 'recovering');
-  assert.equal(failedDispatch.body.data.retry.attempt, 1);
-  assertNoHandoffDisclosure(failedDispatch, forbiddenRoots);
-  await assert.rejects(realpath(ticketPath), (error) => error?.code === 'ENOENT');
+  for (const [method, retiredPath] of [
+    ['GET', '/desktop/builtin-generation/pending-actions'],
+    ['POST', '/desktop/projects/' + fixture.projectId + '/builtin-generation/dispatch'],
+    ['POST', '/desktop/projects/' + fixture.projectId + '/builtin-generation/dispatch-receipt']
+  ]) {
+    const response = await request(fixture.port, retiredPath, { method,
+      headers: { ...headers, 'x-ka-native-token': NATIVE_TOKEN } });
+    assert.equal(response.status, 404, retiredPath);
+    assertNoHandoffDisclosure(response, forbiddenRoots);
+  }
 });
 
 test('desktop shutdown is token-protected and closes the listener after one accepted request', async (context) => {
@@ -597,7 +480,7 @@ test('desktop shutdown is token-protected and closes the listener after one acce
 });
 
 test('desktop entry binds a random loopback port, emits one bounded ready record, and shuts down cleanly', async (context) => {
-  const softwareRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-desktop-entry-'));
+  const softwareRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ka-desktop-entry-')));
   const entry = fileURLToPath(new URL('../src/server/desktop-entry.mjs', import.meta.url));
   const jobActivation = 'job-activation-token-00000000000000000000000000000000';
   const child = spawn(process.execPath, [entry], {
@@ -607,7 +490,6 @@ test('desktop entry binds a random loopback port, emits one bounded ready record
       KA_DESKTOP_SOFTWARE_ROOT: softwareRoot,
       KA_DESKTOP_APP_STATE_ROOT: path.join(softwareRoot, 'app-state'),
       KA_DESKTOP_ENGINE_ROOT: ENGINE_ROOT,
-      KA_DESKTOP_SKILLS_ROOT: SKILLS_ROOT,
       KA_DESKTOP_TOKEN: TOKEN,
       KA_DESKTOP_NATIVE_TOKEN: NATIVE_TOKEN,
       KA_DESKTOP_JOB_ACTIVATION: jobActivation
@@ -615,6 +497,9 @@ test('desktop entry binds a random loopback port, emits one bounded ready record
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true
   });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
   child.stdin.end(`${jobActivation}\n`);
   context.after(async () => {
     if (child.exitCode === null) child.kill('SIGTERM');
@@ -630,7 +515,7 @@ test('desktop entry binds a random loopback port, emits one bounded ready record
         if (newline >= 0) resolve(buffered.slice(0, newline));
       });
       child.once('error', reject);
-      child.once('exit', (code) => reject(new Error(`desktop entry exited before ready: ${code}`)));
+      child.once('exit', (code) => reject(new Error(`desktop entry exited before ready: ${code}\n${stderr.replaceAll(TOKEN, '[redacted]').replaceAll(NATIVE_TOKEN, '[redacted]').replaceAll(jobActivation, '[redacted]')}`)));
     }),
     new Promise((_, reject) => setTimeout(() => reject(new Error('desktop entry ready timeout')), 10_000).unref())
   ]);

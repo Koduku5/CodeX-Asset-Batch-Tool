@@ -234,45 +234,6 @@ test('React desktop shell exposes the 1.2.4 production command center contract',
   assert.doesNotMatch(app, /<WorkbenchStatusBar|<CodexStatusCard|<AssetOverview/u);
 });
 
-test('pending asset review separates model rules, record editing, and dialog orchestration', async () => {
-  const dialog = await read('src/ui/features/pending-assets/pending-asset-dialog.tsx');
-  const model = await read('src/ui/features/pending-assets/pending-asset-model.ts');
-  const records = await read('src/ui/features/pending-assets/pending-asset-records.tsx');
-  const comparisons = await read('src/ui/features/pending-assets/pending-asset-comparisons.tsx');
-
-  assert.match(dialog, /from "@\/features\/pending-assets\/pending-asset-model"/u);
-  assert.match(dialog, /from "@\/features\/pending-assets\/pending-asset-records"/u);
-  assert.match(dialog, /from "@\/features\/pending-assets\/pending-asset-comparisons"/u);
-  assert.doesNotMatch(dialog, /function RecordPreview|function FinalRecordEditor|const compatibleTargets =/u);
-  assert.match(model, /export const compatibleTargets/u);
-  assert.match(records, /export function RecordPreview[\s\S]*export function FinalRecordEditor/u);
-  assert.match(dialog, /身份案件并排对比/u);
-  assert.match(comparisons, /召回通道：/u);
-  assert.match(comparisons, /共同线索：/u);
-  assert.match(comparisons, /residual_target: "脚本有限残余目标"/u);
-  assert.match(comparisons, /currentEvidence/u);
-  assert.match(comparisons, /peerEvidence/u);
-  assert.match(dialog, /关联候选：/u);
-  assert.match(dialog, /当前待确认：/u);
-  assert.match(dialog, /当前正在编辑/u);
-  assert.match(dialog, /全新实体/u);
-  assert.match(dialog, /复用已有形态/u);
-  assert.match(dialog, /同实体新形态/u);
-  assert.match(dialog, /targetPendingId/u);
-  assert.match(model, /targetKind === "pending"/u);
-  assert.match(dialog, /\$\{current\.candidate\}草稿将归并到该资产/u);
-  assert.doesNotMatch(dialog, /董宜草稿将归并到该资产/u);
-  assert.match(dialog, /右侧关联候选不会被修改/u);
-  assert.match(dialog, /跨集语义补漏或脚本生成的有限残余目标/u);
-  assert.doesNotMatch(dialog, /正则特征或原文明示关系/u);
-  assert.doesNotMatch(dialog, /冲突参考/u);
-  assert.match(records, /tone === "conflict" && "border-border bg-muted\/50 text-muted-foreground"/u);
-  assert.match(records, /tone === "conflict" && "text-muted-foreground"/u);
-  assert.doesNotMatch(records, /tone === "conflict" && "border-warning/u);
-  assert.match(dialog, /两侧事实可能来自不同集数，仅供核对人物身份，不作为冲突判定/u);
-  assert.doesNotMatch(dialog, /名称不同|阵营不同|首次出场不同|剧本事实不同/u);
-});
-
 test('workbench separates controllers, shared domains and app orchestration', async () => {
   const app = await read('src/ui/features/workbench/workbench-app.tsx');
   const adapters = await read('src/ui/services/application-adapters.ts');
@@ -299,7 +260,6 @@ test('workbench separates controllers, shared domains and app orchestration', as
   const pipelineActions = await read('src/ui/features/workbench/use-workbench-pipeline-actions.ts');
   const stageTimings = await read('src/ui/features/workbench/use-workbench-stage-timings.ts');
   const taskController = await read('src/ui/features/workbench/use-workbench-tasks.ts');
-  const pendingAssets = await read('src/ui/features/workbench/use-workbench-pending-assets.tsx');
 
   assert.match(app, /<WorkbenchCommandSidebar/u);
   assert.match(app, /<WorkbenchAssetDashboard/u);
@@ -327,8 +287,6 @@ test('workbench separates controllers, shared domains and app orchestration', as
   assert.match(projectController, /selectionIntent[\s\S]*intent !== selectionIntent\.current/u);
   assert.match(pipelineActions, /export function useWorkbenchPipelineActions[\s\S]*controlAdapter\.startTask[\s\S]*resumesAfterDesktopRestart/u);
   assert.doesNotMatch(projectController, /if \(!activeProjectId\) \{[\s\S]{0,180}if \(drawerOpen\) return/u);
-  assert.match(app, /useWorkbenchPendingAssets\(\{[\s\S]{0,200}count: pendingAssetCount, ready: pendingAssetsReady/u);
-  assert.match(pendingAssets, /if \(!activeProjectId \|\| drawerOpen\) return[\s\S]{0,260}count === 0/u);
   assert.match(stageTimings, /export function useWorkbenchStageTimings[\s\S]*createStageTimingSaveCoordinator[\s\S]*checkpointStageTimingModel/u);
   assert.doesNotMatch(stageTimings, /\b(?:clockNow|setClockNow)\b|window\.setInterval/u);
   assert.equal((stageTimings.match(/createStageTimingClock\(\)/gu) ?? []).length, 1);
@@ -552,11 +510,11 @@ test('prompt fields remain one continuous document with one aligned value start'
   assert.match(cascade, /const accepted = onChange\(next\)[\s\S]*accepted === false[\s\S]*setDraft\(value\)[\s\S]*setOpen\(false\)[\s\S]*setDraft\(next\)[\s\S]*if \(group\.id === "referenceMode"\)/u);
   assert.equal((cascade.match(/onChange\(next\)/gu) ?? []).length, 1);
   assert.doesNotMatch(templateStudio, /<Label[^>]*>制作风格|<Label[^>]*>资产类型|<Label[^>]*>参考图方式/u);
-  assert.match(templateStudio, /<PromptFieldList[\s\S]*physicsDockMotion[\s\S]*onReorder=\{reorderField\}/u);
-  assert.match(templateStudio, /className="flex min-h-0 flex-1 flex-col"[\s\S]*containerClassName="prompt-template-inner min-h-0 flex-1 overflow-x-hidden overflow-y-auto/u);
-  assert.match(templateStudio, /className="flex h-full items-start justify-center px-4 pt-\[4\.1875rem\] pb-3"/u);
+  assert.match(templateStudio, /<PromptFieldList[\s\S]*agentDecisionTags[\s\S]*onReorder=\{reorderField\}/u);
+  assert.match(templateStudio, /className="prompt-template-fields flex min-h-0 flex-1 flex-col"[\s\S]*containerClassName="prompt-template-inner min-h-0 flex-1 overflow-x-hidden overflow-y-auto/u);
+  assert.match(templateStudio, /className="flex h-full items-start justify-center px-3 pt-\[4\.1875rem\] pb-3"/u);
   assert.doesNotMatch(templateStudio, /paddingTop:|100dvh/u);
-  assert.match(templateStudio, /className="command-panel prompt-template-panel mx-auto h-full w-full max-w-6xl gap-2 !p-3/u);
+  assert.match(templateStudio, /className="command-panel prompt-template-panel mx-auto h-full w-full gap-2 !p-3/u);
   assert.match(templateStudio, /<CardHeader className="gap-2 px-0 pb-0">/u);
   assert.match(templateStudio, /items-center justify-between gap-2/u);
   assert.match(templateStudio, /<CardContent className="flex min-h-0 flex-1 flex-col gap-2 px-0">/u);
@@ -647,7 +605,7 @@ test('prompt field rows use long-press sorting while fixed routing fields stay a
   assert.doesNotMatch(fieldOrder, /formalIndex|anchoredFields\.splice/u);
   assert.match(templateStudio, /title="基础字段编辑"/u);
   assert.doesNotMatch(templateStudio, /sticky bottom-0|grid-rows-\[4rem/u);
-  assert.match(templateStudio, /physicsDockMotion/u);
+  assert.match(templateStudio, /prompt-template-fields/u);
   assert.match(physicsDock, /changes only transform values/u);
 
   assert.match(fields, /isReorderLocked\?: \(field: PromptField, index: number\) => boolean/u);
@@ -781,7 +739,7 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(routeSource, /relative h-full min-h-0 overflow-hidden/u);
   assert.match(routeSource, /grid-cols-\[232px_minmax\(0,1fr\)\][^"]*pt-\[4\.1875rem\] pb-3/u);
   assert.match(routeSource, /aria-label="当前路由分支工作区"/u);
-  assert.match(routeSource, /aria-label="当前路由分支工作区" className="min-w-0 overflow-hidden"/u);
+  assert.match(routeSource, /aria-label="当前路由分支工作区" className="prompt-route-editor min-w-0 overflow-hidden"/u);
   assert.doesNotMatch(routeSource, /aria-label="当前路由分支工作区"[^>]*rounded-\[20px\][^>]*border[^>]*bg-/u);
   assert.match(routeSource, /<RouteModuleList[\s\S]*onEnableCurrentBranch=\{\(\) => void saveFormal\(\)\}/u);
   assert.match(routeModuleList, /<Button size="sm" className="w-full"[\s\S]*启用当前分支<\/Button>/u);
@@ -796,7 +754,7 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(routeModuleList, /aria-label="路由分支边栏"[\s\S]*rounded-\[20px\]/u);
   assert.match(routeModuleSettings, /command-panel gap-2 rounded-\[13px\] py-3 shadow-none/u);
   assert.match(routeModuleSettings, /grid gap-2 px-3 lg:grid-cols-12/u);
-  assert.match(routeModuleSettings, /SectionHeading[\s\S]*action=\{<RouteScopeCascadeSelector className="shrink-0"[\s\S]*lg:col-span-4[\s\S]*lg:col-span-8[\s\S]*lg:col-span-12/u);
+  assert.match(routeModuleSettings, /SectionHeading[\s\S]*<RouteScopeCascadeSelector value=\{module\.scope\} onChange=\{\(scope\) => commitModule\(\{ \.\.\.module, scope \}\)\}[\s\S]*lg:col-span-4[\s\S]*lg:col-span-8[\s\S]*lg:col-span-12/u);
   assert.match(routeModuleSettings, /<Label className="text-xs">命中条件<\/Label><Input aria-label="分支使用条件"/u);
   assert.doesNotMatch(routeModuleSettings, /<Checkbox|<Label>资产类型<\/Label>|<Label>适用风格<\/Label>|<Label>参考图方式<\/Label>/u);
   assert.match(routeScopeCascade, /styles[\s\S]*assets[\s\S]*referenceModes/u);
@@ -806,9 +764,9 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(routeScopeCascade, /onChange\(\{[\s\S]*\.\.\.value[\s\S]*\[groupId\]/u);
   assert.match(routeScopeCascade, /inline-flex h-10 w-fit max-w-full/u);
   assert.doesNotMatch(routeScopeCascade, /min-h-14 w-full|min-w-\[42rem\]/u);
-  assert.match(routeOperations, /grid min-h-\[30rem\] gap-3 xl:grid-cols-\[minmax\(0,1\.15fr\)_minmax\(22rem,0\.85fr\)\]/u);
+  assert.match(routeOperations, /prompt-route-operations grid gap-3 items-stretch/u);
   assert.match(routeOperations, /rows=\{7\}[\s\S]*min-h-40/u);
-  assert.match(routeOperations, /min-h-\[22rem\] flex-1/u);
+  assert.match(routeOperations, /prompt-route-preview min-h-0 flex-1[\s\S]*<RouteFieldPreview module=\{module\} preview=\{preview\}/u);
   assert.match(routeDialogs, /export function RouteStudioDialogs/u);
   assert.doesNotMatch(routeSource, /<AlertDialog/u);
   assert.doesNotMatch(routeSource, /<Dialog open=/u);
@@ -830,8 +788,8 @@ test('route preset and branch exchange uses desktop save and atomic multi-file c
   assert.match(routePresetImportOperation, /selectedPresetId = projected\.selectedPresetId/u);
   assert.match(routePresetImportOperation, /restoresPresetSelection/u);
   assert.match(routePresetImportOperation, /commitPortablePresetImport/u);
-  assert.match(routePresetActions, /setSelectedModuleId\(selectedModule\?\.id \?\? null\)/u);
-  assert.match(routePresetActions, /setModule\(selectedModule\)/u);
+  assert.match(routePresetActions, /setSelectedModuleId\?\.\(selectedModule\?\.id \?\? null\)/u);
+  assert.match(routePresetActions, /setModule\?\.\(selectedModule\)/u);
   assert.match(routeImportPlanner, /planPortablePresetImport/u);
   assert.match(routeImportPlanner, /function planBranchImports/u);
   assert.match(promptDrawer, /usePromptPresetState\(\)/u);

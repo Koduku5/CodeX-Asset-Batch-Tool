@@ -1,7 +1,7 @@
 import {
   CANONICAL_PIPELINE_STAGE_IDS
 } from '../../shared/pipeline-stage-descriptors.mjs';
-import { createProjectControlAssetTableClient } from './project-control-asset-table-client.mjs';
+import { createProjectControlAssetTableClient, prepareWorkbookTaskRequest } from './project-control-asset-table-client.mjs';
 import { createProjectControlScreenplayClient } from './project-control-screenplay-client.mjs';
 
 export const PROJECT_CONTROL_ACTIONS = Object.freeze([
@@ -28,7 +28,6 @@ export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const ACTIONS = new Set(PROJECT_CONTROL_ACTIONS);
-const WORKBOOK_ASSET_TYPES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props']);
 const STATUSES = new Set([
   'queued', 'running', 'pausing', 'succeeded', 'failed', 'paused', 'waiting_for_review'
 ]);
@@ -358,6 +357,14 @@ export class ProjectControlAdapter {
     return screenplayClient.pipeline(this, 'continue', { projectId: requestedProjectId, operationId });
   }
 
+  async retryScreenplayMerge({ projectId: requestedProjectId, blockId, operationId, expectedAttemptHash }) {
+    return screenplayClient.pipeline(this, 'retryMerge', { projectId: requestedProjectId, blockId, operationId, expectedAttemptHash });
+  }
+
+  async retryScreenplayExtraction({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'retryExtraction', { projectId: requestedProjectId, operationId });
+  }
+
   async cancelScreenplayPipeline({ projectId: requestedProjectId, operationId }) {
     return screenplayClient.pipeline(this, 'cancel', { projectId: requestedProjectId, operationId });
   }
@@ -419,30 +426,9 @@ export class ProjectControlAdapter {
   }) {
     const id = projectId(requestedProjectId);
     if (!ACTIONS.has(action)) fail('INVALID_ACTION', `只允许任务：${PROJECT_CONTROL_ACTIONS.join(', ')}`);
-    workbookEpisodeStart ??= null;
-    workbookEpisodeEnd ??= null;
-    workbookAssetTypes ??= [];
-    if (!Array.isArray(workbookAssetTypes)
-      || workbookAssetTypes.some((item) => !WORKBOOK_ASSET_TYPES.has(item))
-      || new Set(workbookAssetTypes).size !== workbookAssetTypes.length) {
-      fail('INVALID_WORKBOOK_SCOPE', '资产表类型范围无效');
-    }
-    if (action === 'build-scoped-workbook') {
-      if (!Number.isInteger(workbookEpisodeStart) || !Number.isInteger(workbookEpisodeEnd)
-        || workbookEpisodeStart < 1 || workbookEpisodeEnd > 10000
-        || workbookEpisodeStart > workbookEpisodeEnd || !workbookAssetTypes.length) {
-        fail('INVALID_WORKBOOK_SCOPE', '局部资产表必须指定有效的闭区间集数和至少一种资产类型');
-      }
-    } else if (workbookEpisodeStart !== null || workbookEpisodeEnd !== null || workbookAssetTypes.length) {
-      fail('INVALID_TASK_INPUT', '只有局部资产表任务可以指定集数和资产类型');
-    }
-    const hasWorkbookScope = action === 'build-scoped-workbook';
-    const taskInput = hasWorkbookScope
-      ? { projectId: id, action, workbookEpisodeStart, workbookEpisodeEnd, workbookAssetTypes }
-      : { projectId: id, action };
-    const requestBody = hasWorkbookScope
-      ? { action, workbookEpisodeStart, workbookEpisodeEnd, workbookAssetTypes }
-      : { action };
+    const { taskInput, requestBody } = prepareWorkbookTaskRequest({
+      projectId: id, action, workbookEpisodeStart, workbookEpisodeEnd, workbookAssetTypes
+    }, fail);
     try {
       const result = typeof this.bridge?.startProjectTask === 'function'
         ? envelopeData(await this.bridge.startProjectTask(taskInput), taskDto, 'startProjectTask')

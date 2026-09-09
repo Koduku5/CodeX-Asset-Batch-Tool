@@ -44,7 +44,12 @@ export function workbenchEvidence({ asset, candidates, document, catalog, unavai
     evidenceUnavailableReason: unavailableReason };
   const occurrences = unique(candidates.flatMap((candidate) => candidate.occurrenceFacts
     .map((quote) => workbenchQuote(document, quote, candidate.episodeIndex))).filter(Boolean));
-  const scriptEvidence = unique(candidates.flatMap((candidate) => [...(candidate.entity?.evidence ?? []), ...(candidate.keyEvidence ?? [])]
+  const separatedEvidence = candidates.length > 0 && candidates.every(candidate => typeof candidate.visualDescription === 'string');
+  const visualDescription = separatedEvidence
+    ? [...new Set(candidates.flatMap(candidate => candidate.visualDescription.split('\n')).filter(Boolean))].join('\n') : undefined;
+  const scriptSettingEvidence = unique(candidates.flatMap(candidate => (candidate.scriptSettingEvidence ?? [])
+    .map(quote => workbenchQuote(document, quote, candidate.episodeIndex))).filter(Boolean));
+  const scriptEvidence = unique(candidates.flatMap((candidate) => [...(separatedEvidence ? [] : candidate.entity?.evidence ?? []), ...(candidate.keyEvidence ?? [])]
     .map((quote) => workbenchQuote(document, quote, candidate.episodeIndex))).filter(Boolean));
   const aliasesByName = new Map();
   for (const candidate of candidates) for (const alias of workbenchIdentityEvidence(candidate, document).aliases) {
@@ -61,7 +66,8 @@ export function workbenchEvidence({ asset, candidates, document, catalog, unavai
   const checked = quotes.map((quote) => workbenchQuote(document, quote));
   const valid = checked.every(Boolean);
   importance.stale ||= Boolean((record && !currentSource) || !matchesAssessment || !valid || relationshipChanged);
-  return { aliases: [...aliasesByName.values()], occurrences, scriptEvidence, importance, importanceEvidence: valid ? unique(checked) : [],
+  return { aliases: [...aliasesByName.values()], occurrences, scriptEvidence, scriptSettingEvidence,
+    ...(separatedEvidence ? { visualDescription } : {}), importance, importanceEvidence: valid ? unique(checked) : [],
     evidenceUnavailableReason: relationshipChanged ? '实体或造型关系已经修改，原重要性结论需重新核实。'
       : !valid ? '重要性依据与当前原文位置不一致，暂不显示这些片段。'
       : record && !currentSource ? '重要性评估属于其他剧本版本，暂不显示旧依据。'

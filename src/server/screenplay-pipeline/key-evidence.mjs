@@ -10,7 +10,8 @@ export const locateKeyEvidence = ({ quote, episode, document }) => {
     .subarray(scene.sourceSpan.startByte, scene.sourceSpan.endByte).toString('utf8');
   const position = text.indexOf(quote.text);
   if (position < 0 || text.indexOf(quote.text, position + 1) !== -1) {
-    fail('EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID', '关键证据找不到或定位不唯一，请扩展摘录上下文');
+    fail('EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID',
+      `第 ${episode.episodeIndex} 集场次 ${quote.sceneIndex} 的摘录${position < 0 ? '与原文不一致' : '定位不唯一'}：${JSON.stringify(quote.text)}。请提供该场可唯一定位的连续原文。`);
   }
   const startByte = scene.sourceSpan.startByte + Buffer.byteLength(text.slice(0, position));
   return {
@@ -48,6 +49,12 @@ export const packCandidateEvidence = (candidates, { includeOccurrences = true, n
     entity: candidate.entity ? {
       localId: candidate.entity.localId,
       name: candidate.entity.name,
+      ...(Object.hasOwn(candidate.entity, 'identityFacts') ? {
+        identityFacts: candidate.entity.identityFacts.map(({ evidence, ...fact }) => ({ ...fact,
+          evidenceIds: evidence.map(quote => quoteRef(candidate, quote)) })),
+        relationships: candidate.entity.relationships.map(({ evidence, ...fact }) => ({ ...fact,
+          evidenceIds: evidence.map(quote => quoteRef(candidate, quote)) }))
+      } : {}),
       ...(candidate.entity.subjectKind ? { subjectKind: candidate.entity.subjectKind } : {}),
       aliases: candidate.entity.aliases.map((alias) => ({
         name: alias.name,
@@ -57,8 +64,12 @@ export const packCandidateEvidence = (candidates, { includeOccurrences = true, n
     } : { localId: candidate.candidateId, name: candidate.proposedName, aliases: [], evidenceIds: [] },
     proposedName: candidate.proposedName,
     settingTextId: intern(candidate.scriptSetting),
+    ...(typeof candidate.visualDescription === 'string' ? {
+      visualDescriptionTextId: intern(candidate.visualDescription),
+      scriptSettingEvidenceIds: candidate.scriptSettingEvidence.map(fact => quoteRef(candidate, fact))
+    } : {}),
     evidenceIds: (candidate.keyEvidence ?? candidate.occurrenceFacts).map((fact) => quoteRef(candidate, fact)),
-    ...(includeOccurrences && candidate.keyEvidence ? {
+    ...((includeOccurrences || (!candidate.keyEvidence?.length && !candidate.entity?.evidence.length)) && candidate.keyEvidence ? {
       occurrenceEvidenceIds: candidate.occurrenceFacts.map((fact) => quoteRef(candidate, fact))
     } : {})
   }));

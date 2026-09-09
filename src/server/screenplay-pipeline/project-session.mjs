@@ -1,5 +1,8 @@
+import { retiredScreenplayActionError } from '../retired-screenplay-action.mjs';
+import { cancellationIsPending, screenplayCancellation } from './cancellation-status.mjs';
 import { lstat, readFile } from 'node:fs/promises';
-import { freezeSeriesRun } from './series-run.mjs';
+import { createHash } from 'node:crypto';
+import { freezeSeriesRun, readMergeAnalysisProgress } from './series-run.mjs';
 import { join } from 'node:path';
 
 import { fail } from './contracts.mjs';
@@ -9,12 +12,14 @@ import { materializeEpisodeJsonDocuments } from './episode-json-service.mjs';
 import {
   ensureMergeBlocks,
   mergeBlockStatus,
-  readMergeBlocks
+  readMergeBlocks,
+  readFirstMergeBlock
 } from './first-merge-block-state.mjs';
 import { MergePartitionStore } from './first-merge-partition-store.mjs';
 import { readMergeAttemptStates } from './merge-block-attempt-state.mjs';
 import { readMergeExecutionSnapshot } from './merge-execution-state.mjs';
 import { assertPartitionChainForPlan } from './merge-block-runner.mjs';
+import { sameJson } from './first-merge-contracts.mjs';
 import {
   assertScreenplayRunWritable,
   ensureScreenplayRun,
@@ -67,7 +72,6 @@ export const createScreenplayProjectSession = ({
   clock,
   extractDocxText,
   partitionMaybeFault,
-  mergeProtocolVersion = 2
 }) => {
   const projectPreparationTails = new Map();
   const serializeProjectPreparation = (projectId, operation) => {
@@ -97,22 +101,19 @@ export const createScreenplayProjectSession = ({
       if (!info.isFile() || info.isSymbolicLink()) {
         fail('SCREENPLAY_SOURCE_CHANGED', '剧本来源不再是安全普通文件；请新建项目导入换稿');
       }
-      sources.push({ filename: manifestEntry.name, buffer: await readFile(sourcePath) });
-    }
-    let prepared;
-    try {
-      prepared = await prepareScreenplaySource({
-        projectId: project.projectId,
-        sources,
-        extractDocxText,
-        createdAt: persisted.document.createdAt
-      });
-    } catch (error) {
-      if (persisted.document.phase === 'frozen') {
-        fail('SCREENPLAY_SOURCE_CHANGED', '检测到剧本来源换稿；请新建项目，不能继续写入旧项目', error);
+      const buffer = await readFile(sourcePath);
+      if (persisted.document.phase === 'frozen' && (buffer.byteLength !== manifestEntry.size
+        || createHash('sha256').update(buffer).digest('hex') !== manifestEntry.sha256)) {
+        fail('SCREENPLAY_SOURCE_CHANGED', '检测到剧本来源换稿；请新建项目，不能继续写入旧项目');
       }
-      throw error;
+      sources.push({ filename: manifestEntry.name, buffer });
     }
+    const prepared = await prepareScreenplaySource({
+      projectId: project.projectId,
+      sources,
+      extractDocxText,
+      createdAt: persisted.document.createdAt
+    });
     let document;
     let status;
     if (persisted.document.phase === 'frozen') {
@@ -134,8 +135,10 @@ export const createScreenplayProjectSession = ({
       });
       status = await writeScreenplayPipelineState(project.projectRoot, document);
     }
+    const previousPlan = await readFirstMergeBlock(project.projectRoot, document);
+    if (previousPlan && previousPlan.protocolVersion !== 2) throw retiredScreenplayActionError();
     await materializeEpisodeJsonDocuments({ projectRoot: project.projectRoot, document });
-    const mergeBlocks = await ensureMergeBlocks(project.projectRoot, document, { protocolVersion: mergeProtocolVersion });
+    const mergeBlocks = await ensureMergeBlocks(project.projectRoot, document);
     if (mergeBlocks[0]?.protocolVersion === 2) await freezeSeriesRun(workspace, project, document.sourceFingerprint);
     const run = await ensureScreenplayRun(project.projectRoot, document, mergeBlocks);
     return {
@@ -181,9 +184,25 @@ export const createScreenplayProjectSession = ({
     const run = mergeBlocks === null
       ? null
       : await readScreenplayRun(project.projectRoot, document, mergeBlocks);
+    // Before the first pause/continue fence rotation, the frozen merge plan
+    // and the run authority must name the same execution fence. Without this
+    // check a modified block could still be projected as a healthy public
+    // status because the plan fingerprint intentionally excludes the mutable
+    // execution fence. Later run epochs retain their prior fence in the
+    // operation ledger; those historical block fences are validated by the
+    // merge/recovery paths that consume them.
+    if (mergeBlocks !== null && run !== null && run.runFence.fenceEpoch === 1
+      && mergeBlocks.some((block) => !sameJson(block.runFence, run.runFence))) {
+      fail('MERGE_BLOCK_STATE_INVALID', '归并块 run fence 与剧本 run authority 不一致');
+    }
     return Object.freeze({
       ...status,
-      ...(run === null ? {} : { run: publicScreenplayRun(run) }),
+      ...(run === null ? {} : { run: { ...publicScreenplayRun(run),
+        ...(run.lifecycle === 'cancelled' ? { cancellationPending: cancellationIsPending({
+          ...screenplayCancellation(run)?.result,
+          episodeSessions: episodeExtractions.filter(state => state.protocolVersion === 4 && state.status !== 'succeeded').map(state => state.session)
+        }) } : {}) },
+        analysisProgress: await readMergeAnalysisProgress(project, document, run) }),
       ...(extractions.length > 0 ? { extractions } : {}),
       ...(episodeExtractions.length > 0 ? { episodeExtractions } : {}),
       ...(mergeBlocks === null ? {} : {

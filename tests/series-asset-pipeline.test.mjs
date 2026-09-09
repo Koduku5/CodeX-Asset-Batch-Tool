@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { nativeSessionFixture } from './fixtures/screenplay-native-session.mjs';
+import { coverageAnswerFixture, resolutionAnswerFixture } from './fixtures/screenplay-resolution.mjs';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { SeriesAssetLibrary, normalizeSeriesSettings } from '../src/server/series-assets.mjs';
 import { locateKeyEvidence, packCandidateEvidence } from '../src/server/screenplay-pipeline/key-evidence.mjs';
@@ -73,19 +75,24 @@ test('transport dedup never collapses same-name candidate identities', () => {
   assert.equal(Object.values(packed.texts).filter((text) => text === '小明').length, 1);
 });
 
-test('bounded independent tasks really run concurrently; overflow stays pending without truncation', async () => {
+test('independent tasks run concurrently and large evidence reaches the model intact', async () => {
   const candidates = Array.from({ length: 130 }, (_, i) => candidate(`id-${i}`, `人物${i}`));
   let active = 0; let maximum = 0;
   const result = await runParallelAssetMatching({ invocation: invocationFor(candidates), control: {}, runTurn: async (input) => {
     active++; maximum = Math.max(maximum, active);
     await new Promise((resolve) => setTimeout(resolve, 10)); active--;
-    return operationsFor(input);
+    return resolutionAnswerFixture(input, operationsFor);
   } });
   assert.ok(maximum > 1);
   assert.equal(result.operations.length, 130);
-  const overflow = await runParallelAssetMatching({ invocation: invocationFor([candidate('one')]), maximumBytes: 1,
-    runTurn: () => assert.fail('overflow must not dispatch') });
-  assert.equal(overflow.operations[0].decision, 'pending');
+  const large = candidate('one');
+  large.scriptSetting = '完整原文'.repeat(10000);
+  const compared = await runParallelAssetMatching({ invocation: invocationFor([large]), runTurn: async input => {
+    if (input.phase === 'association_coverage') return coverageAnswerFixture(input);
+    assert.equal(input.texts[input.cases[0].candidates[0].settingTextId], large.scriptSetting);
+    return resolutionAnswerFixture(input, operationsFor);
+  } });
+  assert.notEqual(compared.operations[0].decision, 'pending');
 });
 
 test('late evidenced alias joins a comparison task, not a host identity', () => {
@@ -137,21 +144,25 @@ test('new project public pipeline extracts nested candidates, merges and publish
   const workspace = createSoftwareWorkspace({ softwareRoot: join(root, 'software'), engineRoot });
   let secondSeason = false;
   const supervisor = createScreenplayPipelineSupervisor({ workspace,
-    runCategoryTurn: async (input) => {
-      const identity = { threadId: `thread-${input.category}-${input.episodeIndex}`, turnId: `turn-${input.category}-${input.episodeIndex}` };
-      await input.recordAttemptIdentity(identity);
+    runEpisodeSession: nativeSessionFixture((task, input) => {
       const name = secondSeason && input.episodeIndex === 1 ? '小红' : '小明';
       const quote = { sceneIndex: input.episode.scenes[0].sceneIndex, text: `${name}身穿白衣。` };
-      return { ...identity, toolCalls: [], output: { episodeIndex: input.episodeIndex, category: input.category,
-        sourceFingerprint: input.sourceFingerprint, ...(input.category === 'narrative' ? { narrativeEvents: [] } : { entities: input.category === 'characters' && (!secondSeason || [1, 30].includes(input.episodeIndex)) ? [{
-          name, aliases: [], evidence: [quote], visualForms: [{ proposedName: `${name}白衣`, scriptSetting: quote.text, evidence: [quote], occurrenceFacts: [quote] }]
-        }] : [] }) } };
-    }, runMergeTurn: async (input) => ({ operations: operationsFor(input).operations.map((op) => {
+      return task.category === 'narrative' ? { narrativeEvents: [] } : { entities: task.category === 'people' && (!secondSeason || [1, 30].includes(input.episodeIndex)) ? [{
+          name, category: 'characters', subjectKind: 'individual', aliases: [], evidence: [quote],
+          visualForms: [{ proposedName: `${name}白衣`, scriptSetting: quote.text, visualDescription: '白衣',
+            scriptSettingEvidence: [quote], evidence: [quote], occurrenceFacts: [quote] }]
+        }] : [] };
+    }), runMergeTurn: async (input) => {
+      if (input.forms) return { assessments: input.forms.map(form => ({ formId: form.formId,
+        status: 'assessed', level: 'general', reason: '在本集出场。', tags: [], focus: '', evidenceIds: form.evidenceIds })),
+        links: [], requestedSceneIds: [] };
+      return resolutionAnswerFixture(input, input => ({ operations: operationsFor(input).operations.map((op) => {
       const member = input.candidates.find((item) => item.candidateId === op.identityCandidateId);
       const entity = input.historicalEntities?.find((item) => item.name === member.entity.name);
       const visual = input.historicalVisuals?.find((item) => item.entityId === entity?.entityId);
       return visual ? { ...op, entityId: entity.entityId, visualId: visual.visualId, visualVersion: visual.version, decision: 'reuse' } : op;
-    }) })
+      }) }));
+    }
   });
   const project = await supervisor.createProject({ displayName: '第一季', screenplay: { filename: 's1.txt', buffer: Buffer.from('第一集\n第1场 室内\n小明身穿白衣。') } });
   const library = new SeriesAssetLibrary(workspace.workspaceRoot);
@@ -301,7 +312,7 @@ test('checkpoint replay preserves decisions and never re-dispatches unchanged ma
   const invocation = invocationFor([candidate('cached')]);
   const options = { invocation, control: {}, readCheckpoint: async (key) => structuredClone(cache.get(key) ?? null),
     writeCheckpoint: async (key, value) => cache.set(key, structuredClone(value)) };
-  const first = await runParallelAssetMatching({ ...options, runTurn: async (input) => operationsFor(input) });
+  const first = await runParallelAssetMatching({ ...options, runTurn: async (input) => resolutionAnswerFixture(input, operationsFor) });
   const second = await runParallelAssetMatching({ ...options, runTurn: () => assert.fail('cache must avoid repeated calls') });
   assert.deepEqual(second.operations, first.operations);
 });

@@ -205,10 +205,10 @@ export function useWorkbenchStageTimings({
     .sort()
     .join("|")
   const generationObservations = new Map<string, GenerationObservation>(projects
-    .filter((project) => project.statusSummary?.state === "active" && project.statusSummary?.phase === "generation")
+    .filter((project) => project.statusSummary?.state === "active" && project.statusSummary?.phase)
     .map((project) => [project.projectId, {
-      sessionId: "snapshot:generation",
-      stageId: "generation",
+      sessionId: `snapshot:${project.statusSummary!.phase}`,
+      stageId: String(project.statusSummary!.phase),
       startedAt: null,
     }]))
   if (activeProjectId && generationObservation) generationObservations.set(activeProjectId, generationObservation)

@@ -143,9 +143,6 @@ export function derivePipelinePresentation({
   const summary = activeProject?.statusSummary ?? {}
   const batchCounts = snapshot?.batch?.counts ?? {}
   const activeProjectIsIsolated = activeProject?.storageMode === "isolated-project"
-  const pendingAssetCount = snapshot?.pending?.known === true
-    ? Math.max(0, Number(snapshot.pending.count) || 0)
-    : 0
   const pipelineStages = snapshot?.pipeline?.stages ?? PIPELINE_STAGE_DESCRIPTORS.map(({
     id, label, action, interaction,
   }) => ({
@@ -155,9 +152,6 @@ export function derivePipelinePresentation({
     ...(action === null ? {} : { action }),
     ...(interaction === null ? {} : { interaction }),
   }))
-  const pendingAssetsReady = pendingAssetCount > 0
-    && pipelineStages.find((stage: JsonRecord) => stage.id === "analysis")?.state === "complete"
-    && pipelineStages.find((stage: JsonRecord) => stage.id === "world-overview")?.state === "complete"
   const pipelineControl = snapshot?.pipeline?.control
   const startTaskAction = typeof pipelineControl?.nextAction === "string"
     ? pipelineControl.nextAction
@@ -218,9 +212,7 @@ export function derivePipelinePresentation({
     : null
   const currentStageLabel = builtinStageMessage
     ?? maintenanceStageMessage
-    ?? (pendingAssetsReady && !pipelineActuallyRunning
-    ? "等待人工确认"
-    : activeTask?.status === "paused" && !pipelineActuallyRunning
+    ?? (activeTask?.status === "paused" && !pipelineActuallyRunning
       ? parallelAnalysisLabel ? `${parallelAnalysisLabel}（已暂停）` : "流水线已暂停"
     : activeTask?.status === "pausing"
       ? "流水线正在暂停"
@@ -273,8 +265,6 @@ export function derivePipelinePresentation({
     batchCounts,
     currentStageLabel,
     displayPipelineStages,
-    pendingAssetCount,
-    pendingAssetsReady,
     screenplaySource,
     showSummaryProgressPercent,
     showVisualSpecsCard,

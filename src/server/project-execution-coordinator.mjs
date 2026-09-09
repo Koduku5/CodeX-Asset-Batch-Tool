@@ -13,10 +13,9 @@ import { PipelineTransactionProtocolError, recoverPendingTransaction } from '../
 import { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
 import {
   isDrainableScreenplayWorkbookLock,
-  isResumablePipelineAction,
   projectExecutionBlocked
 } from './project-execution-blockers.mjs';
-import { resumableAnalysisEpisode } from './pipeline-task/runtime-resolution.mjs';
+import { retiredAnalysisEpisode } from './retired-analysis-lock.mjs';
 import { resolveProjectScreenplayRoot } from './project-storage/layout.mjs';
 import { assertCurrentProjectLayoutV4 } from './project-storage/current-project-layout.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
@@ -78,11 +77,9 @@ export function createProjectExecutionCoordinator({
       directJson(cacheDir, storage.operationLock, { maxBytes: MAX_LOCK_BYTES }),
       directJson(cacheDir, storage.imageProgress)
     ]);
-    const analysisResumeRequest = (request.owner === 'pipeline'
-      && isResumablePipelineAction(request.action))
-      || (request.owner === 'server-operation' && request.action === 'delete-project');
-    const allowAnalysisResume = analysisResumeRequest
-      && await resumableAnalysisEpisode(projectRoot) !== null;
+    const allowAnalysisResume = request.owner === 'server-operation'
+      && request.action === 'delete-project'
+      && await retiredAnalysisEpisode(projectRoot) !== null;
     return projectExecutionBlocked({
       mainLock, operationLock, progress, request, allowAnalysisResume
     });

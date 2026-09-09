@@ -33,13 +33,13 @@ export const validateWorldTerminal = (value) => {
     || !UUID_PATTERN.test(value.sourceSeal.sealId ?? '')
     || !SHA256_PATTERN.test(value.sourceSeal.sealHash ?? '')
     || typeof value.model !== 'string' || !value.model
-    || !Number.isInteger(value.attempt) || value.attempt < 1 || value.attempt > 3
+    || !Number.isInteger(value.attempt) || value.attempt < 1 || value.attempt > 6
     || !['completed', 'failed', 'blocked', 'cancelled', 'incomplete'].includes(value.status)
     || !worldIdentifierIsValid(value.errorCode)
-    || !exactKeys(value.invocation, INVOCATION_KEYS)
+    || (value.invocation === null ? value.status !== 'failed' : !exactKeys(value.invocation, INVOCATION_KEYS)
     || !worldIdentifierIsValid(value.invocation.threadId)
     || !worldIdentifierIsValid(value.invocation.turnId)
-    || value.invocation.threadMode !== 'new_thread'
+    || value.invocation.threadMode !== 'new_thread')
     || !SHA256_PATTERN.test(value.terminalHash ?? '')
     || value.terminalHash !== jsonSha256(terminalPayload(value))) {
     fail('WORLD_OVERVIEW_STATE_INVALID', '世界观可信终态 receipt 无效');

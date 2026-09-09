@@ -187,11 +187,12 @@ test('desktop preset endpoint restores state after a new random-port server laun
 });
 
 test('prompt preset UI exposes failed writes and explicit damaged-state recovery', async () => {
-  const [hook, drawer, store, dialogs] = await Promise.all([
+  const [hook, drawer, store, dialogs, banner] = await Promise.all([
     readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'use-prompt-preset-state.ts'), 'utf8'),
     readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'prompt-studio-drawer.tsx'), 'utf8'),
     readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'prompt-preset-model.ts'), 'utf8'),
-    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'preset-management-dialogs.tsx'), 'utf8')
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'preset-management-dialogs.tsx'), 'utf8'),
+    readFile(join(projectRoot, 'src', 'ui', 'features', 'prompt-studio', 'presets', 'preset-persistence-banner.tsx'), 'utf8')
   ]);
   assert.match(hook, /kind: "recovery-error"/u);
   assert.match(hook, /recoverPersistenceWithCurrentState/u);
@@ -200,8 +201,10 @@ test('prompt preset UI exposes failed writes and explicit damaged-state recovery
   assert.match(hook, /createLatestPendingWrite\(async \(current: DesktopPresetSave\)/u);
   assert.match(hook, /promptPresetStateAdapter\.save\(current\.state\)/u);
   assert.match(hook, /desktopSaveCoordinator\.current\?\.enqueue\(save\)/u);
-  assert.match(drawer, /用当前状态恢复/u);
-  assert.match(drawer, /重试/u);
+  assert.match(drawer, /<PresetPersistenceBanner\s+persistenceStatus=\{persistenceStatus\}[\s\S]{0,180}retryPersistence=\{retryPersistence\}\s+recoverPersistenceWithCurrentState=\{recoverPersistenceWithCurrentState\}/u);
+  assert.match(banner, /onClick=\{recoverPersistenceWithCurrentState\}>用当前状态恢复/u);
+  assert.match(banner, /onClick=\{retryPersistence\}>重试/u);
+  assert.match(banner, /persistenceStatus\.kind === "recovery-error" &&/u);
   assert.match(store, /validatePromptPresetPersistence/u);
   assert.match(store, /TextEncoder/u);
   assert.match(dialogs, /maxLength=\{MAX_PROMPT_PRESET_NAME_LENGTH\}/u);

@@ -697,7 +697,7 @@ test('active progress and image locks fail closed without leaving an outer lease
   await releasePipelineLock(lockPath, { token: lock.token });
 });
 
-test('analysis resume remains allowed and server operations share the same project gate', async (context) => {
+test('legacy analysis ownership cannot resume through pipeline tasks and server operations share the same gate', async (context) => {
   const { cacheDir, coordinator } = await makeFixture(context);
   const lockPath = screenplayStoragePaths(cacheDir).pipelineLock;
   const analysis = await acquirePipelineLock(lockPath, {
@@ -726,11 +726,12 @@ test('analysis resume remains allowed and server operations share the same proje
   assert.equal(deletionLease.owner, 'server-operation');
   assert.equal(deletionLease.action, 'delete-project');
   assert.equal(await readProjectExecutionLease(cacheDir), null);
-  const pipeline = await coordinator.acquirePipelineTask({
-    projectId: 'project-a', action: 'run-full-pipeline'
-  });
-  await coordinator.release(pipeline);
+  await assert.rejects(coordinator.acquirePipelineTask({
+    projectId: 'project-a', action: 'build-builtin-queue'
+  }), { code: 'PROJECT_TASK_BUSY' });
   await releasePipelineLock(lockPath, { token: analysis.token });
+  const pipeline = await coordinator.acquirePipelineTask({ projectId: 'project-a', action: 'build-builtin-queue' });
+  await coordinator.release(pipeline);
 
   const operationLockPath = screenplayStoragePaths(cacheDir).operationLock;
   const forgedResume = await acquirePipelineLock(operationLockPath, {

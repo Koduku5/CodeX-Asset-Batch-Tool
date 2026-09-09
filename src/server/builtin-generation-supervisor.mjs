@@ -481,40 +481,6 @@ export function createBuiltinGenerationSupervisor({
     return Object.freeze(actions);
   };
 
-  const prepareDispatch = ({ projectId, runId }) => withProjectSerial(projectId, async () => {
-    if (productionCoordinatorEnabled) {
-      fail(
-        'LEGACY_IMAGEGEN_DISPATCH_DISABLED',
-        '普通出图已由 App Server sidecar 接管，旧桌面派发入口不可回退'
-      );
-    }
-    let run = await readRun(projectId);
-    if (!run || run.runId !== runId || run.desiredState !== 'running') {
-      fail('DISPATCH_RUN_STALE', '内置出图派发任务已经变化');
-    }
-    const status = await reconcileLocked(projectId, run);
-    run = await readRun(projectId);
-    if (status.phase !== 'queue-ready') fail('DISPATCH_NOT_READY', status.message);
-    const handoff = await controlledImagegenHandoffService.createNativeBridgeHandoff({ projectId });
-    const attemptId = makeDispatchAttemptId(createUuid());
-    run = updateBuiltinGenerationRun(run, {
-      phase: 'dispatching',
-      dispatchAttempt: run.dispatchAttempt + 1,
-      dispatchAttemptId: attemptId,
-      dispatchStartedAt: now().toISOString(),
-      nextRetryAt: null,
-      lastError: ''
-    }, now().toISOString());
-    await writeRun(projectId, run);
-    return Object.freeze({
-      projectId,
-      runId,
-      attemptId,
-      handoffText: handoff.handoffText,
-      workingDirectory: handoff.workingDirectory
-    });
-  });
-
   const prepareManagedDispatch = ({ projectId, runId }) => withProjectSerial(
     projectId,
     async () => {
@@ -573,36 +539,6 @@ export function createBuiltinGenerationSupervisor({
       }
     }
   );
-
-  const recordDispatch = ({
-    projectId,
-    runId,
-    attemptId,
-    sessionDispatched,
-    codexOpened,
-    dispatchMode
-  }) => withProjectSerial(projectId, async () => {
-    if (productionCoordinatorEnabled) {
-      fail(
-        'LEGACY_IMAGEGEN_DISPATCH_RECEIPT_DISABLED',
-        '普通出图已由 App Server sidecar 接管，旧桌面派发回执不得修改生产执行'
-      );
-    }
-    let run = await readRun(projectId);
-    if (!run || run.runId !== runId || run.dispatchAttemptId !== attemptId) {
-      fail('DISPATCH_RECEIPT_STALE', '内置出图派发回执已经失效');
-    }
-    if (sessionDispatched === true && codexOpened === true && dispatchMode === 'codex-desktop-task') {
-      return reconcileLocked(projectId, run);
-    }
-    await controlledImagegenHandoffService.cancelCurrent({ projectId }).catch(() => {});
-    run = await scheduleRetry(projectId, run, new Error('Codex 桌面会话未能自动接管'));
-    const [handoff, preset] = await Promise.all([
-      controlledImagegenHandoffService.getStatus({ projectId }).catch(() => null),
-      builtinBatchService.readPreset({ projectId }).catch(() => null)
-    ]);
-    return publicStatus(projectId, run, handoff, preset);
-  });
 
   const withGalleryCreationAdmission = (projectId, operation) => {
     if (typeof operation !== 'function') throw new TypeError('Gallery creation operation is required');
@@ -733,9 +669,7 @@ export function createBuiltinGenerationSupervisor({
     cancel,
     cancelPendingRebuild,
     listPendingActions,
-    prepareDispatch,
     prepareManagedDispatch,
-    recordDispatch,
     recheckQuarantinedResult,
     discardQuarantinedResult,
     withGalleryCreationAdmission,

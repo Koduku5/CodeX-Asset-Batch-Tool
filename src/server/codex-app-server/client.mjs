@@ -123,9 +123,15 @@ const normalizeClientInfo = (clientInfo) => {
 
 const normalizeThreadListParams = (params = {}) => {
   const value = exactKeys(cloneRecord(params, 'thread list parameters'), new Set([
-    'cursor', 'limit', 'sourceKinds', 'archived', 'cwd', 'useStateDbOnly'
+    'cursor', 'limit', 'sourceKinds', 'archived', 'cwd', 'useStateDbOnly', 'parentThreadId', 'ancestorThreadId'
   ]), 'thread list parameters');
   const normalized = {};
+  if (value.parentThreadId !== undefined && value.ancestorThreadId !== undefined) {
+    throw new TypeError('cannot combine parentThreadId and ancestorThreadId');
+  }
+  for (const field of ['parentThreadId', 'ancestorThreadId']) {
+    if (value[field] !== undefined) normalized[field] = requiredId(value[field], field);
+  }
   if (value.cursor !== undefined) {
     normalized.cursor = boundedString(value.cursor, 'cursor', MAX_CURSOR_LENGTH);
   }
@@ -206,9 +212,19 @@ const normalizeThreadMetadata = (metadata) => {
 
 const normalizeThreadStartParams = (params = {}) => {
   const value = exactKeys(cloneRecord(params, 'thread start parameters'), new Set([
-    'cwd', 'developerInstructions'
+    'cwd', 'developerInstructions', 'model', 'approvalPolicy', 'sandbox', 'config'
   ]), 'thread start parameters');
   const normalized = {};
+  if (value.model !== undefined) normalized.model = boundedString(value.model, 'model', 256);
+  if (value.approvalPolicy !== undefined) {
+    if (value.approvalPolicy !== 'never') throw new TypeError('managed thread approvalPolicy must be never');
+    normalized.approvalPolicy = value.approvalPolicy;
+  }
+  if (value.sandbox !== undefined) {
+    if (!['read-only', 'workspace-write', 'danger-full-access'].includes(value.sandbox)) throw new TypeError('invalid sandbox');
+    normalized.sandbox = value.sandbox;
+  }
+  if (value.config !== undefined) normalized.config = assertJsonValue(cloneRecord(value.config, 'config'), 'config');
   if (value.cwd !== undefined) {
     normalized.cwd = boundedString(value.cwd, 'cwd', MAX_CWD_LENGTH);
   }
@@ -263,12 +279,13 @@ const normalizeNotificationFilter = (filter) => {
   return normalized;
 };
 
-export const createCodexAppServerClient = ({ connection, clientInfo } = {}) => {
+export const createCodexAppServerClient = ({ connection, clientInfo, experimentalApi = false } = {}) => {
   if (!connection || typeof connection.request !== 'function'
     || typeof connection.notify !== 'function' || typeof connection.close !== 'function') {
     throw new TypeError('Codex App Server client requires a JSONL RPC connection');
   }
   const fixedClientInfo = normalizeClientInfo(clientInfo);
+  if (typeof experimentalApi !== 'boolean') throw new TypeError('experimentalApi must be boolean');
   let initializePromise = null;
   let initialized = false;
 
@@ -291,7 +308,7 @@ export const createCodexAppServerClient = ({ connection, clientInfo } = {}) => {
     initializePromise = (async () => {
       const response = await call('initialize', {
         clientInfo: fixedClientInfo,
-        capabilities: { experimentalApi: false }
+        capabilities: { experimentalApi }
       });
       try {
         await connection.notify('initialized', {});
@@ -318,6 +335,7 @@ export const createCodexAppServerClient = ({ connection, clientInfo } = {}) => {
   const readModelProviderCapabilities = () => call('modelProvider/capabilities/read', {});
 
   const startThread = (options = {}) => call('thread/start', normalizeThreadStartParams(options));
+  const resumeThread = (threadId) => call('thread/resume', { threadId: requiredId(threadId, 'threadId') });
   const readThread = (threadId, options = {}) => {
     const value = exactKeys(cloneRecord(options, 'thread read options'), new Set([
       'includeTurns'
@@ -385,6 +403,7 @@ export const createCodexAppServerClient = ({ connection, clientInfo } = {}) => {
     listModels,
     readModelProviderCapabilities,
     startThread,
+    resumeThread,
     readThread,
     archiveThread,
     unarchiveThread,

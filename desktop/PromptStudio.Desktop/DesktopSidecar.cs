@@ -57,11 +57,6 @@ internal sealed partial class DesktopSidecar : IDisposable
             WorkingDirectory = Path.GetDirectoryName(paths.SidecarEntry) ?? AppContext.BaseDirectory
         };
         start.ArgumentList.Add(paths.SidecarEntry);
-        var sidecarServerRoot = Path.GetDirectoryName(paths.SidecarEntry)
-            ?? throw new InvalidOperationException("无法定位 sidecar 服务目录。");
-        var skillsRoot = Path.GetFullPath(Path.Combine(sidecarServerRoot, "..", "..", "skills"));
-        if (!Directory.Exists(skillsRoot))
-            throw new DirectoryNotFoundException("找不到软件级公共 Skills 目录。");
         var localApplicationData = Environment.GetFolderPath(
             Environment.SpecialFolder.LocalApplicationData,
             Environment.SpecialFolderOption.DoNotVerify);
@@ -76,7 +71,6 @@ internal sealed partial class DesktopSidecar : IDisposable
         start.Environment["KA_DESKTOP_SOFTWARE_ROOT"] = paths.SoftwareRoot;
         start.Environment["KA_DESKTOP_APP_STATE_ROOT"] = applicationStateRoot;
         start.Environment["KA_DESKTOP_ENGINE_ROOT"] = paths.EngineRoot;
-        start.Environment["KA_DESKTOP_SKILLS_ROOT"] = skillsRoot;
         start.Environment["KA_DESKTOP_TOKEN"] = token;
         start.Environment["KA_DESKTOP_NATIVE_TOKEN"] = nativeToken;
         start.Environment["KA_DESKTOP_JOB_ACTIVATION"] = jobActivationToken;

@@ -1,6 +1,7 @@
 export type WorkbenchDestination = "monitor" | "prompt" | "gallery" | "trash"
 
 export type CurrentBatchPresentation = {
+  source?: "generation" | "screenplay-analysis" | "screenplay-production"
   phase:
     | "idle"
     | "preparing"

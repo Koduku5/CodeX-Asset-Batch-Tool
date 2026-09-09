@@ -60,7 +60,7 @@ export const createScreenplayServerServices = ({
     withAppServerClient: async (operation) => {
       const manager = getCodexAppServerManager();
       if (!manager || typeof manager.withClientAdmission !== 'function') {
-        const error = new Error('Codex App Server 暂不可用于精确 turn 中断与对账');
+        const error = new Error('Codex App Server 暂不可用于剧本分析及会话恢复');
         error.code = 'CODEX_APP_SERVER_UNAVAILABLE';
         throw error;
       }
@@ -70,12 +70,14 @@ export const createScreenplayServerServices = ({
   const screenplayPipelineSupervisor = options.screenplayPipelineSupervisor
     ?? createScreenplayPipelineSupervisor({
       workspace: softwareWorkspace,
+      readProcessingSpeed: async () => (await codexRuntimeConfigStore.get()).analysisConcurrency,
+      readRuntimeConfig: codexRuntimeConfigStore.get,
       runEpisodeSession: screenplayCodexTurnPorts.runEpisodeSession,
-      runCategoryTurn: screenplayCodexTurnPorts.runCategoryTurn,
       reconcileExcelCompletion: reconcileCurrentFormalWorkbookCompletion,
       interruptProjectTurns: screenplayCodexTurnPorts.interruptProjectTurns,
       runMergeTurn: screenplayCodexTurnPorts.runMergeTurn,
-      worldTargetModel: options.screenplayWorldModel ?? 'gpt-5.6-sol',
+      reconcileMergeTurn: screenplayCodexTurnPorts.reconcileMergeTurn,
+      worldTargetModel: async () => options.screenplayWorldModel ?? (await codexRuntimeConfigStore.get()).model,
       resolveWorldModelCapability: screenplayCodexTurnPorts.resolveWorldModelCapability,
       measureWorldInvocation: screenplayCodexTurnPorts.measureWorldInvocation,
       runWorldTurn: screenplayCodexTurnPorts.runWorldTurn

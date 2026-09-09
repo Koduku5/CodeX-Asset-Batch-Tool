@@ -146,12 +146,7 @@ export const createCodexAppServerManager = ({
   };
 
   const loadVerifiedManifest = (encoded = manifestSource) => loadVerifiedRuntimeManifest({
-    encoded,
-    environment,
-    platform,
-    decodeManifest,
-    verifyManifest,
-    signal: lifecycleAbort.signal
+    encoded, environment, platform, decodeManifest, verifyManifest, signal: lifecycleAbort.signal
   });
 
   const bindIdentity = async (session, probe) => {

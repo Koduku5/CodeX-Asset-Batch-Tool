@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readCodexRuntimeConfig } from './codex-runtime-config.mjs';
 import { link, lstat, mkdir, open, readFile, realpath, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -383,6 +384,7 @@ export function createBuiltinBatchService({
   createClassificationSession = createPromptBranchClassificationSession,
   freezeCandidateSnapshot = freezeBuiltinGenerationCandidates,
   readCandidateSnapshot = readFrozenCandidateSnapshot,
+  readRuntimeConfig = readCodexRuntimeConfig,
   selectClassificationScope = selectLazyClassificationScope,
   clock = () => new Date()
 } = {}) {
@@ -390,7 +392,7 @@ export function createBuiltinBatchService({
     resolveProjectRoot, materializeProjectRuntime, getCatalog, getPipelineRuntime,
     makeCatalogFingerprint, resolvePromptTemplate, compileLegacyDefinition,
     createClassificationSession, freezeCandidateSnapshot, readCandidateSnapshot,
-    selectClassificationScope
+    selectClassificationScope, readRuntimeConfig
   })) {
     if (typeof fn !== 'function') throw new TypeError(`${name} must be a function`);
   }
@@ -832,6 +834,7 @@ export function createBuiltinBatchService({
       softwareScriptsRoot: materialized.scriptsRoot,
       pendingRunId,
       preset: sealed.preset,
+      analysisConcurrency: (await readRuntimeConfig()).analysisConcurrency,
       batchFingerprint: sealed.configBasis.batchFingerprint,
       createdAt: sealed.configBasis.createdAt,
       signal
@@ -900,6 +903,7 @@ export function createBuiltinBatchService({
         softwareScriptsRoot: materialized.scriptsRoot,
         pendingRunId: runId,
         preset: loaded.preset,
+        analysisConcurrency: (await readRuntimeConfig()).analysisConcurrency,
         batchFingerprint,
         createdAt: runCreatedAt,
         signal
@@ -919,7 +923,6 @@ export function createBuiltinBatchService({
       || frozen.batchFingerprint !== batchFingerprint
       || frozen.completionPolicy !== loaded.preset.completionPolicy
       || frozen.generationLimit !== loaded.preset.generationLimit
-      || frozen.analysisConcurrency !== (loaded.preset.builtinConcurrency ?? 4)
       || JSON.stringify(frozen.enabledSheets) !== JSON.stringify(loaded.preset.enabledSheets)) {
       fail(
         'FROZEN_CANDIDATE_SNAPSHOT_MISMATCH',

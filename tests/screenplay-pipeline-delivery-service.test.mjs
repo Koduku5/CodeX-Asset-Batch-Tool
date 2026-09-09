@@ -338,7 +338,7 @@ test('delivery persists an unknown exact production-note turn and only retries a
   const draftStore = inMemoryProductionNoteDraftStore();
   let formal = null;
   let turnCalls = 0;
-  let recoveryStatus = 'completed';
+  let recoveryStatus = 'inProgress';
   const recoveries = [];
   let failTurn = true;
   const service = createScreenplayPipelineDeliveryService({
@@ -1066,7 +1066,7 @@ test('production notes persist each completed asset and resume without redoing i
   });
 
   assert.equal(resumed.completed, true);
-  assert.deepEqual(turnCalls, ['CHAR-001', 'PROP-001', 'PROP-001', 'PROP-001', 'PROP-001']);
+  assert.deepEqual(turnCalls, ['CHAR-001', ...Array(7).fill('PROP-001')]);
   assert.deepEqual(formal.document.assets.map(({ productionNotes }) => productionNotes), [
     'CHAR-001 制作说明', 'PROP-001 制作说明'
   ]);

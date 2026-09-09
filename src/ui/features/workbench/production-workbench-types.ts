@@ -1,8 +1,11 @@
 export type Evidence = { text: string; location?: string; episodeIndex?: number; sceneIndex?: number; sourceSpan?: { startByte: number; endByte: number } }
+export type PersonIdentityFact = { statement: string; qualification: string; evidence: Evidence[] }
+export type PersonRelationshipFact = { targetName: string; targetEntityId: string | null; relation: string; qualification: string; evidence: Evidence[] }
+export type ScriptEvidencePurposes = { visualDescription?: string; scriptSettingEvidence?: Evidence[]; identityFacts?: PersonIdentityFact[]; relationships?: PersonRelationshipFact[] }
 export type ProductionIdentity = { decision: "new" | "reuse" | "pending"; entityId: string; identityCandidateId: string; visualId: string; visualVersion: number; referenceVisualId?: string; referenceVisualVersion?: number }
 export type ProductionImportance = { level: string | null; status: string; reason: string; focus: string; stale: boolean }
-export type ReviewCandidate = { candidateId: string; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[] }
-export type ProductionWorkbenchAsset = {
+export type ReviewCandidate = ScriptEvidencePurposes & { candidateId: string; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[] }
+export type ProductionWorkbenchAsset = ScriptEvidencePurposes & {
   key: string; entityId: string; entityName: string; assetId: string | null; draftAssetId: string | null
   assetName: string; category: string; sourceOrder: number; isReuse: boolean
   scriptSetting: string; productionNotes: string; occurrences: Evidence[]; scriptEvidence: Evidence[]
@@ -11,7 +14,7 @@ export type ProductionWorkbenchAsset = {
   candidateIds?: string[]; candidates?: ReviewCandidate[]; identity?: ProductionIdentity | null
   referenceVisualId?: string | null; referenceVisualVersion?: number; referenceUnresolved?: boolean
 }
-export type ReviewSide = { observedName?: string | null; aliases?: { name: string; evidence: Evidence[] }[]; identityEvidence?: Evidence[]; identityEvidenceUnavailableReason?: string | null; key: string; candidateIds: string[]; draftAssetId: string | null; entityId: string | null; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[]; importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason?: string | null }
+export type ReviewSide = ScriptEvidencePurposes & { observedName?: string | null; aliases?: { name: string; evidence: Evidence[] }[]; identityEvidence?: Evidence[]; identityEvidenceUnavailableReason?: string | null; key: string; candidateIds: string[]; draftAssetId: string | null; entityId: string | null; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[]; importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason?: string | null }
 export type ReviewCase = { caseId: string; draftAssetIds: string[]; conflictTypes: string[]; sides: ReviewSide[]; comparisonUnavailableReason: string | null; reviewRationale?: string | null }
 export type ReviewVisual = { visualId: string; visualVersion: number; assetName: string; scriptSetting: string; productionNotes: string; isDefault: boolean }
 export type ReviewEntity = { key: string; entityId: string | null; identityCandidateId: string | null; entityName: string; category: string; draftAssetIds: string[]; visuals: ReviewVisual[] }

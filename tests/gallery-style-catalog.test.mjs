@@ -98,6 +98,8 @@ test('legacy formal versions and external families expose stable identities thro
     const published = validateStyleCatalog(JSON.parse(body).data).styles
       .find((entry) => entry.galleryStyleId === style.galleryStyleId);
     assert.equal(published.imageAssetId, expectedAssetId, 'the HTTP catalog must retain the image lookup identity');
+    assert.equal(published.assetType, style.assetType, 'the HTTP catalog retains the effective display category');
+    assert.equal(published.coverImageId, style.coverImageId, 'the HTTP catalog retains a readable family cover');
     const catalog = { version: 1, projectId: 'p', styles: [style] };
     assert.equal(validateStyleCatalog(catalog).styles[0].imageAssetId, expectedAssetId);
     const { imageAssetId, ...legacyStyle } = style;
@@ -110,17 +112,22 @@ test('legacy formal versions and external families expose stable identities thro
     assert.equal(page.assetId, expectedAssetId);
     assert.ok(page.versions.some((version) => version.imageId === external.imageId));
     const groups = await service.listImageGroups({ projectId: 'p', assetId: style.imageAssetId });
-    assert.ok(groups.groups.some((group) => group.currentVersionId === external.imageId));
+    assert.ok(groups.groups.some((group) => group.groupId === style.images.find((image) => image.imageId === external.imageId).groupId));
   };
   assert.equal(family.assetId, null);
   await assert.rejects(f.gallery.listVersions({ projectId: 'p', assetId: family.galleryStyleId }),
     { code: 'GALLERY_ASSET_NOT_FOUND' });
   await assertReadableFamily(f.gallery, family, externalAssetId);
   for (const assetId of ['CHAR-002-EP1', 'CHAR-003-EP1']) {
+    const adoptedId = await registerImage(f, { seed: `adopted-${assetId}`, assetId });
     await f.gallery.bindExternalAsset({ projectId: 'p', externalAssetId,
       target: { assetId, assetKey: `characters:${assetId}`, assetType: 'characters', assetName: '绑定角色' } });
     const bound = await f.gallery.getStyle({ projectId: 'p', galleryStyleId: family.galleryStyleId });
     assert.equal(bound.currentFormalBinding.assetId, assetId);
+    assert.equal(bound.assetType, 'characters', 'bound imports appear in the formal category filter');
+    assert.equal(bound.currentImageId, null, 'a cover must not adopt an unselected imported image');
+    assert.equal(bound.coverImageId, external.imageId, 'an unadopted family remains viewable');
+    assert.equal((await f.gallery.list({ projectId: 'p' })).assets.find((asset) => asset.assetId === assetId).currentImageId, adoptedId);
     assert.deepEqual(bound.creationSource, family.creationSource);
     assert.equal(bound.firstFormalBinding, null);
     await assertReadableFamily(f.gallery, bound, assetId);

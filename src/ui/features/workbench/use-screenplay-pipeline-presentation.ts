@@ -3,6 +3,7 @@ import * as React from "react"
 import type { CurrentBatchPresentation } from "@/features/workbench/workbench-command-center-types"
 import type { ScreenplayPipelineTaskControl } from "@/features/workbench/screenplay-pipeline-model"
 import type { ScreenplayPipelineController } from "@/features/workbench/use-screenplay-pipeline-controller"
+import { analysisCurrentBatch, productionCurrentBatch } from "./production-pipeline-presentation.mjs"
 
 export function useScreenplayPipelinePresentation({
   controller,
@@ -14,10 +15,11 @@ export function useScreenplayPipelinePresentation({
   onProgressChange?: (progress: CurrentBatchPresentation | null) => void
 }) {
   const {
-    projectId, screenplayAvailable, taskControl, cases, completedEpisodes,
+    projectId, screenplayAvailable, taskControl, cases, completedEpisodes, status,
     deliveryFinished, stageBusy, review, episodes, committedBlocks,
-    mergeBlocks, lifecycle, scheduling, productionPublication,
+    mergeBlocks, lifecycle, scheduling, schedulerQueued, productionPublication, productionWorkbench,
   } = controller
+  const blockedMerge = mergeBlocks.find((block) => block.status === "blocked")
 
   React.useEffect(() => {
     if (!projectId || !screenplayAvailable) {
@@ -31,8 +33,18 @@ export function useScreenplayPipelinePresentation({
   ])
 
   React.useEffect(() => {
-    if (!projectId || !screenplayAvailable || deliveryFinished) {
+    if (!projectId || !screenplayAvailable) {
       onProgressChange?.(null)
+      return
+    }
+    const analysisBatch = analysisCurrentBatch(status) as CurrentBatchPresentation | null
+    if (analysisBatch) {
+      onProgressChange?.(analysisBatch)
+      return
+    }
+    const productionBatch = productionCurrentBatch(productionWorkbench) as CurrentBatchPresentation | null
+    if (productionBatch || deliveryFinished) {
+      onProgressChange?.(productionBatch)
       return
     }
     if (productionPublication) {
@@ -81,13 +93,12 @@ export function useScreenplayPipelinePresentation({
     const extractionTotal = episodes.length
     const extractionDone = Math.min(completedEpisodes, extractionTotal)
     const extractionPending = extractionTotal === 0 || extractionDone < extractionTotal
-    const blockedMerge = mergeBlocks.find((block) => block.status === "blocked")
     if (blockedMerge) {
       const reason = String(blockedMerge.lastErrorMessage ?? blockedMerge.lastErrorCode ?? "未知失败")
       onProgressChange?.({
         phase: "attention-required",
         label: "逐块归并需要处理",
-        message: `归并 ${String(blockedMerge.blockId ?? "块")} 已连续失败 3 次：${reason}`,
+        message: `${reason}${blockedMerge.canRetry === true ? "。点击继续任务可保留成功结果并重试失败部分。" : ""}`,
         completed: 0,
         failed: 1,
         progress: {
@@ -108,7 +119,7 @@ export function useScreenplayPipelinePresentation({
     onProgressChange?.({
       phase: paused ? "paused" : taskControl.running ? "preparing" : "idle",
       label: extractionPending ? "候选提取" : "逐块归并",
-      message: extractionPending
+      message: schedulerQueued && !paused ? "已加入本窗口调度队列，前一请求结束后自动开始；可以暂停或取消。" : extractionPending
         ? `已完成 ${extractionDone} / ${extractionTotal || "—"} 集候选提取`
         : `已完成 ${committedBlocks} / ${mergeBlocks.length || "—"} 个归并块`,
       completed: 0,
@@ -117,11 +128,11 @@ export function useScreenplayPipelinePresentation({
         ? { mode: "none" }
         : { mode: "determinate", done, total, percent },
       state: paused ? "paused" : taskControl.running ? "running" : "idle",
-      statusLabel: paused ? "已暂停" : taskControl.running ? "运行中" : "等待开始",
+      statusLabel: paused ? "已暂停" : schedulerQueued ? "等待调度" : taskControl.running ? "运行中" : "等待开始",
     })
   }, [
     cases.length, committedBlocks, completedEpisodes, deliveryFinished,
-    episodes.length, lifecycle, mergeBlocks.length, onProgressChange,
-    projectId, review, scheduling, screenplayAvailable, stageBusy, taskControl.running, productionPublication,
+    episodes.length, lifecycle, mergeBlocks.length, blockedMerge, onProgressChange,
+    projectId, review, scheduling, schedulerQueued, screenplayAvailable, stageBusy, taskControl.running, productionPublication, productionWorkbench, status,
   ])
 }

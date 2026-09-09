@@ -1,6 +1,7 @@
 import { workbenchEvidence, workbenchIdentityEvidence } from './production-workbench-evidence.mjs';
 import { projectIdentityReviewCases } from './screenplay-pipeline/identity-review-service.mjs';
 import { createWorkbenchHistoricalEvidenceReader } from './production-workbench-historical-evidence.mjs';
+import { duplicateReviewNames } from './screenplay-pipeline/identity-review-guards.mjs';
 
 export const unavailableWorkbenchReview = () => ({ canEdit: false, canInitialize: false, sourceRevision: null, canUndo: false,
   cases: [], entityTargets: [] });
@@ -12,26 +13,37 @@ export async function projectWorkbenchReview({ draft, unsealed, source, assets, 
   const resolved = new Set(draft?.resolvedConflictIds ?? []);
   const sourceCases = projectIdentityReviewCases(source.partition, byId);
   const historicalEvidence = createWorkbenchHistoricalEvidenceReader(workspaceRoot, frozen);
+  const duplicateNames = duplicateReviewNames(unsealed);
   const cases = (await Promise.all(unsealed.map(async (asset) => {
+    const namesakes = duplicateNames.get(asset.draftAssetId) ?? [];
+    const otherNamesakes = namesakes.filter(other => other.draftAssetId !== asset.draftAssetId);
+    const nameComparison = otherNamesakes.find(other => other.candidateIds.some(id => asset.comparisonCandidateIds?.includes(id)))
+      ?? otherNamesakes[0];
     const groups = source.partition.groups.filter((group) => group.candidateIds.some((id) => asset.candidateIds.includes(id)));
     const conflictTypes = [...new Set(sourceCases.filter((item) => item.candidateIds.some((id) => asset.candidateIds.includes(id)))
       .flatMap((item) => item.conflictTypes.filter((type) => !resolved.has(`${item.caseId}::${type}`)))
-      .concat(asset.identity?.decision === 'pending' ? ['identity', 'visual_form'] : []))];
+      .concat(asset.identity?.decision === 'pending' ? ['identity', 'visual_form'] : [], namesakes.length ? ['name'] : []))];
     if (!conflictTypes.length && !asset.comparisonCandidateIds?.length) return [];
     const ids = [...new Set([...asset.candidateIds, ...groups.flatMap((group) => group.candidateIds),
+      ...(nameComparison?.candidateIds ?? []),
       ...(asset.identity?.identityCandidateId ? [asset.identity.identityCandidateId] : []),
       ...(asset.comparisonCandidateIds ?? [])])].filter((id) => activeIds.has(id));
-    const sides = ids.map((id) => {
-      const candidate = byId.get(id);
-      const owner = unsealed.find((item) => item.candidateIds.includes(id));
-      if (!candidate || !owner) return null;
+    const owners = [...new Set(ids.map((id) => unsealed.find((item) => item.candidateIds.includes(id))).filter(Boolean))];
+    const sides = owners.map((owner) => {
+      const candidates = ids.filter((id) => owner.candidateIds.includes(id)).map((id) => byId.get(id)).filter(Boolean);
+      if (!candidates.length) return null;
       const projected = assets.find((item) => item.draftAssetId === owner.draftAssetId);
-      return { key: candidate.candidateId, candidateIds: [candidate.candidateId], draftAssetId: owner.draftAssetId,
-        entityId: projected?.entityId ?? null, assetName: candidate.proposedName, category: candidate.category,
-        scriptSetting: candidate.scriptSetting,
-        ...workbenchIdentityEvidence(candidate, source.document),
-        ...workbenchEvidence({ asset: { candidateIds: [id], importanceStale: owner.importanceStale },
-          candidates: [candidate], document: source.document, catalog }) };
+      const identities = candidates.map((candidate) => workbenchIdentityEvidence(candidate, source.document));
+      const identityEvidence = [...new Map(identities.flatMap((identity) => identity.identityEvidence)
+        .map((quote) => [JSON.stringify(quote), quote])).values()];
+      return { key: candidates[0].candidateId, candidateIds: candidates.map((candidate) => candidate.candidateId), draftAssetId: owner.draftAssetId,
+        entityId: projected?.entityId ?? null, assetName: projected?.assetName ?? candidates[0].proposedName, category: owner.category,
+        scriptSetting: [...new Set(candidates.map((candidate) => candidate.scriptSetting).filter(Boolean))].join('\n'),
+        observedName: [...new Set(identities.map((identity) => identity.observedName))].join(' / '),
+        identityFacts: projected?.identityFacts ?? [], relationships: projected?.relationships ?? [],
+        identityEvidence, identityEvidenceUnavailableReason: identityEvidence.length ? null : identities[0].identityEvidenceUnavailableReason,
+        ...workbenchEvidence({ asset: { candidateIds: candidates.map((candidate) => candidate.candidateId), importanceStale: owner.importanceStale },
+          candidates, document: source.document, catalog }) };
     }).filter(Boolean);
     // An explicitly referenced historical entity is a real comparison target.
     // Its definition is shown without claiming that unverified archive text is
@@ -51,7 +63,8 @@ export async function projectWorkbenchReview({ draft, unsealed, source, assets, 
       }
     }
     return [{ caseId: `workbench-${asset.draftAssetId}`, draftAssetIds: [...new Set(sides.map((side) => side.draftAssetId).filter(Boolean))],
-      conflictTypes, sides, reviewRationale: null, comparisonUnavailableReason: sides.length < 2
+      conflictTypes, sides, reviewRationale: [...new Set(groups.map(group => group.reviewRationale).filter(Boolean))].join('\n') || (namesakes.length
+        ? '同类别存在同名造型。请核对原文：同一造型合并；不同对象或造型补充可辨识名称。' : null), comparisonUnavailableReason: sides.length < 2
         ? '原判断没有保存另一比较对象。请明确选择需要对照的条目，不按名称推测。' : null }];
   }))).flat();
   const local = new Map();

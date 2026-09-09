@@ -7,6 +7,7 @@ import { createApplicationServer } from './server.mjs';
 import { createDiagnosticLogger } from './diagnostic-log.mjs';
 import { createIntinifyCanvasService } from './intinify-canvas-service.mjs';
 import { createApiBatchSupervisor } from './api-batch-supervisor.mjs';
+import { initializeCodexRuntimeEnvironment } from './codex-runtime-home.mjs';
 
 const READY_TYPE = 'ka-prompt-studio-ready';
 const READY_PROTOCOL_VERSION = 1;
@@ -48,8 +49,10 @@ await waitForJobActivation();
 
 const softwareRoot = requiredPath('KA_DESKTOP_SOFTWARE_ROOT');
 const managedCodexApplicationStateRoot = requiredPath('KA_DESKTOP_APP_STATE_ROOT');
+Object.assign(process.env, await initializeCodexRuntimeEnvironment({
+  environment: process.env, applicationStateRoot: managedCodexApplicationStateRoot
+}));
 const engineRoot = requiredPath('KA_DESKTOP_ENGINE_ROOT');
-const skillsRoot = requiredPath('KA_DESKTOP_SKILLS_ROOT');
 const staticDirectory = process.env.KA_DESKTOP_STATIC_ROOT
   ? requiredPath('KA_DESKTOP_STATIC_ROOT')
   : undefined;
@@ -155,7 +158,6 @@ const server = createApplicationServer({
   softwareRoot,
   managedCodexApplicationStateRoot,
   engineRoot,
-  skillsRoot,
   ...(staticDirectory ? { staticDirectory } : {}),
   desktopOpenDirectory: openProjectFolder,
   desktopLoadApiCatalog: (configuration) => canvasService.loadCatalog(configuration),

@@ -1,3 +1,27 @@
+export const createProjectRunControl = (projectId, session, signal) => {
+  let closePromise = null;
+  const idleWaiters = new Set();
+  const control = {
+    projectId, session, signal, stopped: false, active: new Set(),
+    close() { closePromise ??= session.close(); return closePromise; }
+  };
+  control.track = promise => {
+    control.active.add(promise);
+    promise.finally(() => {
+      control.active.delete(promise);
+      if (control.active.size === 0) {
+        for (const resolve of idleWaiters) resolve();
+        idleWaiters.clear();
+      }
+    }).catch(() => undefined);
+    return promise;
+  };
+  control.waitForIdle = async () => {
+    while (control.active.size > 0) await new Promise(resolve => { idleWaiters.add(resolve); });
+  };
+  return control;
+};
+
 export const scheduledEpisodeOperationId = (document, episodeIndex) => (
   `scheduler-${document.sourceFingerprint.slice(0, 16)}-episode-${episodeIndex}`
 );

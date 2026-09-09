@@ -59,8 +59,15 @@ internal sealed partial class DesktopRpcBridge
         var parameters = ReadParameters(root);
         if (parameters.EnumerateObject().Any())
             throw new RpcException(-32602, "openCodexDesktop params 必须为空。");
-        if (!CodexDesktopTaskDispatcher.TryOpenApp())
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo { FileName = "codex:", UseShellExecute = true })
+                ?? throw new InvalidOperationException("Codex did not start.");
+        }
+        catch
+        {
             throw new RpcException(-32006, "无法打开 Codex Desktop，请确认已安装 Codex。");
+        }
         return new { opened = true };
     }
 

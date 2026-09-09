@@ -6,7 +6,7 @@ import type {
   ScreenplayPipelineHandle,
   ScreenplayPipelineTaskControl,
 } from "@/features/workbench/screenplay-pipeline-panel"
-import { deriveCurrentBatchPresentation } from "@/services/current-batch-presentation.mjs"
+import { deriveCurrentBatchPresentation, selectCurrentBatchPresentation } from "@/services/current-batch-presentation.mjs"
 
 export function useWorkbenchScreenplayRuntime({
   activeProjectId,
@@ -35,7 +35,7 @@ export function useWorkbenchScreenplayRuntime({
     activeTask,
     run: builtinGenerationRun,
   }) as CurrentBatchPresentation
-  const displayedBatch = currentBatch.phase === "idle" && progress ? progress : currentBatch
+  const displayedBatch = selectCurrentBatchPresentation({ generation: currentBatch, screenplay: progress })
   const controlsActive = available && currentBatch.phase === "idle"
   const activateStage = React.useCallback((stage: JsonRecord) => {
     if (available && stage.id !== "generation") {

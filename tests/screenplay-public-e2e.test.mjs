@@ -1,3 +1,6 @@
+import { nativeSessionFixture } from './fixtures/screenplay-native-session.mjs';
+import { nativeEntitiesFixture } from './fixtures/screenplay-native-entities.mjs';
+import { resolutionAnswerFixture } from './fixtures/screenplay-resolution.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -116,53 +119,23 @@ test('public screenplay route completes the real short-script seam at Excel and 
     }
   };
   const screenplayCodexTurnPorts = {
-    runEpisodeSession: null,
-    runCategoryTurn: (invocation) => withTrackedTurn('candidate', invocation, async (identity) => {
-      await invocation.recordAttemptIdentity(identity);
-      extractionTasks.push([invocation.episodeIndex, invocation.category]);
-      if (invocation.category === 'narrative') {
-        assert.equal(Object.hasOwn(invocation.outputSchema.properties, 'entities'), false);
-        assert.doesNotMatch(invocation.prompt, /同时返回 narrativeEvents|entityIndex 引用本次 entities|本次仅提取资产/u);
-        assert.match(invocation.prompt, /剧情事件/u);
-      } else {
-        assert.equal(Object.hasOwn(invocation.outputSchema.properties, 'narrativeEvents'), false);
-        assert.match(invocation.prompt, /本次仅提取资产|occurrenceFacts/u);
-        assert.doesNotMatch(invocation.prompt, /同时返回 narrativeEvents/u);
-      }
-      const candidates = invocation.category === 'characters' ? [{
-        proposedName: '林默',
-        scriptSetting: '',
-        occurrenceFacts: [byteSpanFor(invocation.episode, '林默')]
-      }] : [];
-      return {
-        ...identity,
-        output: {
-          episodeIndex: invocation.episodeIndex,
-          category: invocation.category,
-          sourceFingerprint: invocation.sourceFingerprint,
-          ...(invocation.category === 'narrative' ? { narrativeEvents: [] } : { entities: candidates.map((candidate) => ({ name: candidate.proposedName, aliases: [],
-            evidence: candidate.occurrenceFacts, visualForms: [{ proposedName: candidate.proposedName,
-              scriptSetting: candidate.scriptSetting, evidence: candidate.occurrenceFacts, occurrenceFacts: candidate.occurrenceFacts }] })) })
-        },
-        toolCalls: []
-      };
-    }),
-    runMergeTurn: (invocation, control) => withTrackedTurn('merge', invocation, async (identity) => {
+    runEpisodeSession: nativeSessionFixture((task, input) => withTrackedTurn('candidate', input, async () => {
+      extractionTasks.push([input.episodeIndex, task.category]);
+      if (task.category === 'narrative') return { narrativeEvents: [] };
+      return { entities: nativeEntitiesFixture(task.category === 'people' ? [{ proposedName: '林默',
+        scriptSetting: '', occurrenceFacts: [byteSpanFor(input.episode, '林默')] }] : [], task, input) };
+    })),
+    runMergeTurn: (invocation, control) => withTrackedTurn('merge', invocation, async identity => {
+      if (invocation.forms) return { assessments: invocation.forms.map(form => ({ formId: form.formId,
+        status: 'assessed', level: 'general', reason: '人物在三集连续出现。', tags: [], focus: '',
+        evidenceIds: form.evidenceIds })), links: [], requestedSceneIds: [] };
       await control.recordInvocationIdentity(identity);
-      const candidates = invocation.candidates;
-      return {
-        operations: candidates.length === 0 ? [] : [{
-          type: 'group',
-          category: 'characters',
-          candidateIds: candidates.map(({ candidateId }) => candidateId),
-          referenceCandidateId: candidates[0].candidateId,
-          identityCandidateId: candidates[0].candidateId,
-          entityId: '', visualId: '', visualVersion: 0, decision: 'new',
-          reviewReasons: [],
-          inputFingerprint: invocation.inputFingerprint,
-          rulesFingerprint: invocation.rulesFingerprint
-        }]
-      };
+      return resolutionAnswerFixture(invocation, input => ({ operations: input.candidates.length ? [{
+        type: 'group', category: 'characters', candidateIds: input.candidates.map(c => c.candidateId),
+        referenceCandidateId: input.candidates[0].candidateId, identityCandidateId: input.candidates[0].candidateId,
+        entityId: '', visualId: '', visualVersion: 0, decision: 'new', reviewReasons: [],
+        inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint
+      }] : [] }));
     }),
     interruptProjectTurns: async () => [],
     resolveWorldModelCapability: async ({ model }) => worldCapability(model),
@@ -292,7 +265,7 @@ test('public screenplay route completes the real short-script seam at Excel and 
   assert.equal(rejectedPause.status, 409);
   assert.equal(rejectedPauseBody.error.code, 'SCREENPLAY_RUN_OPERATION_CONFLICT');
   assert.equal(activeTurns.size, 0);
-  assert.equal(extractionTasks.length, 18, 'three episodes each execute six extraction tasks exactly once');
+  assert.equal(extractionTasks.length, 12, 'three episodes each execute four native extraction tasks exactly once');
   assert.deepEqual(extractionTasks.filter(([, category]) => category === 'narrative')
     .map(([episode]) => episode).sort(), [1, 2, 3]);
   assert.equal(turnEvents.filter(([event]) => event === 'started').length,

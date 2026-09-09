@@ -126,12 +126,12 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
       const pendingWorld = await worldStore.readUnsettledOperation();
       if (pendingWorld) {
         await supervisor.generateWorldOverview({ projectId: project.projectId,
-          operationId: pendingWorld.operationId, generationTarget: { approved: basis.approved, store: worldStore } });
+          operationId: pendingWorld.operationId, generationTarget: { approved: basis.approved, store: worldStore, attemptLimit: job.worldAttemptLimit ?? 6 } });
       }
       let world = current?.world ? { genre: current.world.genre, content: current.world.text }
         : basis.world ?? await worldStore.readCurrent();
       world ??= await supervisor.generateWorldOverview({ projectId: project.projectId,
-        operationId: job.worldOperationId, generationTarget: { approved: basis.approved, store: worldStore } });
+        operationId: job.worldOperationId, generationTarget: { approved: basis.approved, store: worldStore, attemptLimit: job.worldAttemptLimit ?? 6 } });
       const initialNotesByAssetId = Object.fromEntries(basis.assets.filter((asset) => asset.productionNotes.trim())
         .map((asset) => [asset.key, asset.productionNotes]));
       // A manual save between attempts takes priority over an old missing item.
@@ -139,7 +139,8 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         if (current?.notes[asset.key]?.text) initialNotesByAssetId[asset.key] = current.notes[asset.key].text;
       }
       await delivery.generateProductionNoteDraft({ projectId: project.projectId, operationId: job.operationId,
-        approved: basis.approved, world: { genre: world.genre, content: world.content }, draftStore, initialNotesByAssetId });
+        approved: basis.approved, world: { genre: world.genre, content: world.content }, draftStore, initialNotesByAssetId,
+        retryOperationId: job.noteRetryOperationId ?? null });
     } catch (cause) { error = cause; }
     await withIdentityReviewOwner(root, job.operationId, async () => {
       const current = await readProductionContent(root);
@@ -174,6 +175,7 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
           sourceFingerprint: view.data.sourceFingerprint,
           assets: assets.map((asset) => ({ assetId: asset.key, draftAssetId: asset.draftAssetId,
             category: asset.category, assetName: asset.assetName, scriptSetting: asset.scriptSetting,
+            identityFacts: asset.identityFacts ?? [], relationships: asset.relationships ?? [],
             appearanceCount: asset.occurrences.length, sourceOrder: asset.sourceOrder,
             candidateIds: asset.candidateIds, identity: asset.identity })),
           occurrenceFacts: assets.flatMap((asset) => asset.occurrences.map((fact) => ({ ...fact, assetId: asset.key }))) };
@@ -190,6 +192,8 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
       const preserveWorldOperation = retry && (state.job.outcomeUnknown || state.job.status === 'running');
       state.job = { basisId: basis.basisId, status: 'running', ownerPid: process.pid, runId: randomUUID(),
         operationId: request.operationId, worldOperationId: preserveWorldOperation ? state.job.worldOperationId : `${request.operationId}:world`,
+        worldAttemptLimit: preserveWorldOperation ? state.job.worldAttemptLimit ?? 6 : retry ? 5 : 6,
+        noteRetryOperationId: retry ? request.operationId : null,
         error: null, outcomeUnknown: false, failures: {} };
       launch = { project, job: state.job };
       return state;

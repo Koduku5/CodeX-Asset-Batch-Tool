@@ -14,7 +14,7 @@ import {
 import { HttpError, serviceHttpError } from '../src/server/server-http.mjs';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import { updateManagedImagegenSession } from '../engine/scripts/lib/managed-imagegen-sessions.mjs';
-import { IMAGEGEN_MANAGED_POOL_GENERATION } from '../src/server/imagegen-orchestrator-ticket.mjs';
+const IMAGEGEN_MANAGED_POOL_GENERATION = 2; // Historical fixture format.
 
 const PROJECT_ID = 'project-a';
 const BATCH_A = `rev-batch-${'a'.repeat(32)}`;
@@ -114,6 +114,7 @@ const fixture = async (t, { twoBatches = false } = {}) => {
     queueReadDelayMs: 0
   };
   const create = (overrides = {}) => createGalleryRevisionSupervisor({
+    productionCoordinatorEnabled: true,
     resolveProjectRoot: async () => root,
     scanProjects: async () => [{ metadata: { projectId: PROJECT_ID }, rootPath: root }],
     readQueue: async () => {
@@ -203,7 +204,7 @@ test('revision supervisor persists queued, dispatched, active, and review phases
   state.lock = { kind: 'image_generation_batch', key: 'ordinary' };
   assert.equal((await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A })).status, 'waiting_idle');
   await assert.rejects(
-    supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
+    supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
     (error) => error instanceof GalleryRevisionSupervisorError
       && error.code === 'REVISION_BATCH_NOT_READY'
   );
@@ -213,7 +214,7 @@ test('revision supervisor persists queued, dispatched, active, and review phases
   assert.equal(queued.status, 'queued');
   assert.equal(queued.canDispatch, true);
 
-  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  const dispatched = await supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.equal(dispatched.status, 'dispatched');
   assert.equal(dispatched.dispatchAttempts, 1);
   assert.equal(state.idleCalls, 2);
@@ -236,7 +237,7 @@ test('revision supervisor persists queued, dispatched, active, and review phases
 test('desktop pending actions expose queued gallery work without a mounted React page', async (t) => {
   const { create } = await fixture(t);
   const supervisor = create();
-  const [action] = await supervisor.listPendingActions();
+  const [action] = await supervisor.listPendingActions({ consumer: 'app-server-sidecar' });
   assert.deepEqual(action, {
     projectId: PROJECT_ID,
     batchId: BATCH_A,
@@ -244,15 +245,15 @@ test('desktop pending actions expose queued gallery work without a mounted React
     lane: 'gallery-revision',
     action: 'dispatch'
   });
-  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.deepEqual(await supervisor.listPendingActions(), []);
+  await supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.deepEqual(await supervisor.listPendingActions({ consumer: 'app-server-sidecar' }), []);
 });
 
 test('desktop pending actions elect one oldest batch from each Gallery lane', async (t) => {
   const { second, create } = await fixture(t, { twoBatches: true });
   second.operation = 'derivation';
   second.presetSnapshot = { id: 'character-turnaround', version: 2, title: '角色三视图' };
-  assert.deepEqual(await create().listPendingActions(), [{
+  assert.deepEqual(await create().listPendingActions({ consumer: 'app-server-sidecar' }), [{
     projectId: PROJECT_ID,
     batchId: BATCH_A,
     kind: 'revision',
@@ -267,111 +268,13 @@ test('desktop pending actions elect one oldest batch from each Gallery lane', as
   }]);
 });
 
-test('desktop pending actions keep one cold-start relay per lane and reuse a live controller', async (t) => {
-  const { root, create } = await fixture(t, { twoBatches: true });
-  const supervisor = create();
-  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.deepEqual(await supervisor.listPendingActions(), []);
 
-  await updateManagedImagegenSession({
-    projectRoot: root,
-    projectId: PROJECT_ID,
-    lane: 'gallery-revision',
-    poolGeneration: IMAGEGEN_MANAGED_POOL_GENERATION,
-    role: 'controller',
-    action: 'register',
-    threadId: 'thread-gallery-revision',
-    hostId: 'host-gallery-revision',
-    executionId: `execution-${BATCH_A.slice('rev-batch-'.length)}`,
-    state: 'running'
-  });
-  assert.deepEqual(await supervisor.listPendingActions(), [{
-    projectId: PROJECT_ID,
-    batchId: BATCH_B,
-    kind: 'revision',
-    lane: 'gallery-revision',
-    action: 'dispatch'
-  }]);
-});
 
-test('desktop dispatch receipt is attempt-bound, idempotent, and records controller acceptance', async (t) => {
-  const { create } = await fixture(t);
-  const supervisor = create();
-  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.match(dispatched.dispatchAttemptId, /^[a-f0-9]{32}$/u);
-  const receipt = {
-    projectId: PROJECT_ID,
-    batchId: BATCH_A,
-    lane: 'gallery-revision',
-    dispatchAttemptId: dispatched.dispatchAttemptId,
-    sessionDispatched: true,
-    controllerAccepted: true,
-    dispatchMode: 'codex-desktop-task'
-  };
-  const accepted = await supervisor.recordDispatchReceipt(receipt);
-  assert.equal(accepted.dispatchState, 'controller_active');
-  assert.equal((await supervisor.recordDispatchReceipt(receipt)).dispatchState, 'controller_active');
-  await assert.rejects(
-    supervisor.recordDispatchReceipt({ ...receipt, sessionDispatched: false }),
-    (error) => error instanceof GalleryRevisionSupervisorError
-      && error.code === 'GALLERY_DISPATCH_RECEIPT_CONFLICT'
-  );
-});
 
-test('desktop dispatch receipt retains a bounded controller acceptance lease', async (t) => {
-  const { state, create } = await fixture(t);
-  const supervisor = create();
-  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  const accepting = await supervisor.recordDispatchReceipt({
-    projectId: PROJECT_ID,
-    batchId: BATCH_A,
-    lane: 'gallery-revision',
-    dispatchAttemptId: dispatched.dispatchAttemptId,
-    sessionDispatched: true,
-    controllerAccepted: false,
-    dispatchMode: 'codex-desktop-task'
-  });
-  assert.equal(accepting.reason, 'controller_accepting');
-  assert.equal(accepting.canRedispatch, false);
-  await assert.rejects(
-    supervisor.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
-    (error) => error instanceof GalleryRevisionSupervisorError
-      && error.code === 'REVISION_BATCH_NOT_READY'
-  );
 
-  state.now = new Date('2026-08-09T00:00:11.100Z');
-  const backoff = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.equal(backoff.reason, 'dispatch_backoff');
-  assert.equal(backoff.dispatchState, 'dispatch_backoff');
 
-  state.now = new Date('2026-08-09T00:00:11.400Z');
-  const queued = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.equal(queued.status, 'queued');
-  assert.equal(queued.dispatchState, 'queued');
-  assert.equal(queued.canDispatch, true);
-});
 
-test('a delivered controller mailbox attempt cannot open another task on the short dispatch lease', async (t) => {
-  const { state, create } = await fixture(t);
-  const supervisor = create({ activeRedispatchMs: 5_000 });
-  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  const accepting = await supervisor.recordDispatchReceipt({
-    projectId: PROJECT_ID,
-    batchId: BATCH_A,
-    lane: 'gallery-revision',
-    dispatchAttemptId: dispatched.dispatchAttemptId,
-    sessionDispatched: true,
-    controllerAccepted: false,
-    dispatchMode: 'managed-controller-mailbox'
-  });
-  assert.equal(accepting.reason, 'controller_accepting');
 
-  state.now = new Date('2026-08-09T00:00:11.100Z');
-  const stillAccepting = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.equal(stillAccepting.reason, 'controller_accepting');
-  assert.equal(stillAccepting.canDispatch, false);
-  assert.deepEqual(await supervisor.listPendingActions(), []);
-});
 
 test('fresh legacy workers remain active when another lane has v3 managed sessions', async (t) => {
   const { root, state, first, create } = await fixture(t);
@@ -401,30 +304,7 @@ test('fresh legacy workers remain active when another lane has v3 managed sessio
   assert.equal(status.canRedispatch, false);
 });
 
-test('clipboard fallback persists as a manual handoff without automatic redispatch', async (t) => {
-  const { state, create } = await fixture(t);
-  const supervisor = create();
 
-  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  const manual = await supervisor.markManualHandoff({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.equal(manual.status, 'dispatched');
-  assert.equal(manual.reason, 'manual_handoff');
-  assert.equal(manual.dispatchAttempts, 1);
-  assert.equal(manual.nextRetryAt, null);
-  assert.equal(manual.canDispatch, false);
-  assert.equal(manual.canRedispatch, true);
-
-  state.now = new Date('2026-08-09T01:00:00.000Z');
-  const restarted = create();
-  const durable = await restarted.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.equal(durable.reason, 'manual_handoff');
-  assert.equal(durable.dispatchAttempts, 1);
-
-  const queued = await restarted.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.equal(queued.status, 'queued');
-  assert.equal(queued.reason, 'queued');
-  assert.equal(queued.canDispatch, true);
-});
 
 test('revision supervisor dispatches revision and derivation batches independently while the worker pool caps claims', async (t) => {
   const { state, first, second, create } = await fixture(t, { twoBatches: true });
@@ -436,9 +316,9 @@ test('revision supervisor dispatches revision and derivation batches independent
   assert.equal(firstStatus.status, 'queued');
   assert.equal(secondStatus.status, 'queued');
   assert.equal(secondStatus.canDispatch, true);
-  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_B });
+  await supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_B });
 
-  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  await supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   state.now = new Date('2026-08-09T00:00:11.100Z');
   const backoff = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.equal(backoff.status, 'waiting_idle');
@@ -446,7 +326,7 @@ test('revision supervisor dispatches revision and derivation batches independent
 
   state.now = new Date('2026-08-09T00:00:11.400Z');
   assert.equal((await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A })).status, 'queued');
-  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  await supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
 
   state.progress.items[first.imageId] = progressState(first, 'completed');
   state.progress.items[second.imageId] = progressState(second, 'generating');
@@ -456,31 +336,7 @@ test('revision supervisor dispatches revision and derivation batches independent
   assert.equal(activeList.batches.find((batch) => batch.batchId === BATCH_B).status, 'active');
 });
 
-test('dispatch retry exhaustion stays reachable and releases the next batch', async (t) => {
-  const { state, create } = await fixture(t, { twoBatches: true });
-  const supervisor = create();
 
-  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  state.now = new Date('2026-08-09T00:00:11.100Z');
-  assert.equal((await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A })).reason, 'dispatch_backoff');
-  state.now = new Date('2026-08-09T00:00:11.400Z');
-  await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-
-  state.now = new Date('2026-08-09T00:00:12.500Z');
-  const exhaustedList = await supervisor.listBatches({ projectId: PROJECT_ID });
-  const exhausted = exhaustedList.batches.find((batch) => batch.batchId === BATCH_A);
-  const next = exhaustedList.batches.find((batch) => batch.batchId === BATCH_B);
-  assert.equal(exhausted.status, 'failed');
-  assert.equal(exhausted.reason, 'dispatch_retry_exhausted');
-  assert.equal(exhausted.canRedispatch, true);
-  assert.equal(next.status, 'queued');
-  assert.equal(next.canDispatch, true);
-
-  const retried = await supervisor.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
-  assert.equal(retried.status, 'queued');
-  assert.equal(retried.dispatchAttempts, 0);
-  assert.equal(retried.canDispatch, true);
-});
 
 test('revision supervisor exposes durable resume redispatch without bypassing terminal generation failures', async (t) => {
   const { state, first, create } = await fixture(t);
@@ -510,7 +366,7 @@ test('revision supervisor exposes durable resume redispatch without bypassing te
   const requested = await supervisor.requestRedispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.equal(requested.status, 'active');
   assert.equal(requested.canDispatch, true);
-  const resumed = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  const resumed = await supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.equal(resumed.status, 'active');
   assert.equal(resumed.resume, true);
 
@@ -580,7 +436,7 @@ test('revision supervisor reports task-runner occupancy before native handoff', 
   assert.equal(waiting.status, 'waiting_idle');
   assert.equal(waiting.reason, 'project_task_active');
   await assert.rejects(
-    supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
+    supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_A }),
     (error) => error instanceof GalleryRevisionSupervisorError
       && error.code === 'REVISION_BATCH_NOT_READY'
   );
@@ -615,7 +471,7 @@ test('derivation dispatch bypasses ordinary generation occupancy through its ded
   assert.equal(queued.status, 'queued');
   assert.equal(queued.canDispatch, true);
   assert.equal(queued.concurrency.configured, 4);
-  assert.deepEqual(await supervisor.listPendingActions(), [{
+  assert.deepEqual(await supervisor.listPendingActions({ consumer: 'app-server-sidecar' }), [{
     projectId: PROJECT_ID,
     batchId: BATCH_A,
     kind: 'derivation',
@@ -623,7 +479,7 @@ test('derivation dispatch bypasses ordinary generation occupancy through its ded
     action: 'dispatch'
   }]);
 
-  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  const dispatched = await supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.equal(dispatched.status, 'dispatched');
   assert.equal(state.derivationAdmissionCalls, 1);
   assert.equal(state.idleCalls, 0);
@@ -653,7 +509,7 @@ test('derivation dispatch does not treat its own admission guard as project occu
   assert.equal(queued.status, 'queued');
   assert.equal(queued.canDispatch, true);
 
-  const dispatched = await supervisor.beginDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  const dispatched = await supervisor.beginManagedDispatch({ projectId: PROJECT_ID, batchId: BATCH_A });
   assert.equal(dispatched.status, 'dispatched');
   assert.equal(dispatched.reason, 'dispatch_in_flight');
   assert.equal(state.derivationAdmissionCalls, 1);

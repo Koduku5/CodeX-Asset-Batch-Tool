@@ -1,10 +1,11 @@
+import { reconcileSchedulerRuntime } from './imagegen-scheduler-runtime-reconciliation.mjs';
+import { createForeignAccountAdmissionGuard } from './imagegen-foreign-account-completion.mjs';
 import {
   claimFenceFromIdentity,
   quarantinedResultFromStoredAuthorities,
   exactQuarantinedResultForRecord
 } from './imagegen-production-quarantine-authority.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
@@ -13,6 +14,7 @@ import {
   recoveryFenceV1Equals
 } from './imagegen-recovery/contracts.mjs';
 import { readTrustedImagegenTerminalOutcome } from './imagegen-app-server-attempt.mjs';
+import { hasTerminalImagegenRecoveryReceipt } from './imagegen-app-server-thread-read-recovery.mjs';
 import { openImagegenGlobalScheduler } from './imagegen-global-scheduler.mjs';
 import { PROJECT_ADMISSION_SET } from './imagegen-global-scheduler-contract.mjs';
 import { createImagegenInvocationReceiptStore } from './imagegen-invocation-receipt-store.mjs';
@@ -436,53 +438,13 @@ export const createImagegenProductionCoordinator = ({
     });
   };
 
-  const reconcileSchedulerRuntime = async (scheduler, account) => {
-    const snapshot = await scheduler.inspect();
-    if (snapshot.runtimeGeneration === account.runtimeGeneration) return scheduler;
-    await scheduler.switchRuntimeGeneration({
-      operationId: `runtime-switch:${snapshot.runtimeGeneration}:${account.runtimeGeneration}`,
-      expectedRuntimeGeneration: snapshot.runtimeGeneration,
-      nextRuntimeGeneration: account.runtimeGeneration
-    });
-    return scheduler;
-  };
-
-  const schedulerFor = async (accountContext) => {
+  const checkForeignAccounts = createForeignAccountAdmissionGuard({
+    applicationStateRoot: stateRoot, workspace, createReceipt,
+    resolveGeneratedImagesRoot, openScheduler, now: () => readNow().getTime()
+  });
+  const schedulerFor = async (accountContext, client = null) => {
     const account = normalizeAccountContext(accountContext);
-    const capacityRoot = join(stateRoot, 'state', 'imagegen-capacity');
-    let capacityFiles = [];
-    try {
-      capacityFiles = await readdir(capacityRoot);
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    for (const file of capacityFiles) {
-      const match = /^([0-9a-f]{64})\.v1\.json$/u.exec(file);
-      if (!match || match[1] === account.accountIdentityHash) continue;
-      const foreignScheduler = requireScheduler(await openScheduler({
-        applicationStateRoot: stateRoot,
-        accountIdentityHash: match[1],
-        initialRuntimeGeneration: account.runtimeGeneration
-      }));
-      const [foreignSnapshot, foreignWithdrawals] = await Promise.all([
-        foreignScheduler.inspect(),
-        foreignScheduler.listPendingWithdrawals()
-      ]);
-      if (foreignSnapshot.reservations.length > 0
-        || foreignSnapshot.queues.some((entry) => entry.pending.length > 0)
-        || foreignWithdrawals.length > 0) {
-        const error = new ImagegenProductionCoordinatorError(
-          'IMAGEGEN_ACCOUNT_SWITCH_RECOVERY_REQUIRED',
-          '另一个 Codex 账号仍有持久 ImageGen claim；请切回原账号完成恢复或隔离',
-          {
-            currentAccountIdentityHash: account.accountIdentityHash,
-            blockedAccountIdentityHash: match[1]
-          }
-        );
-        error.protectedRecovery = true;
-        throw error;
-      }
-    }
+    await checkForeignAccounts(account, client);
     let scheduler = schedulers.get(account.accountIdentityHash);
     if (scheduler) return reconcileSchedulerRuntime(scheduler, account);
     scheduler = requireScheduler(await openScheduler({
@@ -597,7 +559,18 @@ export const createImagegenProductionCoordinator = ({
         );
       }
       const identities = group.map(({ identity }) => identity);
-      const execution = normalizeExecution(await port.rehydrateExecution({ identities }), port.lane);
+      let execution;
+      try {
+        execution = normalizeExecution(await port.rehydrateExecution({ identities }), port.lane);
+      } catch (error) {
+        // Settled quarantines retain their immutable account record until the
+        // original workspace is opened. They no longer consume capacity.
+        if (error?.code === 'PROJECT_NOT_FOUND' && group.every((entry) => (
+          entry.kind === 'released' && entry.outcome === 'project_failure'
+          && entry.quarantineAuthoritySha256 !== null && entry.publicationPermit === null
+        ))) continue;
+        throw error;
+      }
       const executionKey = `recovery\0${port.lane}\0${execution.projectId}\0${execution.executionId}`;
       executionController.register({
         executionKey,
@@ -729,10 +702,32 @@ export const createImagegenProductionCoordinator = ({
           });
           fence = successorFence;
         } else {
-          localClaim = normalizeClaimResult(await port.rehydrateClaim({
-            execution,
-            claimFence: fence
-          }), fence);
+          try {
+            localClaim = normalizeClaimResult(await port.rehydrateClaim({
+              execution,
+              claimFence: fence
+            }), fence);
+          } catch (error) {
+            // A terminal failed call has no image to publish and must not need
+            // the newer formal-asset schema merely to retire its old claim.
+            // All journal/receipt/scheduler fences are still checked below.
+            if (candidate.kind !== 'reservation' || error?.code !== 'FORMAL_ASSETS_INVALID') throw error;
+            const staging = await workspace.prepareClaimStaging({
+              projectId: fence.projectId, lane: fence.lane,
+              executionId: fence.executionId, claimId: fence.claimId
+            });
+            const receipt = createReceipt({
+              receiptFile: join(staging.stagingPath, 'invocation-receipt.v1.json'),
+              generatedImagesRoot: canonicalDirectory(await resolveGeneratedImagesRoot({
+                client, accountContext, execution, claim: null
+              }), 'generatedImagesRoot')
+            });
+            if (!await hasTerminalImagegenRecoveryReceipt({
+              client, receipt: await receipt.readSnapshot(), nowMs: readNow().getTime(), requireNoImage: true
+            })) throw error;
+            localClaim = normalizeClaimResult({ done: true, recoveryState: 'terminal',
+              queueItemKey: storedClaim.queueItemKey, claimFence: fence }, fence);
+          }
         }
         if (localClaim.done === true && localClaim.recoveryState === 'absent'
           && candidate.kind === 'pending'
@@ -928,24 +923,6 @@ export const createImagegenProductionCoordinator = ({
           retainedRecoveryClaims.set(claimKey(candidate.identity), record);
         } else {
           claims.set(claimKey(candidate.identity), record);
-        }
-        if (storedReceipt.state === 'image_recorded') {
-          // Restart recovery owns this exact terminal provider result.  Keeping
-          // the old project execution lease would make the filesystem handoff
-          // report healthy active work and permanently suppress RecoveryPort.
-          // Release only the local execution slot; the scheduler reservation,
-          // receipt, journal, and claim remain intact for publication replay.
-          await finishExecutionSlot({
-            port,
-            execution,
-            executionKey,
-            slot: fence.slot,
-            result: Object.freeze({
-              done: true,
-              protectedRecovery: true,
-              terminalEvidence: 'image_recorded'
-            })
-          });
         }
       }
     }
@@ -2255,9 +2232,23 @@ export const createImagegenProductionCoordinator = ({
       const accountContext = normalizeAccountContext(rawAccountContext);
       const pinAdapter = requirePinAdapter(createPinAdapter(client, accountContext));
       await workspace.prepare();
-      const scheduler = await schedulerFor(accountContext);
+      const scheduler = await schedulerFor(accountContext, client);
       let snapshot = await scheduler.inspect();
       await rehydrateSchedulerClaims({ client, accountContext, scheduler, snapshot });
+      for (const record of [...claims.values(), ...retainedRecoveryClaims.values()]) {
+        if (!record.rehydrated || record.recoveryExecutionFinished === true
+          || record.accountIdentityHash !== accountContext.accountIdentityHash) continue;
+        const receipt = await record.authorities.receipt.readSnapshot();
+        if (!await hasTerminalImagegenRecoveryReceipt({
+          client, receipt, nowMs: readNow().getTime()
+        })) continue;
+        await finishExecutionSlot({
+          port: record.port, executionKey: record.executionKey, slot: record.fence.slot,
+          result: Object.freeze({ done: true, protectedRecovery: true,
+            terminalEvidence: receipt.state === 'image_recorded' ? 'image_recorded' : 'thread_read' })
+        });
+        record.recoveryExecutionFinished = true;
+      }
       snapshot = await scheduler.inspect();
       snapshot = await reconcileStartupProjectIntegrityGates({
         scheduler,

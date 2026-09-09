@@ -9,6 +9,7 @@ import {
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { runFixedBuildQueue } from '../prompt-branch-classification/queue-builder.mjs';
 import { resolveSoftwareScriptFile } from '../software-runtime-layout.mjs';
+import { DEFAULT_ANALYSIS_CONCURRENCY } from '../codex-runtime-config.mjs';
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 
@@ -25,6 +26,7 @@ export const freezeBuiltinGenerationCandidates = async ({
   preset,
   batchFingerprint,
   createdAt,
+  analysisConcurrency = DEFAULT_ANALYSIS_CONCURRENCY,
   signal = null,
   runBuildQueue = runFixedBuildQueue,
   readSnapshot = readFrozenCandidateSnapshot
@@ -40,7 +42,7 @@ export const freezeBuiltinGenerationCandidates = async ({
     completionPolicy: preset.completionPolicy,
     generationLimit: preset.generationLimit,
     enabledSheets: [...preset.enabledSheets],
-    analysisConcurrency: preset.builtinConcurrency ?? 4,
+    analysisConcurrency,
     createdAt
   };
   await runBuildQueue({

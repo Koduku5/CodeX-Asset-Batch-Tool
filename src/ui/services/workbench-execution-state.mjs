@@ -35,10 +35,10 @@ export function deriveWorkbenchExecutionState({
     : localTaskBusy
       ? text(localTaskStageId) ?? serverStageId
       : externalPipelineExecutionLive ? serverStageId : null
-  const generationObservation = snapshotExecutionLive && execution?.stageId === 'generation'
+  const generationObservation = snapshotExecutionLive && serverStageId
     ? {
-        sessionId: 'snapshot:generation',
-        stageId: 'generation',
+        sessionId: `snapshot:${serverStageId}`,
+        stageId: serverStageId,
         startedAt: text(execution?.startedAt),
       }
     : null

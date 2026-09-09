@@ -17,7 +17,6 @@ CONTRACT_PATH = ROOT / "packaging" / "runtime-contract.json"
 IMPORT_NAMES = {
     "python-docx": "docx",
     "Pillow": "PIL",
-    "RapidFuzz": "rapidfuzz",
 }
 PRODUCTION_TOOLING_PACKAGES = frozenset(
     canonicalize_name(name) for name in ("packaging", "pip", "setuptools", "wheel")

@@ -5,7 +5,6 @@ import test from 'node:test';
 import {
   WORKBOOK_ASSET_TYPES,
   createWorkbookScopeReceipt,
-  parseWorkbookScope,
   parseWorkbookScopeReceipt
 } from '../engine/scripts/lib/workbook/scope-receipt.mjs';
 
@@ -27,12 +26,7 @@ test('workbook scope protocol constructs and validates full and scoped receipts'
     ...fingerprints
   });
 
-  const scope = parseWorkbookScope([
-    'C:\\project',
-    '--episode-start=2',
-    '--episode-end=5',
-    '--asset-types=characters,scenes'
-  ]);
+  const scope = {episodeStart:2,episodeEnd:5,assetTypes:['characters','scenes']};
   const scoped = createWorkbookScopeReceipt({ scope, ...fingerprints });
   assert.equal(scoped.mode, 'scoped');
   assert.equal(scoped.episodeStart, 2);
@@ -46,13 +40,13 @@ test('workbook scope protocol rejects unknown versions, fields and invalid range
   assert.throws(() => parseWorkbookScopeReceipt({ ...receipt, version: 2 }), /资产表范围记录无效/u);
   assert.throws(() => parseWorkbookScopeReceipt({ ...receipt, extra: true }), /资产表范围记录无效/u);
   assert.throws(
-    () => parseWorkbookScope(['C:\\project', '--episode-start=5', '--episode-end=2', '--asset-types=props']),
-    /有效的闭区间集数/u
+    () => createWorkbookScopeReceipt({ ...fingerprints, scope:{episodeStart:5,episodeEnd:2,assetTypes:['props']} }),
+    /资产表范围记录无效/u
   );
 });
 
 test('workbook builder delegates receipt versions to the scope protocol module', async () => {
-  const source = await readFile('engine/scripts/pipeline/build_workbook.mjs', 'utf8');
+  const source = await readFile('engine/scripts/lib/workbook/current-formal-workbook.mjs', 'utf8');
   assert.match(source, /createWorkbookScopeReceipt\(\{/u);
   assert.doesNotMatch(source, /WORKBOOK_SCOPE_RECEIPT_VERSION/u);
 });

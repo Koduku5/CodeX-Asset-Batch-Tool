@@ -9,7 +9,15 @@ import { assertSafeTargetChain } from './software-workspace/path-safety.mjs';
 import { assertProjectSeriesMutable } from './series-project-mutability.mjs';
 
 export const migrationHash = (value) => createHash('sha256').update(value).digest('hex');
-export const migrationError = (code, message) => Object.assign(new Error(message), { code, status: 409 });
+export class SeasonMigrationError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'SeasonMigrationError';
+    this.code = code;
+    this.status = 409;
+  }
+}
+export const migrationError = (code, message) => new SeasonMigrationError(code, message);
 export const seasonalAssetId = (assetId, seasonNumber) => {
   if (!Number.isSafeInteger(seasonNumber) || seasonNumber < 1 || seasonNumber > 10000) throw migrationError('SEASON_INVALID', '季号须为 1–10000');
   const match = /^([A-Z]+-\d{3,}(?:-EP[1-9]\d*)?)(?:-S\d+)?$/u.exec(assetId);

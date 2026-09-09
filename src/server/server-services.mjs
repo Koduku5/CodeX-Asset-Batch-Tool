@@ -21,14 +21,11 @@ import { createAssetTableQueueService } from './asset-table-queue-service.mjs';
 import { createBuiltinGenerationSupervisor } from './builtin-generation-supervisor.mjs';
 import { createCodexAppServerManager } from './codex-app-server-manager.mjs';
 import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs';
-import { createCodexProjectWorkspaceMaterializer } from './codex-project-workspace.mjs';
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
 import { createCodexRuntimeActivityOracle } from './codex-runtime-activity-oracle.mjs';
 import { createUnavailableCodexAppServerStatusService } from './codex-app-server-status.mjs';
 import { createExternalAssetRegistrationService } from './external-asset-registration-service.mjs';
 import { createExternalAssetWorkbookParser } from './external-asset-workbook-parser.mjs';
-import { createPendingAssetService } from './pending-asset-service.mjs';
-import { createGalleryRevisionHandoffService } from './gallery-revision-handoff.mjs';
 import { createGalleryImagegenPoolConfigStore } from './gallery-imagegen-pool-config-store.mjs';
 import { createGalleryPromptRedrawPreparer } from './gallery-prompt-redraw-preparer.mjs';
 import { createGalleryRevisionReferenceStore } from './gallery-revision-reference-store.mjs';
@@ -61,6 +58,8 @@ import { createPromptRegistryService } from './prompt-registry-service.mjs';
 import { createPromptPresetStateStore } from './prompt-preset-state-store.mjs';
 import { createPromptBranchClassificationService } from './prompt-branch-classification/service.mjs';
 import { createPromptBranchSdkRunner } from './prompt-branch-classification/sdk-runner.mjs';
+import { createPromptBranchSdkClient } from './prompt-branch-classification/sdk-attempt.mjs';
+import { createCodexSdkOptions } from './codex-sdk-options.mjs';
 import { createReferenceImageStore } from './reference-image-store.mjs';
 import { createSoftwareWorkspace } from './software-workspace.mjs';
 import { createProjectReaderResolver, createScreenplayServerServices, createServerReadyGate } from './server-service-foundation.mjs';
@@ -70,7 +69,6 @@ const serverRoot = fileURLToPath(new URL('.', import.meta.url));
 const applicationRoot = resolve(serverRoot, '../..');
 const builtRendererRoot = resolve(applicationRoot, 'dist/renderer');
 const defaultEngineRoot = resolve(applicationRoot, 'engine');
-const defaultSkillsRoot = resolve(applicationRoot, 'skills');
 const defaultSoftwareRoot = resolve(applicationRoot, '.local');
 
 const requireStatusContract = (service) => {
@@ -101,10 +99,6 @@ export const createServerServices = (options = {}) => {
   );
   const softwareMode = options.softwareMode ?? !Object.hasOwn(options, 'installationRoot');
   const resolvedEngineRoot = resolve(options.engineRoot ?? options.packageRoot ?? defaultEngineRoot);
-  const resolvedSkillsRoot = resolve(
-    options.skillsRoot
-      ?? (options.runtimeRoot ? resolve(options.runtimeRoot, 'skills') : defaultSkillsRoot)
-  );
   const resolvedSoftwareRoot = resolve(options.softwareRoot ?? defaultSoftwareRoot);
   const managedCodexWorkspace = requireManagedCodexWorkspaceContract(options.managedCodexWorkspace ?? (
     options.desktopMode === true && options.managedCodexApplicationStateRoot
@@ -166,7 +160,6 @@ export const createServerServices = (options = {}) => {
   const taskRunner = softwareWorkspace ? createPipelineTaskRunner({
     resolveProjectRoot,
     materializeProjectRuntime: async ({ projectId }) => softwareWorkspace.materializeProjectRuntime(projectId),
-    softwareSkillsRegistryPath: resolve(resolvedSkillsRoot, 'registry.json'),
     releaseProjectExecution: projectExecutionCoordinator.release,
     renewProjectExecution: projectExecutionCoordinator.renew,
     withProjectExecution: projectExecutionCoordinator.withProjectExecution,
@@ -175,7 +168,10 @@ export const createServerServices = (options = {}) => {
     withExternalAssetRegistrationExecution: projectExecutionCoordinator.withExternalAssetRegistrationAdmission,
     ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})
   }) : null;
-  const appServerEnvironment = options.environment ?? process.env;
+  // The classification lane uses the native SDK. Keep this environment name
+  // explicit so it cannot be mistaken for the App Server image-generation
+  // environment below.
+  const sdkEnvironment = options.environment ?? process.env;
   let imagegenProductionCoordinator = null;
   const imagegenProjectIntegrityGate = imagegenProductionEnabled
     ? createImagegenProductionProjectIntegrityGate({
@@ -244,8 +240,8 @@ export const createServerServices = (options = {}) => {
     options.desktopMode === true && !options.codexStatusService
       ? createCodexAppServerManager({
         softwareRoot: resolvedSoftwareRoot,
-        environment: appServerEnvironment,
-        candidateManifestBase64: appServerEnvironment.KA_CODEX_DESKTOP_DISCOVERY_B64 ?? null,
+        environment: sdkEnvironment,
+        candidateManifestBase64: sdkEnvironment.KA_CODEX_DESKTOP_DISCOVERY_B64 ?? null,
         activityOracle: productionRuntimeActivityOracle
       })
       : null
@@ -286,6 +282,7 @@ export const createServerServices = (options = {}) => {
     materializeProjectRuntime
   }) : null;
   const builtinBatchService = softwareWorkspace ? createBuiltinBatchService({
+    readRuntimeConfig: codexRuntimeConfigStore.get,
     resolveProjectRoot,
     materializeProjectRuntime,
     referenceStore,
@@ -298,7 +295,8 @@ export const createServerServices = (options = {}) => {
   let promptBranchClassificationService = null;
   if (softwareWorkspace) {
     const runner = createPromptBranchSdkRunner({
-      ...(codexRuntimeConfigStore ? { readRuntimeConfig: codexRuntimeConfigStore.get } : {})
+      readRuntimeConfig: codexRuntimeConfigStore.get,
+      createCodex: () => createPromptBranchSdkClient(createCodexSdkOptions({ environment: sdkEnvironment }))
     });
     promptBranchClassificationService = options.promptBranchClassificationService
       ?? createPromptBranchClassificationService({
@@ -325,11 +323,7 @@ export const createServerServices = (options = {}) => {
     beginProjectExecution: projectExecutionCoordinator.beginBuiltinImagegen,
     releaseProjectExecution: projectExecutionCoordinator.release,
     withProjectExecution: projectExecutionCoordinator.withProjectExecution,
-    softwareScriptsRoot: resolve(resolvedEngineRoot, 'scripts'),
-    softwareSkillsRoot: resolvedSkillsRoot,
-    prepareOrchestratorWorkspace: createCodexProjectWorkspaceMaterializer({
-      softwareSkillsRoot: resolvedSkillsRoot
-    })
+    softwareScriptsRoot: resolve(resolvedEngineRoot, 'scripts')
   }) : null;
   const builtinGenerationSupervisor = softwareWorkspace ? createBuiltinGenerationSupervisor({
     prepareGeneration: (projectId) => seriesProductionService.prepareGeneration(projectId),
@@ -414,19 +408,9 @@ export const createServerServices = (options = {}) => {
     getGalleryConcurrency: galleryImagegenPoolConfigStore.getConfiguredConcurrency,
     productionCoordinatorEnabled: imagegenProductionEnabled
   }) : null;
-  const galleryRevisionHandoffService = softwareWorkspace ? createGalleryRevisionHandoffService({
-    resolveNativeWorkerContext: imagegenHandoffService.resolveNativeWorkerContext,
-    beginDispatch: galleryRevisionSupervisor.beginDispatch,
-    galleryConcurrency: options.galleryConcurrency ?? 3
-  }) : null;
   const seriesProductionService = softwareWorkspace ? createSeriesProductionService({
     workspace: softwareWorkspace, galleryService, galleryRevisionService,
     withIdle: taskRunner.withProjectIdle, runDefaults: screenplayCodexTurnPorts.runMergeTurn
-  }) : null;
-  const pendingAssetService = softwareWorkspace ? createPendingAssetService({
-    resolveProjectRoot,
-    materializeProjectRuntime,
-    withProjectIdle: taskRunner.withProjectIdle
   }) : null;
   const externalAssetWorkbookParser = softwareWorkspace
     ? options.externalAssetWorkbookParser ?? createExternalAssetWorkbookParser()
@@ -469,7 +453,6 @@ export const createServerServices = (options = {}) => {
   return Object.freeze({
     installationRoot: resolvedInstallationRoot,
     engineRoot: resolvedEngineRoot,
-    skillsRoot: resolvedSkillsRoot,
     staticDirectory: resolvedStaticDirectory,
     softwareWorkspace,
     seriesProductionService,
@@ -504,8 +487,6 @@ export const createServerServices = (options = {}) => {
     galleryApiGenerationService,
     galleryRevisionReferenceStore,
     galleryImagegenPoolConfigStore,
-    galleryRevisionHandoffService,
-    pendingAssetService,
     externalAssetRegistrationService,
     assetTableQueueService,
     externalAssetWorkbookParser,

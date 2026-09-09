@@ -290,13 +290,12 @@ const fixture = async ({
       currentHandoff = handoff('cancelled', 'QUEUE_CANCELLED');
       return { projectId: 'project-a', discarded: true };
     },
-    async createNativeBridgeHandoff() {
-      currentHandoff = handoff('blocked', 'HANDOFF_PENDING');
-      return { handoffText: 'ticket', workingDirectory: root };
-    },
     async createManagedImagegenExecution(input) {
       if (!createManagedImagegenExecutionHandler) {
-        throw new Error('managed ImageGen execution was not configured for this fixture');
+        currentHandoff = handoff('blocked','HANDOFF_PENDING');
+        return { projectId:'project-a', projectRoot:root, projectRootIdentity:'1:2:3',
+          executionId:'execution-'+ 'a'.repeat(32), executionLease:{executionId:'execution-'+ 'a'.repeat(32),owner:'builtin-imagegen',token:'fixture'}, workerCount:1 };
+
       }
       return createManagedImagegenExecutionHandler({ ...input, root });
     },
@@ -620,7 +619,7 @@ test('existing version 4 runs default the new rebuild preparation field to null'
 });
 
 test('one start intent classifies, dispatches and reaches a non-reusable terminal state', async (t) => {
-  const f = await fixture();
+  const f = await fixture({productionCoordinatorEnabled:true});
   t.after(() => rm(f.root, { recursive: true, force: true }));
   let status = await f.supervisor.start({
     projectId: 'project-a',
@@ -634,17 +633,10 @@ test('one start intent classifies, dispatches and reaches a non-reusable termina
   f.setHandoff(handoff('ready', 'READY'));
   status = await f.supervisor.getStatus({ projectId: 'project-a' });
   assert.equal(status.phase, 'queue-ready');
-  const [action] = await f.supervisor.listPendingActions();
+  const [action] = await f.supervisor.listPendingActions({consumer:'app-server-sidecar'});
   assert.equal(action.action, 'dispatch');
-  const dispatch = await f.supervisor.prepareDispatch(action);
-  status = await f.supervisor.recordDispatch({
-    projectId: 'project-a',
-    runId: action.runId,
-    attemptId: dispatch.attemptId,
-    sessionDispatched: true,
-    codexOpened: true,
-    dispatchMode: 'codex-desktop-task'
-  });
+  const dispatch = await f.supervisor.prepareManagedDispatch(action);
+  status = await f.supervisor.getStatus({projectId:'project-a'});
   assert.equal(status.phase, 'dispatching');
 
   f.setHandoff(handoff('active', 'BUILTIN_ACTIVE', {
@@ -656,7 +648,7 @@ test('one start intent classifies, dispatches and reaches a non-reusable termina
     counts: counts({ pending: 0, completed: 2 })
   }));
   assert.equal((await f.supervisor.getStatus({ projectId: 'project-a' })).phase, 'completed');
-  assert.deepEqual(await f.supervisor.listPendingActions(), []);
+  assert.deepEqual(await f.supervisor.listPendingActions({consumer:'app-server-sidecar'}), []);
 });
 
 test('a settled finite batch does not start a replacement classification window', async (t) => {
@@ -3258,69 +3250,9 @@ test('legacy ready queues without a paused run remain fail closed for continue',
   );
 });
 
-test('a failed automatic dispatch revokes the prepared handoff and enters bounded recovery', async (t) => {
-  const f = await fixture({ initialHandoff: handoff('ready', 'READY') });
-  t.after(() => rm(f.root, { recursive: true, force: true }));
-  const ready = await f.supervisor.start({
-    projectId: 'project-a', mode: 'reuse-or-build',
-    expectedPresetConfirmedAt: f.preset.confirmedAt
-  });
-  const dispatch = await f.supervisor.prepareDispatch({
-    projectId: 'project-a', runId: ready.runId
-  });
-  const status = await f.supervisor.recordDispatch({
-    projectId: 'project-a',
-    runId: ready.runId,
-    attemptId: dispatch.attemptId,
-    sessionDispatched: false,
-    codexOpened: false,
-    dispatchMode: 'codex-desktop-task'
-  });
-  assert.equal(status.phase, 'recovering');
-  assert.equal(status.retry.attempt, 1);
-  assert.equal(f.stats().cancels, 1);
-  assert.equal(Date.parse(status.retry.nextRetryAt) > Date.parse('2026-08-20T08:00:00.000Z'), true);
-  assert.deepEqual(await f.supervisor.listPendingActions(), []);
-  await assert.rejects(
-    f.supervisor.recordDispatch({
-      projectId: 'project-a', runId: ready.runId, attemptId: dispatch.attemptId,
-      sessionDispatched: true, codexOpened: true, dispatchMode: 'codex-desktop-task'
-    }),
-    (error) => error?.code === 'DISPATCH_RECEIPT_STALE'
-  );
-});
 
-test('a missing worker claim is reclaimed after the handoff window and then backs off', async (t) => {
-  const f = await fixture({ initialHandoff: handoff('ready', 'READY') });
-  t.after(() => rm(f.root, { recursive: true, force: true }));
-  const ready = await f.supervisor.start({
-    projectId: 'project-a', mode: 'reuse-or-build',
-    expectedPresetConfirmedAt: f.preset.confirmedAt
-  });
-  const dispatch = await f.supervisor.prepareDispatch({
-    projectId: 'project-a', runId: ready.runId
-  });
-  let status = await f.supervisor.recordDispatch({
-    projectId: 'project-a', runId: ready.runId, attemptId: dispatch.attemptId,
-    sessionDispatched: true, codexOpened: true, dispatchMode: 'codex-desktop-task'
-  });
-  assert.equal(status.phase, 'dispatching');
-  f.advance(30_001);
-  status = await f.supervisor.getStatus({ projectId: 'project-a' });
-  assert.equal(status.phase, 'dispatching');
-  assert.equal(f.stats().cancels, 0);
-  f.advance(9 * 60_000 + 30_000);
-  status = await f.supervisor.getStatus({ projectId: 'project-a' });
-  assert.equal(status.phase, 'recovering');
-  assert.equal(status.retry.attempt, 1);
-  assert.equal(f.stats().cancels, 1);
-  f.advance(5_000);
-  status = await f.supervisor.getStatus({ projectId: 'project-a' });
-  assert.equal(status.phase, 'queue-ready');
-  assert.deepEqual(await f.supervisor.listPendingActions(), [{
-    projectId: 'project-a', runId: ready.runId, action: 'dispatch'
-  }]);
-});
+
+
 
 test('an orphaned active claim is recovered automatically before redispatch', async (t) => {
   const f = await fixture({

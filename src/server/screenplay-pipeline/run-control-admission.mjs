@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { cancellationIsPending, screenplayCancellation } from './cancellation-status.mjs';
 import { join } from 'node:path';
 import {
   acquirePipelineLock,
@@ -245,6 +246,7 @@ export const publicScreenplayRun = (state) => Object.freeze({
   sourceFingerprint: state.sourceFingerprint,
   planFingerprint: state.planFingerprint,
   lifecycle: state.lifecycle,
+  ...(state.lifecycle === 'cancelled' ? { cancellationPending: cancellationIsPending(screenplayCancellation(state)?.result) } : {}),
   completion: structuredClone(state.completion),
   runFence: structuredClone(state.runFence),
   revision: state.revision,

@@ -1,0 +1,119 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { prepareScreenplaySource } from '../src/server/screenplay-pipeline/source-document.mjs';
+import { extractEpisodeCandidates } from '../src/server/screenplay-pipeline/episode-candidate-extraction.mjs';
+import { readEpisodeCandidateResult } from '../src/server/screenplay-pipeline/episode-candidate-store.mjs';
+import { readEpisodeExtractionState, writeEpisodeExtractionState, transitionEpisodeDisposition } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
+
+// Execution/persistence contract only. Actual extraction quality is checked in the APP.
+const fixture = async t => {
+  const projectRoot = await mkdtemp(join(tmpdir(), 'ka-native-episode-'));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const { document } = await prepareScreenplaySource({ projectId: 'native-one', filename: 'one.txt',
+    buffer: Buffer.from('第1集\n1-1 日 内 房间\n小明穿蓝衣，推开门。'), createdAt: '2026-09-09T00:00:00.000Z', extractDocxText: async () => '' });
+  return { projectRoot, document: { ...document, phase: 'frozen' }, projectId: 'native-one', episodeIndex: 1, operationId: 'native-one' };
+};
+const taskOutput = (input, category) => ({ episodeIndex: input.episodeIndex, category,
+  sourceFingerprint: input.sourceFingerprint, ...(category === 'narrative' ? { narrativeEvents: [] } : { entities: [] }) });
+const nativeSession = ({ failCategory = null, unknownAfterChildren = false, invalidEvidence = false } = {}) => {
+  let round = 0;
+  const executed = [];
+  const retained = new Map();
+  return { executed, run: async input => {
+    round++;
+    const session = structuredClone(input.session);
+    session.parentThreadId ??= 'native-parent';
+    session.turns.push({ threadId: session.parentThreadId, turnId: 'parent-' + round, status: 'completed' });
+    await input.recordSession(session);
+    for (const task of input.tasks.filter(task => task.execute)) {
+      executed.push(task.category);
+      const identity = { threadId: 'native-' + task.category, turnId: task.category + '-' + round };
+      await input.recordInvocationIdentity(identity);
+      const response = { ...identity, category: task.category, output: taskOutput(input, task.category), toolCalls: [],
+        ...(task.category === failCategory ? { error: { code: 'MODEL_UNAVAILABLE', message: 'model temporarily unavailable' } } : {}) };
+      if (invalidEvidence && task.category === 'people') response.output.entities = [{ name: '小明', category: 'characters', subjectKind: 'individual',
+        aliases: [], identityFacts: [], relationships: [], evidence: [], visualForms: [{ proposedName: '小明', scriptSetting: '', evidence: [],
+          visualDescription: '', scriptSettingEvidence: [],
+          occurrenceFacts: [{ sceneIndex: 1, text: '小明穿红衣。' }] }] }];
+      retained.set(task.category, response);
+      await input.onChildResult(response);
+    }
+    if (unknownAfterChildren && round === 1) throw Object.assign(new Error('connection lost after child completion'), { outcomeUnknown: true });
+    return { session, results: [...retained.values()], review: { accepted: input.tasks.map(task => task.category), rework: [] }, parentError: null };
+  } };
+};
+
+test('one parent retains each completed child before parent reconciliation and then publishes four complete checkpoints', async t => {
+  const args = await fixture(t);
+  const adapter = nativeSession({ unknownAfterChildren: true });
+  const first = await extractEpisodeCandidates({ ...args, runEpisodeSession: adapter.run });
+  assert.equal(first.status, 'reconciling_outcome');
+  assert.deepEqual(first.categories.map(task => task.status), ['succeeded', 'succeeded', 'succeeded', 'succeeded']);
+  assert.equal(await readEpisodeCandidateResult(args.projectRoot, 1, args.document), null);
+  const recovered = await extractEpisodeCandidates({ ...args, recoverOnly: true, runEpisodeSession: async input => {
+    assert.equal(input.reconcile, true);
+    assert.equal(input.session.parentThreadId, 'native-parent');
+    assert.ok(input.tasks.every(task => task.execute === false));
+    return adapter.run(input);
+  } });
+  assert.equal(recovered.status, 'succeeded');
+  assert.deepEqual(recovered.checkpoints.map(checkpoint => checkpoint.category), ['people', 'scene_props', 'creatures', 'narrative']);
+  assert.deepEqual(adapter.executed, ['people', 'scene_props', 'creatures', 'narrative']);
+  assert.equal((await readEpisodeExtractionState(args.projectRoot, 1, args.document)).status, 'succeeded');
+});
+
+test('only the failed native group receives the initial attempt plus five retries and incomplete episodes remain unpublished', async t => {
+  const args = await fixture(t);
+  const adapter = nativeSession({ failCategory: 'scene_props' });
+  const result = await extractEpisodeCandidates({ ...args, runEpisodeSession: adapter.run });
+  assert.equal(result.status, 'waiting_user_disposition');
+  assert.equal(result.semanticReworkRounds, 0);
+  assert.equal(result.lastFailure.code, 'MODEL_UNAVAILABLE');
+  assert.deepEqual(adapter.executed, ['people', 'scene_props', 'creatures', 'narrative',
+    'scene_props', 'scene_props', 'scene_props', 'scene_props', 'scene_props']);
+  assert.deepEqual(result.categories.map(task => task.status), ['succeeded', 'exhausted', 'succeeded', 'succeeded']);
+  assert.equal(await readEpisodeCandidateResult(args.projectRoot, 1, args.document), null);
+});
+
+test('unlocatable screenplay evidence consumes two directed semantic reworks, independently of execution retries', async t => {
+  const args = await fixture(t);
+  const adapter = nativeSession({ invalidEvidence: true });
+  const result = await extractEpisodeCandidates({ ...args, runEpisodeSession: adapter.run });
+  assert.equal(result.status, 'waiting_user_disposition');
+  assert.equal(result.semanticReworkRounds, 2);
+  assert.equal(result.categories[0].executionFailures, 0);
+  assert.deepEqual(adapter.executed, ['people', 'scene_props', 'creatures', 'narrative', 'people', 'people']);
+  assert.equal(await readEpisodeCandidateResult(args.projectRoot, 1, args.document), null);
+});
+
+test('an interruption after immutable publication repairs the episode journal without running another parent', async t => {
+  const args = await fixture(t);
+  const adapter = nativeSession();
+  await assert.rejects(() => extractEpisodeCandidates({ ...args, runEpisodeSession: adapter.run,
+    commit: async operation => {
+      const result = await operation();
+      if (result.status === 'succeeded' && !result.categories) throw new Error('after publication');
+      return result;
+    }
+  }), /after publication/);
+  await extractEpisodeCandidates({ ...args, runEpisodeSession: () => assert.fail('published results must be reused') });
+  assert.equal((await readEpisodeExtractionState(args.projectRoot, 1, args.document)).status, 'succeeded');
+});
+
+test('continue grants exactly five more attempts to failed work and replay cannot grant a second budget', async t => {
+  const args = await fixture(t);
+  const adapter = nativeSession({ failCategory: 'scene_props' });
+  const stopped = await extractEpisodeCandidates({ ...args, runEpisodeSession: adapter.run });
+  const continued = transitionEpisodeDisposition(stopped, { operationId: 'continue-one', disposition: 'retry' });
+  await writeEpisodeExtractionState(args.projectRoot, continued, args.document);
+  const again = await extractEpisodeCandidates({ ...args, recoverOnly: true, runEpisodeSession: adapter.run });
+  assert.equal(again.status, 'waiting_user_disposition');
+  assert.equal(adapter.executed.filter(category => category === 'scene_props').length, 11);
+  assert.equal(adapter.executed.filter(category => category === 'people').length, 1);
+  const replay = transitionEpisodeDisposition(again, { operationId: 'continue-one', disposition: 'retry' });
+  assert.deepEqual(replay, again);
+  assert.equal(replay.categories.find(category => category.category === 'people').failureLimit, 6);
+});

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { assessNarrativeEntity, validateNarrativeAssessment, paginateNarrative } from '../src/server/screenplay-pipeline/narrative-assessment.mjs';
+import { assessNarrativeForms, validateNarrativeAssessment } from '../src/server/screenplay-pipeline/narrative-assessment.mjs';
 import { buildNarrativeInput, runProjectNarrative, narrativeBinding } from '../src/server/screenplay-pipeline/narrative-project.mjs';
 import { compareAssetImportance, emptyImportance, validateImportance, importanceWorkbookCells } from '../engine/scripts/lib/asset-importance.mjs';
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
@@ -16,13 +16,14 @@ const evidence = [
   { evidenceId: 'e3', text: '守卫放行，她进入王城。', location: '第 2 集第 3 场' }
 ];
 const events = evidence.map((item, i) => ({ eventId: `event${i}`, summary: item.text, episodeIndex: i ? 2 : 1,
-  entityIds: i === 2 ? [] : ['sword'], evidenceIds: [item.evidenceId] }));
+  entityIds: i === 2 ? [] : ['sword'], participants: [], evidenceIds: [item.evidenceId] }));
 const forms = [{ formId: 'sword-form', name: '旧剑', evidenceIds: ['e1', 'e2'] }];
 const base = { sourceFingerprint: 'a'.repeat(64), entityId: 'sword', forms, events, evidence,
   sceneDirectory: [{ sceneId: '2:3' }], readScenes: async () => [], directEvents: events.slice(0, 2) };
-const output = () => ({ assessments: [{ formId: 'sword-form', status: 'assessed', level: 'core',
-  reason: '剑柄纹样揭示身份，使主角获准进入王城。', tags: ['身份／关系揭示'], focus: '半月纹保持可辨认且一致。', evidenceIds: ['e1', 'e2', 'e3'] }],
-  links: [{ fromEventId: 'event1', toEventId: 'event2', type: 'cause', reason: '守卫确认身份后放行。', evidenceIds: ['e2', 'e3'] }], requestedSceneIds: [] });
+const output = (input = base) => ({ assessments: [{ formId: input.forms[0].formId, status: 'assessed', level: 'core',
+  reason: '剑柄纹样揭示身份，使主角获准进入王城。', tags: ['身份／关系揭示'], focus: '半月纹保持可辨认且一致。', evidenceIds: input.evidence.map(e => e.evidenceId) }],
+  links: input.events.length < 3 ? [] : [{ fromEventId: input.events[1].eventId, toEventId: input.events[2].eventId,
+    type: 'cause', reason: '守卫确认身份后放行。', evidenceIds: input.events.slice(1).flatMap(e => e.evidenceIds) }], requestedSceneIds: [] });
 
 function sourceFixture() {
   const text = '旧剑揭露身份。守卫放行。';
@@ -94,6 +95,30 @@ test('same-source retry reuses successful pages and source changes invalidate as
   assert.equal(calls, 2);
 });
 
+test('editing the importance Markdown invalidates the catalog and page caches without a code version change', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'importance-editable-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sharedAssetsRoot = join(root, 'shared');
+  await mkdir(join(sharedAssetsRoot, '剧本资产分析'), { recursive: true });
+  const promptPath = join(sharedAssetsRoot, '剧本资产分析', '剧情重要性.md');
+  await writeFile(promptPath, 'first rule\n');
+  const calls = [];
+  const options = { ...sourceFixture(), projectRoot: root, sharedAssetsRoot, runTurn: async input => {
+    calls.push(input.prompt);
+    return { assessments: input.forms.map(form => ({ formId: form.formId, status: 'assessed',
+      level: input.prompt === 'first rule\n' ? 'important' : 'general', reason: '由本次规则评估',
+      tags: [], focus: '', evidenceIds: form.evidenceIds })), links: [], requestedSceneIds: [] };
+  } };
+  const first = await runProjectNarrative(options);
+  await runProjectNarrative(options);
+  assert.deepEqual(calls, ['first rule\n']);
+  await writeFile(promptPath, 'second rule\n');
+  const second = await runProjectNarrative(options);
+  assert.deepEqual(calls, ['first rule\n', 'second rule\n']);
+  assert.notEqual(first.inputHash, second.inputHash);
+  assert.equal(Object.values(second.assets)[0].importance.level, 'general');
+});
+
 test('one-off critical prop outranks a frequent background asset', () => {
   const rows = [
     { assetId: 'background', sourceOrder: 1, appearanceCount: 99, importance: { ...emptyImportance(), level: 'general' } },
@@ -115,30 +140,31 @@ test('all four grades sort before unassessed regardless of frequency', () => {
   assert.throws(() => validateImportance({ ...emptyImportance(), status: 'failed', level: 'minor' }));
 });
 
-test('minor receipts survive aggregation while incomplete coverage stays needs-review', async () => {
+test('long complete plot is sent once without predetermined byte pagination', async () => {
   const pagedEvents = events.map((event) => ({ ...event, summary: '剧情目录'.repeat(5000) }));
   let calls = 0;
-  const result = await assessNarrativeEntity({ ...base, events: pagedEvents, maximumBytes: 256000,
+  const result = await assessNarrativeForms({ ...base, events: pagedEvents,
     runTurn: async (input) => {
-      const level = calls++ === 0 ? null : 'minor';
+      calls++; assert.deepEqual(input.events.map(event => event.summary), pagedEvents.map(event => event.summary));
+      const level = 'minor';
       return { assessments: input.forms.map((form) => ({ formId: form.formId,
         status: level ? 'assessed' : 'needs_review', level, reason: level ? '只作陪衬。' : '此页无法确认。',
-        tags: [], focus: '', evidenceIds: level ? ['e1'] : [] })), links: [], requestedSceneIds: [] };
+        tags: [], focus: '', evidenceIds: form.evidenceIds })), links: [], requestedSceneIds: [] };
     } });
-  assert.ok(calls > 1);
+  assert.equal(calls, 1);
   assert.equal(result.assessments[0].importance.level, 'minor');
-  assert.equal(result.assessments[0].importance.status, 'needs_review');
+  assert.equal(result.assessments[0].importance.status, 'assessed');
 });
 
 test('assessment follows a consequence without the asset name and caches verified receipts', async () => {
   const cache = new Map(); let calls = 0;
-  const options = { ...base, runTurn: async (input) => { calls++; assert.ok(input.events.some((event) => !event.entityIds.length)); return output(); },
+  const options = { ...base, runTurn: async (input) => { calls++; assert.ok(input.events.some((event) => !event.entityIds.length)); return output(input); },
     readCheckpoint: async (key) => cache.get(key), writeCheckpoint: async (key, value) => cache.set(key, value) };
-  const result = await assessNarrativeEntity(options);
+  const result = await assessNarrativeForms(options);
   assert.equal(result.assessments[0].importance.level, 'core');
   assert.equal(result.assessments[0].importance.status, 'assessed');
   assert.equal(result.links[0].toEventId, 'event2');
-  await assessNarrativeEntity(options);
+  await assessNarrativeForms(options);
   assert.equal(calls, 1);
 });
 
@@ -154,39 +180,73 @@ test('source validation rejects fabricated references, wrong forms, and one-side
 });
 
 test('failed calls remain unknown and cancellation is not converted to an assessment', async () => {
-  const failed = await assessNarrativeEntity({ ...base, runTurn: async () => { throw new Error('network down'); } });
-  assert.equal(failed.assessments[0].importance.status, 'failed');
-  assert.equal(failed.assessments[0].importance.level, null);
-  await assert.rejects(assessNarrativeEntity({ ...base, assertActive: async () => { throw new Error('cancelled'); }, runTurn: output }), /cancelled/);
+  let calls = 0;
+  await assert.rejects(assessNarrativeForms({ ...base, runTurn: async () => { calls++; throw new Error('network down'); } }), { retriesExhausted: true });
+  assert.equal(calls, 6);
+  await assert.rejects(assessNarrativeForms({ ...base, assertActive: async () => { throw new Error('cancelled'); }, runTurn: output }), /cancelled/);
+});
+
+test('incomplete grades stop after six attempts without publishing a completed checkpoint', async () => {
+  let calls = 0; const progress = [], cache = new Map();
+  await assert.rejects(assessNarrativeForms({ ...base,
+    readCheckpoint: async key => cache.get(key), writeCheckpoint: async (key, value) => cache.set(key, value),
+    onProgress: value => progress.push(value), runTurn: async input => {
+      calls++; const value = output(input);
+      Object.assign(value.assessments[0], { status: 'needs_review', level: null, reason: '', evidenceIds: [] });
+      return value;
+    } }), { code: 'NARRATIVE_RETRIES_EXHAUSTED' });
+  assert.equal(calls, 6);
+  assert.ok(progress.every(value => value.state !== 'completed' && value.completedForms === 0));
+  assert.ok([...cache.values()].every(value => !Object.hasOwn(value ?? {}, 'sceneIds')));
+});
+
+test('an unresolved supplemental scene request consumes the same failure budget and blocks completion', async () => {
+  let calls = 0; const progress = [];
+  await assert.rejects(assessNarrativeForms({ ...base, onProgress: value => progress.push(value),
+    readScenes: async () => [evidence[2]], runTurn: async input => {
+      calls++; assert.equal(input.assessmentPhase, calls === 1 ? 'initial' : 'after_context');
+      return { ...output(input), requestedSceneIds: ['2:3'] };
+    } }), { code: 'NARRATIVE_RETRIES_EXHAUSTED' });
+  assert.equal(calls, 7, 'one successful supplement request plus six failed final assessments');
+  assert.ok(progress.every(value => value.state !== 'completed'));
+});
+
+test('assets without extracted events still receive an evidenced assessment before publication', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'importance-no-events-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fixture = sourceFixture(); let calls = 0;
+  fixture.candidateResults[0].checkpoints[0].narrativeEvents = [];
+  const catalog = await runProjectNarrative({ ...fixture, projectRoot: root, runTurn: async input => {
+    calls++; assert.deepEqual(input.events, []); assert.equal(input.forms.length, 1);
+    return output(input);
+  } });
+  assert.equal(calls, 1);
+  assert.equal(Object.values(catalog.assets)[0].importance.status, 'assessed');
+  assert.ok(Object.values(catalog.assets)[0].evidenceIds.length);
 });
 
 test('requested original scenes are re-read, validated and retained on cached replay', async () => {
   let reads = 0; let calls = 0; const cache = new Map();
   const options = { ...base, evidence: evidence.slice(0, 2), events: events.slice(0, 2),
     readScenes: async () => { reads++; return [evidence[2]]; },
-    runTurn: async () => {
-      calls++; const value = output(); value.links = [];
-      if (calls === 1) { value.assessments[0].evidenceIds = ['e1', 'e2']; value.requestedSceneIds = ['2:3']; }
+    runTurn: async input => {
+      calls++; const value = output(input); value.links = [];
+      if (calls === 1) { value.requestedSceneIds = ['2:3']; }
       return value;
     }, readCheckpoint: async (key) => cache.get(key), writeCheckpoint: async (key, value) => cache.set(key, value) };
-  const result = await assessNarrativeEntity(options);
+  const result = await assessNarrativeForms(options);
   assert.equal(calls, 2); assert.ok(result.assessments[0].importance.evidenceLocations.includes(evidence[2].location));
-  await assessNarrativeEntity(options); assert.equal(calls, 2); assert.equal(reads, 2);
-});
-
-test('pagination retains all episodes, including individually oversized events', () => {
-  const items = Array.from({ length: 80 }, (_, episodeIndex) => ({ episodeIndex, text: '原文'.repeat(80) }));
-  assert.deepEqual(paginateNarrative(items, 500).flat(), items);
+  await assessNarrativeForms(options); assert.equal(calls, 2); assert.equal(reads, 2);
 });
 
 test('one entity can have distinct form grades without copying the climax rating', async () => {
   let calls = 0;
   const shapeForms = [{ formId: 'covered', evidenceIds: ['e1'] }, { formId: 'revealed', evidenceIds: ['e2'] }];
-  const result = await assessNarrativeEntity({ ...base, forms: shapeForms, runTurn: async (input) => {
+  const result = await assessNarrativeForms({ ...base, forms: shapeForms, runTurn: async (input) => {
     calls++; assert.equal(input.forms.length, 2);
     return { assessments: [
-      { formId: 'covered', status: 'assessed', level: 'general', reason: '此形态只作日常携带。', tags: [], focus: '', evidenceIds: ['e1'] },
-      { formId: 'revealed', status: 'assessed', level: 'core', reason: '纹样显露使守卫确认身份。', tags: ['身份／关系揭示'], focus: '半月纹保持可辨认。', evidenceIds: ['e2'] },
+      { formId: input.forms[0].formId, status: 'assessed', level: 'general', reason: '此形态只作日常携带。', tags: [], focus: '', evidenceIds: input.forms[0].evidenceIds },
+      { formId: input.forms[1].formId, status: 'assessed', level: 'core', reason: '纹样显露使守卫确认身份。', tags: ['身份／关系揭示'], focus: '半月纹保持可辨认。', evidenceIds: input.forms[1].evidenceIds },
     ], links: [], requestedSceneIds: [] };
   } });
   assert.equal(calls, 1);

@@ -1,4 +1,4 @@
-const PIPELINE_PATH = /^\/api\/projects\/([^/]+)\/screenplay-pipeline(?:\/(start|schedule|pause|continue|recover|review|review\/command|review\/undo|review\/seal|world-overview|production-notes|excel|finish))?$/u;
+const PIPELINE_PATH = /^\/api\/projects\/([^/]+)\/screenplay-pipeline(?:\/(start|schedule|pause|continue|retry-extraction|retry-merge|recover|review|review\/command|review\/undo|review\/seal|world-overview|production-notes|excel|finish))?$/u;
 
 const deliveryUnavailable = (HttpError) => {
   throw new HttpError(503, 'SCREENPLAY_DELIVERY_UNAVAILABLE', '剧本资产 Excel 交付服务尚未启用');
@@ -6,7 +6,11 @@ const deliveryUnavailable = (HttpError) => {
 
 const executePipelineCommand = async ({
   command, input, projectId, services, HttpError
-}) => command === 'schedule'
+}) => command === 'retry-extraction'
+  ? services.screenplayPipelineSupervisor.retryExtraction({ projectId, ...input })
+  : command === 'retry-merge'
+  ? services.screenplayPipelineSupervisor.retryBlockedMerge({ projectId, ...input })
+  : command === 'schedule'
   ? services.screenplayPipelineSupervisor.runScheduler({ projectId, operationId: input.operationId })
   : command === 'pause'
     ? services.screenplayPipelineSupervisor.pause({ projectId, operationId: input.operationId })
@@ -123,6 +127,8 @@ export const handleScreenplayProjectApiRoute = async ({
     } else {
       requireMethod(request, 'POST');
       const keySets = {
+        'retry-extraction': ['operationId'],
+        'retry-merge': ['operationId', 'blockId', 'expectedAttemptHash'],
         schedule: ['operationId'], pause: ['operationId'], continue: ['operationId'],
         'review/command': ['sourceRevision', 'operationId', 'command'],
         'review/undo': ['sourceRevision', 'operationId'],

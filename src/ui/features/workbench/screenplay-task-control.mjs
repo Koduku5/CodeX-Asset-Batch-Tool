@@ -25,10 +25,11 @@ export const deriveScreenplayTaskControl = ({
   completedEpisodes = 0
 } = {}) => {
   const lifecycle = String(run?.lifecycle ?? 'prepared');
-  const terminal = deliveryFinished || ['completed', 'cancelled'].includes(lifecycle);
+  const cancellationPending = lifecycle === 'cancelled' && run?.cancellationPending === true;
+  const terminal = deliveryFinished || lifecycle === 'completed' || lifecycle === 'cancelled' && !cancellationPending;
   const recoveryRequired = !terminal && completionRecoveryRequired === true;
   const running = !terminal && !recoveryRequired && (
-    scheduling || deliveryBusy || records(run?.activeCalls).length > 0
+    cancellationPending || scheduling || deliveryBusy || records(run?.activeCalls).length > 0
   );
   const busy = Boolean(loading || reviewBusy || (recoveryRequired && deliveryBusy));
   return Object.freeze({

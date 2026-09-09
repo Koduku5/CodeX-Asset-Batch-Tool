@@ -1,6 +1,6 @@
 import { copyFile, mkdir, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { runProjectPipelineScript } from './codex-agent/pipeline-bridge.mjs';
+import { runProjectPipelineScript } from './runtime-script-runner.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { assertSafeTargetChain } from './software-workspace/path-safety.mjs';
 import { readIdentityJson } from './asset-identity-storage.mjs';

@@ -21,7 +21,6 @@ import {
   getBuiltinCatalogFingerprint,
   makeBuiltinRouteFingerprintsBySheet,
   makeCustomFieldSchemaFingerprint,
-  sha256,
 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 import {
   createCurrentFormalAssetsDocument,
@@ -36,9 +35,7 @@ import {
 import {
   screenplayStoragePaths,
 } from '../engine/scripts/lib/project-storage-layout.mjs';
-import {
-  fixedValidationInputPaths,
-} from '../engine/scripts/lib/workbook/validation-inputs.mjs';
+import { lockExternalTestProduction } from './fixtures/lock-external-production.mjs';
 import {
   runFixedBuildQueue,
 } from '../src/server/prompt-branch-classification/queue-builder.mjs';
@@ -123,27 +120,6 @@ const makePreset = ({
   };
 };
 
-const writeValidationReceipt = async (projectRoot) => {
-  const screenplayRoot = path.join(projectRoot, 'cache', 'screenplay');
-  const relativePaths = [
-    ...(await fixedValidationInputPaths(screenplayRoot)).map(
-      (target) => path.relative(projectRoot, target).split(path.sep).join('/'),
-    ),
-    '剧本/source.txt',
-  ].sort((left, right) => left.localeCompare(right, 'zh-CN'));
-  const files = await Promise.all(relativePaths.map(async (relativePath) => ({
-    path: relativePath,
-    sha256: sha256(await readFile(path.join(projectRoot, ...relativePath.split('/')))),
-  })));
-  await writeJson(path.join(screenplayRoot, '.validation_receipt.json'), {
-    version: 1,
-    validatorProtocolVersion: 6,
-    snapshotFingerprint: canonicalSha256({ files }),
-    files,
-    validatedAt: '2026-08-27T00:00:00.000Z',
-  });
-};
-
 const makeProject = async () => {
   const projectRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-pending-freeze-'));
   const cacheRoot = path.join(projectRoot, 'cache', 'screenplay');
@@ -195,7 +171,10 @@ const makeProject = async () => {
     writeJson(path.join(recordsRoot, '场景记录.json'), []),
     writeJson(path.join(recordsRoot, '道具记录.json'), []),
   ]);
-  await writeValidationReceipt(projectRoot);
+  await writeJson(path.join(cacheRoot, '外部资产注册.json'), {
+    version: 1, source: 'external-workbook', filename: '测试资产表.xlsx',
+    sha256: 'e'.repeat(64), registeredAt: '2026-08-27T00:00:00.000Z', assetCount: 2,
+  });
   await writeJson(storage.formalAssets, createCurrentFormalAssetsDocument([
     {
       assetId: 'CHAR-001-EP1',
@@ -216,6 +195,7 @@ const makeProject = async () => {
       productionNotes: '生物制作说明',
     },
   ]));
+  await lockExternalTestProduction({ projectId: 'pending-freeze', projectRoot });
   return {
     projectRoot,
     storage,

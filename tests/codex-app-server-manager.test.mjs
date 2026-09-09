@@ -130,6 +130,7 @@ const createHarness = ({
   probeServer,
   generationResolver = ({ cliSha256 }) => cliSha256[0].repeat(32),
   verifyManifestImpl = async (value) => value,
+  runtimeHome = null,
   timers = null
 }) => {
   const spawns = [];
@@ -154,7 +155,8 @@ const createHarness = ({
       PATH: 'C:\\Windows',
       NODE_PATH: 'must-not-pass',
       KA_DESKTOP_TOKEN: 'must-not-pass',
-      KA_DESKTOP_NATIVE_TOKEN: 'must-not-pass'
+      KA_DESKTOP_NATIVE_TOKEN: 'must-not-pass',
+      ...(runtimeHome ? { KA_DESKTOP_CODEX_HOME: runtimeHome } : {})
     },
     candidateManifestBase64: 'first',
     spawnImpl,
@@ -195,6 +197,20 @@ const createHarness = ({
 const flush = async () => {
   for (let index = 0; index < 10; index += 1) await new Promise((resolve) => setImmediate(resolve));
 };
+
+test('runtime refresh keeps App Server in its app-owned home instead of the discovered desktop home', async t => {
+  const first = candidate('aaaaaaaaaaaaaaaa', 'running-desktop', '0.150.0', 'a');
+  const next = candidate('bbbbbbbbbbbbbbbb', 'running-desktop', '0.151.0', 'b');
+  const runtimeHome = 'C:\\Users\\tester\\AppData\\Local\\KA Asset Batch\\codex';
+  const harness = createHarness({ runtimeHome, manifests: { first: manifest(first), next: manifest(next) } });
+  t.after(() => harness.manager.close());
+  assert.equal((await harness.manager.start()).codexHome, runtimeHome);
+  assert.equal((await harness.manager.refreshCandidates('next')).codexHome, runtimeHome);
+  assert.equal(harness.spawns.length, 2);
+  for (const spawn of harness.spawns) assert.equal(spawn.options.env.CODEX_HOME, runtimeHome);
+  const identity = await harness.manager.withAccountScopedClientAdmission((client, value) => value);
+  assert.equal(identity.codexHome, runtimeHome);
+});
 
 test('manager close aborts manifest verification and waits for its cleanup path', async () => {
   const runtime = candidate('abababababababab', 'running-desktop', '0.150.0', 'a');

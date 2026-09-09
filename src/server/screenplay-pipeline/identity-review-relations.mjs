@@ -1,6 +1,13 @@
 import { fail } from './contracts.mjs';
 import { exactKeys } from './first-merge-contracts.mjs';
-import { canAssignCandidateCategory, compatibleActorSubjects } from './actor-classification.mjs';
+import { compatibleActorSubjects } from './actor-classification.mjs';
+
+// Draft ownership carries explicit category corrections. Extraction evidence is
+// immutable and remains the authority only when validating the original partition.
+export const reviewAnchorMatchesCategory = (assets, candidateById, candidateId, category) => Boolean(
+  candidateById.has(candidateId) && assets.some((asset) => asset.category === category
+    && asset.candidateIds.includes(candidateId))
+);
 
 const requireAsset = (assets, id) => {
   const asset = assets.find((item) => item.draftAssetId === id);
@@ -92,7 +99,7 @@ export function applyReviewRelationshipCommand(revision, command, candidateById,
     asset.comparisonCandidateIds = [...other.candidateIds];
     return { assets, deletedCandidateIds: [...revision.deletedCandidateIds], touchedCandidateIds: [], resolvedConflictTypes: [] };
   } else fail('IDENTITY_REVIEW_COMMAND_INVALID', '关系操作字段无效');
-  for (const asset of assets) if (asset.identity && !canAssignCandidateCategory(candidateById.get(asset.identity.identityCandidateId), asset.category)) {
+  for (const asset of assets) if (asset.identity && !reviewAnchorMatchesCategory(assets, candidateById, asset.identity.identityCandidateId, asset.category)) {
     fail('IDENTITY_REVIEW_COMMAND_INVALID', '实体代表候选类别与条目不一致');
   }
   return { assets, deletedCandidateIds: [...revision.deletedCandidateIds],

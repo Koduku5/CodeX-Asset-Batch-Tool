@@ -33,14 +33,13 @@ test('merge output contract uses the supported Structured Outputs array subset',
 test('invalid or unsupported output schema is rejected locally before a merge Agent turn starts', async () => {
   let startThreadCalls = 0;
   const ports = createScreenplayCodexTurnPorts({
-    createCodex: async () => ({
+    withAppServerClient: async operation => operation({
       startThread() {
         startThreadCalls += 1;
-        throw new Error('the SDK must not start an invalid structured turn');
+        throw new Error('App Server must not start an invalid structured turn');
       }
     }),
     readRuntimeConfig: async () => ({ model: null, reasoningEffort: null }),
-    resolveTurnId: async () => 'turn-unused',
     workingDirectory: process.cwd()
   });
 
@@ -67,43 +66,14 @@ test('invalid or unsupported output schema is rejected locally before a merge Ag
 });
 
 test('a confirmed remote JSON-schema rejection retains its error code for the merge retry policy', async () => {
-  const ports = createScreenplayCodexTurnPorts({
-    createCodex: async () => ({
-      startThread() {
-        return {
-          async runStreamed() {
-            return {
-              events: (async function * () {
-                yield { type: 'thread.started', thread_id: 'merge-schema-thread' };
-                yield {
-                  type: 'turn.failed',
-                  error: {
-                    message: JSON.stringify({
-                      type: 'error',
-                      error: {
-                        code: 'invalid_json_schema',
-                        message: "Invalid schema: 'uniqueItems' is not permitted"
-                      },
-                      status: 400
-                    })
-                  }
-                };
-              })()
-            };
-          }
-        };
-      }
-    }),
-    readRuntimeConfig: async () => ({ model: null, reasoningEffort: null }),
-    resolveTurnId: async () => 'merge-schema-turn',
-    workingDirectory: process.cwd()
-  });
-
-  await assert.rejects(ports.runMergeTurn({
-    prompt: '归并远端 Schema 拒绝', outputSchema: { type: 'object' }
-  }), (error) => error?.code === 'invalid_json_schema'
-    && error?.message === "Invalid schema: 'uniqueItems' is not permitted"
-    && error?.outcomeUnknown === false
-    && error?.threadId === 'merge-schema-thread'
-    && error?.turnId === 'merge-schema-turn');
+  const turn = { id: 'merge-schema-turn', status: 'failed', items: [], error: { message: JSON.stringify({
+    error: { code: 'invalid_json_schema', message: "Invalid schema: 'uniqueItems' is not permitted" }, status: 400
+  }) } };
+  const ports = createScreenplayCodexTurnPorts({ workingDirectory: process.cwd(), withAppServerClient: op => op({
+    startThread: async () => ({ thread: { id: 'merge-schema-thread' } }),
+    startTurn: async () => ({ turn }), subscribeNotifications: () => () => {},
+    readThread: async id => ({ thread: { id, turns: [turn] } })
+  }) });
+  await assert.rejects(ports.runMergeTurn({ prompt: '归并远端 Schema 拒绝', outputSchema: { type: 'object' } }),
+    e => e.code === 'invalid_json_schema' && e.outcomeUnknown === false && e.threadId === 'merge-schema-thread' && e.turnId === 'merge-schema-turn');
 });

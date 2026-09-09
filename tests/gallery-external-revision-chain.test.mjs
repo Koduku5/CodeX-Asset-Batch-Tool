@@ -85,9 +85,16 @@ for (const mode of ['image_edit', 'prompt_redraw']) for (const legacy of [false,
               .filter(Boolean).map((value) => [value.imageId, value]))
         } });
         await oldGallery.list({ projectId: 'p', refresh: true });
-        if (formalImage) await oldGallery.unbindExternalAsset({ projectId: 'p', externalAssetId });
-        else await assert.rejects(oldGallery.unbindExternalAsset({ projectId: 'p', externalAssetId }),
-          { code: 'GALLERY_OUTPUT_PATH_CONFLICT' });
+        // Construct the historical half-commit directly: the repaired unbind
+        // API must no longer be expected to reproduce that old failure.
+        const currentPath = join(root, '.ka/state/gallery/current.json');
+        const oldCurrent = await readFile(currentPath);
+        const bindingPath = join(root, '.ka/state/gallery/binding-state.v1.json');
+        const oldBindings = JSON.parse(await readFile(bindingPath, 'utf8'));
+        assert.ok(oldBindings.bindings.some((value) => value.externalAssetKey === `external:${externalAssetId}`));
+        oldBindings.bindings = oldBindings.bindings.filter((value) => value.externalAssetKey !== `external:${externalAssetId}`);
+        await writeFile(bindingPath, JSON.stringify(oldBindings));
+        assert.deepEqual(await readFile(currentPath), oldCurrent);
         const indexPath = join(root, '.ka/state/gallery/index.json');
         const oldIndex = JSON.parse(await readFile(indexPath, 'utf8'));
         await writeFile(indexPath, JSON.stringify({ ...oldIndex, version: 6 }));

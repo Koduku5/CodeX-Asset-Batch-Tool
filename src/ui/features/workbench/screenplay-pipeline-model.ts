@@ -1,5 +1,6 @@
 import type { CurrentBatchPresentation } from "@/features/workbench/workbench-command-center-types"
 import type { JsonRecord, ToastState } from "@/features/workbench/workbench-types"
+import type { ProductionWorkbenchData } from "./production-workbench-types"
 
 export const CATEGORY_LABELS: Record<string, string> = {
   characters: "角色",
@@ -40,6 +41,7 @@ export type ScreenplayPipelineHandle = {
 
 export type ScreenplayPipelinePanelProps = {
   projectId: string | null
+  productionWorkbench?: ProductionWorkbenchData | null
   screenplayAvailable: boolean
   stages?: JsonRecord[]
   notify: Notify

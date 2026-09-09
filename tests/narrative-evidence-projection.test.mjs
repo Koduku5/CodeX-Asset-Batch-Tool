@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildNarrativeInput } from '../src/server/screenplay-pipeline/narrative-project.mjs';
-import { assessNarrativeEntity } from '../src/server/screenplay-pipeline/narrative-assessment.mjs';
+import { assessNarrativeForms } from '../src/server/screenplay-pipeline/narrative-assessment.mjs';
+import { coverageAnswerFixture, resolutionAnswerFixture } from './fixtures/screenplay-resolution.mjs';
 import { buildRelatedMatchTasks, runParallelAssetMatching } from '../src/server/screenplay-pipeline/parallel-asset-matching.mjs';
 import { packCandidateEvidence, readEvidenceContext } from '../src/server/screenplay-pipeline/key-evidence.mjs';
 import { workbenchEvidence } from '../src/server/production-workbench-evidence.mjs';
@@ -40,31 +41,32 @@ test('long-series appearances stay complete while matching and importance carry 
   const original = structuredClone(candidates);
   const tasks = buildRelatedMatchTasks(candidates);
   assert.equal(tasks.length, 1);
-  assert.equal(tasks[0].overflow, false, '150 appearances must not overflow the fixed comparison input');
   let matches = 0;
   const matching = await runParallelAssetMatching({ invocation: { episodeCandidateResults: results,
     sourceFingerprint: document.sourceFingerprint, inputFingerprint: 'input', rules: { fingerprint: 'rules' } },
   document, runTurn: async (input) => {
+    if (input.phase === 'association_coverage') return coverageAnswerFixture(input);
     matches++;
-    assert.equal(input.narrativeEvents.length, 30);
-    assert.ok(input.narrativeEvents.every((event, index) => event.evidenceIds.some((id) =>
+    const part = input.cases[0];
+    assert.equal(part.narrativeEvents.length, 30);
+    assert.ok(part.narrativeEvents.every((event, index) => event.evidenceIds.some((id) =>
       input.texts[input.evidence[id].textId] === candidates[index].keyEvidence[0].text)));
-    return { operations: [{ ...operation, inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint }] };
+    return resolutionAnswerFixture(input, () => ({ operations: [{ ...operation, inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint }] }));
   } });
   assert.equal(matches, 1);
   assert.equal(matching.metrics.pendingCount, 0);
   const data = buildNarrativeInput(document, results, [operation]);
-  assert.equal(data.forms[0].evidenceIds.length, 30);
+  assert.equal(data.forms[0].evidenceIds.length, 150, 'importance retains direct evidence from every occurrence');
   assert.equal(data.events.length, 150);
   const assessedEvents = new Set();
   let distantEventsCompared = false;
   let assessments = 0;
-  const assessed = await assessNarrativeEntity({ ...data, evidence: [...data.evidence.values()],
+  const assessed = await assessNarrativeForms({ ...data, evidence: [...data.evidence.values()],
     sourceFingerprint: document.sourceFingerprint, entityId: 'C-1', runTurn: async (input) => {
       assessments++;
       input.events.forEach((event) => assessedEvents.add(event.eventId));
-      const pair = new Set([...input.directEvents, ...input.events].map((event) => event.eventId));
-      distantEventsCompared ||= pair.has('EVENT-1-0') && pair.has('EVENT-30-4');
+      const comparedEpisodes = new Set(input.events.map(event => event.episodeIndex));
+      distantEventsCompared ||= comparedEpisodes.has(1) && comparedEpisodes.has(30);
       return { assessments: input.forms.map((form) => ({ formId: form.formId, status: 'assessed',
         level: 'general', reason: '原文支持日常行动', tags: [], focus: '', evidenceIds: [form.evidenceIds[0]] })),
       links: [], requestedSceneIds: [] };
@@ -109,7 +111,7 @@ test('matching retains participant-only identity context and excludes name-only 
   const ordinary = { ...event, eventId: 'name-only', participants: [
     { name: '小明', role: '普通行动', evidence: [candidate.occurrenceFacts[4]] }] };
   const wrongSource = { ...event, eventId: 'wrong-source', sourceFingerprint: 'b'.repeat(64) };
-  const input = buildRelatedMatchTasks([candidate], null, 64000, [event, ordinary, wrongSource])[0].input;
+  const input = buildRelatedMatchTasks([candidate], null, [event, ordinary, wrongSource])[0].input;
   assert.deepEqual(input.narrativeEvents.map((item) => item.eventId), ['participant-context']);
   const participant = input.narrativeEvents[0].participants[0];
   assert.equal(input.texts[input.evidence[participant.evidenceIds[0]].textId], candidate.keyEvidence[0].text);

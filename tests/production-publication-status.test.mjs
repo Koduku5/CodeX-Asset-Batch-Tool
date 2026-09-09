@@ -50,13 +50,13 @@ test('monitor verifies the current publication files without completing the hist
 });
 
 test('modern publication never routes monitor continuation through legacy Excel recovery', async () => {
-  assert.equal(deriveScreenplayDeliveryStatus({ run: { lifecycle: 'paused' }, productionPublication: { state: 'published', verified: true } }, true).deliveryFinished, true);
+  assert.equal(deriveScreenplayDeliveryStatus({ run: { lifecycle: 'paused' }, mergeBlocks: [{ status: 'committed' }], productionPublication: { state: 'published', verified: true } }, true).deliveryFinished, true);
   for (const state of ['idle', 'publishing', 'failed']) {
     const derived = deriveScreenplayDeliveryStatus({ run: { lifecycle: 'completed' }, productionPublication: { state, verified: false } }, true);
     assert.equal(derived.deliveryFinished, false);
     assert.equal(derived.completionRecoveryRequired, false);
   }
-  assert.equal(deriveScreenplayDeliveryStatus({ run: { lifecycle: 'paused' } }, true).completionRecoveryRequired, true);
+  assert.equal(deriveScreenplayDeliveryStatus({ run: { lifecycle: 'paused' }, mergeBlocks: [{ status: 'committed' }] }, true).completionRecoveryRequired, true);
   const server = await createServer({ configFile: false, appType: 'custom', logLevel: 'silent', root: resolve('.'), resolve: { alias: { '@': resolve('src/ui') } }, server: { middlewareMode: true, watch: null } });
   try {
     const { useScreenplayPipelineActions } = await server.ssrLoadModule('/src/ui/features/workbench/use-screenplay-pipeline-actions.ts');

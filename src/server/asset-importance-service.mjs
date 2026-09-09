@@ -70,7 +70,8 @@ export async function readAssetImportance(projectRoot, { level, status, sort = '
 }
 
 
-export async function retryAssetImportance({ project, document, runTurn, assertActive, commit = (operation) => operation() }) {
+export async function retryAssetImportance({ project, document, runTurn, assertActive, sharedAssetsRoot,
+  commit = (operation) => operation() }) {
   const chain = await new MergePartitionStore(project.projectRoot).readCommittedChain();
   const partition = chain.at(-1);
   if (!partition) fail('IMPORTANCE_MERGE_REQUIRED', '请先完成跨集归并');
@@ -82,7 +83,7 @@ export async function retryAssetImportance({ project, document, runTurn, assertA
     reviewReasons: group.identity?.decision === 'pending' ? ['identity'] : [] }));
   const catalog = await runProjectNarrative({ projectRoot: project.projectRoot, document,
     candidateResults: await readEpisodeCandidateResults(project.projectRoot, document), operations,
-    runTurn, assertActive, retryFailed: true, publish: false });
+    runTurn, assertActive, sharedAssetsRoot, retryFailed: true, publish: false });
   const [formal, seal] = await Promise.all([
     readCurrentFormalAssets(project.projectRoot), new IdentitySealStore(project.projectRoot).readCurrent()
   ]);

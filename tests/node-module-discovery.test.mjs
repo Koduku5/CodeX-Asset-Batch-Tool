@@ -52,8 +52,6 @@ test('automatic Node syntax discovery covers every source module', async () => {
   assert.equal(new Set(discovered).size, discovered.length, 'module discovery must not duplicate paths');
   for (const required of [
     'engine/scripts/lib/image-revision/receipt-contracts.mjs',
-    'src/server/codex-agent/asset-engine-resolver-client.mjs',
-    'src/server/codex-agent/asset-engine-version.mjs',
     'src/server/gallery/index-cache.mjs',
     'src/server/storage/atomic-json-file.mjs',
     'src/ui/features/prompt-studio/templates/template-drafts.mjs',
@@ -69,7 +67,7 @@ test('the full check uses automatic Node and Python module discovery', async () 
   assert.match(packageJson.scripts.check, /npm run check:node-syntax/u);
   assert.equal(
     packageJson.scripts['check:engine-python'],
-    'powershell -NoProfile -ExecutionPolicy Bypass -File engine/scripts/commands/python.ps1 -I -m compileall -q -f engine/scripts engine/asset_evidence_compiler'
+    'powershell -NoProfile -ExecutionPolicy Bypass -File engine/scripts/commands/python.ps1 -I -m compileall -q -f engine/scripts'
   );
   assert.equal(
     packageJson.scripts['check:python-dependencies'],

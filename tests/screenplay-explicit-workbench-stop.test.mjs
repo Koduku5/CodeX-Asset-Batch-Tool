@@ -26,7 +26,7 @@ const controller = overrides => ({
  projectId: 'p', notify: () => {}, onProjectRefresh: async () => {}, status: null, review: null,
  setStatus: () => {}, setLoading: () => {}, scheduling: false, setScheduling: () => {}, setStageBusy: () => {}, reviewApproved: false,
  stageComplete: id => id === 'split', selectionRequest: () => ({}), selectionIsCurrent: () => true,
- refreshStatus: async () => committed, loadReview: async () => ({ unresolvedCases: [] }), cases: [], lifecycle: 'prepared',
+ refreshStatus: async () => committed, loadReview: async () => ({ unresolvedCases: [] }), cases: [], mergeBlocks: [], lifecycle: 'prepared',
  openProductionWorkbench: () => calls.push('workbench'), ...overrides,
 });
 
@@ -103,4 +103,16 @@ test('split and extraction cards invoke their current stage operations; later ca
   await useScreenplayPipelineActions(controller()).activateStage(stage);
   assert.deepEqual(calls, ['workbench']);
  }
+});
+
+test('explicit retry action resumes once and still stops at the workbench without a second confirmation', async (t) => {
+ const priorWindow = globalThis.window;
+ t.after(() => { if (priorWindow === undefined) delete globalThis.window; else globalThis.window = priorWindow; });
+ const blocked = controller({ mergeBlocks: [{ blockId: 'block-001', status: 'blocked', canRetry: true, attemptRevision: 'a'.repeat(64) }] });
+ let confirmations = 0;
+ globalThis.window = { confirm: () => { confirmations++; return false; } };
+ calls.length = 0;
+ await useScreenplayPipelineActions(blocked).activateStage('analysis');
+ assert.deepEqual(calls, ['retryScreenplayMerge', 'startScreenplayPipeline', 'scheduleScreenplayPipeline', 'workbench']);
+ assert.equal(confirmations, 0);
 });

@@ -32,7 +32,7 @@ export function useProductionReview(projectId: string | null, open: boolean) {
         // Opening the workbench prepares its editable draft, without confirming
         // any identity or starting world/production generation.
         const response = await fetch(`${base}/screenplay-pipeline/review`, {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+          method: "POST",
         })
         const body = await response.json()
         if (!response.ok) throw new Error(body.error?.message ?? body.message ?? "准备核对资料失败，请刷新重试")

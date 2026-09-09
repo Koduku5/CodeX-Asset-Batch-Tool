@@ -1,4 +1,5 @@
 import { ScreenplayPipelineError } from './contracts.mjs';
+import { createMatchingFailureGate } from './matching-retries.mjs';
 
 export const productionNoteOutcomeUnknown = (uncertainDispatch, cause = null) => {
   const error = new ScreenplayPipelineError(
@@ -17,6 +18,8 @@ export const productionNoteOutcomeUnknown = (uncertainDispatch, cause = null) =>
 };
 
 export const runProductionNoteWorkers = async ({ workerCount, workUnits, runUnit }) => {
+  const gate = createMatchingFailureGate();
+  for (const unit of workUnits) if (unit.retrying) gate.failed(unit.assetId);
   let cursor = 0;
   let fenceError = null;
   const failures = [];
@@ -25,15 +28,30 @@ export const runProductionNoteWorkers = async ({ workerCount, workUnits, runUnit
       const index = cursor;
       cursor += 1;
       if (index >= workUnits.length) return;
+      let blockedByPeer = false;
+      const enter = async key => {
+        try { await gate.enter(key); }
+        catch (error) {
+          blockedByPeer = true;
+          throw new ScreenplayPipelineError('PRODUCTION_NOTE_PEER_BLOCKED',
+            '其他制作说明任务尚未解决，当前项保持排队', error);
+        }
+      };
       try {
-        await runUnit(workUnits[index], index);
+        const key = workUnits[index].assetId;
+        await enter(key);
+        await runUnit(workUnits[index], index, { failed: () => gate.failed(key), assertCanStart: () => enter(key) });
+        gate.recovered(key);
       } catch (error) {
+        if (blockedByPeer) return;
+        gate.stop(error);
         if (['SCREENPLAY_RUN_CANCELLED', 'SCREENPLAY_RUN_PAUSED', 'SCREENPLAY_RUN_FENCE_RETIRED']
           .includes(error?.code)) {
           fenceError = error;
           return;
         }
         failures.push({ assetId: workUnits[index].assetId, error });
+        return;
       }
     }
   });

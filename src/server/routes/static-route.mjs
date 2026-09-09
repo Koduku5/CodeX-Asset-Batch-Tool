@@ -4,7 +4,7 @@ export function createStaticRouteHandler(context) {
     API_IMAGE_SIZES,
     HttpError,
     MAX_BATCH_BODY_BYTES,
-    PendingAssetServiceError,
+
     PipelineTaskRunnerError,
     canvasHttpError,
     cleanString,

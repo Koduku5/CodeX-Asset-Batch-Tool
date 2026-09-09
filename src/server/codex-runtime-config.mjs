@@ -8,10 +8,10 @@ const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
 const REASONING_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
 const REASONING_EFFORT_SET = new Set(REASONING_EFFORTS);
 const SETTINGS_VERSION = 2;
-const DEFAULT_ANALYSIS_CONCURRENCY = 3;
+export const DEFAULT_ANALYSIS_CONCURRENCY = 3;
 const MAX_SETTINGS_BYTES = 4096;
 
-export const CODEX_MODEL_CHOICES = Object.freeze(['gpt-5.6-sol', 'gpt-5.6-terra']);
+export const CODEX_MODEL_CHOICES = Object.freeze(['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra']);
 export const CODEX_REASONING_EFFORT_CHOICES = REASONING_EFFORTS;
 export const CODEX_ANALYSIS_CONCURRENCY_RANGE = Object.freeze({ minimum: 1, maximum: 12 });
 

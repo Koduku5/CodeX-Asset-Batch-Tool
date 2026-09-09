@@ -3,11 +3,6 @@ import { isAbsolute } from 'node:path';
 import { ACTION_SPECS } from './action-specs.mjs';
 
 const PROJECT_ID_PATTERN = /^(?=.{1,64}$)[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/u;
-const WORKBOOK_ASSET_TYPES = Object.freeze([
-  'characters', 'creatures', 'extras', 'scenes', 'props'
-]);
-const WORKBOOK_ASSET_TYPE_SET = new Set(WORKBOOK_ASSET_TYPES);
-
 export const ACTIVE_STATUSES = new Set(['queued', 'running', 'pausing']);
 export const DEFAULT_MAX_LOG_CHARACTERS = 16 * 1024;
 export const DEFAULT_MAX_RETAINED_TASKS = 256;
@@ -57,41 +52,13 @@ export const assertStartInput = (value) => {
     throw new PipelineTaskRunnerError('INVALID_TASK_REQUEST', '任务请求必须是对象');
   }
   const unexpected = Object.keys(value).filter((key) => ![
-    'projectId', 'action', 'workbookEpisodeStart', 'workbookEpisodeEnd', 'workbookAssetTypes'
+    'projectId', 'action'
   ].includes(key));
   if (unexpected.length) {
     throw new PipelineTaskRunnerError('TASK_INPUT_NOT_ALLOWED', '任务请求包含不允许的字段');
   }
   const action = assertAction(value.action);
-  const workbookEpisodeStart = value.workbookEpisodeStart ?? null;
-  const workbookEpisodeEnd = value.workbookEpisodeEnd ?? null;
-  const workbookAssetTypes = value.workbookAssetTypes ?? [];
-  if (!Array.isArray(workbookAssetTypes)
-    || workbookAssetTypes.some((item) => !WORKBOOK_ASSET_TYPE_SET.has(item))
-    || new Set(workbookAssetTypes).size !== workbookAssetTypes.length) {
-    throw new PipelineTaskRunnerError('INVALID_WORKBOOK_SCOPE', '局部资产表类型范围无效');
-  }
-  if (action === 'build-scoped-workbook') {
-    if (!Number.isInteger(workbookEpisodeStart)
-      || !Number.isInteger(workbookEpisodeEnd)
-      || workbookEpisodeStart < 1
-      || workbookEpisodeEnd > 10000
-      || workbookEpisodeStart > workbookEpisodeEnd
-      || !workbookAssetTypes.length) {
-      throw new PipelineTaskRunnerError('INVALID_WORKBOOK_SCOPE', '局部资产表集数或类型范围无效');
-    }
-  } else if (workbookEpisodeStart !== null
-    || workbookEpisodeEnd !== null
-    || workbookAssetTypes.length) {
-    throw new PipelineTaskRunnerError('TASK_INPUT_NOT_ALLOWED', '只有局部资产表任务可以指定筛选范围');
-  }
-  return {
-    projectId: assertProjectId(value.projectId),
-    action,
-    workbookEpisodeStart,
-    workbookEpisodeEnd,
-    workbookAssetTypes: Object.freeze([...workbookAssetTypes])
-  };
+  return { projectId: assertProjectId(value.projectId), action };
 };
 
 export const boundedInteger = (value, fallback, minimum, maximum, label) => {
@@ -104,7 +71,7 @@ export const boundedInteger = (value, fallback, minimum, maximum, label) => {
 
 const SAFE_ENVIRONMENT_KEYS = Object.freeze([
   'ALLUSERSPROFILE', 'APPDATA', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH',
-  'KA_ASSET_CACHE_FIRST_PROMPT', 'KA_ASSET_ENGINE_VERSION', 'LOCALAPPDATA',
+  'LOCALAPPDATA',
   'KA_NODE_MODULES', 'KA_NODE_RUNTIME', 'KA_PYTHON_RUNTIME',
   'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE',
   'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'SYSTEMDRIVE', 'SYSTEMROOT',

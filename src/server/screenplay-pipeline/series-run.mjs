@@ -7,6 +7,7 @@ import { screenplayPipelinePaths, fail } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { packCandidateEvidence } from './key-evidence.mjs';
 import { runParallelAssetMatching } from './parallel-asset-matching.mjs';
+import { readScreenplayAgentPrompt } from './agent-prompt-resource.mjs';
 import { runProjectNarrative } from './narrative-project.mjs';
 import { readScreenplayPipelineState } from './state-store.mjs';
 import { MergePartitionStore } from './first-merge-partition-store.mjs';
@@ -20,6 +21,17 @@ const rootFor = (project) => join(dirname(screenplayPipelinePaths(project.projec
 const readOptional = async (path) => {
   try { return await readBoundedImmutableJson(path, { errorCode: 'ASSET_MATCHING_STATE_INVALID', label: '资产匹配记录' }); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+};
+
+export const readMergeAnalysisProgress = async (project, document, run) => {
+  const progress = await readOptional(join(rootFor(project), 'progress.json'));
+  if (!progress || progress.sourceFingerprint !== document.sourceFingerprint
+    || jsonSha256(progress.runFence) !== jsonSha256(run?.runFence)
+    || !['matching', 'importance'].includes(progress.phase)
+    || !['running', 'completed', 'failed'].includes(progress.state)
+    || !['completedForms', 'totalForms', 'requests'].every(key => Number.isSafeInteger(progress[key]) && progress[key] >= 0)
+    || progress.completedForms > progress.totalForms) return null;
+  return { ...progress, state: ['cancelled', 'paused', 'pausing'].includes(run.lifecycle) ? run.lifecycle : progress.state };
 };
 
 export const readSeriesChoices = async (project) => {
@@ -108,22 +120,40 @@ export const freezeSeriesRun = async (workspace, project, sourceFingerprint) => 
   return readOptional(path);
 };
 
-export const executeParallelMerge = async ({ workspace, project, invocation, control, runTurn }) => {
+export const executeParallelMerge = async ({ workspace, project, invocation, control, runTurn, maximumConcurrentTasks = 12, runtimeConfig = null }) => {
   const { document } = await readScreenplayPipelineState(project.projectRoot, project.projectId);
   const frozen = await freezeSeriesRun(workspace, project, document.sourceFingerprint);
   const root = rootFor(project);
   const checkpointRoot = join(root, 'decisions');
   await mkdir(checkpointRoot, { recursive: true });
-  const result = await runParallelAssetMatching({ invocation, control, runTurn,
+  const commit = control?.commit ?? (async operation => { await control?.assertCanStart?.(); return operation(); });
+  let progress = { phase: 'matching', state: 'running', completedForms: 0, totalForms: 0, requests: 0,
+    sourceFingerprint: document.sourceFingerprint, runFence: invocation.runFence, startedAt: new Date().toISOString() };
+  const report = async update => {
+    progress = { ...progress, ...update, updatedAt: new Date().toISOString() };
+    await commit(() => writeJsonFileAtomic(join(root, 'progress.json'), progress));
+  };
+  await report({});
+  const result = await runParallelAssetMatching({ invocation, control, runTurn, maximumConcurrentTasks,
     prompt: invocation.prompt,
+    runtimeConfig,
+    coveragePrompt: await readScreenplayAgentPrompt({ sharedAssetsRoot: workspace.sharedAssetsRoot, task: 'association_coverage' }),
     snapshot: frozen.snapshot, document,
     readCheckpoint: (key) => readOptional(join(checkpointRoot, `${key}.json`)),
-    writeCheckpoint: (key, result) => writeJsonFileAtomic(join(checkpointRoot, `${key}.json`), result)
+    writeCheckpoint: (key, result) => commit(() => writeJsonFileAtomic(join(checkpointRoot, `${key}.json`), result))
   });
   await writeJsonFileAtomic(join(root, 'metrics.json'), result.metrics);
-  await runProjectNarrative({ projectRoot: project.projectRoot, document,
-    candidateResults: invocation.episodeCandidateResults, operations: result.operations,
-    runTurn: (input) => runTurn(input, control), assertActive: () => control?.assertCanStart?.() });
+  await report({ phase: 'importance', totalForms: result.operations.length, startedAt: new Date().toISOString() });
+  try {
+    await runProjectNarrative({ projectRoot: project.projectRoot, document, sharedAssetsRoot: workspace.sharedAssetsRoot,
+      candidateResults: invocation.episodeCandidateResults, operations: result.operations, onProgress: report, commit,
+      control: { ...control, inputFingerprint: invocation.inputFingerprint, runFence: invocation.runFence }, runtimeConfig, maximumConcurrentTasks,
+      runTurn: (input, taskControl = control) => runTurn({ ...input, runtimeConfig }, taskControl), assertActive: () => control?.assertCanStart?.() });
+    await report({ state: 'completed', completedForms: result.operations.length });
+  } catch (error) {
+    await report({ state: 'failed' }).catch(() => {});
+    throw error;
+  }
   return { operations: result.operations };
 };
 

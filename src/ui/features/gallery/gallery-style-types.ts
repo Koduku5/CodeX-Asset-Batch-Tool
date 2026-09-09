@@ -12,6 +12,7 @@ export type GalleryStyle = {
   readonly imageAssetId?: string
   readonly currentImageId: string | null
   readonly coverImageId?: string | null
+  readonly images?: readonly { readonly imageId: string }[]
   readonly creationSource?: GalleryStyleSource
   readonly firstFormalBinding?: { readonly projectId: string; readonly seasonNumber: number | null; readonly assetId: string; readonly assetType: GalleryAssetType } | null
   readonly sourceReference?: GalleryImageSource | null

@@ -1,4 +1,7 @@
-import { ACTOR_CANDIDATE_PROMPT } from './screenplay-pipeline/actor-classification.mjs';
+import { createHash } from 'node:crypto';
+import { recoverMatchingExecution } from './screenplay-pipeline/matching-recovery.mjs';
+import { recoverNarrativeExecution } from './screenplay-pipeline/narrative-recovery.mjs';
+import { cancellationIsPending, screenplayCancellation } from './screenplay-pipeline/cancellation-status.mjs';
 import { readProductionPublicationStatus } from './production-publication-status.mjs';
 import { assertLegacyProductionEntryAllowed } from './screenplay-pipeline/legacy-production-entry-guard.mjs';
 import {
@@ -7,11 +10,13 @@ import {
 } from './software-workspace/contracts.mjs';
 import { fail } from './screenplay-pipeline/contracts.mjs';
 import { retryAssetImportance } from './asset-importance-service.mjs';
-import { retryEngineImportance } from './engine-importance-retry.mjs';
+import { retiredScreenplayActionError } from './retired-screenplay-action.mjs';
 import { readNarrativeCatalog } from './screenplay-pipeline/narrative-project.mjs';
 import { join } from 'node:path';
 import { executeParallelMerge, publishSeriesSeal, preflightSeriesSeal, refreshSeriesReviewSnapshot, withSeriesSeal } from './screenplay-pipeline/series-run.mjs';
 import { readScreenplayAgentPrompt } from './screenplay-pipeline/agent-prompt-resource.mjs';
+import { createBlockedMergeRetry } from './screenplay-pipeline/merge-retry-request.mjs';
+import { requestEpisodeRetry, applyEpisodeDisposition } from './screenplay-pipeline/episode-retry-request.mjs';
 import { extractScreenplayDocxText } from './screenplay-pipeline/docx-text-extractor.mjs';
 import { episodeOperationIdIsValid } from './screenplay-pipeline/episode-extraction-contracts.mjs';
 import { readMergeBlocks } from './screenplay-pipeline/first-merge-block-state.mjs';
@@ -21,10 +26,7 @@ import {
   createMergeBlockRunner
 } from './screenplay-pipeline/merge-block-runner.mjs';
 import {
-  readEpisodeExtractionState,
-  transitionEpisodeDisposition,
-  withEpisodeExtractionClaim,
-  writeEpisodeExtractionState
+  readEpisodeExtractionStates
 } from './screenplay-pipeline/episode-extraction-state.mjs';
 import { prepareScreenplaySource } from './screenplay-pipeline/source-document.mjs';
 import { readScreenplayPipelineState } from './screenplay-pipeline/state-store.mjs';
@@ -42,7 +44,8 @@ import {
   pauseScreenplayRun,
   recordScreenplayCancelInterruptions,
   recoverDeadScreenplayCalls,
-  requestScreenplayCancel
+  requestScreenplayCancel,
+  readScreenplayRun
 } from './screenplay-pipeline/run-control.mjs';
 import { generateWorldOverview } from './screenplay-pipeline/world-overview-service.mjs';
 import {
@@ -85,15 +88,15 @@ const activeAdmittedWorkFor = (workspace) => {
 
 export const createScreenplayPipelineSupervisor = ({
   workspace,
-  mergeProtocolVersion = 2,
   clock = () => new Date(),
   extractDocxText = extractScreenplayDocxText,
   runEpisodeSession = null,
-  runCategoryTurn = null,
-  reconcileCategoryTurn = null,
+  readProcessingSpeed = null,
+  readRuntimeConfig = null,
   reconcileExcelCompletion = null,
   interruptProjectTurns = async () => [],
   runMergeTurn = null,
+  reconcileMergeTurn = null,
   mergeMaybeFault = null,
   partitionMaybeFault = null,
   reviewMaybeFault = null,
@@ -112,6 +115,7 @@ export const createScreenplayPipelineSupervisor = ({
     throw new TypeError('workspace must provide project creation, lookup, and run start');
   }
   if (typeof clock !== 'function') throw new TypeError('clock must be a function');
+  if (readProcessingSpeed !== null && typeof readProcessingSpeed !== 'function') throw new TypeError('readProcessingSpeed must be a function');
   if (typeof extractDocxText !== 'function') throw new TypeError('extractDocxText must be a function');
   if (typeof interruptProjectTurns !== 'function') {
     throw new TypeError('interruptProjectTurns must be a function');
@@ -124,45 +128,39 @@ export const createScreenplayPipelineSupervisor = ({
     prompt: await readScreenplayAgentPrompt({
       sharedAssetsRoot: workspace.sharedAssetsRoot,
       ...resource
-    }) + (resource.task === 'candidate' && invocation.outputSchema?.properties?.entities
-      && invocation.outputSchema?.properties?.narrativeEvents
-      ? '\n同时返回 narrativeEvents：记录改变行动、目标、信息或关系的剧情事件，包括铺垫、揭露、转折、结果和情感关键点。summary 简述事件，participants 的 entityIndex 引用本次 entities 的 1-based 位置并说明作用，evidence 逐字引用原文并标 sceneIndex。没有新增资产的后果事件仍记录，participants 可以为空。保留有明确剧情作用的普通对象供剧情重要性评估。每条事件必须有准确原文；事件依据不限于外观信息。' : '')
-      + (resource.task === 'candidate' && invocation.outputSchema?.properties?.entities
-        && invocation.schemaId?.endsWith('/v8')
-        ? '\n本次仅提取资产，不承担剧情事件提取或全季重要性评估。visualForms.occurrenceFacts 逐次记录该视觉在本集实际出场的连续原文及场次，重复出场也必须保留；evidence 另存少量身份与视觉关键证据。普通对象不能仅因本集尚未显示重要性就排除，保留明确可见且有独立指称或实际行动作用的候选，制作资格在后续判断。' : '')
-      + (resource.task === 'candidate' && invocation.outputSchema?.properties?.entities
-        && ['characters', 'extras'].includes(invocation.category)
-        ? `\n${ACTOR_CANDIDATE_PROMPT}` : '')
+    })
   });
-  const promptedCategoryTurn = runCategoryTurn === null ? null : async (invocation) => (
-    runCategoryTurn(await withAgentPrompt(invocation, {
-      task: 'candidate',
-      category: invocation.category
-    }))
-  );
-  const promptedEpisodeSession = runEpisodeSession === null ? null : async (invocation) => (
-    runEpisodeSession(Object.freeze({
-      ...invocation,
-      runCategoryTurns: (sessionRunCategoryTurn) => invocation.runCategoryTurns(
-        async (categoryInvocation) => sessionRunCategoryTurn(await withAgentPrompt(
-          categoryInvocation,
-          { task: 'candidate', category: categoryInvocation.category }
-        ))
-      )
-    }))
-  );
+  const promptedEpisodeSession = runEpisodeSession === null ? null : async (invocation) => {
+    const tasks = await Promise.all(invocation.tasks.map(task => withAgentPrompt(task,
+      { task: 'candidate', category: task.category })));
+    const input = await withAgentPrompt({ ...invocation, tasks }, { task: 'episode_parent' });
+    const result = await runEpisodeSession(input);
+    return { ...result, results: result.results.map(response => ({ ...response,
+      promptSha256: createHash('sha256').update(tasks.find(task => task.category === response.category).prompt, 'utf8').digest('hex') })) };
+  };
   const promptedMergeTurn = runMergeTurn === null ? null : async (invocation, control) => {
-    if (invocation.rules.version === 'screenplay-parallel-entity-visual-v2') {
-      return executeParallelMerge({ workspace, project: await workspace.getProject(control.projectId),
-        invocation: await withAgentPrompt(invocation, { task: 'entity_visual_merge' }), control, runTurn: runMergeTurn });
-    }
-    return runMergeTurn(await withAgentPrompt(invocation, { task: 'merge' }), control);
+    const runtimeConfig = readRuntimeConfig ? await readRuntimeConfig() : null;
+    return executeParallelMerge({ workspace, project: await workspace.getProject(control.projectId),
+      runtimeConfig,
+      maximumConcurrentTasks: runtimeConfig?.analysisConcurrency ?? (readProcessingSpeed === null ? 12 : await readProcessingSpeed()),
+      invocation: await withAgentPrompt(invocation, { task: 'entity_visual_merge' }), control, runTurn: runMergeTurn });
   };
   const readWorldPrompt = () => readScreenplayAgentPrompt({
     sharedAssetsRoot: workspace.sharedAssetsRoot,
     task: 'world'
   });
   const activeExtractions = activeExtractionsFor(workspace);
+  const applyProcessingSpeed = async (projectId, operationId) => {
+    if (readProcessingSpeed === null) return;
+    const limit = await readProcessingSpeed();
+    const projects = projectId === null
+      ? (await readScreenplaySchedulerStatus(workspace.workspaceRoot)).projects.map(project => project.projectId)
+      : [projectId];
+    for (const id of projects) await configureEpisodeTicketLimit(workspace.workspaceRoot, {
+      projectId: id, limit,
+      operationId: `speed-${createHash('sha256').update(JSON.stringify([operationId, id, limit])).digest('hex')}`
+    });
+  };
   const activeAdmittedWork = activeAdmittedWorkFor(workspace);
   const trackAdmittedWork = (projectId, promise) => {
     const projectWork = activeAdmittedWork.get(projectId) ?? new Set();
@@ -185,13 +183,14 @@ export const createScreenplayPipelineSupervisor = ({
     readPublicStatus
   } = createScreenplayProjectSession({
     workspace,
-    mergeProtocolVersion,
     clock,
     extractDocxText,
     partitionMaybeFault
   });
   const runMergeBlock = createMergeBlockRunner({
     runMergeTurn: promptedMergeTurn,
+    recoverMatchingTurn: async args => await recoverMatchingExecution({ ...args, reconcileTurn: reconcileMergeTurn })
+      || await recoverNarrativeExecution({ ...args, reconcileTurn: reconcileMergeTurn }),
     partitionMaybeFault,
     ...(mergeMaybeFault ? { mergeMaybeFault } : {})
   });
@@ -206,8 +205,6 @@ export const createScreenplayPipelineSupervisor = ({
     withFrozenProjectSource,
     prepareCapacityWaitAuthorization,
     promptedEpisodeSession,
-    promptedCategoryTurn,
-    reconcileCategoryTurn,
     runMergeBlock,
     partitionMaybeFault
   });
@@ -239,13 +236,11 @@ export const createScreenplayPipelineSupervisor = ({
       if (typeof operationId !== 'string' || !operationId) throw new TypeError('operationId is required');
       const project = await workspace.getProject(projectId);
       if ((await readNarrativeCatalog(project.projectRoot))?.engineRunId) {
-        return trackAdmittedWork(projectId, workspace.startScreenplayRun(projectId, () => retryEngineImportance({
-          project, softwareScriptsRoot: join(workspace.engineRoot, 'scripts'),
-          runTurn: (input) => runMergeTurn(input, { projectId, operationId })
-        })));
+        throw retiredScreenplayActionError();
       }
       return admittedStageController.runAdmittedWork({ projectId, operationId, kind: 'importance', key: 'narrative-retry' },
         async (controls) => retryAssetImportance({ project: await workspace.getProject(projectId), document: controls.document,
+          sharedAssetsRoot: workspace.sharedAssetsRoot,
           runTurn: (input) => runMergeTurn(input, { projectId, operationId,
             assertCanStart: controls.authorizeNewWork, recordInvocationIdentity: controls.recordInvocationIdentity }),
           assertActive: controls.authorizeCompletion, commit: controls.commit
@@ -289,7 +284,9 @@ export const createScreenplayPipelineSupervisor = ({
         readScreenplaySchedulerActivity(workspace.workspaceRoot, projectId),
         readProductionPublicationStatus(project, { workspaceRoot: workspace.workspaceRoot })
       ]);
-      return Object.freeze({ ...status, schedulerActive: scheduler.active, productionPublication });
+      return Object.freeze({ ...status, schedulerActive: scheduler.active,
+        ...(status.run?.lifecycle === 'running' && schedulerCoordinator.queuedFor(projectId) ? { schedulerQueued: true } : {}),
+        productionPublication });
     },
 
     async configureEpisodeTickets({ projectId, limit, operationId } = {}) {
@@ -313,6 +310,7 @@ export const createScreenplayPipelineSupervisor = ({
     assertWritable: admittedStageController.assertWritable,
 
     async runScheduler({ projectId = null, operationId } = {}) {
+      await applyProcessingSpeed(projectId, operationId);
       return schedulerCoordinator.run({ projectId, operationId });
     },
 
@@ -342,9 +340,15 @@ export const createScreenplayPipelineSupervisor = ({
       });
     },
 
+    retryBlockedMerge: createBlockedMergeRetry({ withFrozenProjectSource }),
+
     async cancel({ projectId, operationId } = {}) {
       return withFrozenProjectSource(projectId, async ({ project, document }) => {
         const blocks = await readMergeBlocks(project.projectRoot, document);
+        const previous = screenplayCancellation(await readScreenplayRun(project.projectRoot, document, blocks));
+        if (previous) operationId = previous.operationId;
+        const episodeSessions = (await readEpisodeExtractionStates(project.projectRoot, document))
+          .filter(state => state.protocolVersion === 4 && state.status !== 'succeeded').map(state => state.session);
         let cancellation = await requestScreenplayCancel(
           project.projectRoot,
           document,
@@ -352,14 +356,12 @@ export const createScreenplayPipelineSupervisor = ({
           operationId,
           { releaseRetiredLeases: false }
         );
-        const interruptionFinal = cancellation.interruptions.length > 0
-          && cancellation.interruptions.every(({ status }) => (
-            ['terminal_reconciled', 'interrupt_requested_before_identity'].includes(status)
-          ));
+        const interruptionFinal = !cancellationIsPending({ ...cancellation, episodeSessions });
         const interruptions = interruptionFinal
           ? cancellation.interruptions
           : await interruptProjectTurns(Object.freeze({
               projectId,
+              episodeSessions,
               previousInterruptions: cancellation.interruptions,
               retiredCalls: cancellation.retiredCalls.map(({
                 leaseToken: _leaseToken, ...call
@@ -380,6 +382,7 @@ export const createScreenplayPipelineSupervisor = ({
         }
         return Object.freeze({
           run: cancellation.run,
+          cancellationPending: cancellationIsPending({ ...cancellation, episodeSessions }),
           interruptions: structuredClone(cancellation.interruptions)
         });
       });
@@ -399,6 +402,7 @@ export const createScreenplayPipelineSupervisor = ({
 
     async extractEpisode({ projectId, episodeIndex, operationId } = {}) {
       await admitScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
+      await applyProcessingSpeed(projectId, operationId);
       const authorizeWait = await prepareCapacityWaitAuthorization(projectId);
       return withScreenplayPoolCapacity(workspace.workspaceRoot, {
         pool: 'episode', projectId, operationId, authorizeWait
@@ -411,6 +415,7 @@ export const createScreenplayPipelineSupervisor = ({
 
     async recoverEpisode({ projectId, episodeIndex, operationId } = {}) {
       await admitScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
+      await applyProcessingSpeed(projectId, operationId);
       const authorizeWait = await prepareCapacityWaitAuthorization(projectId);
       return withScreenplayPoolCapacity(workspace.workspaceRoot, {
         pool: 'episode', projectId, operationId, authorizeWait
@@ -427,26 +432,22 @@ export const createScreenplayPipelineSupervisor = ({
       if (!episodeOperationIdIsValid(operationId)) {
         fail('INVALID_OPERATION_ID', 'operationId 格式无效');
       }
-      if (!['cancel', 'continue_with_successful_episodes'].includes(disposition)) {
-        fail('INVALID_EPISODE_DISPOSITION', '剧集失败处置必须明确为取消或只使用成功剧集继续');
+      if (!['cancel', 'retry'].includes(disposition)) {
+        fail('INVALID_EPISODE_DISPOSITION', '剧集失败处置必须明确为继续重试或取消');
       }
       const result = await withFrozenProjectSource(projectId, async ({ project, document }) => {
         const blocks = await readMergeBlocks(project.projectRoot, document);
         await assertScreenplayRunWritable(project.projectRoot, document, blocks);
-        return withEpisodeExtractionClaim(
-          project.projectRoot,
-          episodeIndex,
-          operationId,
-          async () => {
-            const state = await readEpisodeExtractionState(project.projectRoot, episodeIndex, document);
-            if (!state) fail('EPISODE_FAILURE_NOT_FOUND', '该剧集没有可处置的失败状态');
-            const resolved = transitionEpisodeDisposition(state, { operationId, disposition });
-            return writeEpisodeExtractionState(project.projectRoot, resolved, document);
-          }
-        );
+        return applyEpisodeDisposition({ projectRoot: project.projectRoot, document, episodeIndex, operationId, disposition });
       });
       await schedulerCoordinator.syncMergeReadiness(projectId);
       return result;
+    },
+
+    async retryExtraction({ projectId, operationId } = {}) {
+      return withFrozenProjectSource(projectId, ({ project, document }) => requestEpisodeRetry({
+        projectId, projectRoot: project.projectRoot, document, operationId
+      }));
     },
 
     async mergeFirstBlock({
@@ -493,7 +494,7 @@ export const createScreenplayPipelineSupervisor = ({
         pool: 'world', projectId, operationId, authorizeWait
       }, () => admittedStageController.runAdmittedWork({
         projectId, kind: 'world', key: 'world-overview', operationId
-      }, ({
+      }, async ({
         projectRoot, document, authorizeNewWork, authorizeCompletion, commit,
         recordInvocationIdentity
       }) => (
@@ -503,7 +504,7 @@ export const createScreenplayPipelineSupervisor = ({
             operationId,
             generationTarget,
             readWorldPrompt,
-            worldTargetModel,
+            worldTargetModel: typeof worldTargetModel === 'function' ? await worldTargetModel() : worldTargetModel,
             resolveWorldModelCapability,
             measureWorldInvocation,
             runWorldTurn: typeof runWorldTurn === 'function'

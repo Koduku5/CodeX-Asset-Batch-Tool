@@ -65,7 +65,12 @@ export const createPromptBranchSdkRunner = ({
     const preflightedPages = references.length ? null
       : pendingPages.map((unit) => prepareUnitForRun({ unit, session }));
     await assertRuntimeAvailable();
-    const runtimeOptions = codexThreadRuntimeOptions(await readRuntimeConfig());
+    const runtime = await readRuntimeConfig();
+    const runtimeOptions = codexThreadRuntimeOptions(runtime);
+    const concurrency = runtime.analysisConcurrency ?? pageConcurrency;
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > MAX_CLASSIFICATION_PAGE_CONCURRENCY) {
+      throw new TypeError('处理速度必须在 1–12 之间');
+    }
     const codex = await createCodex();
     const directory = await mkdtemp(join(tmpdir(), 'ka-prompt-fill-'));
     const controller = new AbortController();
@@ -152,7 +157,7 @@ export const createPromptBranchSdkRunner = ({
       };
       // Never roll back while a sibling is still saving a page or consuming an
       // SDK stream. Abort siblings on a fatal error, then drain every worker.
-      const workers = await Promise.allSettled(Array.from({ length: Math.min(pageConcurrency, pageUnits.length) }, worker));
+      const workers = await Promise.allSettled(Array.from({ length: Math.min(concurrency, pageUnits.length) }, worker));
       const failed = workers.find((result) => result.status === 'rejected');
       if (failed) throw controller.signal.reason ?? failed.reason;
       throwIfAborted(controller.signal);

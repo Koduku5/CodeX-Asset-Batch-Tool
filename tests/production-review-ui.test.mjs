@@ -95,6 +95,11 @@ test('review UI renders saved opposing evidence completely without guessing anot
     single.cases[0].draftAssetIds = ['ming'];
     single.cases[0].comparisonUnavailableReason = '缺少已保存对照，请明确选择。';
     const missingHtml = render({ assets, review: single });
+    assert.deepEqual(reviewCaseActions(single, single.cases[0], assets).independent,
+      { type: 'keep_independent', draftAssetIds: ['ming'] }, 'an explicit independent decision does not invent a comparison');
+    const categoryReview = structuredClone(single);
+    categoryReview.cases[0].conflictTypes = ['category'];
+    assert.ok(render({ assets, review: categoryReview }).includes('确认类别为角色'));
     assert.ok(missingHtml.includes('缺少已保存对照，请明确选择。'));
     assert.ok(missingHtml.includes('选择对照条目'));
     assert.ok(missingHtml.includes('保存对照'));

@@ -97,16 +97,19 @@ const validateTransaction = (value) => {
     && value.invocation.threadMode === 'new_thread');
   const priorInvocationsValid = Array.isArray(value?.priorInvocations)
     && value.priorInvocations.length === value.attempt - 1
-    && value.priorInvocations.every((invocation) => exactKeys(invocation, INVOCATION_KEYS)
+    && value.priorInvocations.every((invocation) => invocation === null || (exactKeys(invocation, INVOCATION_KEYS)
       && worldIdentifierIsValid(invocation.threadId)
       && worldIdentifierIsValid(invocation.turnId)
-      && invocation.threadMode === 'new_thread')
-    && new Set(value.priorInvocations.map(({ threadId }) => threadId)).size
-      === value.priorInvocations.length;
-  if (!exactKeys(value, TRANSACTION_KEYS)
-    || value.version !== 1 || value.kind !== 'screenplay-world-overview-dispatch'
-    || !['dispatching', 'running'].includes(value.phase)
-    || !Number.isInteger(value.attempt) || value.attempt < 1 || value.attempt > 3
+      && invocation.threadMode === 'new_thread'))
+    && new Set(value.priorInvocations.filter(Boolean).map(({ threadId }) => threadId)).size
+      === value.priorInvocations.filter(Boolean).length;
+  const latest = value?.version === 2;
+  if (!exactKeys(value, latest ? [...TRANSACTION_KEYS, 'rejection'] : TRANSACTION_KEYS)
+    || ![1, 2].includes(value.version) || value.kind !== 'screenplay-world-overview-dispatch'
+    || !(latest ? ['dispatching', 'running', 'rejected'] : ['dispatching', 'running']).includes(value.phase)
+    || (latest && (value.phase === 'rejected' ? !exactKeys(value.rejection, ['code', 'message'])
+      || !worldIdentifierIsValid(value.rejection.code) || typeof value.rejection.message !== 'string' : value.rejection !== null))
+    || !Number.isInteger(value.attempt) || value.attempt < 1 || value.attempt > 6
     || value.threadMode !== 'new_thread'
     || !worldIdentifierIsValid(value.operationId)
     || !SHA256_PATTERN.test(value.sourceFingerprint ?? '')
@@ -124,8 +127,8 @@ const validateTransaction = (value) => {
     || !priorInvocationsValid
     || !invocationValid
     || (value.invocation !== null
-      && value.priorInvocations.some(({ threadId }) => threadId === value.invocation.threadId))
-    || (value.phase === 'dispatching' && value.invocation !== null)
+      && value.priorInvocations.some(previous => previous?.threadId === value.invocation.threadId))
+    || (['dispatching', 'rejected'].includes(value.phase) && value.invocation !== null)
     || (value.phase === 'running' && value.invocation === null)) {
     fail('WORLD_OVERVIEW_STATE_INVALID', '世界观 dispatch transaction 无效');
   }
@@ -133,7 +136,8 @@ const validateTransaction = (value) => {
 };
 
 const createDispatchTransaction = (request, priorInvocations) => validateTransaction({
-  version: 1,
+  version: 2,
+  rejection: null,
   kind: 'screenplay-world-overview-dispatch',
   phase: 'dispatching',
   attempt: request.attempt,
@@ -377,11 +381,24 @@ export class WorldOverviewStore {
     });
   }
 
+  async recordDispatchRejection(request, rejection) {
+    await this.#ensureStorage();
+    return withWorldOverviewPublication(this.lockPath, async () => {
+      const transaction = await this.#readTransaction();
+      if (!transaction || transaction.phase !== 'dispatching' || !transactionMatches(transaction, request)) {
+        fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '请求拒绝不属于当前未启动的世界观派发');
+      }
+      const rejected = validateTransaction({ ...transaction, version: 2, phase: 'rejected', rejection });
+      await writeJsonFileAtomic(this.transactionPath, rejected);
+      return rejected;
+    });
+  }
+
   async beginRetry(previous, request) {
     await this.#ensureStorage();
     return withWorldOverviewPublication(this.lockPath, async () => {
       const transaction = await this.#readTransaction();
-      if (transaction === null || transaction.phase !== 'running'
+      if (transaction === null || !['running', 'rejected'].includes(transaction.phase)
         || !transactionMatches(transaction, previous)
         || !sameJson(transaction.invocation, previous.invocation)
         || request.attempt !== transaction.attempt + 1
@@ -412,7 +429,8 @@ export class WorldOverviewStore {
         }
         return transaction;
       }
-      if (transaction.priorInvocations.some(({ threadId }) => threadId === invocation.threadId)) {
+      if (transaction.phase === 'rejected') fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '已拒绝的派发不能绑定迟到任务');
+      if (transaction.priorInvocations.some(previous => previous?.threadId === invocation.threadId)) {
         fail('WORLD_OVERVIEW_THREAD_REUSED', '世界观 retry 必须创建新 thread');
       }
       const running = validateTransaction({ ...transaction, phase: 'running', invocation });
@@ -427,7 +445,7 @@ export class WorldOverviewStore {
     await this.#ensureStorage();
     return withWorldOverviewPublication(this.lockPath, async () => {
       const transaction = await this.#readTransaction();
-      if (transaction === null || transaction.phase !== 'running'
+      if (transaction === null || !['running', 'rejected'].includes(transaction.phase)
         || !transactionMatches(transaction, request)
         || !sameJson(transaction.invocation, request.invocation)) {
         fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '世界观可信终态不属于活动 exact invocation');

@@ -10,7 +10,7 @@ import {
   classifyTransientPipelineLockOwner,
   readPipelineLock
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
-import { createImagegenDispatchAttemptId } from './imagegen-orchestrator-ticket.mjs';
+import { randomBytes } from 'node:crypto';
 import { createRevisionSupervisorRecovery } from './gallery/revision-supervisor-recovery.mjs';
 import { createRevisionSupervisorSnapshotRunner } from './gallery/revision-supervisor-snapshot.mjs';
 import {
@@ -207,7 +207,7 @@ export function createGalleryRevisionSupervisor({
           resume = current.status === 'active';
           const record = store.batches[batch];
           const dispatchedAt = now();
-          const dispatchAttemptId = createImagegenDispatchAttemptId();
+          const dispatchAttemptId = randomBytes(16).toString('hex');
           record.dispatchAttempts += 1;
           record.dispatchedAt = iso(dispatchedAt);
           record.dispatchExpiresAt = new Date(dispatchedAt.getTime() + dispatchLeaseMs).toISOString();
@@ -234,57 +234,11 @@ export function createGalleryRevisionSupervisor({
   const beginAdmittedDispatch = async (input) => withDerivationClaimAdmission(
     await resolveRoot(requireProjectId(input.projectId)), requireBatchId(input.batchId),
     () => beginDispatchInternal(input));
-  const beginDispatch = (input) => {
-    if (productionCoordinatorEnabled) {
-      fail(
-        'LEGACY_GALLERY_DISPATCH_DISABLED',
-        '图库 ImageGen 已由 App Server sidecar 接管，旧桌面派发入口不可回退'
-      );
-    }
-    return beginAdmittedDispatch(input);
-  };
-
   const beginManagedDispatch = (input) => {
     if (!productionCoordinatorEnabled) {
       fail('MANAGED_GALLERY_DISPATCH_DISABLED', 'App Server sidecar 尚未启用');
     }
     return beginAdmittedDispatch(input);
-  };
-
-  const markManualHandoff = async ({ projectId, batchId } = {}) => {
-    if (productionCoordinatorEnabled) {
-      fail(
-        'LEGACY_GALLERY_FALLBACK_DISABLED',
-        '图库 ImageGen 已由 App Server sidecar 接管，不得降级为手动交接'
-      );
-    }
-    const batch = requireBatchId(batchId);
-    const snapshot = await withSnapshot(projectId, ({ store, statuses }) => {
-      const current = statuses.find((candidate) => candidate.batchId === batch);
-      if (!current) fail('REVISION_BATCH_NOT_FOUND', '返修批次不存在', { status: 404 });
-      if (current.reason === 'manual_handoff') return;
-      if (current.status !== 'dispatched' || current.reason !== 'dispatch_in_flight') {
-        fail('REVISION_BATCH_NOT_DISPATCHED', current.message || '返修批次当前不在派发中');
-      }
-      const record = store.batches[batch];
-      record.status = 'dispatched';
-      record.reason = 'manual_handoff';
-      record.message = '返修批次交接指令已复制，等待在 Codex 中手动提交';
-      record.updatedAt = iso(now());
-      record.dispatchExpiresAt = null;
-      record.nextRetryAt = null;
-      record.lastError = '';
-      record.resumeRequested = false;
-      record.dispatchReceipt = record.dispatchAttemptId ? {
-        attemptId: record.dispatchAttemptId,
-        lane: current.kind === 'derivation' ? 'gallery-derivation' : 'gallery-revision',
-        sessionDispatched: false,
-        controllerAccepted: false,
-        dispatchMode: 'clipboard-fallback',
-        recordedAt: iso(now())
-      } : null;
-    });
-    return Object.freeze(snapshot.statuses.find((candidate) => candidate.batchId === batch));
   };
 
   const requestRedispatch = async ({ projectId, batchId } = {}) => {
@@ -356,82 +310,11 @@ export function createGalleryRevisionSupervisor({
     }
     return Object.freeze(actions);
   };
-  const recordDispatchReceipt = async ({
-    projectId,
-    batchId,
-    lane,
-    dispatchAttemptId,
-    sessionDispatched,
-    controllerAccepted = false,
-    dispatchMode
-  } = {}) => {
-    if (productionCoordinatorEnabled) {
-      fail(
-        'LEGACY_GALLERY_DISPATCH_RECEIPT_DISABLED',
-        '图库 ImageGen 已由 App Server sidecar 接管，旧桌面派发回执不得修改生产执行'
-      );
-    }
-    const batch = requireBatchId(batchId);
-    if (!['gallery-revision', 'gallery-derivation'].includes(lane)
-      || !/^[a-f0-9]{32}$/u.test(dispatchAttemptId)
-      || typeof sessionDispatched !== 'boolean'
-      || typeof controllerAccepted !== 'boolean'
-      || !['codex-desktop-task', 'managed-controller-mailbox', 'clipboard-fallback'].includes(dispatchMode)) {
-      fail('INVALID_GALLERY_DISPATCH_RECEIPT', '图库派发回执无效', { status: 400 });
-    }
-    const snapshot = await withSnapshot(projectId, ({ store, statuses }) => {
-      const current = statuses.find((candidate) => candidate.batchId === batch);
-      if (!current) fail('REVISION_BATCH_NOT_FOUND', '返修批次不存在', { status: 404 });
-      const expectedLane = current.kind === 'derivation' ? 'gallery-derivation' : 'gallery-revision';
-      const record = store.batches[batch];
-      if (expectedLane !== lane || record.dispatchAttemptId !== dispatchAttemptId) {
-        fail('GALLERY_DISPATCH_RECEIPT_STALE', '图库派发回执不属于当前派发尝试');
-      }
-      if (record.dispatchReceipt) {
-        const existing = record.dispatchReceipt;
-        if (existing.attemptId === dispatchAttemptId
-          && existing.lane === lane
-          && existing.sessionDispatched === sessionDispatched
-          && existing.controllerAccepted === controllerAccepted
-          && existing.dispatchMode === dispatchMode) return;
-        fail('GALLERY_DISPATCH_RECEIPT_CONFLICT', '图库派发回执与已登记结果冲突');
-      }
-      const recordedAt = iso(now());
-      record.dispatchReceipt = {
-        attemptId: dispatchAttemptId,
-        lane,
-        sessionDispatched,
-        controllerAccepted,
-        dispatchMode,
-        recordedAt
-      };
-      if (sessionDispatched) {
-        const acceptanceExpiry = new Date(now().getTime() + Math.max(
-          dispatchLeaseMs, Math.min(activeRedispatchMs, 5 * 60_000)
-        )).toISOString();
-        if (!record.dispatchExpiresAt || record.dispatchExpiresAt < acceptanceExpiry) {
-          record.dispatchExpiresAt = acceptanceExpiry;
-        }
-      }
-      if (controllerAccepted) {
-        record.controllerAcceptedAt = recordedAt;
-        record.controllerHeartbeatAt = recordedAt;
-      }
-      if (!sessionDispatched) {
-        record.dispatchExpiresAt = null;
-        record.nextRetryAt = new Date(now().getTime() + retryBaseMs).toISOString();
-      }
-    });
-    return Object.freeze(snapshot.statuses.find((candidate) => candidate.batchId === batch));
-  };
   return Object.freeze({
     listBatches,
     getBatch,
-    beginDispatch,
     beginManagedDispatch,
-    markManualHandoff,
     requestRedispatch,
     listPendingActions,
-    recordDispatchReceipt
   });
 }

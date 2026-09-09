@@ -13,10 +13,10 @@ import { deriveAnalysisProgressSnapshot } from './workbench-snapshot/analysis-pr
 import { statusCounts, taskFromImageLock } from './workbench-snapshot/batch-status.mjs';
 import { buildPipelineStages, deriveExternalAssetRoute, externalRegistrationSummary, idleBatchForPendingExternalRegistration } from './workbench-snapshot/pipeline-stages.mjs';
 import {
-  deriveExecutionProjection,
   safeTime,
   taskFromExecutionLease
 } from './workbench-snapshot/execution-projection.mjs';
+import { deriveScreenplayExecutionProjection, projectExecutionStages } from './workbench-snapshot/screenplay-execution.mjs';
 import { createJsonSourceReader } from './workbench-snapshot/json-source-reader.mjs';
 import { createWorkbookSummaryReader } from './workbench-snapshot/workbook-summary.mjs';
 import {
@@ -448,7 +448,7 @@ export function createWorkbenchSnapshotReader(root, {
 
     const startedAtMs = Date.parse(reading?.pipelineStartedAt || '');
     const { control, currentTask, execution, executionActive, executionKnown, phase } =
-      deriveExecutionProjection({
+      await deriveScreenplayExecutionProjection(rootPath, currentPipelineReading ? reading : null, {
         analysisTask,
         batch,
         currentWorkbookReady,
@@ -478,7 +478,7 @@ export function createWorkbenchSnapshotReader(root, {
             : batch.mode === 'warning' ? 'warning' : 'waiting',
         startedAt: safeTime(startedAtMs),
         elapsedSeconds: Number.isFinite(startedAtMs) ? Math.max(0, Math.floor((nowMs - startedAtMs) / 1000)) : null,
-        stages,
+        stages: projectExecutionStages(stages, execution),
         ...(externalAssetRegistration ? {
           externalAssetRegistration: externalRegistrationSummary(
             externalAssetRegistration,

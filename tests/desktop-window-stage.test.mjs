@@ -7,6 +7,18 @@ import test from 'node:test';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (filename) => readFile(path.join(root, filename), 'utf8');
 
+test('gallery confirmation actions have a responsive dialog path in the native host', async () => {
+  const host = await read('desktop/PromptStudio.Desktop/MainWindow.cs');
+  const gallery = await read('src/ui/features/gallery/gallery-dialog.tsx');
+  const trash = await read('src/ui/features/gallery/gallery-trash-drawer.tsx');
+  assert.match(gallery, /window\.confirm/u);
+  assert.match(trash, /window\.confirm/u);
+  assert.ok(/AreDefaultScriptDialogsEnabled\s*=\s*true/u.test(host)
+    || /ScriptDialogOpening\s*\+=[\s\S]*\.Accept\(/u.test(host),
+  'renderer confirmations must be presented by WebView2 or an explicit native handler');
+  assert.match(host, /NavigationStarting[\s\S]*!HasExactOrigin\(args\.Uri, expectedOrigin\)[\s\S]*args\.Cancel = true/u);
+});
+
 test('WPF keeps Prompt Studio in one bounded two-dimensional stage', async () => {
   const source = await read('desktop/PromptStudio.Desktop/MainWindow.Stage.cs');
 

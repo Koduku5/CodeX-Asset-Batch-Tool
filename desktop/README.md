@@ -38,7 +38,7 @@ WebView2 加载的是 React 19 + Vite 8 构建产物，样式使用 Tailwind CSS
 - `saveJsonFile({ suggestedName, jsonText })`，只通过保存对话框执行同目录原子 JSON 导出
 - `exportGallery({ projectId })`，在原生目录选择器选择交付位置，将本季图库已采用主图及补充图片按项目／类别浅目录导出；取消不写入，已有项目文件夹拒绝覆盖，完成后打开交付目录。网页不接受或传递任意目标路径。
 
-内置出图由 `BuiltinGenerationCoordinator` 在宿主后台轮询项目级 Supervisor，并只通过 native token 领取一次性派发票据。普通网页和 JSON-RPC 桥不会获得完整交接文本；派发失败也不会复制到剪贴板或被误报为已接管。`setStudioDrawerOpen` 只能调整当前宿主窗口，不提供任意窗口句柄或系统命令能力。打开成功会返回 `{ open, originalWidth, originalHeight, windowWidth, windowHeight, expandedBy, expandedHeight }`，全部尺寸均为 WebView 客户区 DIP；关闭结果额外包含 `restored`。
+内置图片生成、图库返修和衍生由 App Server 后台协调器执行。桌面壳不轮询派发票据、不操作 Codex 界面提交提示，也不提供手动交接后门。
 
 ## 发布布局
 
@@ -50,12 +50,6 @@ WebView2 加载的是 React 19 + Vite 8 构建产物，样式使用 Tailwind CSS
 │  ├─ dist/renderer/             # Vite 构建后的 index.html 与哈希资源
 │  ├─ src/server/
 │  ├─ engine/                    # 软件自有流水线、Prompt 资源和参考规范
-│  ├─ skills/
-│  │  ├─ .agents/skills/
-│  │  │  ├─ ka-episode-asset-analysis/
-│  │  │  ├─ ka-world-overview-synthesis/
-│  │  │  └─ ka-asset-visual-specs/
-│  │  └─ registry.json
 │  ├─ package.json
 │  ├─ package-lock.json
 │  └─ node_modules/              # 正式发布时按锁文件固定
@@ -68,7 +62,7 @@ WebView2 加载的是 React 19 + Vite 8 构建产物，样式使用 Tailwind CSS
    └─ python/python.exe
 ```
 
-公共 Skill 只在软件运行时中保留一份，不会复制进 `workspace/projects/<projectId>`。
+发行程序不包含 Skills。剧本默认规则位于 `sidecar/engine/assets/剧本资产分析/`；APP 实际读取数据根下 `workspace/shared-assets/剧本资产分析/` 的 Markdown。
 
 ## 开发构建
 
@@ -87,7 +81,7 @@ dotnet build .\desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj --nologo
 
 - 预设卡片支持重命名、删除、导出和多文件导入；发生同名/同 ID 冲突时必须由用户确认后才覆盖。删除本机预设卡片不会删除正式 Prompt Catalog 分支。
 - 预设、项目批次字段、Agent 会话/提案和阶段计时等业务状态由 sidecar 写入项目或软件版本化 JSON；WebView 本机存储只保存可丢失的界面偏好。
-- 项目、剧本、流水线任务、参考图、内置批次、正式条件分支及 ImageGen 交接均通过真实后端接口处理。
+- 项目、剧本、流水线任务、参考图、内置批次、正式条件分支及 ImageGen 执行均通过真实后端接口处理。
 - 无限画板 API 通过桌面原生桥打开当前项目的正式配置与执行入口：账号密码登录后读取项目和具备 `image_generation` 能力的模型，并设置并发、比例、尺寸及普通资产出图/文件夹批量重绘模式。密码和 JWT 只保留在该次进程中，不写入项目文件。
 
 只有开发/打包诊断才使用这些覆盖：

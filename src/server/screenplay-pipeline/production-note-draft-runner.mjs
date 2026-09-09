@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ScreenplayPipelineError } from './contracts.mjs';
 import { productionNoteOutcomeUnknown, runProductionNoteWorkers } from './production-note-workers.mjs';
 import { productionNotesFromResponse, projectProductionNoteWorkUnits } from './production-note-service.mjs';
-import { readScreenplaySchedulerStatus } from './scheduler-state.mjs';
+import { PRODUCTION_NOTE_CONCURRENCY } from './scheduler-state-schema.mjs';
 
 export const productionNoteAssetsWithDraft = (approvedAssets, currentDraft) => approvedAssets.map((asset) => {
   const entry = currentDraft?.document?.entries?.find(({ assetId }) => assetId === asset.assetId);
@@ -23,16 +23,14 @@ export async function runProductionNoteDraftWorkers({
     const workUnits = projectProductionNoteWorkUnits({
       route: 'internal_screenplay',
       assets: assetsWithDraftNotes(draft)
-    });
-    const schedulerStatus = typeof workspace.workspaceRoot === 'string' && workspace.workspaceRoot
-      ? await readScreenplaySchedulerStatus(workspace.workspaceRoot)
-      : null;
-    const workerCount = schedulerStatus?.projects.find((entry) => entry.projectId === projectId)
-      ?.episodeTicketLimit ?? 3;
+    }).map(unit => {
+      const entry = draft?.document.entries.find(entry => entry.assetId === unit.assetId);
+      return { ...unit, retrying: !!(entry?.uncertainDispatch || entry?.retryState?.failures) };
+    }).sort((a, b) => Number(b.retrying) - Number(a.retrying));
     await runProductionNoteWorkers({
-      workerCount,
+      workerCount: PRODUCTION_NOTE_CONCURRENCY,
       workUnits,
-      runUnit: async (unit, index) => {
+      runUnit: async (unit, index, failureGate) => {
         await authorizeStageNewWork();
         const noteOperationId = `${operationId}:note:${index + 1}:${unit.assetId}`;
         return runWithAgentSession({
@@ -44,10 +42,9 @@ export async function runProductionNoteDraftWorkers({
             const currentDraft = await draftStore.readCurrent();
             const currentEntry = currentDraft?.document?.entries
               ?.find(({ assetId }) => assetId === unit.assetId) ?? null;
-            const uncertainDispatch = currentEntry?.uncertainDispatch ?? null;
+            let uncertainDispatch = currentEntry?.uncertainDispatch ?? null;
             if (uncertainDispatch !== null) {
-              if (typeof uncertainDispatch.threadId !== 'string'
-                || typeof uncertainDispatch.turnId !== 'string') {
+              if (typeof uncertainDispatch.threadId !== 'string') {
                 throw productionNoteOutcomeUnknown(uncertainDispatch);
               }
               let reconciled;
@@ -59,19 +56,37 @@ export async function runProductionNoteDraftWorkers({
               } catch (error) {
                 throw productionNoteOutcomeUnknown(uncertainDispatch, error);
               }
+              if (uncertainDispatch.turnId === null && reconciled?.threadId === uncertainDispatch.threadId
+                && typeof reconciled.turnId === 'string' && reconciled.turnId) {
+                const { entry } = await commit(() => draftStore.recordDispatchIdentity({ sourceSeal, assetId: unit.assetId,
+                  operationId: uncertainDispatch.operationId, threadId: uncertainDispatch.threadId, turnId: reconciled.turnId }));
+                uncertainDispatch = entry.uncertainDispatch;
+              }
+              if (reconciled?.status === 'terminal_reconciled' && reconciled.turnStatus === 'completed'
+                && reconciled.threadId === uncertainDispatch.threadId && reconciled.turnId === uncertainDispatch.turnId) {
+                try {
+                  const productionNotes = productionNotesFromResponse(reconciled);
+                  await commit(() => draftStore.addProductionNotes({ sourceSeal, assetId: unit.assetId,
+                    operationId: uncertainDispatch.operationId, productionNotes }));
+                  return;
+                } catch (error) {
+                  if (error.code !== 'PRODUCTION_NOTE_AGENT_OUTPUT_INVALID') throw error;
+                  reconciled = { ...reconciled, turnStatus: 'completed_invalid' };
+                }
+              }
               if (reconciled?.status !== 'terminal_reconciled'
-                || !['failed', 'interrupted'].includes(reconciled.turnStatus)
+                || !['failed', 'interrupted', 'completed_invalid'].includes(reconciled.turnStatus)
                 || reconciled.threadId !== uncertainDispatch.threadId
                 || reconciled.turnId !== uncertainDispatch.turnId) {
                 throw productionNoteOutcomeUnknown(uncertainDispatch);
               }
-              await commit(() => draftStore.clearUnknownOutcome({
+              await commit(() => draftStore.clearSettledDispatch({
                 sourceSeal,
                 assetId: unit.assetId,
                 operationId: uncertainDispatch.operationId,
                 threadId: uncertainDispatch.threadId,
                 turnId: uncertainDispatch.turnId,
-                turnStatus: reconciled.turnStatus
+                turnStatus: reconciled.turnStatus, chargeFailure: true
               }));
             }
             await commit(() => draftStore.recordAttempt({ sourceSeal, assetId: unit.assetId }));
@@ -84,11 +99,13 @@ export async function runProductionNoteDraftWorkers({
               return;
             }
             try {
+              const retryState = (await draftStore.readCurrent()).document.entries.find(entry => entry.assetId === unit.assetId)?.retryState;
               return await generateProductionNoteForAsset({
                 assetId: unit.assetId,
                 operationId: noteOperationId,
                 genre: world.genre,
                 content: world.content,
+                attemptLimit: retryState ? retryState.limit - retryState.failures : 6,
                 readPrompt: readProductionNotePrompt,
                 runProductionNoteTurn: async (invocation, control) => {
                   try {
@@ -118,10 +135,14 @@ export async function runProductionNoteDraftWorkers({
                     response = await runProductionNoteTurn(Object.freeze({
                       ...invocation,
                       projectId,
+                      recordThreadIdentity: ({ threadId }) => commit(() => draftStore.recordDispatchIdentity({
+                        sourceSeal, assetId: unit.assetId, operationId: noteOperationId, threadId, turnId: null
+                      })),
                       recordInvocationIdentity: recordExactIdentity
                     }), control);
                   } catch (error) {
                     if (error?.outcomeUnknown === true) throw error;
+                    failureGate.failed();
                     const hasExactIdentity = typeof error?.threadId === 'string' && error.threadId
                       && typeof error?.turnId === 'string' && error.turnId;
                     const settledTurnStatus = error?.turnStatus === 'completed_invalid'
@@ -131,15 +152,16 @@ export async function runProductionNoteDraftWorkers({
                       sourceSeal,
                       assetId: unit.assetId,
                       operationId: noteOperationId,
-                      threadId: hasExactIdentity ? error.threadId : null,
+                      threadId: typeof error?.threadId === 'string' && error.threadId ? error.threadId : null,
                       turnId: hasExactIdentity ? error.turnId : null,
-                      turnStatus: settledTurnStatus
+                      turnStatus: settledTurnStatus, chargeFailure: true
                     }));
                     throw error;
                   }
                   try {
                     productionNotesFromResponse(response);
                   } catch (error) {
+                    failureGate.failed();
                     const hasExactIdentity = typeof response?.threadId === 'string'
                       && response.threadId
                       && typeof response?.turnId === 'string' && response.turnId;
@@ -149,13 +171,13 @@ export async function runProductionNoteDraftWorkers({
                       operationId: noteOperationId,
                       threadId: hasExactIdentity ? response.threadId : null,
                       turnId: hasExactIdentity ? response.turnId : null,
-                      turnStatus: 'completed_invalid'
+                      turnStatus: 'completed_invalid', chargeFailure: true
                     }));
                     throw error;
                   }
                   return response;
                 },
-                authorizeNewWork,
+                authorizeNewWork: async () => { await failureGate.assertCanStart(); await authorizeNewWork(); },
                 authorizeCompletion,
                 commit,
                 loadFormalAsset: async (assetId) => {
@@ -194,7 +216,7 @@ export async function runProductionNoteDraftWorkers({
                 sourceSeal,
                 assetId: unit.assetId,
                 operationId: noteOperationId,
-                threadId: hasExactIdentity ? error.threadId : null,
+                threadId: typeof error.threadId === 'string' && error.threadId ? error.threadId : null,
                 turnId: hasExactIdentity ? error.turnId : null
               }));
               throw productionNoteOutcomeUnknown(entry.uncertainDispatch, error);

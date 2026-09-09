@@ -1,4 +1,4 @@
--r engine/asset_evidence_compiler/requirements.txt
+openpyxl==3.1.5
 python-docx==1.2.0
 Pillow==12.3.0
 packaging==26.3

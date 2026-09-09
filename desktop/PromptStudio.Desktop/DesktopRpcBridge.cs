@@ -92,7 +92,6 @@ internal sealed partial class DesktopRpcBridge : IDisposable
                 "exportGallery" => await ExportGalleryAsync(root).ConfigureAwait(true),
                 "startApiBatch" => await StartApiBatchAsync(root).ConfigureAwait(true),
                 "getApiBatchStatus" => await GetApiBatchStatusAsync(root).ConfigureAwait(true),
-                "prepareGalleryImageRevision" => await PrepareGalleryImageRevisionAsync(root).ConfigureAwait(true),
                 "openCodexLogin" => OpenCodexLogin(root),
                 "openCodexDesktop" => OpenCodexDesktop(root),
                 "refreshCodexRuntime" => await RefreshCodexRuntimeAsync(root).ConfigureAwait(true),

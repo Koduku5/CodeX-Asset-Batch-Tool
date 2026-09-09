@@ -58,6 +58,7 @@ export const styleDto = (style, context, receiptsByKey) => {
   } : null;
   return {
     ...publicStyle,
+    assetType: currentFormalBinding?.assetType ?? publicStyle.assetType,
     assetId: currentFormalBinding?.assetId ?? null,
     // Version/group reads use the effective receipt identity, including unbound imports.
     imageAssetId: currentFormalBinding?.assetId ?? first?.assetId ?? style.galleryStyleId,
@@ -67,10 +68,14 @@ export const styleDto = (style, context, receiptsByKey) => {
     currentFormalBinding,
     currentImageId: receipts.find((receipt) => receipt.outputPurpose === 'primary'
       && context.index.currentByAsset[receipt.assetKey] === receipt.imageId)?.imageId ?? null,
-    ...(receipts.some((receipt) => receipt.imageOwner) ? { coverImageId:
+    ...(currentFormalBinding || receipts.some((receipt) => receipt.imageOwner) ? { coverImageId:
       receipts.find((receipt) => receipt.outputPurpose === 'primary'
         && context.index.currentByAsset[receipt.assetKey] === receipt.imageId)?.imageId
-      ?? receipts.find((receipt) => context.index.currentByGroup[receipt.groupId] === receipt.imageId)?.imageId ?? null } : {}),
+      ?? receipts.find((receipt) => context.index.currentByGroup[receipt.groupId] === receipt.imageId)?.imageId
+      ?? (currentFormalBinding && key ? [...receipts]
+        .filter((receipt) => receipt.integrityStatus === 'available' && ['root', 'ok'].includes(receipt.lineageStatus))
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.imageId.localeCompare(a.imageId))[0]?.imageId : null)
+      ?? null } : {}),
     images: receipts.map((receipt) => ({
       imageId: receipt.imageId,
       galleryStyleId: style.galleryStyleId,

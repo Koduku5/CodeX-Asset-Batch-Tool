@@ -37,7 +37,6 @@ type KaDesktopBridge = {
     redrawPrompt?: string
   }) => Promise<DesktopBridgeRecord>
   getApiBatchStatus?: (input: { projectId: string }) => Promise<DesktopBridgeRecord>
-  prepareGalleryImageRevision?: (input: { projectId: string; batchId: string }) => Promise<unknown>
   openCodexLogin?: (input: { authUrl: string }) => Promise<DesktopBridgeRecord>
   openCodexDesktop?: () => Promise<DesktopBridgeRecord>
   refreshCodexRuntime?: () => Promise<DesktopBridgeRecord>

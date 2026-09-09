@@ -1,10 +1,13 @@
-import { lstat, readFile, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, mkdir, readFile, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 import { exactKeys } from './first-merge-contracts.mjs';
+import { jsonSha256 } from './episode-candidate-schema.mjs';
+import { assertSafeTargetChain } from '../software-workspace/path-safety.mjs';
+import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 
 const SHA256 = /^[a-f0-9]{64}$/u;
 const BLOCK_ID = /^block-[0-9]{3,}$/u;
@@ -24,20 +27,25 @@ const validate = (value, blockId) => {
     'attempts', 'blockId', 'inputFingerprint', 'lastErrorCode', 'lastErrorMessage', 'operationId',
     'protocolVersion', 'status'
   ]) && value.protocolVersion === 2;
-  if ((!legacy && !current)
+  const latest = exactKeys(value, ['attempts', 'blockId', 'inputFingerprint', 'lastErrorCode', 'lastErrorMessage',
+    'operationId', 'protocolVersion', 'status', 'failureLimit', 'exhausted', 'retryRequests']) && value.protocolVersion === 3;
+  const limit = latest ? value.failureLimit : 3;
+  if ((!legacy && !current && !latest)
     || value.blockId !== blockId
     || !BLOCK_ID.test(value.blockId ?? '')
     || !episodeOperationIdIsValid(value.operationId)
     || !SHA256.test(value.inputFingerprint ?? '')
     || !Number.isInteger(value.attempts)
     || value.attempts < 1
-    || value.attempts > 3
+    || !Number.isSafeInteger(limit) || limit < 1 || value.attempts > limit
     || !['retrying', 'blocked'].includes(value.status)
-    || (value.status === 'blocked') !== (value.attempts === 3)
+    || (value.status === 'blocked') !== (value.attempts === limit || latest && value.exhausted)
+    || (latest && (typeof value.exhausted !== 'boolean' || !Array.isArray(value.retryRequests)
+      || value.retryRequests.some(id => !episodeOperationIdIsValid(id))))
     || typeof value.lastErrorCode !== 'string'
     || value.lastErrorCode.length < 1
     || value.lastErrorCode.length > 128
-    || (current && (typeof value.lastErrorMessage !== 'string'
+    || ((current || latest) && (typeof value.lastErrorMessage !== 'string'
       || value.lastErrorMessage.length < 1 || value.lastErrorMessage.length > 512))) {
     fail('MERGE_ATTEMPT_STATE_INVALID', 'merge attempt 持久状态无效');
   }
@@ -46,8 +54,7 @@ const validate = (value, blockId) => {
     : structuredClone(value);
 };
 
-export const readMergeAttemptState = async (projectRoot, blockId) => {
-  const target = statePath(projectRoot, blockId);
+const readAttemptFile = async (target, blockId) => {
   try {
     const info = await lstat(target);
     if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_BYTES) {
@@ -61,6 +68,50 @@ export const readMergeAttemptState = async (projectRoot, blockId) => {
   }
 };
 
+export const readMergeAttemptState = (projectRoot, blockId) => readAttemptFile(statePath(projectRoot, blockId), blockId);
+
+export const mergeAttemptCanRetry = (state) => state?.status === 'blocked';
+
+const retryArchivePath = (projectRoot, { blockId, operationId, expectedAttemptHash }) => {
+  if (!BLOCK_ID.test(blockId ?? '') || !episodeOperationIdIsValid(operationId) || !SHA256.test(expectedAttemptHash ?? '')) {
+    fail('MERGE_RETRY_REQUEST_INVALID', '归并重试请求缺少有效块号、操作编号或失败版本');
+  }
+  return join(dirname(statePath(projectRoot, blockId)), 'retry-history', `${jsonSha256(operationId)}.json`);
+};
+
+export const readMergeRetryArchive = async (projectRoot, request) => {
+  const target = retryArchivePath(projectRoot, request);
+  await assertSafeTargetChain(projectRoot, target, '归并重试历史');
+  const attempt = await readAttemptFile(target, request.blockId);
+  if (attempt === null) return null;
+  if (!mergeAttemptCanRetry(attempt) || jsonSha256(attempt) !== request.expectedAttemptHash) {
+    fail('MERGE_RETRY_SOURCE_CHANGED', '该重试请求已绑定另一份失败记录');
+  }
+  return { replayed: true, attempt };
+};
+
+// Caller owns both locks. Publish history first, then grant exactly five attempts.
+// The operation ID makes recovery after either write idempotent.
+export const archiveBlockedMergeAttempt = async (projectRoot, request) => {
+  const target = retryArchivePath(projectRoot, request);
+  const replay = await readMergeRetryArchive(projectRoot, request);
+  const source = statePath(projectRoot, request.blockId);
+  await assertSafeTargetChain(projectRoot, source, '归并失败记录');
+  const attempt = await readMergeAttemptState(projectRoot, request.blockId);
+  if (replay && (attempt === null || jsonSha256(attempt) !== request.expectedAttemptHash)) return replay;
+  if (attempt === null || jsonSha256(attempt) !== request.expectedAttemptHash) {
+    fail('MERGE_RETRY_SOURCE_CHANGED', '归并失败记录已变化，请刷新后重新确认');
+  }
+  if (!mergeAttemptCanRetry(attempt)) fail('MERGE_RETRY_NOT_ALLOWED', '当前归并状态不能通过语义重试恢复');
+  await mkdir(dirname(target), { recursive: true });
+  await assertSafeTargetChain(projectRoot, target, '归并重试历史');
+  if (!replay) await publishJsonExclusive(target, attempt);
+  await writeJsonFileAtomic(source, { ...attempt, protocolVersion: 3,
+    failureLimit: attempt.attempts + 5, exhausted: false, status: 'retrying',
+    retryRequests: [...(attempt.retryRequests ?? []), request.operationId] });
+  return { replayed: Boolean(replay), attempt };
+};
+
 export const readMergeAttemptStates = async (projectRoot, blocks) => Promise.all(
   blocks.map(({ blockId }) => readMergeAttemptState(projectRoot, blockId))
 );
@@ -72,7 +123,7 @@ export const mergeAttemptMatchesBindings = (state, bindings) => bindings
 
 export const recordMergeAttemptFailure = async (
   projectRoot,
-  { blockId, operationId, inputFingerprint, errorCode, errorMessage, previousBinding = null }
+  { blockId, operationId, inputFingerprint, errorCode, errorMessage, previousBinding = null, exhausted = false }
 ) => {
   const existing = await readMergeAttemptState(projectRoot, blockId);
   if (existing !== null
@@ -83,13 +134,15 @@ export const recordMergeAttemptFailure = async (
   }
   if (existing?.status === 'blocked') return existing;
   const attempts = (existing?.attempts ?? 0) + 1;
+  const failureLimit = existing?.failureLimit ?? 6;
   const state = {
-    protocolVersion: 2,
+    protocolVersion: 3,
     blockId,
     operationId,
     inputFingerprint,
     attempts,
-    status: attempts === 3 ? 'blocked' : 'retrying',
+    failureLimit, exhausted, retryRequests: existing?.retryRequests ?? [],
+    status: exhausted || attempts >= failureLimit ? 'blocked' : 'retrying',
     lastErrorCode: String(errorCode ?? 'MERGE_AGENT_FAILURE').slice(0, 128),
     lastErrorMessage: String(errorMessage ?? '归并 Agent 未提供具体失败说明')
       .replace(/[\r\n\t]+/gu, ' ').slice(0, 512)

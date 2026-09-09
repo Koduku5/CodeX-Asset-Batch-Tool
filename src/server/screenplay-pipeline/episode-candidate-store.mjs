@@ -15,6 +15,7 @@ import {
   jsonSha256
 } from './episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
+import { validStoredPersonFacts } from './person-facts.mjs';
 
 const resultPath = (projectRoot, episodeIndex) => join(
   screenplayPipelinePaths(projectRoot).coreferenceCandidates,
@@ -48,6 +49,7 @@ const validCandidate = (value, result, document, episode, expectedSourceOrder) =
   if (!exactKeys(value, [
     'candidateId', 'category', 'episodeIndex', 'occurrenceFacts', 'proposedName', 'scriptSetting',
     'sourceFingerprint', 'sourceOrder', ...(value?.entity ? ['entity'] : []),
+    ...(Object.hasOwn(value ?? {}, 'visualDescription') ? ['visualDescription', 'scriptSettingEvidence'] : []),
     ...(Object.hasOwn(value ?? {}, 'keyEvidence') ? ['keyEvidence'] : [])
   ])
     || value.episodeIndex !== result.episodeIndex
@@ -60,19 +62,28 @@ const validCandidate = (value, result, document, episode, expectedSourceOrder) =
     || typeof value.scriptSetting !== 'string'
     || value.scriptSetting !== value.scriptSetting.trim()
     || [...value.scriptSetting].length > 4000
-    || (Object.hasOwn(value, 'keyEvidence') && (!Array.isArray(value.keyEvidence) || !value.keyEvidence.length
+    || (Object.hasOwn(value, 'visualDescription') && (typeof value.visualDescription !== 'string'
+      || value.visualDescription !== value.visualDescription.trim() || [...value.visualDescription].length > 4000
+      || !Array.isArray(value.scriptSettingEvidence)
+      || !value.scriptSettingEvidence.every(fact => occurrenceFactMatchesDocument(fact, episode, document.normalizedText))
+      || value.scriptSetting.split(/\r?\n/u).filter(Boolean).some(passage => !value.scriptSettingEvidence.some(quote => quote.text.includes(passage)))
+      || value.visualDescription.split(/\r?\n/u).filter(Boolean).some(passage => !value.keyEvidence?.some(quote => quote.text.includes(passage)))))
+    || (Object.hasOwn(value, 'keyEvidence') && (!Array.isArray(value.keyEvidence)
       || !value.keyEvidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText))))
     || !Array.isArray(value.occurrenceFacts) || value.occurrenceFacts.length === 0
     || !value.occurrenceFacts.every((fact) => occurrenceFactMatchesDocument(
       fact, episode, document.normalizedText
     ))) return false;
   if (value.entity && (!exactKeys(value.entity, ['localId', 'name', 'aliases', 'evidence',
+    ...(Object.hasOwn(value.entity, 'identityFacts') ? ['identityFacts', 'relationships'] : []),
     ...(Object.hasOwn(value.entity, 'subjectKind') ? ['subjectKind'] : [])])
     || (Object.hasOwn(value.entity, 'subjectKind') && (value.category !== 'extras'
       || !['individual', 'group', 'unknown'].includes(value.entity.subjectKind)))
     || !new RegExp(`^ENTITY-EP${episode.episodeIndex}-${value.category}-[1-9][0-9]*$`, 'u').test(value.entity.localId)
     || typeof value.entity.name !== 'string' || !value.entity.name.trim()
-    || !Array.isArray(value.entity.evidence) || value.entity.evidence.length === 0
+    || !validStoredPersonFacts(value.entity, fact => occurrenceFactMatchesDocument(fact, episode, document.normalizedText),
+      new Set(result.candidates.filter(candidate => ['characters', 'extras'].includes(candidate.category)).map(candidate => candidate.entity?.localId)))
+    || !Array.isArray(value.entity.evidence)
     || !value.entity.evidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText))
     || !Array.isArray(value.entity.aliases) || !value.entity.aliases.every((alias) => (
       exactKeys(alias, ['name', 'evidence']) && typeof alias.name === 'string' && alias.name.trim()
@@ -93,16 +104,21 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     category,
     sourceFingerprint: document.sourceFingerprint
   };
-  const version = Number(/\/v([4-8])$/u.exec(value?.schemaId ?? '')?.[1] ?? 5);
+  const version = Number(/\/v(12|11|10|[4-9])$/u.exec(value?.schemaId ?? '')?.[1] ?? 5);
   const outputSchema = episodeCandidateOutputSchema({ ...schemaArguments, version });
-  if (version === 8 && (category === 'narrative'
+  if (version >= 8 && (category === 'narrative'
     ? candidateCount !== 0 || !Array.isArray(value.narrativeEvents)
     : Object.hasOwn(value, 'narrativeEvents')
       || result.candidates.some((candidate) => !Array.isArray(candidate.keyEvidence)))) return false;
+  if (version >= 11 && category !== 'narrative' && result.candidates.some(candidate => !Object.hasOwn(candidate, 'visualDescription'))) return false;
+  if (version >= 12 && category === 'people' && result.candidates.filter(candidate => ['characters', 'extras'].includes(candidate.category))
+    .some(candidate => !Object.hasOwn(candidate.entity ?? {}, 'identityFacts'))) return false;
   return exactKeys(value, [
     'candidateCount', 'category', 'inputFingerprint', 'operationId', 'schemaId', 'schemaSha256',
-    'sourceFingerprint', 'status', ...(value?.narrativeEvents ? ['narrativeEvents'] : [])
+    'sourceFingerprint', 'status', ...(value?.narrativeEvents ? ['narrativeEvents'] : []),
+    ...(Object.hasOwn(value ?? {}, 'promptSha256') ? ['promptSha256'] : [])
   ])
+    && (!Object.hasOwn(value, 'promptSha256') || /^[a-f0-9]{64}$/u.test(value.promptSha256))
     && value.category === category
     && value.status === 'succeeded'
     && value.operationId === result.operationId
@@ -137,7 +153,11 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
 
 const validateResult = (value, document, expectedEpisodeIndex) => {
   const episode = document?.episodes?.find(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex);
-  const version = value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v8')) ? 8 : 7;
+  const version = value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v12')) ? 12
+    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v11')) ? 11
+    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v10')) ? 10
+    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v9')) ? 9
+    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v8')) ? 8 : 7;
   const tasks = episodeExtractionTasks(version);
   if (!episode
     || !exactKeys(value, [
@@ -152,7 +172,7 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
       ? episodeCandidateContext({ episode, normalizedText: document.normalizedText }) : episode)
     || !Array.isArray(value.checkpoints)
     || value.checkpoints.length !== tasks.length
-    || (version === 8 && value.checkpoints.some((item) => !item?.schemaId?.endsWith('/v8')))
+    || (version >= 8 && value.checkpoints.some((item) => !item?.schemaId?.endsWith(`/v${version}`)))
     || !Array.isArray(value.candidates)) {
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选持久状态字段无效');
   }
@@ -175,7 +195,8 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
     document,
     episode,
     tasks[offset],
-    counts[tasks[offset]] ?? 0
+    tasks[offset] === 'people' ? counts.characters + counts.extras
+      : tasks[offset] === 'scene_props' ? counts.scenes + counts.props : counts[tasks[offset]] ?? 0
   ))) {
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选 checkpoint 无效');
   }
@@ -186,13 +207,19 @@ export const episodeCandidateCategoryIsValid = ({
   checkpoint, candidates, document, episodeIndex, operationId, category
 }) => {
   const episode = document?.episodes?.find((item) => item.episodeIndex === episodeIndex);
-  if (!episode || !episodeExtractionTasks(8).includes(category)
+  const version = Number(/\/v(12|11|10|[4-9])$/u.exec(checkpoint?.schemaId ?? '')?.[1] ?? 5);
+  if (!episode || !episodeExtractionTasks(version).includes(category)
     || (category === 'narrative' && candidates?.length !== 0)
     || !Array.isArray(candidates)) return false;
   const result = { episodeIndex, operationId, candidates };
+  const counts = new Map();
   for (let offset = 0; offset < candidates.length; offset += 1) {
-    if (candidates[offset]?.category !== category
-      || !validCandidate(candidates[offset], result, document, episode, offset + 1)) return false;
+    const candidate = candidates[offset];
+    const order = (counts.get(candidate?.category) ?? 0) + 1;
+    counts.set(candidate?.category, order);
+    if (!(category === 'people' ? ['characters', 'extras'].includes(candidate?.category)
+      : category === 'scene_props' ? ['scenes', 'props'].includes(candidate?.category) : candidate?.category === category)
+      || !validCandidate(candidate, result, document, episode, order)) return false;
   }
   return validCheckpoint(
     checkpoint,

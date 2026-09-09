@@ -61,6 +61,7 @@ export const TASK_STATUS_LABELS: Record<string, string> = {
 export const ACTIVE_TASK_STATUSES = new Set(["queued", "running", "pausing"])
 
 export const CODEX_MODEL_OPTIONS = [
+  { value: "gpt-6-astra", label: "GPT-6 Astra" },
   { value: "gpt-5.6-sol", label: "GPT-5.6 Sol" },
   { value: "gpt-5.6-terra", label: "GPT-5.6 Terra" },
 ] as const

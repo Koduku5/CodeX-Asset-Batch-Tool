@@ -90,6 +90,7 @@ export function deriveCurrentBatchPresentation({ activeTask, run }) {
       : builtinGenerationRunMessage(run));
 
   return Object.freeze({
+    source: 'generation',
     phase,
     label,
     message,
@@ -98,4 +99,14 @@ export function deriveCurrentBatchPresentation({ activeTask, run }) {
     progress,
     state: stateFor(phase),
   });
+}
+
+// Screenplay analysis is a separate upstream run. Its public status must win
+// over a stale generation result, including an older completed or cancelled
+// generation run. Once analysis returns null, the generation/production state
+// can be shown again.
+export function selectCurrentBatchPresentation({ generation, screenplay }) {
+  if (screenplay?.source === 'screenplay-analysis') return screenplay;
+  if (generation?.phase === 'idle' && screenplay) return screenplay;
+  return generation;
 }

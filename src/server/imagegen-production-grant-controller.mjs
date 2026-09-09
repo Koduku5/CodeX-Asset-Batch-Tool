@@ -13,6 +13,7 @@ import {
 } from './imagegen-production-coordinator-contracts.mjs';
 import { buildManagedThreadTitle } from './managed-codex-workspace/thread-display.mjs';
 import { createImagegenTurnInterruptor } from './codex-app-server/imagegen-turn-interruptor.mjs';
+import { hasTerminalImagegenRecoveryReceipt } from './imagegen-app-server-thread-read-recovery.mjs';
 import { randomUUID } from 'node:crypto';
 
 import { isDeepStrictEqual } from 'node:util';
@@ -508,14 +509,13 @@ export const createImagegenProductionGrantController = ({
           receipt: receiptSnapshot,
           boundIdentity
         });
-        if (receiptSnapshot?.state === 'image_recorded' && !isClosed()) {
-          // The provider turn is terminal and its exact PNG receipt is durable,
-          // so this process must stop presenting the project execution lease as
-          // live work.  Keep the scheduler reservation and claim authority, but
-          // turn the record into a recovery-owned context and relinquish the
-          // local execution slot.  The filesystem handoff inspector can then
-          // report ACTIVE_STATE_UNOWNED and the existing persistence RecoveryPort
-          // replays publication without launching ImageGen a second time.
+        const recoveryReceipt = receiptSnapshot
+          ?? await record.authorities.receipt.readSnapshot().catch(() => null);
+        if (recoveryReceipt !== null && !isClosed() && await hasTerminalImagegenRecoveryReceipt({
+          client, receipt: recoveryReceipt, nowMs: readNow().getTime()
+        })) {
+          // A verified terminal turn hands its local lease to RecoveryPort;
+          // account capacity and immutable evidence stay protected until settlement.
           record.rehydrated = true;
           try {
             await finishExecutionSlot({
@@ -526,7 +526,7 @@ export const createImagegenProductionGrantController = ({
               result: Object.freeze({
                 done: true,
                 protectedRecovery: true,
-                terminalEvidence: 'image_recorded'
+                terminalEvidence: recoveryReceipt.state === 'image_recorded' ? 'image_recorded' : 'thread_read'
               })
             });
           } catch (releaseError) {

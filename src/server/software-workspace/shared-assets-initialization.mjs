@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fail } from './contracts.mjs';
 import { assertPathInside, assertSafeTargetChain, lstatOrNull } from './path-safety.mjs';
 import { buildTreeManifest, copySafeTree, makeLegacyPromptCatalogManifest, readTreeManifest, sameTreeManifest, writeTreeManifest } from './shared-assets.mjs';
 import { recoverDirectoryReplacement, replaceDirectory } from './runtime-materialization.mjs';
 import { renameWithRetry } from './rename-retry.mjs';
+import { initializeScreenplayPrompts } from './screenplay-prompts-initialization.mjs';
 
 export const initializeSharedAssets = async (workspace) => {
   const engineAssetsRoot = join(workspace.engineRoot, 'assets');
@@ -61,6 +62,7 @@ export const initializeSharedAssets = async (workspace) => {
     if (!sameTreeManifest(recordedManifest, engineAssetsManifest)) {
       await writeTreeManifest(workspace.softwareRoot, workspace.sharedAssetsManifestPath, engineAssetsManifest);
     }
+    await initializeScreenplayPrompts(workspace, engineAssetsManifest, recordedManifest);
     return workspace.paths;
   }
 
@@ -80,23 +82,6 @@ export const initializeSharedAssets = async (workspace) => {
       await writeTreeManifest(workspace.softwareRoot, workspace.sharedAssetsManifestPath, engineAssetsManifest);
     }
   }
-  // A new required task must also become available in customized installations.
-  // Seed only this missing file; never replace custom prompts or claim that their
-  // entire directory now matches the bundled source manifest.
-  const narrativePath = '剧本资产分析/剧情事件.md';
-  const target = join(workspace.sharedAssetsRoot, narrativePath);
-  if (engineAssetsManifest.entries.some((entry) => entry.path === narrativePath && entry.type === 'file')
-    && !(await lstatOrNull(target))) {
-    await assertSafeTargetChain(workspace.softwareRoot, target, '剧情事件提示词');
-    await mkdir(dirname(target), { recursive: true });
-    await assertSafeTargetChain(workspace.softwareRoot, target, '剧情事件提示词');
-    try {
-      await copySafeTree(join(engineAssetsRoot, narrativePath), target, '剧情事件提示词', {
-        files: 0, bytes: 0, maxFiles: workspace.maxRuntimeFiles, maxBytes: workspace.maxRuntimeBytes
-      });
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-    }
-  }
+  await initializeScreenplayPrompts(workspace, engineAssetsManifest, recordedManifest);
   return workspace.paths;
 };

@@ -1,14 +1,12 @@
-import { bindAgentOutput } from './agent-output-contract.mjs';
-import {
-  createStartedTurnIdentityResolver
-} from './screenplay-pipeline/started-turn-identity.mjs';
-import { turnFailureDetails, assertStrictOutputSchema, createLimiter, canonicalPrompt, toolCallFrom, parseOutput, readExactTerminal, resolveOnlyTurn } from './screenplay-pipeline/codex-turn-contracts.mjs';
+import { runAppServerStructuredTurn, reconcileAppServerStructuredTurn } from './screenplay-pipeline/app-server-structured-turn.mjs';
+import { compactMatchingInput } from './screenplay-pipeline/matching-input.mjs';
+import { runNativeEpisodeSession, interruptNativeEpisodeFamily } from './screenplay-pipeline/native-episode-session.mjs';
+import { createLimiter, readExactTerminal, resolveOnlyTurn, isUnflushedAppServerSession } from './screenplay-pipeline/codex-turn-contracts.mjs';
 import { createHash } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 
-import { codexThreadRuntimeOptions } from './codex-runtime-config.mjs';
-import { loadDefaultCodex } from './codex-agent/worker-runtime.mjs';
 import { worldModelCapabilityFingerprint } from './screenplay-pipeline/world-overview-contracts.mjs';
+import { productionNoteOutputSchema } from './screenplay-pipeline/production-note-service.mjs';
 
 const CONTEXT_WINDOW_TOKENS = 1_000_000;
 const OUTPUT_RESERVATION_TOKENS = 24_000;
@@ -20,16 +18,13 @@ const jsonClone = (value) => structuredClone(value);
 const wait = (milliseconds) => new Promise((resolveWaiting) => setTimeout(resolveWaiting, milliseconds));
 
 export const createScreenplayCodexTurnPorts = ({
-  createCodex = loadDefaultCodex,
   readRuntimeConfig = async () => ({ model: null, reasoningEffort: null }),
-  resolveTurnId = null,
   workingDirectory,
   maximumConcurrentTurns = 12,
   turnTimeoutMs = null,
   withAppServerClient = null
 } = {}) => {
-  if (typeof createCodex !== 'function' || typeof readRuntimeConfig !== 'function'
-    || (resolveTurnId !== null && typeof resolveTurnId !== 'function')
+  if (typeof readRuntimeConfig !== 'function'
     || typeof workingDirectory !== 'string'
     || !isAbsolute(workingDirectory) || !Number.isInteger(maximumConcurrentTurns)
     || maximumConcurrentTurns < 1 || maximumConcurrentTurns > 12
@@ -42,9 +37,6 @@ export const createScreenplayCodexTurnPorts = ({
   const cwd = resolve(workingDirectory);
   const activeTurnsByProject = new Map();
 
-  const { resolveStartedTurnId } = createStartedTurnIdentityResolver({
-    resolveTurnId, withAppServerClient
-  });
   const registerActiveTurn = (projectId, activeTurn) => {
     if (typeof projectId !== 'string' || !projectId) return;
     const active = activeTurnsByProject.get(projectId) ?? new Set();
@@ -64,21 +56,24 @@ export const createScreenplayCodexTurnPorts = ({
     { requireTerminalProof = false } = {}
   ) => {
     if (previous?.status === 'terminal_reconciled') return Object.freeze({ ...previous });
-    if (['interrupt_requested', 'outcome_unknown'].includes(previous?.status)
-      && typeof client.readThread === 'function') {
+    // A completed turn may already be in the durable call ledger. Read it before
+    // issuing an interrupt: App Server need not acknowledge an obsolete request.
+    if (typeof client.readThread === 'function') {
       try {
         const terminal = await readExactTerminal(client, threadId, turnId);
         if (terminal !== null) return terminal;
-      } catch {
-        return Object.freeze({ status: 'outcome_unknown', threadId, turnId });
+      } catch (error) {
+        if (!isUnflushedAppServerSession(error)) return Object.freeze({ status: 'outcome_unknown', threadId, turnId });
       }
     }
     try {
       await client.interruptTurn(threadId, turnId);
       if (requireTerminalProof && typeof client.readThread === 'function') {
         for (let attempt = 0; attempt < 40; attempt += 1) {
-          const terminal = await readExactTerminal(client, threadId, turnId);
-          if (terminal !== null) return terminal;
+          try {
+            const terminal = await readExactTerminal(client, threadId, turnId);
+            if (terminal !== null) return terminal;
+          } catch (error) { if (!isUnflushedAppServerSession(error)) throw error; }
           await wait(25);
         }
         return Object.freeze({ status: 'outcome_unknown', threadId, turnId });
@@ -106,10 +101,16 @@ export const createScreenplayCodexTurnPorts = ({
     }
     if (activeTurn.dispatchAttempted) {
       originalError.outcomeUnknown = interruption?.status !== 'terminal_reconciled';
+    } else if (originalError.outcomeUnknown !== true && !activeTurn.nativeFamily) {
+      originalError.outcomeUnknown = false;
     }
   };
   const interruptUnsettledTurn = async (activeTurn, originalError) => {
-    if (activeTurn.terminal) return null;
+    if (activeTurn.receiptPending) {
+      Object.assign(originalError, { outcomeUnknown: true, threadId: activeTurn.threadId, turnId: activeTurn.turnId });
+      return null;
+    }
+    if (activeTurn.terminal && !activeTurn.nativeFamily) return null;
     activeTurn.cleanupPromise ??= (async () => {
       if (!activeTurn.controller.signal.aborted) activeTurn.controller.abort(originalError);
       if (activeTurn.remoteInterruptRequested) {
@@ -124,6 +125,11 @@ export const createScreenplayCodexTurnPorts = ({
       }
       if (withAppServerClient === null || typeof activeTurn.threadId !== 'string') return null;
       return withAppServerClient(async (client) => {
+        if (activeTurn.nativeFamily) {
+          const family = await interruptNativeEpisodeFamily(client, activeTurn.threadId);
+          return { status: family.every(turn => turn.status === 'terminal_reconciled') ? 'terminal_reconciled' : 'outcome_unknown',
+            threadId: activeTurn.threadId, turnId: activeTurn.turnId, family };
+        }
         const turnId = await resolveOnlyTurn(client, activeTurn);
         if (turnId === null) return null;
         activeTurn.remoteInterruptRequested = true;
@@ -131,7 +137,7 @@ export const createScreenplayCodexTurnPorts = ({
           threadId: activeTurn.threadId,
           turnId
         }, null, {
-          requireTerminalProof: originalError?.code === 'SCREENPLAY_AGENT_TURN_TIMEOUT'
+          requireTerminalProof: true
         });
       }).catch(() => null);
     })();
@@ -140,232 +146,60 @@ export const createScreenplayCodexTurnPorts = ({
     return interruption;
   };
 
-  const closeTurnEventIterator = async (iterator) => {
-    if (typeof iterator?.return !== 'function') return;
-    let closing;
-    try {
-      closing = Promise.resolve(iterator.return());
-    } catch {
-      return;
+  const runStructuredTurn = async ({ prompt, taskData, outputSchema, model = null, projectId = null, recordIdentity = null,
+    recordThreadIdentity, recordDispatchIntent, runtimeConfig = null, localImagePaths = [] }) => {
+    if (!Array.isArray(localImagePaths) || localImagePaths.some(path => typeof path !== 'string' || !isAbsolute(path))) {
+      throw new TypeError('参考图片必须使用绝对文件路径');
     }
-    let timeout = null;
+    if (withAppServerClient === null) throw new Error('剧本分析需要 App Server');
+    const activeTurn = { controller: new AbortController(), threadId: null, turnId: null,
+      terminal: false, dispatchAttempted: false, remoteInterruptRequested: false,
+      cleanupPromise: null, appServerTurn: true };
+    registerActiveTurn(projectId, activeTurn);
+    const timeout = turnTimeoutMs === null ? null : setTimeout(() => {
+      activeTurn.controller.abort(Object.assign(new Error('剧本任务执行超时，正在核对取消状态'), { code: 'SCREENPLAY_AGENT_TURN_TIMEOUT' }));
+    }, turnTimeoutMs);
     try {
-      await Promise.race([
-        closing.catch(() => undefined),
-        new Promise((resolveWaiting) => {
-          timeout = setTimeout(resolveWaiting, 100);
-        })
-      ]);
+      const runtime = runtimeConfig ?? await readRuntimeConfig();
+      return await withAppServerClient(client => runAppServerStructuredTurn({ client, activeTurn,
+        cwd, runtime, prompt, taskData, outputSchema, model, recordIdentity, recordThreadIdentity, recordDispatchIntent, localImagePaths }));
+    } catch (error) {
+      await interruptUnsettledTurn(activeTurn, error);
+      throw error;
     } finally {
       if (timeout !== null) clearTimeout(timeout);
-    }
-  };
-
-  const runStructuredTurn = ({
-    prompt, taskData, outputSchema, model = null, projectId = null, recordIdentity = null
-  }) => {
-    assertStrictOutputSchema(outputSchema);
-    const outputContract = bindAgentOutput(outputSchema, {
-      constantFields: ['episodeIndex', 'category', 'sourceFingerprint'],
-      nestedConstantFields: ['inputFingerprint', 'rulesFingerprint']
-    });
-    const activeTurn = {
-      controller: new AbortController(),
-      threadId: null,
-      turnId: null,
-      terminal: false,
-      dispatchAttempted: false,
-      remoteInterruptRequested: false,
-      cleanupPromise: null
-    };
-    registerActiveTurn(projectId, activeTurn);
-    const assertNotCancelled = () => {
-      if (!activeTurn.controller.signal.aborted) return;
-      const reason = activeTurn.controller.signal.reason;
-      if (reason instanceof Error) throw reason;
-      const error = new Error('SCREENPLAY_RUN_CANCELLED');
-      error.code = 'SCREENPLAY_RUN_CANCELLED';
-      throw error;
-    };
-    const awaitTurnStep = (value) => {
-      assertNotCancelled();
-      return new Promise((resolveStep, rejectStep) => {
-        const abort = () => {
-          activeTurn.controller.signal.removeEventListener('abort', abort);
-          const reason = activeTurn.controller.signal.reason;
-          rejectStep(reason instanceof Error ? reason : new Error('SCREENPLAY_RUN_CANCELLED'));
-        };
-        activeTurn.controller.signal.addEventListener('abort', abort, { once: true });
-        if (activeTurn.controller.signal.aborted) {
-          abort();
-          return;
-        }
-        Promise.resolve(value).then(
-          (result) => {
-            activeTurn.controller.signal.removeEventListener('abort', abort);
-            resolveStep(result);
-          },
-          (error) => {
-            activeTurn.controller.signal.removeEventListener('abort', abort);
-            rejectStep(error);
-          }
-        );
-      });
-    };
-    const timeout = turnTimeoutMs === null ? null : setTimeout(() => {
-      const timeoutError = new Error(
-        `剧本 Agent 单次任务超过 ${Math.round(turnTimeoutMs / 1_000)} 秒仍未完成，已安全取消`
-      );
-      timeoutError.code = 'SCREENPLAY_AGENT_TURN_TIMEOUT';
-      activeTurn.controller.abort(timeoutError);
-    }, turnTimeoutMs);
-    const operation = (async () => {
-    assertNotCancelled();
-    const runtimeConfig = await awaitTurnStep(readRuntimeConfig());
-    assertNotCancelled();
-    const codex = await awaitTurnStep(createCodex());
-    assertNotCancelled();
-    if (!codex || typeof codex.startThread !== 'function') {
-      throw new Error('Codex SDK 运行时不可用');
-    }
-    assertNotCancelled();
-    const thread = codex.startThread({
-      workingDirectory: cwd,
-      skipGitRepoCheck: true,
-      sandboxMode: 'read-only',
-      networkAccessEnabled: false,
-      webSearchMode: 'disabled',
-      approvalPolicy: 'never',
-      ...codexThreadRuntimeOptions({
-        model: model ?? runtimeConfig?.model ?? null,
-        reasoningEffort: runtimeConfig?.reasoningEffort ?? null,
-        analysisConcurrency: runtimeConfig?.analysisConcurrency ?? 3
-      })
-    });
-    assertNotCancelled();
-    activeTurn.dispatchAttempted = true;
-    const streamed = await awaitTurnStep(thread.runStreamed(canonicalPrompt(prompt, taskData), {
-      outputSchema: jsonClone(outputContract.schema),
-      signal: activeTurn.controller.signal
-    }));
-    if (!streamed?.events || typeof streamed.events[Symbol.asyncIterator] !== 'function') {
-      throw new Error('Codex SDK 未返回事件流');
-    }
-    let threadId = null;
-    let turnId = null;
-    let finalMessage = '';
-    let completed = false;
-    const toolCalls = [];
-    const eventIterator = streamed.events[Symbol.asyncIterator]();
-    try {
-      while (true) {
-        const step = await awaitTurnStep(eventIterator.next());
-        if (step.done) break;
-        const event = step.value;
-        if (event?.type === 'thread.started') {
-          threadId = event.thread_id;
-          activeTurn.threadId = threadId;
-          turnId = await awaitTurnStep(resolveStartedTurnId({ threadId, projectId }));
-          activeTurn.turnId = turnId;
-          assertNotCancelled();
-          if (typeof recordIdentity === 'function') {
-            await awaitTurnStep(recordIdentity({ threadId, turnId }));
-          }
-        } else if (event?.type === 'item.completed' && event.item?.type === 'agent_message') {
-          finalMessage = event.item.text;
-        } else if (event?.type === 'item.completed' && [
-          'command_execution', 'file_change', 'mcp_tool_call', 'web_search'
-        ].includes(event.item?.type)) {
-          toolCalls.push(toolCallFrom(event.item));
-        } else if (event?.type === 'turn.failed') {
-          activeTurn.terminal = true;
-          const failure = turnFailureDetails(event.error);
-          const error = new Error(failure.message);
-          if (failure.code !== null) error.code = failure.code;
-          if (Number.isInteger(failure.status)) error.status = failure.status;
-          error.outcomeUnknown = false;
-          if (threadId) Object.assign(error, { threadId, turnId });
-          throw error;
-        } else if (event?.type === 'turn.completed') {
-          completed = true;
-          activeTurn.terminal = true;
-        }
-      }
-    } catch (error) {
-      await interruptUnsettledTurn(activeTurn, error);
-      await closeTurnEventIterator(eventIterator);
-      throw error;
-    }
-    if (!threadId || !completed) {
-      const error = new Error('Codex turn 没有可证明的完成状态');
-      error.outcomeUnknown = true;
-      if (threadId) Object.assign(error, { threadId, turnId });
-      throw error;
-    }
-    let output;
-    try {
-      output = outputContract.restore(parseOutput(finalMessage));
-    } catch (error) {
-      error.outcomeUnknown = false;
-      Object.assign(error, {
-        threadId,
-        turnId,
-        turnStatus: 'completed_invalid'
-      });
-      throw error;
-    }
-    return Object.freeze({
-      threadId,
-      turnId,
-      output,
-      toolCalls: Object.freeze(toolCalls)
-    });
-    })();
-    return operation.catch(async (error) => {
-      await interruptUnsettledTurn(activeTurn, error);
-      throw error;
-    }).finally(() => {
-      if (timeout !== null) clearTimeout(timeout);
       unregisterActiveTurn(projectId, activeTurn);
-    });
+    }
   };
 
-  const runCategoryChildTurn = (invocation) => runStructuredTurn({
-    prompt: invocation.prompt,
-    taskData: {
-      episodeIndex: invocation.episodeIndex,
-      category: invocation.category,
-      sourceFingerprint: invocation.sourceFingerprint,
-      episode: jsonClone(invocation.episode)
-    },
-    outputSchema: invocation.outputSchema,
-    projectId: invocation.projectId ?? null,
-    recordIdentity: invocation.recordAttemptIdentity
+  const runEpisodeSession = (invocation) => runAgentLimited(async () => {
+    if (withAppServerClient === null) throw new Error('单集原生 Subagent 分析需要 App Server');
+    const activeTurn = { controller: new AbortController(), threadId: null, turnId: null,
+      terminal: false, dispatchAttempted: false, remoteInterruptRequested: false, cleanupPromise: null,
+      nativeFamily: true };
+    registerActiveTurn(invocation.projectId, activeTurn);
+    try {
+      const runtime = await readRuntimeConfig();
+      return await withAppServerClient(client => runNativeEpisodeSession({ client, cwd, runtime, invocation, activeTurn }));
+    } catch (error) {
+      await interruptUnsettledTurn(activeTurn, error);
+      throw error;
+    } finally { unregisterActiveTurn(invocation.projectId, activeTurn); }
   });
-
-  const runEpisodeSession = (invocation) => runAgentLimited(() => {
-    if (!invocation || typeof invocation.runCategoryTurns !== 'function') {
-      throw new TypeError('episode session must provide runCategoryTurns');
-    }
-    return invocation.runCategoryTurns((childInvocation) => runCategoryChildTurn({
-      ...childInvocation,
-      projectId: invocation.projectId
-    }));
-  });
-
-  // Kept as a compatibility boundary for focused tests and injected adapters. Production
-  // episode extraction enters through runEpisodeSession; asset and narrative children share one slot.
-  const runCategoryTurn = (invocation) => runAgentLimited(() => runCategoryChildTurn(invocation));
 
   const runMergeTurn = (invocation, control = {}) => runAgentLimited(async () => {
     await control.assertCanStart?.();
-    const { prompt, outputSchema, ...taskData } = invocation;
+    const { prompt, outputSchema, runtimeConfig = null, localImagePaths = [], ...taskData } = invocation;
     const result = await runStructuredTurn({
       prompt,
-      taskData: jsonClone(taskData),
+      taskData: taskData.texts && taskData.evidence ? compactMatchingInput(taskData) : jsonClone(taskData),
       outputSchema,
+      runtimeConfig,
+      localImagePaths,
       projectId: control.projectId ?? null,
-      recordIdentity: control.recordInvocationIdentity ?? null
+      recordIdentity: control.recordInvocationIdentity ?? null,
+      recordThreadIdentity: control.recordThreadIdentity,
+      recordDispatchIntent: control.recordDispatchIntent
     });
     if (result.toolCalls.length > 0) {
       const error = new Error('逐块归并 Agent 不得调用工具');
@@ -374,6 +208,14 @@ export const createScreenplayCodexTurnPorts = ({
     }
     return result.output;
   });
+
+  const reconcileMergeTurn = async invocation => {
+    if (withAppServerClient === null) throw Object.assign(new Error('消解恢复需要 App Server'), { outcomeUnknown: true });
+    const result = await withAppServerClient(client => reconcileAppServerStructuredTurn({ client, ...invocation }));
+    if (result.toolCalls.length) throw Object.assign(new Error('逐块归并 Agent 不得调用工具'), {
+      code: 'MERGE_AGENT_TOOL_CALL_REJECTED', outcomeUnknown: false });
+    return result.output;
+  };
 
   const runWorldTurn = (invocation) => runAgentLimited(async () => {
     const result = await runStructuredTurn({
@@ -395,19 +237,34 @@ export const createScreenplayCodexTurnPorts = ({
     taskData: jsonClone(invocation.input),
     outputSchema: invocation.outputSchema,
     projectId: invocation.projectId ?? null,
+    recordThreadIdentity: invocation.recordThreadIdentity,
     recordIdentity: invocation.recordInvocationIdentity ?? null
   }));
 
-  const reconcileProductionNoteTurn = async ({ threadId, turnId } = {}) => {
+  const reconcileProductionNoteTurn = async ({ threadId, turnId = null } = {}) => {
     if (typeof threadId !== 'string' || !threadId
-      || typeof turnId !== 'string' || !turnId) {
+      || turnId !== null && (typeof turnId !== 'string' || !turnId)) {
       throw new TypeError('production-note exact turn identity is required');
     }
     if (withAppServerClient !== null) {
       try {
+        if (turnId === null) {
+          const reading = await withAppServerClient(client => client.readThread(threadId, { includeTurns: true }));
+          if (reading.thread.id !== threadId || reading.thread.turns?.length !== 1) return { status: 'outcome_unknown', threadId, turnId };
+          turnId = reading.thread.turns[0].id;
+        }
         const terminal = await withAppServerClient(
           (client) => readExactTerminal(client, threadId, turnId)
         );
+        if (terminal?.turnStatus === 'completed') {
+          try {
+            const receipt = await withAppServerClient(client => reconcileAppServerStructuredTurn({ client, threadId, turnId, outputSchema: productionNoteOutputSchema }));
+            return { ...terminal, output: receipt.output, toolCalls: receipt.toolCalls };
+          } catch (error) {
+            if (error.outcomeUnknown === false) return { ...terminal, turnStatus: 'completed_invalid' };
+            throw error;
+          }
+        }
         if (terminal !== null) return terminal;
       } catch {
         // The durable exact identity remains blocked when the App Server cannot prove a terminal.
@@ -417,17 +274,19 @@ export const createScreenplayCodexTurnPorts = ({
   };
 
   const interruptProjectTurns = async ({
-    projectId, retiredCalls = [], previousInterruptions = []
+    projectId, retiredCalls = [], previousInterruptions = [], episodeSessions = []
   } = {}) => {
     const active = [...(activeTurnsByProject.get(projectId) ?? [])];
     for (const turn of active) {
       const error = new Error('SCREENPLAY_RUN_CANCELLED');
       error.code = 'SCREENPLAY_RUN_CANCELLED';
-      // Reserve cancellation cleanup before abort wakes the SDK stream. The caller below
+      // Reserve cancellation cleanup before abort wakes the active reader. The caller below
       // owns resolving any not-yet-persisted turn identity and issuing the remote request.
       turn.remoteInterruptRequested = true;
       turn.controller.abort(error);
     }
+    // A dispatched RPC must reveal its identity before cancellation can claim it stopped.
+    await Promise.allSettled(active.filter(turn => turn.pendingRequest).map(turn => turn.pendingRequest));
     if (withAppServerClient !== null) {
       await withAppServerClient(async (client) => Promise.all(active.map(async (turn) => {
         if (turn.threadId === null || turn.turnId !== null) return;
@@ -436,8 +295,9 @@ export const createScreenplayCodexTurnPorts = ({
     }
     const beforeIdentity = active.filter(({ threadId, turnId }) => (
       threadId === null || turnId === null
-    )).map(() => Object.freeze({
-      status: 'interrupt_requested_before_identity', threadId: null, turnId: null
+    )).map(turn => Object.freeze({
+      status: (turn.nativeFamily || turn.appServerTurn) ? (!turn.dispatchAttempted ? 'dispatch_prevented' : 'dispatch_outcome_unknown') : 'interrupt_requested_before_identity',
+      threadId: (turn.nativeFamily || turn.appServerTurn) ? turn.threadId : null, turnId: null
     }));
     const retiredIdentities = retiredCalls.flatMap((call) => (
       Array.isArray(call?.turns) ? call.turns : []
@@ -452,7 +312,11 @@ export const createScreenplayCodexTurnPorts = ({
     ].filter(({ threadId, turnId }) => (
       typeof threadId === 'string' && threadId && typeof turnId === 'string' && turnId
     )).map((identity) => [`${identity.threadId}\0${identity.turnId}`, identity])).values()];
-    if (exactIdentities.length === 0) return Object.freeze(beforeIdentity);
+    const nativeRoots = new Set([...active.filter(turn => turn.nativeFamily).map(turn => turn.threadId),
+      ...episodeSessions.map(session => session.parentThreadId),
+      ...retiredCalls.filter(call => call.kind === 'episode').map(call => call.turns?.[0]?.threadId),
+      ...previousInterruptions.filter(result => result.status === 'dispatch_outcome_unknown').map(result => result.threadId)].filter(Boolean));
+    if (exactIdentities.length === 0 && nativeRoots.size === 0) return Object.freeze(beforeIdentity);
     const exactKeys = new Set(exactIdentities.map(({ threadId, turnId }) => `${threadId}\0${turnId}`));
     for (const turn of active) {
       if (exactKeys.has(`${turn.threadId}\0${turn.turnId}`)) {
@@ -474,20 +338,32 @@ export const createScreenplayCodexTurnPorts = ({
     }
     let remoteResults;
     try {
-      remoteResults = await withAppServerClient(async (client) => Promise.all(
-        exactIdentities.map(async ({ threadId, turnId }) => {
+      remoteResults = await withAppServerClient(async (client) => {
+        const familyResults = (await Promise.all([...nativeRoots].map(async threadId => {
+          const results = await interruptNativeEpisodeFamily(client, threadId);
+          const live = active.find(turn => turn.threadId === threadId);
+          const session = episodeSessions.find(session => session.parentThreadId === threadId);
+          const uncertain = !live && session?.pendingDispatch
+            && !results.some(result => result.threadId === threadId && !session.turns.some(turn => turn.turnId === result.turnId));
+          if (results.length) return uncertain ? [...results, { status: 'dispatch_outcome_unknown', threadId, turnId: null }] : results;
+          return [{ status: uncertain ? 'dispatch_outcome_unknown' : 'dispatch_prevented', threadId, turnId: null }];
+        }))).flat();
+        const remaining = exactIdentities.filter(identity => !familyResults.some(turn => turn.threadId === identity.threadId && turn.turnId === identity.turnId));
+        return [...familyResults, ...await Promise.all(remaining.map(async ({ threadId, turnId }) => {
           const previous = previousInterruptions.find((result) => (
             result?.threadId === threadId && result?.turnId === turnId
           ));
-          return requestExactInterrupt(client, { threadId, turnId }, previous);
-        })
-      ));
+          return requestExactInterrupt(client, { threadId, turnId }, previous, { requireTerminalProof: true });
+        }))];
+      });
     } catch {
-      remoteResults = exactIdentities.map(({ threadId, turnId }) => Object.freeze({
+      remoteResults = [...exactIdentities.map(({ threadId, turnId }) => Object.freeze({
         status: 'outcome_unknown', threadId, turnId
-      }));
+      })), ...[...nativeRoots].filter(threadId => !exactIdentities.some(turn => turn.threadId === threadId))
+        .map(threadId => ({ status: 'dispatch_outcome_unknown', threadId, turnId: null }))];
     }
-    return Object.freeze([...beforeIdentity, ...remoteResults]);
+    return Object.freeze([...beforeIdentity.filter(result => !result.threadId
+      || !remoteResults.some(remote => remote.threadId === result.threadId)), ...remoteResults]);
   };
 
   const resolveWorldModelCapability = async ({ model }) => {
@@ -515,8 +391,8 @@ export const createScreenplayCodexTurnPorts = ({
 
   return Object.freeze({
     runEpisodeSession,
-    runCategoryTurn,
     runMergeTurn,
+    reconcileMergeTurn,
     runWorldTurn,
     runProductionNoteTurn,
     reconcileProductionNoteTurn,

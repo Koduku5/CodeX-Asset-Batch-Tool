@@ -43,7 +43,7 @@ export async function readProductionContentView(project, data) {
     const text = note?.text ?? asset.productionNotes;
     const entry = notes?.document.entries.find((item) => item.assetId === asset.key);
     const stale = note && !noteFitsAsset(note, asset);
-    const failed = !running && !text && (entry?.attemptCount > 0 || job?.failures?.[asset.key]);
+    const failed = !running && !text && (entry?.retryState?.failures > 0 || job?.failures?.[asset.key]);
     const status = stale ? 'stale' : text.trim() ? 'ready' : running ? 'generating' : failed ? 'failed' : 'missing';
     assetsByKey[asset.key] = { state: status, canEdit: !running && !needsRecovery && !asset.isReuse,
       error: stale ? '条目类别或来源已改变，请核对并保存制作说明。'

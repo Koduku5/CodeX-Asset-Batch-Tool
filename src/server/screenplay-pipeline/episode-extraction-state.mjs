@@ -41,9 +41,10 @@ const validFailure = (value) => value && typeof value === 'object' && !Array.isA
   && ['retry_new_thread', 'retry_exhausted', 'reconcile_exact_turn'].includes(value.action);
 
 const validateState = (value, document, expectedEpisodeIndex) => {
-  const tasks = episodeExtractionTasks(value?.protocolVersion === 2 ? 8 : 7);
+  const native = value?.protocolVersion === 4;
+  const tasks = episodeExtractionTasks(native ? 10 : value?.protocolVersion === 3 ? 9 : value?.protocolVersion === 2 ? 8 : 7);
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || ![1, 2].includes(value.protocolVersion)
+    || ![1, 2, 3, 4].includes(value.protocolVersion)
     || value.episodeIndex !== expectedEpisodeIndex
     || !document.episodes.some(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex)
     || !episodeOperationIdIsValid(value.operationId)
@@ -73,7 +74,7 @@ const validateState = (value, document, expectedEpisodeIndex) => {
     if (!category || category.category !== tasks[offset]
       || !CATEGORY_STATUSES.has(category.status)
       || !Array.isArray(category.attempts)
-      || category.attempts.length > 4
+      || (!native && category.attempts.length > 4)
       || !Array.isArray(category.candidates)) {
       fail('EPISODE_EXTRACTION_STATE_INVALID', '单集类别提取持久状态类别无效');
     }
@@ -83,14 +84,14 @@ const validateState = (value, document, expectedEpisodeIndex) => {
       if (!attempt || attempt.attempt !== index + 1
         || !IDENTIFIER.test(attempt.threadId ?? '')
         || !IDENTIFIER.test(attempt.turnId ?? '')
-        || threadIds.has(attempt.threadId)
+        || threadIds.has(native ? `${attempt.threadId}\0${attempt.turnId}` : attempt.threadId)
         || !ATTEMPT_STATUSES.has(attempt.status)
         || (['running', 'succeeded'].includes(attempt.status)
           ? attempt.failure !== null
           : !validFailure(attempt.failure))) {
         fail('EPISODE_EXTRACTION_STATE_INVALID', '单集类别 attempt 身份或结果无效');
       }
-      threadIds.add(attempt.threadId);
+      threadIds.add(native ? `${attempt.threadId}\0${attempt.turnId}` : attempt.threadId);
     }
     if (category.status === 'succeeded' && (!category.checkpoint
       || category.attempts.at(-1)?.status !== 'succeeded'
@@ -119,11 +120,35 @@ const validateState = (value, document, expectedEpisodeIndex) => {
       fail('EPISODE_EXTRACTION_STATE_INVALID', '单集聚合 checkpoint 或候选与类别状态不一致');
     }
   }
+  if (native) {
+    if (![10, 11, 12].includes(value.schemaVersion)
+      || !Number.isSafeInteger(value.semanticReworkRounds) || value.semanticReworkRounds < 0 || value.semanticReworkRounds > 2
+      || !Number.isSafeInteger(value.parentFailures) || value.parentFailures < 0
+      || !Number.isSafeInteger(value.parentFailureLimit) || value.parentFailureLimit < 6
+      || !Array.isArray(value.retryRequests) || !value.retryRequests.every(episodeOperationIdIsValid)
+      || new Set(value.retryRequests).size !== value.retryRequests.length
+      || !value.session || (value.session.parentThreadId !== null && !IDENTIFIER.test(value.session.parentThreadId))
+      || !Array.isArray(value.session.turns) || !Array.isArray(value.session.children)
+      || typeof value.reviewPending !== 'boolean'
+      || value.categories.some(category => !Number.isSafeInteger(category.executionFailures) || category.executionFailures < 0
+        || !Number.isSafeInteger(category.failureLimit) || category.failureLimit < 6
+        || category.checkpoint && !category.checkpoint.schemaId.endsWith(`/v${value.schemaVersion}`))) {
+      fail('EPISODE_EXTRACTION_STATE_INVALID', '原生单集执行状态或重试预算无效');
+    }
+    for (const entry of [...value.session.turns, ...value.session.children.flatMap(child => child.turns)]) {
+      if (!IDENTIFIER.test(entry.threadId ?? '') || !IDENTIFIER.test(entry.turnId ?? '')
+        || !['inProgress', 'completed', 'failed', 'interrupted'].includes(entry.status)) {
+        fail('EPISODE_EXTRACTION_STATE_INVALID', '原生单集会话轮次记录无效');
+      }
+    }
+  }
   return structuredClone(value);
 };
 
 export const createEpisodeExtractionState = ({ document, episodeIndex, operationId, schemaVersion = 7 }) => ({
-  protocolVersion: schemaVersion >= 8 ? 2 : 1,
+  protocolVersion: schemaVersion >= 10 ? 4 : schemaVersion >= 9 ? 3 : schemaVersion >= 8 ? 2 : 1,
+  ...(schemaVersion >= 10 ? { schemaVersion, session: { parentThreadId: null, turns: [], children: [] },
+    semanticReworkRounds: 0, parentFailures: 0, parentFailureLimit: 6, retryRequests: [], reviewPending: true, lastFailure: null } : {}),
   status: 'running',
   operationId,
   episodeIndex,
@@ -135,7 +160,8 @@ export const createEpisodeExtractionState = ({ document, episodeIndex, operation
     status: 'pending',
     attempts: [],
     checkpoint: null,
-    candidates: []
+    candidates: [],
+    ...(schemaVersion >= 10 ? { executionFailures: 0, failureLimit: 6, instruction: null, response: null } : {})
   })),
   checkpoints: [],
   candidates: []
@@ -165,6 +191,27 @@ export const transitionReconciledAttemptFailure = (value, { category, failure })
 };
 
 export const transitionEpisodeDisposition = (value, { operationId, disposition }) => {
+  if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
+  if (value.protocolVersion === 4 && disposition === 'retry') {
+    if (value.retryRequests.includes(operationId)) return value;
+    if (value.status !== 'waiting_user_disposition') {
+      fail('EPISODE_DISPOSITION_NOT_READY', '该剧集尚未耗尽重试，不能提前增加重试次数');
+    }
+    if (value.lastFailure?.code === 'EPISODE_SEMANTIC_REWORK_EXHAUSTED') {
+      fail('EPISODE_SEMANTIC_REWORK_EXHAUSTED', '已完成两轮定向返工，需修正规则后重新分析；继续不能重置返工次数');
+    }
+    for (const category of value.categories.filter(category => category.status === 'exhausted')) {
+      category.failureLimit += 5;
+      category.status = 'pending';
+    }
+    if (value.parentFailures >= value.parentFailureLimit) value.parentFailureLimit += 5;
+    value.retryRequests.push(operationId);
+    value.reviewPending = true;
+    return transitionEpisodeAggregateState(value, { status: 'running', mergeReadiness: 'not_ready' });
+  }
+  if (value.protocolVersion === 4 && disposition !== 'cancel') {
+    fail('INVALID_EPISODE_DISPOSITION', '当前提取失败仅支持继续重试或取消');
+  }
   if (value.disposition !== null) {
     if (value.disposition.operationId === operationId
       && value.disposition.kind === disposition) return value;
@@ -182,8 +229,17 @@ export const transitionEpisodeDisposition = (value, { operationId, disposition }
 
 export const readEpisodeExtractionState = async (projectRoot, episodeIndex, document) => {
   try {
+    const value = JSON.parse(await readFile(statePath(projectRoot, episodeIndex), 'utf8'));
+    if (value?.protocolVersion === 4) value.schemaVersion ??= 10;
+    // Preserve the first native journal's execution counts when upgrading it.
+    if (value?.protocolVersion === 4 && Number.isSafeInteger(value.failureLimit)) {
+      value.parentFailureLimit ??= value.failureLimit;
+      value.retryRequests ??= [];
+      for (const category of value.categories ?? []) category.failureLimit ??= value.failureLimit;
+      delete value.failureLimit;
+    }
     return validateState(
-      JSON.parse(await readFile(statePath(projectRoot, episodeIndex), 'utf8')),
+      value,
       document,
       episodeIndex
     );

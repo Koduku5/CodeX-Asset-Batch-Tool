@@ -11,6 +11,9 @@ import {
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agent-prompts.mjs';
+import { nativeSessionFixture } from './fixtures/screenplay-native-session.mjs';
+import { nativeEntitiesFixture } from './fixtures/screenplay-native-entities.mjs';
+import { coverageAnswerFixture, resolutionAnswerFixture } from './fixtures/screenplay-resolution.mjs';
 
 const createFixture = async (context, {
   runCategoryTurn, runMergeTurn, reviewMaybeFault, sealMaybeFault
@@ -30,9 +33,13 @@ const createFixture = async (context, {
     softwareRoot,
     workspace,
     supervisor: createScreenplayPipelineSupervisor({
-      mergeProtocolVersion: 1, // Keep legacy review/transaction recovery coverage.
       workspace,
-      ...(runCategoryTurn ? { runCategoryTurn } : {}),
+      ...(runCategoryTurn ? { runEpisodeSession: nativeSessionFixture(async (task, input) => {
+        if (task.category === 'narrative') return { narrativeEvents: [] };
+        const answer = await runCategoryTurn({ ...input, category: task.category,
+          attempt: input.session.turns.length + 1, recordAttemptIdentity: async () => {} });
+        return { entities: nativeEntitiesFixture(answer.output.candidates, task, input) };
+      }) } : {}),
       ...(runMergeTurn ? { runMergeTurn } : {}),
       ...(reviewMaybeFault ? { reviewMaybeFault } : {}),
       ...(sealMaybeFault ? { sealMaybeFault } : {})
@@ -59,32 +66,48 @@ const emptyCategoryTurn = async (invocation) => {
 
 const groupMergeCandidatesByCategory = async (invocation, reviewReasons = []) => {
   const declaredReviewReasons = Array.isArray(reviewReasons) ? reviewReasons : [];
-  const candidates = invocation.episodeCandidateResults.flatMap((result) => result.candidates);
-  return ({
+  if (invocation.forms) return { assessments: invocation.forms.map(form => ({ formId: form.formId,
+    status: 'assessed', level: 'general', reason: '在该场出现', tags: [], focus: '', evidenceIds: form.evidenceIds })),
+    links: [], requestedSceneIds: [] };
+  if (invocation.phase === 'association_coverage') {
+    const answer = coverageAnswerFixture(invocation);
+    for (const focus of invocation.focus) {
+      const candidate = invocation.directory.find(item => item.candidateId === focus.candidateId);
+      const peer = invocation.directory.find(item => item.category === candidate.category && item.candidateId !== candidate.candidateId);
+      if (peer) answer.results[0].associations.push({ leftCandidateId: candidate.candidateId,
+        rightCandidateId: peer.candidateId, clueIds: [], reason: '测试中的共同视觉需人工核对' });
+    }
+    return answer;
+  }
+  return resolutionAnswerFixture(invocation, input => {
+  const candidates = input.candidates;
+  return {
     operations: [...new Set(candidates.map(({ category }) => category))].map((category) => {
       const candidateIds = candidates
         .filter((candidate) => candidate.category === category)
         .map(({ candidateId }) => candidateId);
       return {
         type: 'group', category, candidateIds, referenceCandidateId: candidateIds[0],
-        reviewReasons: [...declaredReviewReasons],
-        inputFingerprint: invocation.inputFingerprint,
-        rulesFingerprint: invocation.rules.fingerprint
+        identityCandidateId: candidateIds[0], entityId: '', visualId: '', visualVersion: 0, decision: 'new',
+        reviewReasons: category === 'characters' ? [...declaredReviewReasons] : [],
+        inputFingerprint: input.inputFingerprint,
+        rulesFingerprint: input.rulesFingerprint
       };
     })
+  };
   });
 };
 
 const createCommittedReviewFixture = async (context, {
   reviewMaybeFault, sealMaybeFault, propName = '铜钥匙',
   secondCharacterAppearance = '灰色工作服', secondCharacterName = '林川',
-  mergeReviewReasons = []
+  mergeReviewReasons = ['identity']
 } = {}) => {
   const screenplay = [
     '第一集 审核案件',
     '第1场 工作间',
     `林舟身穿灰色工作服，林川身穿${secondCharacterAppearance}，桌上放着旧铜钥匙。`,
-    '林舟与林川拿起铜钥匙。'
+    '两人拿起桌上的物件。'
   ].join('\n');
   const evidenceFor = (text) => {
     return { sceneIndex: 1, text };
@@ -93,12 +116,12 @@ const createCommittedReviewFixture = async (context, {
     const threadId = `${invocation.category}-thread-${invocation.attempt}`;
     const turnId = `${invocation.category}-turn-${invocation.attempt}`;
     await invocation.recordAttemptIdentity({ threadId, turnId });
-    const candidates = invocation.category === 'characters'
+    const candidates = invocation.category === 'people'
       ? [
           { proposedName: '林舟', scriptSetting: '灰色工作服', occurrenceFacts: [evidenceFor('林舟')] },
           { proposedName: secondCharacterName, scriptSetting: secondCharacterAppearance, occurrenceFacts: [evidenceFor('林川')] }
         ]
-      : invocation.category === 'props'
+      : invocation.category === 'scene_props'
         ? [{ proposedName: propName, scriptSetting: '旧铜钥匙', occurrenceFacts: [evidenceFor('铜钥匙')] }]
         : [];
     return {
@@ -126,11 +149,13 @@ const createCommittedReviewFixture = async (context, {
     screenplay: { filename: 'identity-review.txt', buffer: Buffer.from(screenplay) }
   });
   const frozen = await fixture.supervisor.start({ projectId: created.projectId });
-  await fixture.supervisor.extractEpisode({
+  const extracted = await fixture.supervisor.extractEpisode({
     projectId: created.projectId,
     episodeIndex: 1,
     operationId: 'extract-identity-review'
   });
+  assert.ok(extracted.candidates, JSON.stringify(extracted.lastFailure));
+  assert.notEqual(extracted.status, 'waiting_user_disposition', JSON.stringify(extracted.lastFailure));
   await fixture.supervisor.merge({
     projectId: created.projectId,
     blockId: 'block-001',
@@ -148,7 +173,7 @@ const createAppearanceReviewFixture = async (context, {
     '第一集 多次出现',
     '第1场 工作间',
     '林舟与林川身穿工作服，桌上放着旧铜钥匙。',
-    '林舟与林川拿起铜钥匙。',
+    '两人拿起桌上的物件。',
     '第二集 再次出现',
     '第2场 门厅',
     '林舟仍穿工作服，再次出现。'
@@ -162,12 +187,12 @@ const createAppearanceReviewFixture = async (context, {
     const turnId = `${invocation.category}-turn-${invocation.attempt}`;
     await invocation.recordAttemptIdentity({ threadId, turnId });
     let candidates = [];
-    if (invocation.category === 'characters' && invocation.episodeIndex === 1) {
+    if (invocation.category === 'people' && invocation.episodeIndex === 1) {
       candidates = [
         { proposedName: '林舟', scriptSetting: '工作服', occurrenceFacts: [{ sceneIndex: 1, ...evidenceFor('林舟') }] },
         { proposedName: '林川', scriptSetting: '工作服', occurrenceFacts: [{ sceneIndex: 1, ...evidenceFor('林川') }] }
       ];
-    } else if (invocation.category === 'characters' && invocation.episodeIndex === 2) {
+    } else if (invocation.category === 'people' && invocation.episodeIndex === 2) {
       candidates = [{
         proposedName: '林舟',
         scriptSetting: '工作服',
@@ -176,7 +201,7 @@ const createAppearanceReviewFixture = async (context, {
           ...evidenceFor('林舟', screenplay.indexOf('第二集'))
         }]
       }];
-    } else if (invocation.category === 'props' && invocation.episodeIndex === 1) {
+    } else if (invocation.category === 'scene_props' && invocation.episodeIndex === 1) {
       candidates = [{
         proposedName: '铜钥匙',
         scriptSetting: '旧铜钥匙',
@@ -197,7 +222,7 @@ const createAppearanceReviewFixture = async (context, {
   };
   const fixture = await createFixture(context, {
     runCategoryTurn: categoryTurn,
-    runMergeTurn: groupMergeCandidatesByCategory,
+    runMergeTurn: invocation => groupMergeCandidatesByCategory(invocation, ['identity']),
     reviewMaybeFault,
     sealMaybeFault
   });
@@ -255,14 +280,20 @@ test('formal identity review stays closed until every frozen merge block is comm
 
 test('a persisted blocked merge keeps formal identity review closed', async (context) => {
   const fixture = await createFixture(context, {
-    runCategoryTurn: emptyCategoryTurn,
+    runCategoryTurn: async invocation => {
+      const answer = await emptyCategoryTurn(invocation);
+      if (invocation.category === 'people') answer.output.candidates = [{
+        proposedName: '林舟', scriptSetting: '', occurrenceFacts: [{ sceneIndex: 1, text: '林舟进入工作间。' }]
+      }];
+      return answer;
+    },
     runMergeTurn: async () => ({ invalid: true })
   });
   const created = await fixture.supervisor.createProject({
     displayName: '审核 blocked 门禁',
     screenplay: {
       filename: 'review-blocked.txt',
-      buffer: Buffer.from('第一集 审核门禁\n第1场 工作间\n空镜。')
+      buffer: Buffer.from('第一集 审核门禁\n第1场 工作间\n林舟进入工作间。')
     }
   });
   const frozen = await fixture.supervisor.start({ projectId: created.projectId });
@@ -302,7 +333,7 @@ test('review persists a draft and only exposes conflicts the host has not proved
   })), [{
     category: 'characters',
     candidateIds: ['CAND-EP0001-CHAR-0001', 'CAND-EP0001-CHAR-0002'],
-    conflictTypes: ['name']
+    conflictTypes: ['identity']
   }]);
   assert.deepEqual(review.unresolvedCases[0].candidates.map((candidate) => candidate.occurrenceFacts), [
     [{ sceneIndex: 1, sourceSpan: review.unresolvedCases[0].candidates[0].occurrenceFacts[0].sourceSpan, text: '林舟' }],
@@ -340,7 +371,8 @@ test('merge-declared uncertainty reaches review when deterministic name and appe
 test('confirming one visual asset preserves every distinct non-empty appearance description', async (context) => {
   const fixture = await createCommittedReviewFixture(context, {
     secondCharacterAppearance: '蓝色风衣',
-    secondCharacterName: '林舟'
+    secondCharacterName: '林舟',
+    mergeReviewReasons: ['visual_form']
   });
   let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
   const characterCase = review.unresolvedCases.find(({ category }) => category === 'characters');
@@ -617,7 +649,7 @@ test('the persistent review owner prevents independent seal and draft edit servi
   )), true);
 });
 
-test('seal allocates project-local IDs, permits namesakes, and de-duplicates appearances by episode', async (context) => {
+test('seal rejects unresolved namesakes before allocating IDs and de-duplicates appearances by episode', async (context) => {
   const fixture = await createAppearanceReviewFixture(context);
   let review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
   const character = review.draft.assets.find(({ category }) => category === 'characters');
@@ -652,6 +684,17 @@ test('seal allocates project-local IDs, permits namesakes, and de-duplicates app
     operationId: 'seal-user-id-rejected',
     assetIds: ['CHAR-999']
   }), { code: 'IDENTITY_SEAL_ID_AUTHORITY_VIOLATION' });
+  await assert.rejects(fixture.supervisor.sealReview({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'seal-duplicate-name-rejected'
+  }), { code: 'IDENTITY_REVIEW_DUPLICATE_NAME' });
+  review = await fixture.supervisor.applyReviewCommand({
+    projectId: fixture.projectId,
+    sourceRevision: review.draft.reference,
+    operationId: 'resolve-seal-name',
+    command: { type: 'rename', draftAssetId: prop.draftAssetId, assetName: '铜钥匙造型' }
+  });
   const sealed = await fixture.supervisor.sealReview({
     projectId: fixture.projectId,
     sourceRevision: review.draft.reference,
@@ -662,7 +705,7 @@ test('seal allocates project-local IDs, permits namesakes, and de-duplicates app
     assetId, assetName, scriptSetting
   })), [
     { assetId: 'CHAR-001-EP1', assetName: '林舟', scriptSetting: '工作服' },
-    { assetId: 'CHAR-002-EP1', assetName: '林舟', scriptSetting: '旧铜钥匙' }
+    { assetId: 'CHAR-002-EP1', assetName: '铜钥匙造型', scriptSetting: '旧铜钥匙' }
   ]);
   const sealedCharacter = sealed.assets.find(({ draftAssetId }) => draftAssetId === character.draftAssetId);
   const sealedProp = sealed.assets.find(({ draftAssetId }) => draftAssetId === prop.draftAssetId);

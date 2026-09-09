@@ -7,7 +7,8 @@ import type { GalleryAssetType, GalleryStyle } from "./gallery-types"
 import { GalleryStyleProvenance } from './gallery-style-provenance'
 
 export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, selectedImageIds,
-  imageUrl, onOpen, onSelect, renderActions, renderContext, toolbar, openEmpty = false }: {
+  imageUrl, onOpen, onSelect, renderActions, renderContext, toolbar, openEmpty = false,
+  emptyMessage = "暂无造型，导入资产或完成剧本资产分析后会显示在这里。" }: {
   styles: readonly GalleryStyle[]; organized: boolean; query: string; enabledTypes: ReadonlySet<GalleryAssetType>
   selectedImageIds: ReadonlySet<string>; imageUrl: (id: string) => string
   onOpen: (style: GalleryStyle) => Promise<void>; onSelect: (style: GalleryStyle, checked: boolean) => Promise<void>
@@ -16,6 +17,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
   renderContext?: (style: GalleryStyle) => React.ReactNode
   toolbar?: React.ReactNode
   openEmpty?: boolean
+  emptyMessage?: string
 }) {
   const [entityId, setEntityId] = React.useState<string | null>(null)
   const [limit, setLimit] = React.useState(48)
@@ -53,7 +55,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
       <h3 className="text-sm font-semibold">{members[0]?.entity.name}</h3>
     </div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {!cards.length && <p className="py-12 text-center text-sm text-muted-foreground">{query ? "没有匹配的造型" : "暂无造型，导入资产或完成剧本资产分析后会显示在这里。"}</p>}
+    {!cards.length && <p className="py-12 text-center text-sm text-muted-foreground">{query ? "没有匹配的造型" : emptyMessage}</p>}
     <div className="gallery-style-grid grid items-start gap-4">
       {cards.slice(0, limit).map((group) => {
         const collected = organized && !entityId

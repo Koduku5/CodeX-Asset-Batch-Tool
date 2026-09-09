@@ -9,7 +9,6 @@ import {
   ExternalAssetRegistrationServiceError,
   MAX_EXTERNAL_ASSET_WORKBOOK_BYTES
 } from './external-asset-registration-service.mjs';
-import { GalleryRevisionHandoffError } from './gallery-revision-handoff.mjs';
 import { GalleryImagegenPoolConfigStoreError } from './gallery-imagegen-pool-config-store.mjs';
 import { GalleryRevisionReferenceStoreError } from './gallery-revision-reference-store.mjs';
 import { GalleryRevisionServiceError } from './gallery-revision-service.mjs';
@@ -309,7 +308,7 @@ export const readBinaryBody = async (request, maximumBytes) => {
 export const requireEmptyBody = async (request) => {
   for await (const chunk of request) {
     if (chunk.length > 0) {
-      throw new HttpError(400, 'INVALID_REQUEST', '删除项目请求不接受请求体');
+      throw new HttpError(400, 'INVALID_REQUEST', '当前接口不接受请求体');
     }
   }
 };
@@ -320,7 +319,6 @@ export const serviceHttpError = (error) => {
     || error instanceof BuiltinGenerationSupervisorError
     || error instanceof PromptRegistryServiceError
     || error instanceof CodexImagegenHandoffError
-    || error instanceof GalleryRevisionHandoffError
     || error instanceof GalleryImagegenPoolConfigStoreError
     || error instanceof GalleryRevisionReferenceStoreError
     || error instanceof GalleryRevisionServiceError

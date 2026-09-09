@@ -730,7 +730,7 @@ test('runner defense rejects upstream actions before state allocation or runtime
       : { projectId: 'project-a', action };
     assert.throws(
       () => runner.startTask(input),
-      (error) => error.code === 'UPSTREAM_PIPELINE_DISABLED' && error.status === 409,
+      (error) => error.code === (action === 'build-scoped-workbook' ? 'TASK_INPUT_NOT_ALLOWED' : 'ACTION_NOT_ALLOWED') && error.status === 400,
       action
     );
   }

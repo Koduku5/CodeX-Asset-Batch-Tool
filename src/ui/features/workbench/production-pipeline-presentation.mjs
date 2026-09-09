@@ -25,7 +25,6 @@ export function productionPipelineStages(stages, workbench, { unavailable = fals
     }
     if (stage.id === 'analysis') {
       stage.description = '提取资产与剧情片段，判断身份、整理造型；无法判断的疑点交由人工核对。';
-      if (!external && (workbench?.review?.canInitialize || workbench?.review?.sourceRevision)) stage.state = 'complete';
     }
     if (external) return stage;
     if (production && stage.id === 'world-overview') {
@@ -50,3 +49,70 @@ export const stageInteractionDisabled = (stage, { projectBusy, busyAction }) => 
   stageOpensProductionWorkbench(stage) || stage.interaction === 'configure-generation' ? false
     : Boolean(projectBusy || busyAction || ['complete', 'skipped', 'registered'].includes(stage.state))
 );
+
+export function analysisCurrentBatch(status) {
+  const run = status?.run;
+  if (!run || run.lifecycle === 'completed') return null;
+  const base = { completed: 0, failed: 0, progress: { mode: 'none' }, message: '' };
+  if (run.lifecycle === 'cancelled') return { ...base, source: 'screenplay-analysis', phase: run.cancellationPending ? 'preparing' : 'cancelled', state: run.cancellationPending ? 'running' : 'cancelled',
+    label: run.cancellationPending ? '正在取消分析' : '分析已取消', statusLabel: run.cancellationPending ? '核对终态中' : '已取消' };
+  const failure = status.episodeExtractions?.find((item) => item.status === 'waiting_user_disposition')
+    ?? status.mergeBlocks?.find((item) => item.status === 'blocked');
+  if (failure) return { ...base, source: 'screenplay-analysis', phase: 'attention-required', state: 'failed', failed: 1,
+    label: '分析失败，等待处理', statusLabel: '待重试',
+    message: String(failure.lastFailure?.message ?? failure.lastErrorMessage ?? failure.lastErrorCode ?? '请继续重试或取消当前任务。') };
+  if (['paused', 'pausing'].includes(run.lifecycle)) return { ...base, source: 'screenplay-analysis',
+    phase: run.lifecycle, state: 'paused', label: run.lifecycle === 'pausing' ? '分析正在暂停' : '分析已暂停',
+    statusLabel: run.lifecycle === 'pausing' ? '暂停中' : '已暂停' };
+  const calls = run.activeCalls ?? [];
+  const episodes = [...new Set(calls.filter((call) => call.kind === 'episode')
+    .map((call) => Number(call.key)).filter((index) => Number.isSafeInteger(index) && index > 0))].sort((a, b) => a - b);
+  let label;
+  if (episodes.length) {
+    const ranges = [];
+    for (const index of episodes) {
+      const last = ranges.at(-1);
+      if (last && index === last[1] + 1) last[1] = index;
+      else ranges.push([index, index]);
+    }
+    label = `正在提取${ranges.map(([first, last]) => `第 ${first} 至第 ${last} 集`).join('、')}候选`;
+  } else if (calls.some((call) => call.kind === 'merge')) {
+    label = status.analysisProgress?.phase === 'importance' ? '评估重要性中' : '正在消解';
+  }
+  if (label) return { ...base, source: 'screenplay-analysis', phase: 'preparing', state: 'running', label,
+    statusLabel: '运行中', progress: { mode: 'indeterminate' } };
+  const uncertain = status.episodeExtractions?.find(item => item.status === 'reconciling_outcome');
+  if (uncertain) return { ...base, source: 'screenplay-analysis', phase: 'attention-required', state: 'failed', failed: 1,
+    label: '分析结果待核对', statusLabel: '待继续',
+    message: String(uncertain.lastFailure?.message ?? '上次会话终态尚未确认，继续后先核对原会话。') };
+  if (status.mergeBlocks?.length && status.mergeBlocks.every((block) => block.status === 'committed')) return null;
+  return { ...base, source: 'screenplay-analysis', phase: 'idle', state: 'idle', label: '等待分析调度', statusLabel: '等待开始' };
+}
+
+// Share the workbench's current read-only projection with the monitor. The old
+// extraction review snapshot does not track subsequent manual revisions.
+export function productionCurrentBatch(workbench) {
+  const production = workbench?.production;
+  if (!production || workbench.sourceKind === 'external'
+    || (!workbench.review?.canInitialize && !workbench.review?.sourceRevision)) return null;
+  const { completed = 0, failed = 0, total = 0 } = production.progress ?? {};
+  const count = workbench.review?.cases.length ?? 0;
+  const lock = production.lock;
+  const base = { completed, failed, progress: { mode: 'none' } };
+  if (lock?.state === 'published') return { ...base, source: 'screenplay-production', phase: 'completed', state: 'complete',
+    label: '已锁定并导出', statusLabel: '已锁定', message: '当前核对结果与资产表已保存，可配置出图。' };
+  if (lock?.state === 'publishing') return { ...base, source: 'screenplay-production', phase: 'preparing', state: 'running',
+    label: '正在锁定并导出资产表', statusLabel: '发布中', message: '正在保存同一次核对结果与资产表。', progress: { mode: 'indeterminate' } };
+  if (lock?.state === 'failed') return { ...base, source: 'screenplay-production', failed: Math.max(1, failed), phase: 'attention-required', state: 'failed',
+    label: '资产表发布需要处理', statusLabel: '待重试', message: lock.error || '请在工作台核对并重试锁定导出。' };
+  if (production.phase === 'generating') return { ...base, source: 'screenplay-production', phase: 'preparing', state: 'running',
+    label: '世界观及制作说明', statusLabel: '生成中', message: `制作内容已完成 ${completed} / ${total}${failed ? `，失败 ${failed} 项` : ''}`,
+    progress: total > 0 ? { mode: 'determinate', done: completed, total, percent: Math.min(100, Math.round(completed / total * 100)) } : { mode: 'indeterminate' } };
+  if (production.error || failed > 0) return { ...base, source: 'screenplay-production', phase: 'attention-required', state: 'failed',
+    label: '制作内容需要处理', statusLabel: '待重试', message: production.error || `有 ${failed} 项制作内容生成失败，请在工作台查看并重试。` };
+  if (production.phase === 'review') return { ...base, source: 'screenplay-production', phase: 'attention-required', state: 'paused',
+    label: count > 0 ? '等待人工审核' : '待核对出图队列', statusLabel: count > 0 ? '待审核' : '待核对',
+    message: count > 0 ? `还有 ${count} 个归并结果待确认` : '请在工作台核对队列后显式生成世界观及制作说明。' };
+  return { ...base, source: 'screenplay-production', phase: 'attention-required', state: 'paused', label: '制作内容待锁定', statusLabel: '待锁定',
+    message: '制作内容已生成，请在工作台核对后锁定并导出资产表。' };
+}

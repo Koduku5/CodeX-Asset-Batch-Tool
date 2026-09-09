@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button"
 import type { JsonRecord } from "@/lib/app-types"
 import { cn } from "@/lib/utils"
 import { useBuiltinGenerationRun } from "@/features/generation/progress/use-builtin-generation-run"
-import { useWorkbenchPendingAssets } from "@/features/workbench/use-workbench-pending-assets"
 import { ExternalAssetWorkbookRegistrationControls } from "@/features/workbench/external-asset-workbook-registration"
 import { galleryAdapter, workspaceAdapter } from "@/features/workbench/workbench-adapters"
 import { useWorkbenchAssetCompletion } from "@/features/workbench/use-workbench-asset-completion"
@@ -167,8 +166,6 @@ export default function App() {
     activeProjectIsIsolated,
     currentStageLabel,
     displayPipelineStages: observedPipelineStages,
-    pendingAssetCount,
-    pendingAssetsReady,
     screenplaySource,
     showSummaryProgressPercent,
     showVisualSpecsCard,
@@ -213,12 +210,6 @@ export default function App() {
     refreshProjects, selectProject, openDestination, notify })
   const parentSelected = Boolean(multi.selectedGroupId && multi.activeGroup)
   const showWorkspace = !parentSelected && !multi.pending
-  const pendingAssets = useWorkbenchPendingAssets({
-    activeProjectId, activeTaskId: activeTask?.taskId, drawerOpen,
-    count: pendingAssetCount, ready: pendingAssetsReady, projectAvailable: Boolean(activeProject),
-    projectBusy, monitoredProjectBusy, showWorkspace,
-    refreshProject: refreshActiveProjectState, refreshAssets: assetCompletion.refresh, notify,
-  })
   const deleteTarget = parentSelected ? multi.activeGroup!.name
     : multi.activeSeason ? `${multi.activeGroup!.name} / 第 ${multi.activeSeason.seasonNumber} 季` : activeProject?.displayName ?? ''
 
@@ -281,6 +272,7 @@ export default function App() {
                 ref={screenplayRuntime.pipelineRef}
                 projectId={activeProjectId}
                 screenplayAvailable={screenplayRuntime.available}
+                productionWorkbench={productionStatus.data}
                 stages={displayPipelineStages}
                 notify={notify}
                 onProjectRefresh={refreshActiveProjectState}
@@ -302,7 +294,6 @@ export default function App() {
                 </>}
               />
 
-              {pendingAssets.banner}
 
               <WorkbenchPipelineOverview
                 studio={{
@@ -329,7 +320,6 @@ export default function App() {
                     }
                     void pauseCurrentTask(pauseTaskId)
                   },
-                  pendingAssetsReady,
                   screenplaySource,
                   showSummaryProgressPercent,
                   showVisualSpecsCard,
@@ -410,7 +400,6 @@ export default function App() {
               && !upstreamPipelineActionIsDisabled(startTaskAction)
               && startTaskAllowed
               && !monitoredProjectBusy
-              && !pendingAssetsReady
             )}
             retryBusy={Boolean(startTaskAction && busyAction === startTaskAction)}
             retryFailure={() => {
@@ -451,7 +440,6 @@ export default function App() {
           validationErrors={externalAssetWorkbookValidationErrors}
           onValidationDialogOpenChange={(open) => { if (!open) clearValidationErrors() }}
         />
-        {pendingAssets.dialog}
         <ProductionWorkbench projectId={activeProjectId} projectName={multi.title || null} open={showWorkspace && queueWorkbenchOpen} onOpenChange={setQueueWorkbenchOpen} returnFocusRef={queueWorkbenchTrigger} onPublished={() => { void refreshActiveProjectState().then(() => screenplayRuntime.pipelineRef.current?.refreshStatus()) }} />
         <WorkbenchProjectDialogs
           studio={{

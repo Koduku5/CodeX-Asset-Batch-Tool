@@ -1,5 +1,12 @@
 $ErrorActionPreference = 'Stop'
 $runtimeArguments = @($args)
+# Some desktop hosts provide an incomplete PATHEXT. PowerShell otherwise treats
+# even explicit .com/.exe paths as documents instead of native commands.
+$nativeExtensions = @($env:PATHEXT -split ';' | Where-Object { $_ })
+foreach ($extension in @('.COM', '.EXE')) {
+  if ($nativeExtensions -notcontains $extension) { $nativeExtensions += $extension }
+}
+$env:PATHEXT = $nativeExtensions -join ';'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = $utf8
 try { [Console]::InputEncoding = $utf8 } catch {}

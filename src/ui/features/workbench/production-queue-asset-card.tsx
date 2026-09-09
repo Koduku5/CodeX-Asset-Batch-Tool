@@ -1,20 +1,20 @@
 import type { ReactNode } from "react"
 import { Button } from "@/components/ui/button"
-import type { EvidenceReadKind } from "./identity-review-side"
+import type { OpenEvidenceReader } from "./production-evidence-reader"
 import { ProductionQueueAssetHeader } from "./production-queue-asset-header"
 import type { ProductionWorkbenchAsset, ReviewMutation } from "./production-workbench-types"
 
 export function ProductionQueueAssetCard({ asset, canEdit, busy, mutate, productionNotes, onRead }: {
-  asset: ProductionWorkbenchAsset; canEdit: boolean; busy: boolean; mutate: ReviewMutation; productionNotes?: ReactNode; onRead?: (kind: EvidenceReadKind) => void
+  asset: ProductionWorkbenchAsset; canEdit: boolean; busy: boolean; mutate: ReviewMutation; productionNotes?: ReactNode; onRead?: OpenEvidenceReader
 }) {
   return <article className="production-asset-overview min-w-0 space-y-6 px-1 py-2 sm:px-2" aria-label={`${asset.assetName} 资料详情`}>
     <ProductionQueueAssetHeader asset={asset} canEdit={canEdit} busy={busy} mutate={mutate} onRead={onRead} />
     <section className="space-y-3" aria-label="造型描述">
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-semibold">造型描述</h3>
-        {onRead && <Button variant="outline" size="sm" aria-label="详情：查看设定原文证据" onClick={() => onRead("identity")}>详情</Button>}
+        {onRead && <Button variant="outline" size="sm" aria-label="详情：查看造型原文证据" onClick={() => onRead("visual")}>详情</Button>}
       </div>
-      <div className="studio-work-surface"><p className="whitespace-pre-wrap break-words text-sm leading-7">{asset.scriptSetting || "未提供造型描述。"}</p></div>
+      <div className="studio-work-surface"><p className="whitespace-pre-wrap break-words text-sm leading-7">{(asset.visualDescription ?? asset.scriptSetting) || "剧本未提供明确的造型描述。"}</p></div>
       {asset.evidenceUnavailableReason && <p className="text-xs leading-6 text-muted-foreground">{asset.evidenceUnavailableReason}</p>}
     </section>
     <section className="space-y-3" aria-label="制作说明">

@@ -22,6 +22,7 @@ import {
 import { GalleryBatchProgress } from "@/features/gallery/gallery-batch-progress"
 import { GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
 import { GalleryStyleBrowser } from "@/features/gallery/gallery-style-browser"
+import { projectGalleryStyles } from "@/services/project-gallery-visibility.mjs"
 import { useGalleryStyles } from "@/features/gallery/use-gallery-styles"
 import { GalleryDerivationDrawer } from "@/features/gallery/gallery-derivation-drawer"
 import { useGalleryDerivationBatches } from "@/features/gallery/gallery-derivation-batches"
@@ -351,7 +352,8 @@ export function GalleryDialog({
               <GalleryStyleBrowser
                 key={projectId}
                 toolbar={reviewToggle}
-                styles={catalog.styles}
+                styles={projectGalleryStyles(catalog.styles, projectId, seriesEnabled)}
+                emptyMessage="暂无图片。完成出图或导入图片后会显示在这里。"
                 renderContext={seriesEnabled ? (style) => <GalleryStyleSourceButton style={style} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} /> : undefined}
                 organized={organized}
                 query={gallery.query}

@@ -1,378 +1,188 @@
 import { fail } from './contracts.mjs';
-import {
-  episodeExtractionTasks,
-  episodeCandidateContext
-} from './episode-candidate-schema.mjs';
-import {
-  readEpisodeCandidateResult,
-  writeEpisodeCandidateResult
-} from './episode-candidate-store.mjs';
+import { episodeExtractionTasks, CURRENT_EPISODE_SCHEMA_VERSION, episodeCandidateContext,
+  episodeCandidateOutputSchema } from './episode-candidate-schema.mjs';
+import { readEpisodeCandidateResult, readEpisodeCandidateResults, writeEpisodeCandidateResult } from './episode-candidate-store.mjs';
 import { runEpisodeCategoryTurn } from './episode-category-turn.mjs';
-import { readFirstMergeBlock } from './first-merge-block-state.mjs';
-import {
-  createEpisodeExtractionState,
-  readEpisodeExtractionState,
-  transitionEpisodeAggregateState,
-  transitionReconciledAttemptFailure,
-  writeEpisodeExtractionState
-} from './episode-extraction-state.mjs';
+import { createEpisodeExtractionState, readEpisodeExtractionState, readEpisodeExtractionStates, transitionEpisodeAggregateState,
+  writeEpisodeExtractionState } from './episode-extraction-state.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 
 export const extractEpisodeCandidates = async ({
-  projectId = null, projectRoot, document, episodeIndex, operationId, runEpisodeSession = null,
-  runCategoryTurn, reconcileCategoryTurn,
+  projectId = null, projectRoot, document, episodeIndex, operationId, runEpisodeSession,
   recoverOnly = false, authorizeCategoryAttempt = async () => {}, authorizeCompletion = async () => {},
-  commit = async (operation) => {
-    await authorizeCompletion();
-    return operation();
-  },
+  commit = async operation => { await authorizeCompletion(); return operation(); },
   recordInvocationIdentity = async () => {}
 }) => {
-  if (!Number.isSafeInteger(episodeIndex) || episodeIndex < 1) {
-    fail('INVALID_EPISODE_INDEX', 'episodeIndex 必须是从 1 开始的内部剧集索引');
-  }
-  if (!episodeOperationIdIsValid(operationId)) {
-    fail('INVALID_OPERATION_ID', 'operationId 格式无效');
-  }
-  if (document.phase !== 'frozen') {
-    fail('SCREENPLAY_SOURCE_NOT_FROZEN', '开始单集候选提取前必须冻结剧本来源');
-  }
-  const episode = document.episodes.find((item) => item.episodeIndex === episodeIndex);
-  const legacy = (await readFirstMergeBlock(projectRoot, document))?.protocolVersion === 1;
+  if (!Number.isSafeInteger(episodeIndex) || episodeIndex < 1) fail('INVALID_EPISODE_INDEX', 'episodeIndex 必须是从 1 开始的内部剧集索引');
+  if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
+  if (document.phase !== 'frozen') fail('SCREENPLAY_SOURCE_NOT_FROZEN', '开始单集候选提取前必须冻结剧本来源');
+  const episode = document.episodes.find(item => item.episodeIndex === episodeIndex);
   if (!episode) fail('EPISODE_NOT_FOUND', '内部 episodeIndex 不存在于规范化剧本');
   let state = await readEpisodeExtractionState(projectRoot, episodeIndex, document);
-  const schemaVersion = legacy ? 4 : 8;
-  const tasks = episodeExtractionTasks(schemaVersion);
-  if (state && state.operationId !== operationId) {
-    fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有不同 operation 的候选提取状态');
-  }
   const existing = await readEpisodeCandidateResult(projectRoot, episodeIndex, document);
   if (existing) {
-    if (existing.operationId === operationId
-      && existing.sourceFingerprint === document.sourceFingerprint) {
-      if (state && state.status !== 'succeeded') {
-        const categoriesSucceeded = state.categories.every(({ status }) => status === 'succeeded');
-        const checkpoints = state.categories.map(({ checkpoint }) => checkpoint);
-        const candidates = state.categories.flatMap(({ candidates }) => candidates);
-        if (!categoriesSucceeded
-          || JSON.stringify(checkpoints) !== JSON.stringify(existing.checkpoints)
-          || JSON.stringify(candidates) !== JSON.stringify(existing.candidates)) {
-          fail('EPISODE_EXTRACTION_STATE_INVALID',
-            '不可变候选结果与未完成类别 journal 不一致，禁止猜测恢复');
-        }
-        state = await commit(() => writeEpisodeExtractionState(projectRoot, {
-          ...state,
-          checkpoints,
-          candidates,
-          status: 'succeeded',
-          mergeReadiness: 'ready_with_candidates'
-        }, document));
+    if (existing.operationId !== operationId) fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有其他 operation 的候选结果');
+    if (state && state.status !== 'succeeded') {
+      if (state.operationId !== operationId || state.categories.some(entry => entry.status !== 'succeeded')
+        || state.reviewPending === true
+        || JSON.stringify(state.categories.map(entry => entry.checkpoint)) !== JSON.stringify(existing.checkpoints)
+        || JSON.stringify(state.categories.flatMap(entry => entry.candidates)) !== JSON.stringify(existing.candidates)) {
+        fail('EPISODE_EXTRACTION_STATE_INVALID', '已发布候选与单集答卷或主会话审核状态不一致');
       }
-      return existing;
+      state = await commit(() => writeEpisodeExtractionState(projectRoot,
+        transitionEpisodeAggregateState(state, { status: 'succeeded', mergeReadiness: 'ready_with_candidates' }), document));
     }
-    fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有不同 operation 的候选结果');
+    return existing;
   }
-  if (!legacy && state?.protocolVersion === 1) {
-    fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '提取任务格式已更新，请用新任务重新分析剧本');
+  if (state && state.operationId !== operationId) fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有不同 operation 的候选提取状态');
+  if (state && state.protocolVersion !== 4) fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '旧提取任务不能冒充原生父子会话，请重新分析');
+  if (state && state.schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION) fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '候选字段已更新，旧的未完成检查点保留，请重新分析以使用新规则');
+  if (!state) {
+    const [priorStates, priorResults] = await Promise.all([
+      readEpisodeExtractionStates(projectRoot, document), readEpisodeCandidateResults(projectRoot, document)
+    ]);
+    if (priorStates.some(previous => previous.schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION)
+      || priorResults.some(previous => previous.checkpoints.some(checkpoint => checkpoint.category !== 'narrative'
+        && !checkpoint.schemaId.endsWith(`/v${CURRENT_EPISODE_SCHEMA_VERSION}`)))) {
+      fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '本项目已有旧字段约定的提取资料，不能混入新的未完成剧集；原资料保留，请重新分析');
+    }
   }
-  if (!state && recoverOnly) {
-    fail('EPISODE_EXTRACTION_RECOVERY_NOT_FOUND', '该剧集没有可恢复的类别提取状态');
-  }
-  if (state && ['failed_confirmed', 'cancelled'].includes(state.status)) {
-    return state;
-  }
-  if (state?.status === 'waiting_user_disposition') {
-    return state;
-  }
-  if (typeof runCategoryTurn !== 'function') {
-    throw new TypeError('runCategoryTurn must be configured before episode extraction');
-  }
+  if (!state && recoverOnly) fail('EPISODE_EXTRACTION_RECOVERY_NOT_FOUND', '该剧集没有可恢复的提取状态');
+  if (state && ['waiting_user_disposition', 'failed_confirmed', 'cancelled'].includes(state.status)) return state;
+  if (typeof runEpisodeSession !== 'function') throw new TypeError('原生 runEpisodeSession 必须配置');
+  const schemaVersion = CURRENT_EPISODE_SCHEMA_VERSION;
+  const tasks = episodeExtractionTasks(schemaVersion);
   state ??= createEpisodeExtractionState({ document, episodeIndex, operationId, schemaVersion });
-  await commit(() => writeEpisodeExtractionState(projectRoot, state, document));
-  let persist = Promise.resolve();
-  const updateState = (operation) => {
-    const next = persist.then(async () => {
-      return commit(() => {
-        state = operation(structuredClone(state));
-        return writeEpisodeExtractionState(projectRoot, state, document);
-      });
-    });
-    persist = next.then(() => undefined, () => undefined);
+  let writes = Promise.resolve();
+  const update = operation => {
+    const next = writes.then(() => commit(async () => {
+      state = await writeEpisodeExtractionState(projectRoot, operation(structuredClone(state)), document);
+      return state;
+    }));
+    writes = next.catch(() => {});
     return next;
   };
-  const reconcileUnknownAttempt = async (category) => {
-    const entry = state.categories.find((item) => item.category === category);
-    const uncertain = entry.attempts.at(-1);
-    if (entry.status !== 'reconciling_outcome' || uncertain?.status !== 'outcome_unknown') {
-      return 'not_needed';
-    }
-    if (typeof reconcileCategoryTurn !== 'function') return 'unknown';
-    await recordInvocationIdentity({ threadId: uncertain.threadId, turnId: uncertain.turnId });
-    let reconciliation;
+  await update(value => value);
+  const stop = (status, error) => update(value => {
+    if (error) value.lastFailure = { code: error.code ?? 'EPISODE_SESSION_FAILED', message: String(error.message) };
+    return transitionEpisodeAggregateState(value, { status,
+      mergeReadiness: status === 'waiting_user_disposition' ? 'waiting_user_disposition' : 'not_ready' });
+  });
+  const saveResult = async (category, response) => {
+    const entry = state.categories.find(item => item.category === category);
+    if (entry.attempts.some(attempt => attempt.threadId === response.threadId && attempt.turnId === response.turnId
+      && attempt.status !== 'running')) return;
+    const attempt = entry.attempts.length + 1;
+    await update(value => {
+      const current = value.categories.find(item => item.category === category);
+      current.status = 'running'; current.checkpoint = null; current.candidates = [];
+      current.attempts.push({ attempt, threadId: response.threadId, turnId: response.turnId, status: 'running', failure: null });
+      return value;
+    });
     try {
-      reconciliation = await reconcileCategoryTurn(Object.freeze({
-        operationId,
-        projectId,
-        episodeIndex,
-        category,
-        attempt: uncertain.attempt,
-        schemaVersion,
-        threadId: uncertain.threadId,
-        turnId: uncertain.turnId,
-        sourceFingerprint: document.sourceFingerprint
-      }));
-    } catch {
-      return 'unknown';
-    }
-    if (reconciliation?.status === 'unknown') return 'unknown';
-    if (reconciliation?.status === 'failed') {
-      await updateState((current) => transitionReconciledAttemptFailure(current, {
-        category,
-        failure: {
-          kind: typeof reconciliation.failureKind === 'string'
-            ? reconciliation.failureKind
-            : 'boundary',
-          code: typeof reconciliation.code === 'string'
-            ? reconciliation.code
-            : 'EPISODE_CATEGORY_RECONCILED_FAILED',
-          message: typeof reconciliation.message === 'string'
-            ? reconciliation.message
-            : `单集 ${category} 原 attempt 对账证明失败`
-        }
-      }));
-      return 'failed';
-    }
-    if (reconciliation?.status !== 'succeeded') return 'unknown';
-    let result;
-    try {
-      result = await runEpisodeCategoryTurn({
-        schemaVersion,
-        runCategoryTurn: async (invocation) => {
-          await invocation.recordAttemptIdentity({
-            threadId: uncertain.threadId,
-            turnId: uncertain.turnId
-          });
-          return reconciliation;
-        },
-        operationId,
-        document,
-        episode,
-        category,
-        attempt: uncertain.attempt,
-        recordAttemptIdentity: async (identity) => {
-          if (identity.threadId !== uncertain.threadId || identity.turnId !== uncertain.turnId) {
-            fail('EPISODE_CATEGORY_RECONCILIATION_IDENTITY_MISMATCH',
-              `单集 ${category} 对账结果不属于原 exact thread/turn`);
-          }
-        }
+      const result = await runEpisodeCategoryTurn({ operationId, document, episode, category, attempt, schemaVersion,
+        recordAttemptIdentity: async identity => recordInvocationIdentity(identity),
+        runCategoryTurn: async invocation => {
+          await invocation.recordAttemptIdentity(response);
+          if (response.error) throw Object.assign(new Error(response.error.message), response.error,
+            { threadId: response.threadId, turnId: response.turnId, outcomeUnknown: false });
+          return response;
+        } });
+      await update(value => {
+        const current = value.categories.find(item => item.category === category);
+        current.status = 'succeeded'; current.checkpoint = result.checkpoint; current.candidates = result.candidates;
+        current.response = response; current.instruction = null; current.semanticIssue = false;
+        current.attempts.at(-1).status = 'succeeded';
+        return value;
       });
     } catch (error) {
-      if (error.threadId !== uncertain.threadId || error.turnId !== uncertain.turnId) {
-        fail('EPISODE_CATEGORY_RECONCILIATION_IDENTITY_MISMATCH',
-          `单集 ${category} 对账失败不属于原 exact thread/turn`);
-      }
-      await updateState((current) => transitionReconciledAttemptFailure(current, {
-        category,
-        failure: {
-          kind: error.failureKind ?? 'boundary',
-          code: error.code ?? 'EPISODE_CATEGORY_RECONCILED_INVALID',
-          message: String(error.message || `单集 ${category} 对账结果无效`)
-        }
-      }));
-      return 'failed';
-    }
-    if (result.threadId !== uncertain.threadId || result.turnId !== uncertain.turnId) {
-      fail('EPISODE_CATEGORY_RECONCILIATION_IDENTITY_MISMATCH',
-        `单集 ${category} 对账结果不属于原 exact thread/turn`);
-    }
-    await updateState((current) => {
-      const currentEntry = current.categories.find((item) => item.category === category);
-      const currentAttempt = currentEntry.attempts.at(-1);
-      currentAttempt.status = 'succeeded';
-      currentAttempt.failure = null;
-      currentEntry.status = 'succeeded';
-      currentEntry.checkpoint = result.checkpoint;
-      currentEntry.candidates = result.candidates;
-      current.status = 'running';
-      return current;
-    });
-    return 'succeeded';
-  };
-  const runWithRetries = async (category, activeRunCategoryTurn) => {
-    let existingCategory = state.categories.find((entry) => entry.category === category);
-    if (existingCategory.status === 'succeeded') return;
-    if (existingCategory.status === 'running'
-      && existingCategory.attempts.at(-1)?.status === 'running') {
-      await updateState((current) => {
-        const entry = current.categories.find((item) => item.category === category);
-        const attempt = entry.attempts.at(-1);
-        attempt.status = 'outcome_unknown';
-        attempt.failure = {
-          kind: 'outcome_unknown',
-          code: 'EPISODE_CATEGORY_OUTCOME_UNCONFIRMED',
-          message: `单集 ${category} attempt 在恢复时没有可信终态`,
-          action: 'reconcile_exact_turn'
-        };
-        entry.status = 'reconciling_outcome';
-        current.status = 'reconciling_outcome';
-        return current;
+      await update(value => {
+        const current = value.categories.find(item => item.category === category);
+        current.semanticIssue = error.failureKind === 'semantic';
+        if (!current.semanticIssue) current.executionFailures += 1;
+        current.status = current.executionFailures >= current.failureLimit ? 'exhausted' : 'pending';
+        current.attempts.at(-1).status = 'failed';
+        current.attempts.at(-1).failure = { kind: error.failureKind ?? 'boundary', code: error.code ?? 'EPISODE_CHILD_FAILED',
+          message: error.message, action: current.status === 'exhausted' ? 'retry_exhausted' : 'retry_new_thread' };
+        current.instruction = error.message;
+        value.lastFailure = { code: error.code ?? 'EPISODE_CHILD_FAILED', message: error.message };
+        return value;
       });
-      existingCategory = state.categories.find((entry) => entry.category === category);
     }
-    if (existingCategory.status === 'reconciling_outcome') {
-      const reconciled = await reconcileUnknownAttempt(category);
-      if (reconciled === 'unknown' || reconciled === 'succeeded') return reconciled;
-      existingCategory = state.categories.find((entry) => entry.category === category);
+  };
+  while (true) {
+    if (state.parentFailures >= state.parentFailureLimit || state.categories.some(entry => entry.status === 'exhausted')) {
+      return stop('waiting_user_disposition');
     }
-    const attemptLimit = 3;
-    for (let attempt = existingCategory.attempts.length + 1; attempt <= attemptLimit; attempt += 1) {
-      if (attempt > 1) {
-        try {
-          await authorizeCategoryAttempt({ category, attempt });
-        } catch (error) {
-          if (error?.code === 'SCREENPLAY_RUN_PAUSED') return 'paused';
-          throw error;
+    try { await authorizeCategoryAttempt({ episodeIndex,
+      startingEpisode: state.session.parentThreadId === null && state.parentFailures === 0 }); }
+    catch (error) { if (error.code === 'SCREENPLAY_RUN_PAUSED') return state; throw error; }
+    let round;
+    try {
+      round = await runEpisodeSession({ projectId, operationId, episodeIndex, sourceFingerprint: document.sourceFingerprint,
+        episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }), session: state.session,
+        semanticReworkRound: state.semanticReworkRounds,
+        reconcile: state.status === 'reconciling_outcome' || state.session.pendingDispatch === true
+          || state.session.turns.some(turn => turn.status === 'inProgress'),
+        tasks: tasks.map(category => {
+          const entry = state.categories.find(item => item.category === category);
+          return { category, execute: entry.status !== 'succeeded' || entry.instruction !== null,
+            instruction: entry.instruction,
+            outputSchema: episodeCandidateOutputSchema({ episodeIndex, category, sourceFingerprint: document.sourceFingerprint, version: schemaVersion }) };
+        }),
+        retainedResults: state.categories.filter(entry => entry.status === 'succeeded').map(entry => ({ category: entry.category, output: entry.response.output })),
+        recordSession: session => update(value => { value.session = session; return value; }),
+        onChildResult: response => saveResult(response.category, response),
+        recordInvocationIdentity });
+    } catch (error) {
+      if (['SCREENPLAY_RUN_CANCELLED', 'SCREENPLAY_RUN_PAUSED'].includes(error.code)) throw error;
+      if (error.outcomeUnknown) return stop('reconciling_outcome', error);
+      await update(value => { value.parentFailures += 1; value.lastFailure = { code: error.code ?? 'EPISODE_PARENT_FAILED', message: error.message }; return value; });
+      continue;
+    }
+    await update(value => { value.status = 'running'; value.mergeReadiness = 'not_ready'; return value; });
+    for (const response of round.results) {
+      if (!response.threadId || !response.turnId) {
+        await update(value => {
+          const entry = value.categories.find(item => item.category === response.category);
+          entry.executionFailures += 1;
+          entry.status = entry.executionFailures >= entry.failureLimit ? 'exhausted' : 'pending';
+          entry.instruction = response.error.message;
+          value.lastFailure = response.error;
+          return value;
+        });
+      } else await saveResult(response.category, response);
+    }
+    if (round.parentError) {
+      await update(value => { value.parentFailures += 1; value.lastFailure = round.parentError; value.reviewPending = true; return value; });
+    }
+    const rework = new Map(state.categories.filter(entry => entry.semanticIssue)
+      .map(entry => [entry.category, entry.instruction]));
+    for (const item of round.review?.rework ?? []) {
+      if (state.categories.find(entry => entry.category === item.category)?.status === 'succeeded') rework.set(item.category, item.instruction);
+    }
+    if (rework.size) {
+      if (state.semanticReworkRounds >= 2) return stop('waiting_user_disposition',
+        { code: 'EPISODE_SEMANTIC_REWORK_EXHAUSTED', message: [...rework.values()].join('\n') });
+      await update(value => {
+        value.semanticReworkRounds += 1;
+        for (const [category, instruction] of rework) {
+          const entry = value.categories.find(entry => entry.category === category);
+          entry.instruction = instruction; entry.semanticIssue = false;
         }
-      }
-      await updateState((current) => {
-        current.categories.find((entry) => entry.category === category).status = 'running';
-        current.status = 'running';
-        current.mergeReadiness = 'not_ready';
-        return current;
+        value.reviewPending = true;
+        return value;
       });
-      try {
-        const result = await runEpisodeCategoryTurn({
-          schemaVersion,
-          runCategoryTurn: activeRunCategoryTurn,
-          operationId,
-          document,
-          episode,
-          category,
-          attempt,
-          recordAttemptIdentity: async (identity) => {
-            await recordInvocationIdentity(identity);
-            return updateState((current) => {
-            const entry = current.categories.find((item) => item.category === category);
-            if (entry.attempts.some(({ threadId }) => threadId === identity.threadId)) {
-              fail('EPISODE_CATEGORY_THREAD_REUSED', `单集 ${category} retry 必须创建新 thread`);
-            }
-            if (entry.attempts.length !== attempt - 1) {
-              fail('EPISODE_EXTRACTION_STATE_INVALID', `单集 ${category} attempt 序号不连续`);
-            }
-            entry.attempts.push({
-              attempt,
-              threadId: identity.threadId,
-              turnId: identity.turnId,
-              status: 'running',
-              failure: null
-            });
-            entry.status = 'running';
-            return current;
-            });
-          }
-        });
-        await updateState((current) => {
-          const entry = current.categories.find((item) => item.category === category);
-          const persistedAttempt = entry.attempts.at(-1);
-          if (persistedAttempt?.attempt !== attempt
-            || persistedAttempt.threadId !== result.threadId
-            || persistedAttempt.turnId !== result.turnId
-            || persistedAttempt.status !== 'running') {
-            fail('EPISODE_EXTRACTION_STATE_INVALID',
-              `单集 ${category} 成功结果不属于已持久化 attempt`);
-          }
-          entry.status = 'succeeded';
-          persistedAttempt.status = 'succeeded';
-          entry.checkpoint = result.checkpoint;
-          entry.candidates = result.candidates;
-          return current;
-        });
-        return;
-      } catch (error) {
-        if (['EPISODE_CATEGORY_THREAD_REUSED', 'EPISODE_CATEGORY_IDENTITY_CONFLICT',
-          'EPISODE_CATEGORY_IDENTITY_NOT_PERSISTED'].includes(error?.code)) throw error;
-        await updateState((current) => {
-          const entry = current.categories.find((item) => item.category === category);
-          const persistedAttempt = entry.attempts.at(-1);
-          if (persistedAttempt?.attempt !== attempt
-            || persistedAttempt.threadId !== error.threadId
-            || persistedAttempt.turnId !== error.turnId
-            || persistedAttempt.status !== 'running') {
-            fail('EPISODE_EXTRACTION_STATE_INVALID',
-              `单集 ${category} 失败结果不属于已持久化 attempt`);
-          }
-          entry.status = error.outcomeUnknown
-            ? 'reconciling_outcome'
-            : attempt === attemptLimit ? 'exhausted' : 'pending';
-          persistedAttempt.status = error.outcomeUnknown ? 'outcome_unknown' : 'failed';
-          persistedAttempt.failure = {
-              kind: error.failureKind ?? 'boundary',
-              code: error.code ?? 'EPISODE_CATEGORY_EXTRACTION_FAILED',
-              message: String(error.message || `单集 ${category} 候选提取失败`),
-              action: error.outcomeUnknown
-                ? 'reconcile_exact_turn'
-                : attempt === attemptLimit ? 'retry_exhausted' : 'retry_new_thread'
-            };
-          if (error.outcomeUnknown) current.status = 'reconciling_outcome';
-          return current;
-        });
-        if (error.outcomeUnknown) {
-          const reconciled = await reconcileUnknownAttempt(category);
-          if (reconciled === 'unknown' || reconciled === 'succeeded') return reconciled;
-        }
-      }
+      continue;
     }
-  };
-  const runCategoryTurns = async (activeRunCategoryTurn) => {
-    const settled = await Promise.allSettled(
-      tasks.map((category) => (
-        runWithRetries(category, activeRunCategoryTurn)
-      ))
-    );
-    const firstRejected = settled.find(({ status }) => status === 'rejected');
-    if (firstRejected) throw firstRejected.reason;
-    return settled.map(({ value }) => value);
-  };
-  const categoryOutcomes = typeof runEpisodeSession === 'function'
-    ? await runEpisodeSession(Object.freeze({
-        operationId,
-        episodeIndex,
-        sourceFingerprint: document.sourceFingerprint,
-        episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
-        runCategoryTurns
-      }))
-    : await runCategoryTurns(runCategoryTurn);
-  if (categoryOutcomes.includes('paused')) {
-    return updateState((current) => transitionEpisodeAggregateState(current, {
-      status: 'running', mergeReadiness: 'not_ready'
-    }));
+    if (round.parentError || state.categories.some(entry => entry.status !== 'succeeded')) continue;
+    await update(value => { value.reviewPending = false; return value; });
+    const result = await commit(() => writeEpisodeCandidateResult(projectRoot, {
+      status: 'succeeded', operationId, episodeIndex, sourceFingerprint: document.sourceFingerprint,
+      episode: structuredClone(episode), checkpoints: state.categories.map(entry => entry.checkpoint),
+      candidates: state.categories.flatMap(entry => entry.candidates)
+    }, document));
+    await update(value => transitionEpisodeAggregateState(value, { status: 'succeeded', mergeReadiness: 'ready_with_candidates' }));
+    return result;
   }
-  if (categoryOutcomes.includes('unknown')) {
-    return updateState((current) => transitionEpisodeAggregateState(current, {
-      status: 'reconciling_outcome', mergeReadiness: 'not_ready'
-    }));
-  }
-  const categoryResults = state.categories.filter(({ status }) => status === 'succeeded');
-  if (categoryResults.length !== tasks.length) {
-    return updateState((current) => transitionEpisodeAggregateState(current, {
-      status: 'waiting_user_disposition', mergeReadiness: 'waiting_user_disposition'
-    }));
-  }
-  const result = await commit(() => writeEpisodeCandidateResult(projectRoot, Object.freeze({
-    status: 'succeeded',
-    operationId,
-    episodeIndex,
-    sourceFingerprint: document.sourceFingerprint,
-    episode: schemaVersion >= 5 ? structuredClone(episode) : episodeCandidateContext({ episode, normalizedText: document.normalizedText }),
-    checkpoints: categoryResults.map(({ checkpoint }) => checkpoint),
-    candidates: categoryResults.flatMap(({ candidates }) => candidates)
-  }), document));
-  await updateState((current) => {
-    current.status = 'succeeded';
-    current.mergeReadiness = 'ready_with_candidates';
-    current.checkpoints = result.checkpoints;
-    current.candidates = result.candidates;
-    return current;
-  });
-  return result;
 };

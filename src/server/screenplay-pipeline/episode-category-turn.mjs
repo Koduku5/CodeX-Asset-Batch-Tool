@@ -3,8 +3,10 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import { fail } from './contracts.mjs';
 import { locateKeyEvidence } from './key-evidence.mjs';
 import { canonicalEpisodeNarrative } from './episode-narrative.mjs';
+import { canonicalPersonFacts } from './person-facts.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
+  CURRENT_EPISODE_SCHEMA_VERSION,
   episodeCandidateContext,
   episodeCandidateInputFingerprint,
   episodeCandidateOutputSchema,
@@ -43,16 +45,19 @@ const canonicalOccurrenceFact = (fact, episode, normalizedText) => {
 export const canonicalCandidates = ({ output, category, episode, document }) => {
   const grouped = new Map();
   const rawCandidates = output.entities ? output.entities.flatMap((entity, index) => {
+    const assetCategory = entity.category ?? category;
     const locate = (quote) => locateKeyEvidence({ quote, episode, document });
     const identity = {
-      localId: `ENTITY-EP${episode.episodeIndex}-${category}-${index + 1}`,
+      localId: `ENTITY-EP${episode.episodeIndex}-${assetCategory}-${index + 1}`,
       name: entity.name.trim(),
-      ...(entity.subjectKind ? { subjectKind: entity.subjectKind } : {}),
+      ...(entity.subjectKind && assetCategory === 'extras' ? { subjectKind: entity.subjectKind } : {}),
       aliases: entity.aliases.map((alias) => ({ name: alias.name.trim(), evidence: alias.evidence.map(locate) })),
+      ...canonicalPersonFacts({ entity, index, entities: output.entities, episodeIndex: episode.episodeIndex, locate }),
       evidence: entity.evidence.map(locate)
     };
     return entity.visualForms.map((visual) => ({
-      ...visual, entity: identity, occurrenceFacts: visual.occurrenceFacts ?? visual.evidence,
+      ...visual, category: assetCategory, entity: identity, occurrenceFacts: visual.occurrenceFacts ?? visual.evidence,
+      ...(visual.scriptSettingEvidence ? { scriptSettingEvidence: visual.scriptSettingEvidence.map(locate) } : {}),
       ...(visual.occurrenceFacts ? { keyEvidence: visual.evidence.map(locate) } : {})
     }));
   }) : output.candidates;
@@ -67,8 +72,16 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
     if (settingPassages.some((passage) => !episodeText.includes(passage))) {
       fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID', '剧本设定必须逐字来自所选剧集原文');
     }
+    const hasVisualDescription = Object.hasOwn(candidate, 'visualDescription');
+    const visualDescription = hasVisualDescription ? candidate.visualDescription.trim() : null;
+    if (hasVisualDescription && (settingPassages.some(passage => !candidate.scriptSettingEvidence.some(quote => quote.text.includes(passage)))
+      || visualDescription.split(/\r?\n/gu).map(value => value.trim()).filter(Boolean)
+        .some(passage => !candidate.keyEvidence.some(quote => quote.text.includes(passage))))) {
+      fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID', '剧本设定和造型描述必须分别由对应用途的连续原文证据支持');
+    }
     const key = output.entities ? index : `${proposedName}\0${scriptSetting}`;
-    const group = grouped.get(key) ?? { proposedName, scriptSetting, entity: candidate.entity,
+    const group = grouped.get(key) ?? { proposedName, scriptSetting, category: candidate.category ?? category, entity: candidate.entity,
+      ...(hasVisualDescription ? { visualDescription, scriptSettingEvidence: candidate.scriptSettingEvidence } : {}),
       ...(candidate.keyEvidence ? { keyEvidence: candidate.keyEvidence } : {}), occurrenceFacts: new Map() };
     for (const rawFact of candidate.occurrenceFacts) {
       const fact = output.entities ? locateKeyEvidence({ quote: rawFact, episode, document })
@@ -88,22 +101,29 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
       || left.sceneIndex - right.sceneIndex
     ))
   })).sort((left, right) => (
-    left.occurrenceFacts[0].sourceSpan.startByte - right.occurrenceFacts[0].sourceSpan.startByte
+    Object.keys(EPISODE_CANDIDATE_CATEGORY_TOKENS).indexOf(left.category) - Object.keys(EPISODE_CANDIDATE_CATEGORY_TOKENS).indexOf(right.category)
+    || left.occurrenceFacts[0].sourceSpan.startByte - right.occurrenceFacts[0].sourceSpan.startByte
     || compareText(left.proposedName, right.proposedName)
     || compareText(left.scriptSetting, right.scriptSetting)
   ));
-  return ordered.map((candidate, offset) => Object.freeze({
-    candidateId: `CAND-EP${String(episode.episodeIndex).padStart(4, '0')}-${EPISODE_CANDIDATE_CATEGORY_TOKENS[category]}-${String(offset + 1).padStart(4, '0')}`,
+  const orders = new Map();
+  return ordered.map((candidate) => {
+    const sourceOrder = (orders.get(candidate.category) ?? 0) + 1;
+    orders.set(candidate.category, sourceOrder);
+    return Object.freeze({
+    candidateId: `CAND-EP${String(episode.episodeIndex).padStart(4, '0')}-${EPISODE_CANDIDATE_CATEGORY_TOKENS[candidate.category]}-${String(sourceOrder).padStart(4, '0')}`,
     episodeIndex: episode.episodeIndex,
-    category,
+    category: candidate.category,
     ...(candidate.entity ? { entity: candidate.entity } : {}),
     proposedName: candidate.proposedName,
     scriptSetting: candidate.scriptSetting,
+    ...(Object.hasOwn(candidate, 'visualDescription') ? { visualDescription: candidate.visualDescription,
+      scriptSettingEvidence: candidate.scriptSettingEvidence } : {}),
     sourceFingerprint: document.sourceFingerprint,
-    sourceOrder: offset + 1,
+    sourceOrder,
     ...(candidate.keyEvidence ? { keyEvidence: candidate.keyEvidence } : {}),
     occurrenceFacts: candidate.occurrenceFacts
-  }));
+  }); });
 };
 
 export const canonicalNarrativeEvents = ({ output, category, episode, document }) => {
@@ -139,8 +159,9 @@ const attemptIdentity = (value, category) => {
 
 export const runEpisodeCategoryTurn = async ({
   runCategoryTurn, operationId, document, episode, category, attempt,
-  recordAttemptIdentity, schemaVersion = 5
+  recordAttemptIdentity, schemaVersion = CURRENT_EPISODE_SCHEMA_VERSION
 }) => {
+  if (schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION) fail('SCREENPLAY_REANALYSIS_REQUIRED', '提取协议已更新，请重新分析剧本');
   const outputSchema = episodeCandidateOutputSchema({
     episodeIndex: episode.episodeIndex,
     category,
@@ -256,6 +277,7 @@ export const runEpisodeCategoryTurn = async ({
       schemaId,
       schemaSha256,
       inputFingerprint,
+      ...(response.promptSha256 ? { promptSha256: response.promptSha256 } : {}),
       ...(narrativeEvents ? { narrativeEvents } : {})
     }),
     candidates

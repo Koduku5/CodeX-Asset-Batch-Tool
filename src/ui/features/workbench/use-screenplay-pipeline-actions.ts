@@ -5,6 +5,7 @@ import {
   allMergeBlocksCommitted,
   operationId,
   reviewCases,
+  records,
 } from "@/features/workbench/screenplay-pipeline-model"
 import { PIPELINE_STAGE_DESCRIPTOR_BY_ID } from "@/../shared/pipeline-stage-descriptors.mjs"
 
@@ -24,7 +25,11 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       ? `请在工作台处理 ${cases.length} 个待确认资产并核对队列`
       : "请在工作台核对队列，再点击生成世界观及制作说明")
   }
-  const readyForWorkbench = () => Boolean(productionPublication) || Boolean(review) || reviewApproved || stageComplete("analysis") || allMergeBlocksCommitted(status)
+  const readyForWorkbench = () => {
+    if (status?.phase === "frozen" && !allMergeBlocksCommitted(status)
+      && ["running", "pausing", "paused"].includes(lifecycle)) return false
+    return Boolean(productionPublication) || Boolean(review) || reviewApproved || stageComplete("analysis") || allMergeBlocksCommitted(status)
+  }
 
   const runPipeline = async () => {
     if (!projectId) return
@@ -138,7 +143,8 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       if (!selectionIsCurrent(request)) return
       setStatus(cancelled)
       await refreshStatus(true)
-      notify("已取消流水线，并中断当前已知的 Agent 调用", "warning")
+      notify(cancelled.cancellationPending === true
+        ? "已停止派发，正在核对剩余 Agent 是否结束" : "已取消流水线，相关 Agent 调用已结束", "warning")
     } catch (error) {
       if (selectionIsCurrent(request)) notify(safeMessage(error, "取消流水线失败"), "error")
     }
@@ -166,6 +172,35 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     // Completing a previously committed Excel transaction is recovery, not a new delivery.
     if (completionRecoveryRequired) return recover()
     if (readyForWorkbench()) return stopAtWorkbench()
+    const failedExtractions = records(status?.episodeExtractions).filter(entry => entry.status === "waiting_user_disposition")
+    if (failedExtractions.length > 0) {
+      const request = selectionRequest()
+      setScheduling(true)
+      try {
+        await controlAdapter.retryScreenplayExtraction({ projectId, operationId: operationId("extraction-retry") })
+        if (!selectionIsCurrent(request)) return
+      } catch (error) {
+        if (selectionIsCurrent(request)) notify(safeMessage(error, "提取重试未被接受"), "error")
+        return
+      } finally {
+        if (selectionIsCurrent(request)) setScheduling(false)
+      }
+    }
+    const blocked = controller.mergeBlocks.find((block) => block.status === "blocked")
+    if (blocked?.canRetry === true && typeof blocked.attemptRevision === "string") {
+      const request = selectionRequest()
+      setScheduling(true)
+      try {
+        await controlAdapter.retryScreenplayMerge({ projectId, blockId: String(blocked.blockId),
+          expectedAttemptHash: blocked.attemptRevision, operationId: operationId("merge-retry") })
+        if (!selectionIsCurrent(request)) return
+      } catch (error) {
+        if (selectionIsCurrent(request)) notify(safeMessage(error, "归并重试未被接受，请刷新后检查"), "error")
+        return
+      } finally {
+        if (selectionIsCurrent(request)) setScheduling(false)
+      }
+    }
     if (lifecycle === "paused") return continuePipeline()
     await runPipeline()
   }
@@ -184,7 +219,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     if (stageId === "analysis") {
       if (readyForWorkbench()) return stopAtWorkbench()
       if (!stageComplete("split")) return void notify("请先完成剧本切分", "warning")
-      return runPipeline()
+      return startOrContinue()
     }
   }
 

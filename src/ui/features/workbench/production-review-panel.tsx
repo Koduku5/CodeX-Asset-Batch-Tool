@@ -6,7 +6,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogTitle, AlertDialogDescripti
 import { IdentityReviewSide } from "./identity-review-side"
 import { ProductionReviewCaseList } from "./production-review-case-list"
 import { ProductionEvidenceSide } from "./production-evidence-reader"
-import type { ProductionWorkbenchAsset, ProductionReview, ReviewMutation, ReviewCase } from "./production-workbench-types"
+import { categories, type ProductionWorkbenchAsset, type ProductionReview, type ReviewMutation, type ReviewCase } from "./production-workbench-types"
 
 export function reviewCaseActions(review: ProductionReview, current: ReviewCase, assets: ProductionWorkbenchAsset[]) {
   const editable = current.draftAssetIds.map((id) => assets.find((asset) => asset.draftAssetId === id)).filter((asset): asset is ProductionWorkbenchAsset => Boolean(asset))
@@ -19,9 +19,9 @@ export function reviewCaseActions(review: ProductionReview, current: ReviewCase,
   const assign = pair && compatible && anchor ? { type: "assign_entity", draftAssetId: anchor.draftAssetId,
     ...(other ? { targetDraftAssetId: other.draftAssetId } : { entityId: historical!.entityId }) } : null
   const pairEditable = pair && editable.length === 2 && compatible
-  return { anchor, editable, assign, pairEditable, independent: pair && anchor ? { type: "keep_independent", draftAssetIds: [anchor.draftAssetId] } : null, otherName: other?.assetName ?? historical?.assetName ?? "",
+  return { anchor, editable, assign, pairEditable, independent: anchor ? { type: "keep_independent", draftAssetIds: [anchor.draftAssetId] } : null, otherName: other?.assetName ?? historical?.assetName ?? "",
     targetName: other?.entityName ?? historical?.assetName ?? "",
-    disabledReason: !pair ? "请先保存明确的两方对照。" : !compatible ? "双方类别或实体归属尚不明确，暂不能直接归并。" : !pairEditable ? "对照对象来自历史来源；当前操作只修改正在处理的本季条目，不能合并来源造型。" : null }
+    disabledReason: !pair ? "归入或合并前，请先保存明确的两方对照。" : !compatible ? "双方类别或实体归属尚不明确，暂不能直接归并。" : !pairEditable ? "对照对象来自历史来源；当前操作只修改正在处理的本季条目，不能合并来源造型。" : null }
 }
 
 export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, onQueue }: {
@@ -82,8 +82,9 @@ export function ProductionReviewPanel({ review, assets, busy, mutate, onEdit, on
     </div>
     {review.canEdit && <footer className="space-y-3 pb-4" aria-label="审核处置">
       <div className="min-w-0 space-y-1"><h3 className="text-sm font-medium">确认这组关系</h3>{actions.disabledReason && <p className="text-xs text-muted-foreground">{actions.disabledReason}</p>}</div>
+      {anchor && current.conflictTypes.includes("category") && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><span>核对原文后，单独确认当前条目的类别；其他身份与造型疑点继续保留。</span><Button variant="outline" disabled={busy} onClick={() => void mutate({ type: "change_category", draftAssetId: anchor.draftAssetId, category: anchor.category })}>确认类别为{categories[anchor.category] ?? anchor.category}</Button></div>}
       <div className={`identity-review-decisions grid gap-3 sm:grid-cols-2 ${review.cases.length > 1 ? "2xl:grid-cols-4" : "xl:grid-cols-4"}`}>
-        <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.independent} onClick={() => { if (actions.independent) void mutate(actions.independent) }}><Split className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">不同实体</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}保留为独立实体</span></span></Button>
+        <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.independent} onClick={() => { if (actions.independent) void mutate(actions.independent) }}><Split className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">{genuineComparison ? "不同实体" : "保持独立实体"}</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}保留为独立实体</span></span></Button>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.assign} onClick={() => { if (actions.assign) void mutate(actions.assign) }}><UserRoundCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">同一实体，不同造型</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}归入{actions.targetName || "对照实体"}，各自造型保留</span></span></Button>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" disabled={busy || !actions.pairEditable} onClick={() => { if (anchor) onEdit(anchor, current.draftAssetIds, "merge") }}><GitMerge className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">同一造型，合并</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">将{anchor?.assetName ?? "当前条目"}与{actions.otherName || "对照条目"}合并，选择保留项</span></span></Button>
         <Button variant="outline" className="h-auto min-h-24 w-full items-start justify-start gap-3 rounded-xl bg-card p-4 text-left whitespace-normal" aria-label={`删除「${anchor?.assetName ?? "当前条目"}」`} disabled={busy || deleting || !anchor?.draftAssetId} onClick={() => { if (anchor?.draftAssetId) { setDeleteError(""); setDeleteTarget({ id: anchor.draftAssetId, name: anchor.assetName }) } }}><Trash2 className="mt-0.5 size-4 shrink-0 text-destructive" /><span className="min-w-0 space-y-1.5"><strong className="block text-sm font-semibold">删除当前项</strong><span className="block break-words text-xs font-normal leading-5 text-muted-foreground">从队列删除「{anchor?.assetName ?? "当前条目"}」</span></span></Button>

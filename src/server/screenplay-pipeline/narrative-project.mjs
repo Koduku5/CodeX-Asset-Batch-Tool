@@ -8,8 +8,9 @@ import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { transactionalCommitJson } from '../../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { projectOwnerPath } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { emptyImportance, validateImportance } from '../../../engine/scripts/lib/asset-importance.mjs';
-import { assessNarrativeEntity, NARRATIVE_RULE_VERSION } from './narrative-assessment.mjs';
+import { assessNarrativeForms, NARRATIVE_RULE_VERSION } from './narrative-assessment.mjs';
 import { narrativeParticipantCandidates } from './episode-narrative.mjs';
+import { BUNDLED_SCREENPLAY_PROMPT_ROOT, readScreenplayAgentPrompt } from './agent-prompt-resource.mjs';
 
 export const narrativeRoot = (projectRoot) => join(dirname(screenplayPipelinePaths(projectRoot).formalAssets), 'narrative');
 export const narrativeBinding = (candidateIds) => jsonSha256([...candidateIds].sort());
@@ -107,7 +108,7 @@ export function buildNarrativeInput(document, candidateResults, operations) {
         && localToEntities.get(candidate.entity?.localId)?.size > 1),
     name: candidates.find((candidate) => candidate.candidateId === op.referenceCandidateId)?.proposedName ?? '',
     evidenceIds: [...new Set(candidates.filter((candidate) => op.candidateIds.includes(candidate.candidateId))
-      .flatMap((candidate) => (candidate.keyEvidence ?? candidate.occurrenceFacts)
+      .flatMap((candidate) => [...(candidate.keyEvidence ?? []), ...candidate.occurrenceFacts]
         .map((quote) => addEvidence(quote, candidate.episodeIndex))))]
   }));
   const sceneDirectory = document.episodes.flatMap((episode) => episode.scenes.map((scene) => ({
@@ -127,47 +128,42 @@ export function buildNarrativeInput(document, candidateResults, operations) {
 }
 
 export async function runProjectNarrative({ projectRoot, document, candidateResults, operations, runTurn,
-  assertActive = async () => {}, retryFailed = false, publish = true }) {
+  assertActive = async () => {}, retryFailed = false, publish = true,
+  control = {}, runtimeConfig = null, maximumConcurrentTasks = 1,
+  onProgress = async () => {}, commit = async operation => { await assertActive(); return operation(); },
+  sharedAssetsRoot = BUNDLED_SCREENPLAY_PROMPT_ROOT }) {
+  const prompt = await readScreenplayAgentPrompt({ sharedAssetsRoot, task: 'importance' });
   const input = buildNarrativeInput(document, candidateResults, operations);
   const previous = await readNarrativeCatalog(projectRoot);
   const inputHash = jsonSha256({ source: document.sourceFingerprint, forms: input.forms, events: input.events,
-    evidence: [...input.evidence.values()], version: NARRATIVE_RULE_VERSION });
+    evidence: [...input.evidence.values()], version: NARRATIVE_RULE_VERSION, prompt, runtimeConfig });
   if (!retryFailed && previous?.inputHash === inputHash) return previous;
   const root = narrativeRoot(projectRoot);
   await assertSafeTargetChain(projectRoot, root, '剧情评估记录');
   await mkdir(join(root, 'checkpoints'), { recursive: true });
-  const results = [];
-  for (const entityId of new Set(input.forms.map((form) => form.entityId))) {
-    const forms = input.forms.filter((form) => form.entityId === entityId);
-    if (!input.events.length) {
-      results.push({ entityId, assessments: forms.map((form) => ({ formId: form.formId, importance: emptyImportance(), evidenceIds: [] })), links: [], failures: [], coveredEpisodes: [] });
-      continue;
-    }
-    const result = await assessNarrativeEntity({ sourceFingerprint: document.sourceFingerprint, entityId, forms,
+  const result = await assessNarrativeForms({ sourceFingerprint: document.sourceFingerprint, forms: input.forms,
       events: input.events, evidence: [...input.evidence.values()], sceneDirectory: input.sceneDirectory,
-      readScenes: input.readScenes, runTurn, assertActive,
+      readScenes: input.readScenes, runTurn, assertActive, prompt, onProgress, control, runtimeConfig, maximumConcurrentTasks,
       readCheckpoint: (key) => readNarrativeJson(join(root, 'checkpoints', `${key}.json`)),
-      writeCheckpoint: (key, value) => writeJsonFileAtomic(join(root, 'checkpoints', `${key}.json`), value)
+      writeCheckpoint: (key, value) => commit(() => writeJsonFileAtomic(join(root, 'checkpoints', `${key}.json`), value))
     });
-    for (const assessment of result.assessments) {
-      if (forms.find((form) => form.formId === assessment.formId)?.identityPending && assessment.importance.status === 'assessed') {
-        assessment.importance.status = 'needs_review';
-      }
+  for (const assessment of result.assessments) {
+    if (input.forms.find((form) => form.formId === assessment.formId)?.identityPending && assessment.importance.status === 'assessed') {
+      assessment.importance.status = 'needs_review';
     }
-    results.push(result);
   }
-  const assets = Object.fromEntries(results.flatMap((result) => result.assessments.map((assessment) => {
+  const assets = Object.fromEntries(result.assessments.map((assessment) => {
     const form = input.forms.find((item) => item.formId === assessment.formId);
-    return [assessment.formId, { ...assessment, entityId: result.entityId, candidateIds: form.candidateIds,
+    return [assessment.formId, { ...assessment, entityId: form.entityId, candidateIds: form.candidateIds,
       importance: assessment.importance
     }];
-  })));
+  }));
   const catalog = { version: 1, sourceFingerprint: document.sourceFingerprint, inputHash,
     assets, evidence: [...input.evidence.values()], events: input.events,
-    links: results.flatMap((result) => result.links), failures: results.flatMap((result) => result.failures),
+    links: result.links, failures: result.failures,
     coveredEpisodes: [...new Set(candidateResults.map((episode) => episode.episodeIndex))].sort((a, b) => a - b) };
   await assertActive();
-  if (publish) await commitNarrativeCatalog(projectRoot, catalog);
+  if (publish) await commit(() => commitNarrativeCatalog(projectRoot, catalog));
   return catalog;
 }
 

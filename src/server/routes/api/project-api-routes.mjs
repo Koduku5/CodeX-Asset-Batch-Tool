@@ -9,6 +9,7 @@ import { handleAssetImportanceApiRoute } from './asset-importance-api-route.mjs'
 import { handleAssetIdentityApiRoute } from './asset-identity-api-route.mjs';
 import { handleProductionWorkbenchApiRoute } from './production-workbench-api-route.mjs';
 import { handleGalleryGenerationConfigApiRoute } from './gallery-generation-config-api-route.mjs';
+import { projectGenerationCoordinatorStatus } from '../../builtin-generation/coordinator-status.mjs';
 
 export const isProjectApiPath = (pathname) => pathname.startsWith('/api/projects/');
 
@@ -16,7 +17,7 @@ export const createProjectApiRouteHandler = (context) => {
   const {
     HttpError,
     MAX_BATCH_BODY_BYTES,
-    PendingAssetServiceError,
+
     PipelineTaskRunnerError,
     decodeUploadFilename,
     exactRequestKeys,
@@ -374,7 +375,9 @@ export const createProjectApiRouteHandler = (context) => {
         const status = request.method === 'DELETE'
           ? await services.builtinGenerationSupervisor.cancel({ projectId })
           : await services.builtinGenerationSupervisor.getStatus({ projectId });
-        sendJson(response, 200, { ok: true, data: status });
+        sendJson(response, 200, { ok: true, data: projectGenerationCoordinatorStatus(
+          status, services.imagegenProductionCoordinator?.inspect()
+        ) });
       } catch (error) {
         throw serviceHttpError(error);
       }
@@ -477,47 +480,6 @@ export const createProjectApiRouteHandler = (context) => {
         ok: true,
         data: await readProjectSnapshot(services, projectId)
       });
-      return;
-    }
-    const pendingResolveMatch = pathname.match(/^\/api\/projects\/([^/]+)\/pending-assets\/resolve$/u);
-    if (pendingResolveMatch) {
-      if (!services.pendingAssetService) {
-        throw new HttpError(503, 'PENDING_ASSET_UNAVAILABLE', '人工确认功能只在正式软件项目中可用');
-      }
-      requireMethod(request, 'POST');
-      const decision = await readJsonBody(request);
-      try {
-        const data = await services.pendingAssetService.resolvePending({
-          projectId: pendingResolveMatch[1],
-          decision
-        });
-        sendJson(response, 200, { ok: true, data });
-      } catch (error) {
-        if (error instanceof PendingAssetServiceError) {
-          throw new HttpError(error.status, error.code, error.message);
-        }
-        throw error;
-      }
-      return;
-    }
-    const pendingStateMatch = pathname.match(/^\/api\/projects\/([^/]+)\/pending-assets$/u);
-    if (pendingStateMatch) {
-      if (!services.pendingAssetService) {
-        throw new HttpError(503, 'PENDING_ASSET_UNAVAILABLE', '人工确认功能只在正式软件项目中可用');
-      }
-      requireMethod(request, 'GET');
-      await requireEmptyBody(request);
-      try {
-        const data = await services.pendingAssetService.getState({
-          projectId: pendingStateMatch[1]
-        });
-        sendJson(response, 200, { ok: true, data });
-      } catch (error) {
-        if (error instanceof PendingAssetServiceError) {
-          throw new HttpError(error.status, error.code, error.message);
-        }
-        throw error;
-      }
       return;
     }
     throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');

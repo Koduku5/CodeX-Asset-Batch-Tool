@@ -6,7 +6,8 @@ import {
   readCurrentState,
   storeImmutableReceipt
 } from './gallery-index.mjs';
-import { activeTrashedImageIds, writeBindingState } from './lifecycle-state.mjs';
+import { activeTrashedImageIds } from './lifecycle-state.mjs';
+import { commitGalleryBindings } from './binding-publication.mjs';
 import { makeAssetKey, makeImportedImageId, normalizeReceipt } from './receipt-contracts.mjs';
 import { assertProjectId, findReceipt, normalizeClock } from './service-contracts.mjs';
 import { readGalleryOutputLayout } from '../../../engine/scripts/lib/gallery-output-layout.mjs';
@@ -34,8 +35,12 @@ export const createGalleryExternalAssetOperations = ({
   rebuildAndCache,
   publicMutationResult,
   publishImportedOutput,
-  assertImagesNotReferencedByActiveWork
+  assertImagesNotReferencedByActiveWork,
+  bindingFault
 }) => {
+  const commitBindings = (context, receipts, bindings, options) => commitGalleryBindings({
+    context, receipts, bindings, beforeWrite: options.beforeWrite, maybeFault: bindingFault
+  });
   const importExternalImage = async ({
     projectId,
     importId,
@@ -72,7 +77,7 @@ export const createGalleryExternalAssetOperations = ({
             const nowIso = normalizeClock(clock);
             const remaining = context.lifecycle.bindings.bindings
               .filter((binding) => binding.externalAssetKey !== assetKey);
-            const bindings = await writeBindingState(context.projectRoot, context.paths, {
+            const bindings = await commitBindings(context, rawReceipts, {
               version: 1,
               updatedAt: nowIso,
               bindings: [...remaining, {
@@ -157,7 +162,7 @@ export const createGalleryExternalAssetOperations = ({
         if (target) {
           const remaining = context.lifecycle.bindings.bindings
             .filter((binding) => binding.externalAssetKey !== assetKey);
-          const bindings = await writeBindingState(context.projectRoot, context.paths, {
+          const bindings = await commitBindings(context, rawReceipts, {
             version: 1,
             updatedAt: createdAt,
             bindings: [...remaining, {
@@ -230,8 +235,7 @@ export const createGalleryExternalAssetOperations = ({
           return publicMutationResult(context, projected, { binding: projected.binding, idempotent: true });
         }
         const nowIso = normalizeClock(clock);
-        const targetCurrentImageId = context.index.currentByAsset[target.assetKey] ?? null;
-        const bindings = await writeBindingState(context.projectRoot, context.paths, {
+        const bindings = await commitBindings(context, rawReceipts, {
           version: 1,
           updatedAt: nowIso,
           bindings: [
@@ -248,12 +252,7 @@ export const createGalleryExternalAssetOperations = ({
           ]
         }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
         context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, bindings }));
-        const preservedCurrent = targetCurrentImageId
-          ? preserveCurrentState(context.index, nowIso)
-          : null;
-        context = await rebuildAndCache(context, rawReceipts, nowIso, preservedCurrent
-          ? { currentState: preservedCurrent }
-          : {});
+        context = await rebuildAndCache(context, rawReceipts, nowIso);
         const projected = findReceipt(context.index, source.imageId);
         return publicMutationResult(context, projected, { binding: projected.binding, idempotent: false });
       });
@@ -289,7 +288,7 @@ export const createGalleryExternalAssetOperations = ({
             .map((receipt) => receipt.imageId)
         );
         const nowIso = normalizeClock(clock);
-        const bindings = await writeBindingState(context.projectRoot, context.paths, {
+        const bindings = await commitBindings(context, rawReceipts, {
           version: 1,
           updatedAt: nowIso,
           bindings: context.lifecycle.bindings.bindings.filter(

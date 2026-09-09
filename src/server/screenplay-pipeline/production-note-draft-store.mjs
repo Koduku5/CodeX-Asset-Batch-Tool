@@ -54,11 +54,12 @@ const validateUncertainDispatch = (value) => {
   const hasNoIdentity = value?.threadId === null && value?.turnId === null;
   const hasExactIdentity = IDENTIFIER_PATTERN.test(value?.threadId ?? '')
     && IDENTIFIER_PATTERN.test(value?.turnId ?? '');
+  const hasThreadOnly = IDENTIFIER_PATTERN.test(value?.threadId ?? '') && value?.turnId === null;
   if (!exactKeys(value, ['operationId', 'status', 'threadId', 'turnId'])
     || !IDENTIFIER_PATTERN.test(value.operationId ?? '')
     || !['dispatch_armed', 'outcome_unknown'].includes(value.status)
     || (value.status === 'dispatch_armed' && !hasNoIdentity)
-    || (!hasNoIdentity && !hasExactIdentity)) {
+    || (!hasNoIdentity && !hasExactIdentity && !hasThreadOnly)) {
     fail('PRODUCTION_NOTE_DRAFT_INVALID', '制作说明草稿未知 dispatch 无效');
   }
   return structuredClone(value);
@@ -89,16 +90,21 @@ const validateDocument = (value) => {
   const seen = new Set();
   const entries = value.entries.map((entry) => {
     const hasUncertainDispatch = Object.hasOwn(entry ?? {}, 'uncertainDispatch');
-    if (!(exactKeys(entry, ['assetId', 'attemptCount', 'completed', 'productionNotes'])
-      || exactKeys(entry, [
-        'assetId', 'attemptCount', 'completed', 'productionNotes', 'uncertainDispatch'
-      ]))
+    const hasRetry = Object.hasOwn(entry ?? {}, 'retryState');
+    if (!exactKeys(entry, ['assetId', 'attemptCount', 'completed', 'productionNotes',
+      ...(hasUncertainDispatch ? ['uncertainDispatch'] : []), ...(hasRetry ? ['retryState'] : [])])
       || typeof entry.assetId !== 'string' || !entry.assetId.trim()
       || seen.has(entry.assetId)
       || typeof entry.completed !== 'boolean'
       || !Number.isSafeInteger(entry.attemptCount) || entry.attemptCount < 0
       || typeof entry.productionNotes !== 'string') {
       fail('PRODUCTION_NOTE_DRAFT_INVALID', '制作说明草稿条目无效');
+    }
+    if (hasRetry && (!exactKeys(entry.retryState, ['failures', 'limit', 'grants'])
+      || !Number.isSafeInteger(entry.retryState.failures) || entry.retryState.failures < 0
+      || !Number.isSafeInteger(entry.retryState.limit) || entry.retryState.limit < 6 || entry.retryState.failures > entry.retryState.limit
+      || !Array.isArray(entry.retryState.grants) || entry.retryState.grants.some(value => typeof value !== 'string'))) {
+      fail('PRODUCTION_NOTE_DRAFT_INVALID', '制作说明失败预算无效');
     }
     const productionNotes = entry.productionNotes.replace(/\r\n?/gu, '\n').trim();
     if (productionNotes.length > MAX_PRODUCTION_NOTES_LENGTH
@@ -113,6 +119,7 @@ const validateDocument = (value) => {
       productionNotes,
       completed: entry.completed,
       attemptCount: entry.attemptCount,
+      ...(hasRetry ? { retryState: structuredClone(entry.retryState) } : {}),
       ...(hasUncertainDispatch
         ? { uncertainDispatch: validateUncertainDispatch(entry.uncertainDispatch) }
         : {})
@@ -144,6 +151,8 @@ const readDraftFile = async (target) => {
 
 const sameSourceSeal = (left, right) => left?.sealId === right?.sealId
   && left?.sealHash === right?.sealHash;
+
+const initialRetry = () => ({ failures: 0, limit: 6, grants: [] });
 
 export class ProductionNoteDraftStore {
   constructor(projectRoot) {
@@ -256,7 +265,7 @@ export class ProductionNoteDraftStore {
     });
     if (typeof assetId !== 'string' || !assetId
       || !IDENTIFIER_PATTERN.test(threadId ?? '')
-      || !IDENTIFIER_PATTERN.test(turnId ?? '')) {
+      || turnId !== null && !IDENTIFIER_PATTERN.test(turnId ?? '')) {
       fail('PRODUCTION_NOTE_DRAFT_INVALID', '制作说明 dispatch identity 无效');
     }
     return this.#withLock(async () => {
@@ -273,7 +282,9 @@ export class ProductionNoteDraftStore {
       if (JSON.stringify(entry.uncertainDispatch) === JSON.stringify(exactDispatch)) {
         return Object.freeze({ entry: structuredClone(entry) });
       }
-      if (JSON.stringify(entry.uncertainDispatch) !== JSON.stringify(armedDispatch)) {
+      const threadOnly = entry.uncertainDispatch?.operationId === operationId && entry.uncertainDispatch.status === 'outcome_unknown'
+        && entry.uncertainDispatch.threadId === threadId && entry.uncertainDispatch.turnId === null;
+      if (!threadOnly && JSON.stringify(entry.uncertainDispatch) !== JSON.stringify(armedDispatch)) {
         fail('PRODUCTION_NOTE_DRAFT_CONFLICT', '制作说明 dispatch identity 不能重新绑定');
       }
       const document = structuredClone(current.document);
@@ -337,7 +348,7 @@ export class ProductionNoteDraftStore {
   }
 
   clearSettledDispatch({
-    sourceSeal, assetId, operationId, threadId = null, turnId = null, turnStatus
+    sourceSeal, assetId, operationId, threadId = null, turnId = null, turnStatus, chargeFailure = false
   }) {
     const seal = validateSourceSeal(sourceSeal);
     if (typeof assetId !== 'string' || !assetId
@@ -351,12 +362,13 @@ export class ProductionNoteDraftStore {
     const hasExactIdentity = IDENTIFIER_PATTERN.test(threadId ?? '')
       && IDENTIFIER_PATTERN.test(turnId ?? '');
     const hasNoIdentity = threadId === null && turnId === null;
-    if ((!hasExactIdentity && !hasNoIdentity)
+    const hasRejectedThread = turnStatus === 'rejected' && IDENTIFIER_PATTERN.test(threadId ?? '') && turnId === null;
+    if ((!hasExactIdentity && !hasNoIdentity && !hasRejectedThread)
       || (['failed', 'interrupted'].includes(turnStatus) && !hasExactIdentity)) {
       fail('PRODUCTION_NOTE_INVOCATION_OUTCOME_UNKNOWN',
         '制作说明 identityless dispatch 无法按该终态核销');
     }
-    const expected = hasExactIdentity
+    const expected = hasExactIdentity || hasRejectedThread
       ? validateUncertainDispatch({
           operationId, status: 'outcome_unknown', threadId, turnId
         })
@@ -377,8 +389,29 @@ export class ProductionNoteDraftStore {
       }
       const document = structuredClone(current.document);
       delete document.entries[entryIndex].uncertainDispatch;
+      if (chargeFailure) {
+        const retry = entry.retryState ?? initialRetry();
+        if (retry.failures >= retry.limit) fail('PRODUCTION_NOTE_RETRIES_EXHAUSTED', '制作说明失败预算已耗尽');
+        document.entries[entryIndex].retryState = { ...retry, failures: retry.failures + 1 };
+      }
       await writeJsonFileAtomic(this.target, document);
       return Object.freeze({ entry: structuredClone(document.entries[entryIndex]) });
+    });
+  }
+
+  grantRetries({ sourceSeal, operationId }) {
+    const seal = validateSourceSeal(sourceSeal);
+    if (!IDENTIFIER_PATTERN.test(operationId ?? '')) fail('PRODUCTION_NOTE_DRAFT_INVALID', '制作说明继续操作编号无效');
+    return this.#withLock(async () => {
+      const current = await readDraftFile(this.target);
+      if (!current || !sameSourceSeal(current.document.sourceSeal, seal)) fail('PRODUCTION_NOTE_DRAFT_SOURCE_MISMATCH', '制作说明继续操作来源不匹配');
+      const document = structuredClone(current.document);
+      for (const entry of document.entries) {
+        const retry = entry.retryState;
+        if (entry.completed || !retry || retry.failures < retry.limit || retry.grants.includes(operationId)) continue;
+        entry.retryState = { ...retry, limit: retry.limit + 5, grants: [...retry.grants, operationId] };
+      }
+      await writeJsonFileAtomic(this.target, document);
     });
   }
 

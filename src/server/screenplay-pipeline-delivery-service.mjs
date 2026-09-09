@@ -265,7 +265,7 @@ export const createScreenplayPipelineDeliveryService = ({
   // The caller owns an immutable generation basis and an isolated draft store.
   // This entry never reads, withdraws or publishes Current Formal Assets.
   const generateProductionNoteDraft = async ({
-    projectId, operationId, approved, world, draftStore, initialNotesByAssetId = {}
+    projectId, operationId, approved, world, draftStore, initialNotesByAssetId = {}, retryOperationId = null
   } = {}) => {
     validateStageInput({ projectId, operationId });
     if (!approved?.sealId || !approved?.sealHash || !Array.isArray(approved.assets)) {
@@ -279,7 +279,11 @@ export const createScreenplayPipelineDeliveryService = ({
     if (fixedWorld.sourceSeal && !isDeepStrictEqual(fixedWorld.sourceSeal, sourceSeal)) {
       throw new ScreenplayPipelineError('WORLD_OVERVIEW_SOURCE_MISMATCH', '世界观不属于当前生成基准');
     }
-    const approvedAssets = projectApprovedAssetIdentities(fixedApproved);
+    const approvedAssets = projectApprovedAssetIdentities(fixedApproved).map(asset => {
+      const source = fixedApproved.assets.find(item => item.assetId === asset.assetId);
+      return { ...asset, ...(source.identityFacts ? { identityFacts: structuredClone(source.identityFacts) } : {}),
+        ...(source.relationships ? { relationships: structuredClone(source.relationships) } : {}) };
+    });
     const ids = new Set(approvedAssets.map(({ assetId }) => assetId));
     if (ids.size !== approvedAssets.length || [...ids].some((id) => typeof id !== 'string' || !id.trim())) {
       throw new ScreenplayPipelineError('PRODUCTION_NOTE_DRAFT_SOURCE_MISMATCH', '生成基准必须包含唯一且非空的条目身份');
@@ -296,6 +300,7 @@ export const createScreenplayPipelineDeliveryService = ({
       async ({ authorizeNewWork, authorizeCompletion, commit }) => {
         await authorizeCompletion();
         const draft = await commit(() => draftStore.initialize({ sourceSeal, assetIds: [...ids] }));
+        if (retryOperationId) await commit(() => draftStore.grantRetries({ sourceSeal, operationId: retryOperationId }));
         for (const [assetId, productionNotes] of Object.entries(seedNotes)) {
           const entry = draft.document.entries.find((item) => item.assetId === assetId);
           // Existing text does not settle a remote invocation. Leave its exact

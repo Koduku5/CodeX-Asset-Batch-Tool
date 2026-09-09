@@ -96,9 +96,7 @@ test('release build is self-contained and installs only production dependencies'
   assert.equal((release.match(/check-python-environment\.py'\) --production-only/gu) ?? []).length, 2);
   assert.match(release, /Bundled Python packages do not match the production-only runtime contract/u);
   assert.deepEqual(runtimeContract.requirements.pythonPackages, [
-    'python-docx==1.2.0', 'Pillow==12.3.0', 'duckdb==1.5.5',
-    'jsonschema==4.26.0', 'numpy==2.5.2', 'ortools==9.15.6755',
-    'pandas==3.0.5', 'rapidfuzz==3.14.5'
+    'python-docx==1.2.0', 'Pillow==12.3.0', 'openpyxl==3.1.5'
   ]);
   assert.match(release, /runtime-manifest\.json/u);
   assert.match(release, /Release builds require a clean Git working tree/u);
@@ -131,52 +129,10 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\src\\server\\gallery\\index-cache.mjs',
     'sidecar\\src\\server\\gallery\\list-contracts.mjs',
     'sidecar\\src\\server\\gallery\\thumbnail-store.mjs',
-    'sidecar\\src\\server\\codex-agent\\asset-engine-resolver-client.mjs',
-    'sidecar\\src\\server\\codex-agent\\asset-engine-version.mjs',
+    'sidecar\\src\\server\\imagegen-app-server-attempt.mjs',
+    'sidecar\\src\\server\\imagegen-production-lane-ports.mjs',
     'sidecar\\engine\\scripts\\lib\\api_batch\\gallery_receipt.py',
     'sidecar\\engine\\scripts\\lib\\image-revision\\blob-store.mjs',
-    'sidecar\\engine\\scripts\\pipeline\\asset_engine.py',
-    'sidecar\\engine\\asset_evidence_compiler\\project_pipeline.py',
-    'sidecar\\engine\\asset_evidence_compiler\\formal_publisher.py',
-    'sidecar\\engine\\asset_evidence_compiler\\schema.sql',
-    'sidecar\\engine\\asset_evidence_compiler\\semantic_schema.sql',
-    'sidecar\\engine\\asset_evidence_compiler\\clause_evidence.py',
-    'sidecar\\engine\\asset_evidence_compiler\\disjoint_set.py',
-    'sidecar\\engine\\asset_evidence_compiler\\schema_cache.py',
-    'sidecar\\engine\\asset_evidence_compiler\\semantic_contract.py',
-    'sidecar\\engine\\asset_evidence_compiler\\semantic_resolver.py',
-    'sidecar\\engine\\asset_evidence_compiler\\stage_repository.py',
-    'sidecar\\engine\\asset_evidence_compiler\\observation_delta_v3.py',
-    'sidecar\\engine\\asset_evidence_compiler\\observation_delta_v3_prompt.py',
-    'sidecar\\engine\\asset_evidence_compiler\\observation_receipt_builder.py',
-    'sidecar\\engine\\asset_evidence_compiler\\observation-delta-v3-receipt.schema.json',
-    'sidecar\\engine\\asset_evidence_compiler\\observation-expanded-receipt.schema.json',
-    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\SKILL.md',
-    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\agents\\openai.yaml',
-    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\characters-extras.md',
-    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\creatures.md',
-    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\scenes.md',
-    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\props.md',
-    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\compiler-observation-contract.md',
-    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\observation-category-ontology.md',
-    'sidecar\\skills\\.agents\\skills\\ka-episode-asset-analysis\\references\\observation-mode.md',
-    'sidecar\\skills\\.agents\\skills\\ka-world-overview-synthesis\\SKILL.md',
-    'sidecar\\skills\\.agents\\skills\\ka-world-overview-synthesis\\agents\\openai.yaml',
-    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\SKILL.md',
-    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\agents\\openai.yaml',
-    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\characters.md',
-    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\creatures.md',
-    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\extras-npcs.md',
-    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\scenes.md',
-    'sidecar\\skills\\.agents\\skills\\ka-asset-visual-specs\\references\\props.md',
-    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\SKILL.md',
-    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\agents\\openai.yaml',
-    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\ticket-contract.md',
-    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\supervisor.md',
-    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\references\\worker.md',
-    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\invoke-worker.ps1',
-    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\ticket-contract.psm1',
-    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\validate-ticket.ps1',
   ]) assert.ok(release.includes(`'${requiredGalleryPath}'`), `missing gallery release anchor: ${requiredGalleryPath}`);
   for (const requiredSchedulerEntry of [
     'sidecar\\engine\\scripts\\lib\\image-job\\pooled-worker.mjs',
@@ -184,7 +140,6 @@ test('release build is self-contained and installs only production dependencies'
     'sidecar\\engine\\scripts\\lib\\image-revision\\pooled-worker.mjs',
     'sidecar\\engine\\scripts\\pipeline\\imagegen_worker.mjs',
     'sidecar\\engine\\scripts\\pipeline\\record_imagegen_prompt_evidence.mjs',
-    'sidecar\\skills\\.agents\\skills\\ka-imagegen-orchestrator\\scripts\\invoke-worker.ps1'
   ]) assert.ok(release.includes(`'${requiredSchedulerEntry}'`), `missing scheduler release anchor: ${requiredSchedulerEntry}`);
   for (const forbiddenLegacyEntry of [
     'sidecar\\engine\\scripts\\pipeline\\get_next_image_job.mjs',
@@ -200,11 +155,11 @@ test('release build is self-contained and installs only production dependencies'
   assert.match(release, /ast\.parse\(open\(sys\.argv\[1\],encoding=sys\.argv\[2\]\)\.read\(\)\)/u);
   assert.match(release, /generateThumbnailWithPillow/u);
   assert.match(release, /Packaged gallery thumbnail runtime smoke failed/u);
-  assert.match(release, /Number\.isSafeInteger\(x\.revision\)[\s\S]*x\.entry!==process\.argv\[9\][\s\S]*x\.sha256/u);
-  assert.match(release, /Packaged native ka-episode-asset-analysis Skill fingerprint is invalid/u);
-  assert.match(release, /Packaged native ka-world-overview-synthesis Skill fingerprint is invalid/u);
-  assert.match(release, /Packaged native ka-asset-visual-specs Skill fingerprint is invalid/u);
-  assert.match(release, /Packaged native ka-imagegen-orchestrator Skill fingerprint is invalid/u);
+  assert.match(release, /\$analysisAssetDirectories = @\([\s\S]*Get-ChildItem -LiteralPath \(Join-Path \$sourceRoot 'engine\\assets'\)/u);
+  assert.match(release, /\$requiredFiles \+= \$analysisAssetFiles/u);
+  assert.doesNotMatch(release, /sidecar\\engine\\assets\\剧本资产分析\\剧情重要性\.md/u);
+  assert.ok(release.includes('sidecar\\src\\server\\software-workspace\\screenplay-prompts-initialization.mjs'));
+  assert.doesNotMatch(release, /ka-imagegen-orchestrator|ka-episode-asset-analysis|ka-world-overview-synthesis|ka-asset-visual-specs/u);
   assert.doesNotMatch(release, /builtin-imagegen/u);
   assert.match(release, /Get-ChildItem -LiteralPath \$releaseRoot -Recurse -File -Force/u);
   assert.doesNotMatch(release, /x\.revision!==\d+/u);
@@ -227,9 +182,9 @@ test('Python probes isolate the Python 3.12 runtime from the working directory',
   assert.equal(thumbnailStore.includes("'-P'"), false);
   assert.equal((release.match(/check-python-environment\.py'\) --production-only/gu) ?? []).length, 2);
   assert.match(environmentCheck, /function New-SafePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
-  assert.equal((environmentCheck.match(/New-SafePythonProbeArguments -Program/g) ?? []).length, 6);
+  assert.equal((environmentCheck.match(/New-SafePythonProbeArguments -Program/g) ?? []).length, 4);
   assert.match(environmentCheck, /Python 3\.12 or later is required/u);
-  assert.match(environmentCheck, /New asset-engine Python dependencies are missing or version-mismatched/u);
+
   assert.match(environmentCheck, /\$pillowRequirement = 'Pillow==12\.3\.0'[\s\S]*assert PIL\.__version__ == '\$pillowVersionRequired'/u);
   assert.match(thumbnailStore, /safePythonProbeArguments[\s\S]*'-I', '-c'[\s\S]*site\.addsitedir\(site\.getusersitepackages\(\)\)/u);
 });

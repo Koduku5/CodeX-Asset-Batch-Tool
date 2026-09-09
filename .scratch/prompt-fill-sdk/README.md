@@ -1,8 +1,8 @@
 # 提示词判断与装填迁移到 TypeScript SDK
 
-授权：用户明确要求“迁啊”，并保留实际 ImageGen 的 App Server 路线。
+当前记录：提示词判断与装填沿用 TypeScript SDK；实际 ImageGen 仍使用既有 App Server 路线。本文只记录 SDK 路径的核验，不授权修改分析阶段或图片生成架构。
 
-Gate：Staged Refactor。当前 service → App Server runner → managed thread lifecycle 是文字判断通道；已有业务 session 独立保存输入快照、逐资产断点和事务。迁移只替换运行时边界，保留候选选择、固定字段 schema、最终提示词脚本编译、分类失败项及队列提交协议。
+Gate：SDK execution boundary。当前 service → SDK runner → Codex.startThread().runStreamed() 是文字判断通道；已有业务 session 独立保存输入快照、逐资产断点和事务。保留候选选择、固定字段 schema、最终提示词脚本编译、分类失败项及队列提交协议。
 
 阶段一提取传输无关 service/input，阶段二接入 SDK 并撤掉仅供分类使用的 RPC/claim 观察器，阶段三验证及清理。此迁移以明确模块边界分段；预计新增/修改实现不超过 1,200 行，验证不超过 900 行。退役协议及其专用测试删除单独审计，不以复制旧实现伪装迁移。禁止改变 ImageGen 执行器、资产提取规则、公开 HTTP 路由、资产数据格式、用户模型配置或依赖版本。
 

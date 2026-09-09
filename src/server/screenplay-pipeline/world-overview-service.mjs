@@ -85,6 +85,12 @@ const trustedWorldResponse = (response, expectedThreadMode) => {
 };
 
 const canonicalResult = ({ response, invocation, outputSchema }) => {
+  if (invocation === null) {
+    if (response.status === 'failed' && response.threadId === null && response.turnId === null) {
+      fail('WORLD_OVERVIEW_TURN_NOT_COMPLETED', '世界观请求未开始执行');
+    }
+    fail('WORLD_OVERVIEW_INVOCATION_IDENTITY_CONFLICT', '未启动的世界观请求不能提交结果');
+  }
   if (response?.threadId !== invocation.threadId
     || response?.turnId !== invocation.turnId
     || response?.threadMode !== invocation.threadMode
@@ -159,6 +165,8 @@ export const generateWorldOverview = async ({
   }
   const sourceSeal = Object.freeze({ sealId: seal.sealId, sealHash: seal.sealHash });
   const store = generationTarget?.store ?? new WorldOverviewStore(projectRoot, { maybeFault: worldMaybeFault });
+  const attemptLimit = generationTarget?.attemptLimit ?? 6;
+  if (![5, 6].includes(attemptLimit)) throw new TypeError('世界观执行预算必须是首次六次或用户继续五次');
   const committed = await store.readForOperation({
     operationId,
     sourceFingerprint: document.sourceFingerprint,
@@ -311,6 +319,14 @@ export const generateWorldOverview = async ({
       turnResponse = await runWorldTurn(agentInvocation);
     } catch (error) {
       assertInvocationIntact(agentInvocation, binding.inputFingerprint);
+      if (error.outcomeUnknown === false && registeredIdentity === null) {
+        activeTransaction = await commit(() => store.recordDispatchRejection(binding, {
+          code: worldIdentifierIsValid(error.code) ? error.code : 'WORLD_OVERVIEW_DISPATCH_REJECTED',
+          message: String(error.message ?? '世界观请求被拒绝').slice(0, 512)
+        }));
+        return { transaction: activeTransaction, terminalError: error,
+          response: { status: 'failed', threadId: null, turnId: null, threadMode: 'new_thread', output: null, toolCalls: [] } };
+      }
       const knownTerminal = error?.outcomeUnknown === false
         && registeredIdentity !== null
         && error.threadId === registeredIdentity.threadId
@@ -346,6 +362,10 @@ export const generateWorldOverview = async ({
     });
     if (recoveredFingerprint !== transaction.inputFingerprint) {
       fail('WORLD_OVERVIEW_OPERATION_CONFLICT', '活动世界观 transaction 不属于完整当前剧本 invocation');
+    }
+    if (transaction.phase === 'rejected') {
+      terminalError = Object.assign(new Error(transaction.rejection.message), { code: transaction.rejection.code, outcomeUnknown: false });
+      response = { status: 'failed', threadId: null, turnId: null, threadMode: 'new_thread', output: null, toolCalls: [] };
     }
     if (transaction.phase === 'dispatching') {
       if (typeof reconcileWorldOperation !== 'function') {
@@ -413,7 +433,7 @@ export const generateWorldOverview = async ({
   let result;
   while (result === undefined) {
     try {
-      response = trustedWorldResponse(response, transaction.invocation.threadMode);
+      response = trustedWorldResponse(response, transaction.threadMode);
       result = canonicalResult({
         response,
         invocation: transaction.invocation,
@@ -425,7 +445,7 @@ export const generateWorldOverview = async ({
         'WORLD_OVERVIEW_AGENT_TOOL_CALL_REJECTED',
         'WORLD_OVERVIEW_AGENT_OUTPUT_INVALID'
       ].includes(error?.code);
-      if (!retryable || transaction.attempt >= 3) {
+      if (!retryable || transaction.attempt >= attemptLimit) {
         const finalError = terminalError ?? error;
         if (['WORLD_OVERVIEW_TURN_NOT_COMPLETED',
           'WORLD_OVERVIEW_AGENT_TOOL_CALL_REJECTED',

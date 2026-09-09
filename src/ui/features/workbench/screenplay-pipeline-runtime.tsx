@@ -21,7 +21,7 @@ export function ScreenplayPipelineRuntime({
     status, loading, scheduling, reviewBusy, stageBusy, review,
     reviewDialogOpen, setReviewDialogOpen, completedEpisodes, episodes,
     committedBlocks, mergeBlocks, progress, cases, deliveryFinished, productionPublication, publicationFinished,
-    taskControl, lifecycle, deliveryBusy, unresolvedCandidateIds,
+    taskControl, lifecycle, deliveryBusy, unresolvedCandidateIds, monitorReviewCount,
   } = controller
   const { runPipeline, pause, continuePipeline, recover, cancel } = actions
 
@@ -70,16 +70,16 @@ export function ScreenplayPipelineRuntime({
 
   if (headless) return (
     <>
-      {!productionPublication && cases.length > 0 && !reviewDialogOpen && (
+      {!productionPublication && monitorReviewCount > 0 && !reviewDialogOpen && (
         <button
           type="button"
           className="fixed top-4 left-1/2 z-[85] flex w-[min(calc(100vw-2rem),34rem)] -translate-x-1/2 items-center gap-3 rounded-xl border border-warning/55 bg-popover px-4 py-3 text-left text-popover-foreground shadow-overlay animate-popover-in transition-colors hover:border-warning hover:bg-accent"
           onClick={() => setReviewDialogOpen(true)}
-          aria-label={`进入人工审核，还有 ${cases.length} 个归并结果待确认`}
+          aria-label={`进入人工审核，还有 ${monitorReviewCount} 个归并结果待确认`}
         >
           <AlertTriangle className="size-5 shrink-0 text-warning" aria-hidden="true" />
           <span className="min-w-0 flex-1">
-            <strong className="block text-sm">有 {cases.length} 个归并结果需要人工审核</strong>
+            <strong className="block text-sm">有 {monitorReviewCount} 个归并结果需要人工审核</strong>
             <span className="mt-0.5 block text-xs text-muted-foreground">点击进入人工审核</span>
           </span>
           <ChevronRight className="size-5 shrink-0 text-warning" aria-hidden="true" />

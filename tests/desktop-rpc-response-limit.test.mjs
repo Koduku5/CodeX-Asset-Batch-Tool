@@ -10,7 +10,7 @@ test('desktop RPC responses enforce the one MiB limit while streaming', async ()
     read('desktop/PromptStudio.Desktop/DesktopRpcBridge.ResponseReading.cs'),
     read('desktop/PromptStudio.Desktop/DesktopRpcBridge.ApiBatch.cs'),
     read('desktop/PromptStudio.Desktop/DesktopRpcBridge.Contracts.cs'),
-    read('desktop/PromptStudio.Desktop/DesktopRpcBridge.GalleryRevision.cs')
+    read('desktop/PromptStudio.Desktop/DesktopRpcBridge.GalleryExport.cs')
   ]);
   const combined = sources.join('\n');
   const helper = sources[1];
@@ -19,6 +19,8 @@ test('desktop RPC responses enforce the one MiB limit while streaming', async ()
   assert.match(helper, /\(MaxResponseBytes \+ 1\) - checked\(\(int\)output\.Length\)/u);
   assert.match(helper, /Math\.Min\(buffer\.Length, remaining\)/u);
   assert.match(helper, /output\.Length \+ read > MaxResponseBytes/u);
-  assert.equal(combined.match(/ReadLimitedResponseBytesAsync\(/gu)?.length, 7);
+  assert.ok(sources[2].includes('ReadLimitedResponseBytesAsync('));
+  assert.ok(sources[3].includes('ReadLimitedResponseBytesAsync('));
+  assert.ok(sources[4].includes('ReadLimitedResponseBytesAsync('));
   assert.doesNotMatch(combined, /ReadAsByteArrayAsync/u);
 });

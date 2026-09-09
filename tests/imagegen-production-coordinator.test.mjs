@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -182,7 +182,9 @@ test('restart rehydrates a persisted scheduler reservation into an exact recover
   const timeout = Symbol('poll did not settle');
   const result = await Promise.race([
     coordinator.pollOnce(),
-    new Promise((resolve) => setTimeout(() => resolve(timeout), 100))
+    // Includes durable filesystem reads; 100 ms races unrelated test I/O on
+    // Windows. A bounded 2 s still catches awaiting the never-settling start.
+    new Promise((resolve) => setTimeout(() => resolve(timeout), 2_000))
   ]);
   assert.notEqual(result, timeout, 'a pending manager start must not strand the poll flight');
   assert.notEqual(result.status, 'blocked', JSON.stringify(result));
@@ -1102,7 +1104,9 @@ test('restart exact-fails a prepared permit after its durable project blocker', 
   }
 });
 
-test('a changed runtime terminal-quarantines an image-bound claim before switching without ImageGen', async (t) => {
+for (const interruptedSwitch of [false, true]) {
+for (const providerState of ['recorded', 'failed', 'failed-unreadable-input', 'active-unreadable-input', 'wrong-item-unreadable-input', 'recorded-unreadable-input', 'active', 'unavailable', 'wrong-item']) {
+test(`a changed runtime terminal-quarantines an image-bound claim before switching without ImageGen (interrupted switch: ${interruptedSwitch}, provider: ${providerState})`, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-coordinator-runtime-recovery-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const nextRuntime = 'e'.repeat(32);
@@ -1145,6 +1149,11 @@ test('a changed runtime terminal-quarantines an image-bound claim before switchi
     itemIdentity: { itemId: 'item-old-runtime' }
   });
   const identity = imageBound.reservation.identity;
+  const intermediateRuntime = 'f'.repeat(32);
+  if (interruptedSwitch) await scheduler.switchRuntimeGeneration({
+    operationId: 'previous-runtime-switch', expectedRuntimeGeneration: RUNTIME,
+    nextRuntimeGeneration: intermediateRuntime
+  });
   const claimFence = Object.fromEntries(Object.entries(identity).filter(([key]) => ![
     'projectRootIdentity', 'threadId', 'turnId', 'itemId'
   ].includes(key)));
@@ -1175,6 +1184,22 @@ test('a changed runtime terminal-quarantines an image-bound claim before switchi
   });
   let imagegenCalls = 0;
   let finished = 0;
+  let observedProviderState = providerState.replace('-unreadable-input', '');
+  const recoveryManager = createManager([], { runtimeGeneration: nextRuntime });
+  const admit = recoveryManager.withAccountScopedClientAdmission;
+  recoveryManager.withAccountScopedClientAdmission = (operation) => admit((client, account) => (
+    operation({ ...client, readThread: async () => {
+      if (observedProviderState === 'unavailable') throw new Error('temporary read failure');
+      return { thread: { id: identity.threadId, turns: [{
+        id: identity.turnId,
+        status: observedProviderState === 'active' ? 'inProgress' : 'completed',
+        items: [{ type: 'imageGeneration',
+          id: observedProviderState === 'wrong-item' ? 'another-item' : identity.itemId,
+          status: 'failed', result: '', savedPath: null
+        }]
+      }] } };
+    } }, account)
+  ));
   const basePort = (lane) => ({
     lane,
     listPendingExecutions: async () => [],
@@ -1194,13 +1219,18 @@ test('a changed runtime terminal-quarantines an image-bound claim before switchi
       executionId: identity.executionId,
       workerCount: 1
     }),
-    rehydrateClaim: async () => claim,
+    rehydrateClaim: async () => {
+      if (providerState.endsWith('-unreadable-input')) {
+        throw Object.assign(new Error('old formal envelope cannot be parsed'), { code: 'FORMAL_ASSETS_INVALID' });
+      }
+      return claim;
+    },
     renewExecution: async ({ execution }) => execution,
     finishExecution: async () => { finished += 1; }
   };
-  const coordinator = createImagegenProductionCoordinator({
+  const coordinatorOptions = {
     applicationStateRoot: root,
-    codexAppServerManager: createManager([], { runtimeGeneration: nextRuntime }),
+    codexAppServerManager: recoveryManager,
     managedCodexWorkspace: await createWorkspace(root, []),
     managedCodexThreadStartCoordinator: {},
     lanePorts: [
@@ -1215,24 +1245,44 @@ test('a changed runtime terminal-quarantines an image-bound claim before switchi
     createJournal: () => ({ inspect: async () => ({ queueItemKey: claim.queueItemKey }) }),
     createReceipt: () => ({ readSnapshot: async () => ({
       ...identity,
-      state: 'image_recorded',
-      savedPath: quarantinedResult.generatedImagePath,
-      pngSha256: PNG_SHA
+      state: providerState.startsWith('recorded') ? 'image_recorded' : 'image_started',
+      turnStartedAt: '2026-08-29T00:00:00.000Z',
+      imageStartedAt: '2026-08-29T00:00:00.000Z',
+      savedPath: providerState.startsWith('recorded') ? quarantinedResult.generatedImagePath : null,
+      pngSha256: providerState.startsWith('recorded') ? PNG_SHA : null
     }) }),
     setTimer: () => ({ unref() {} }),
     clearTimer: () => {}
-  });
+  };
+  const coordinator = createImagegenProductionCoordinator(coordinatorOptions);
   const poll = await coordinator.pollOnce();
+  if (providerState.endsWith('-unreadable-input') && observedProviderState !== 'failed') {
+    assert.equal(poll.status, 'blocked');
+    assert.equal(finished, 0, 'unreadable current inputs must never retire an active or image-bearing call');
+    assert.equal((await scheduler.inspect()).reservations.length, 1);
+    assert.equal(imagegenCalls, 0);
+    return;
+  }
   assert.equal(poll.status, 'runtime_recovery_required');
   assert.equal(imagegenCalls, 0);
   assert.equal(coordinator.listProjectClaims({ projectId: identity.projectId }).length, 1);
+  const unresolved = ['active', 'unavailable', 'wrong-item'].includes(providerState);
+  assert.equal(finished, unresolved ? 0 : 1,
+    'only a cross-verified terminal provider result must release the old local execution lease');
+  assert.equal((await scheduler.inspect()).reservations.length, 1,
+    'local lease handoff must not release account capacity before RecoveryPort settles');
+  if (unresolved) {
+    observedProviderState = 'failed';
+    await coordinator.pollOnce();
+    assert.equal(finished, 1, 'a previously unresolved old turn must be checked again');
+  }
   await coordinator.releaseRecoveryClaim({
     fullFence,
     state: 'integrity_blocked',
     quarantinedResult
   });
   const settled = await scheduler.inspect();
-  assert.equal(settled.runtimeGeneration, nextRuntime);
+  assert.equal(settled.runtimeGeneration, interruptedSwitch ? intermediateRuntime : nextRuntime);
   assert.equal(settled.pendingRuntimeGeneration, null);
   assert.equal(settled.reservations.length, 0);
   assert.equal(settled.releasedReservations.length, 1);
@@ -1242,7 +1292,24 @@ test('a changed runtime terminal-quarantines an image-bound claim before switchi
     .quarantinedResult.reasonCode, 'RUNTIME_GENERATION_MISMATCH');
   assert.equal(finished, 1);
   assert.equal(imagegenCalls, 0);
+  await coordinator.pollOnce();
+  assert.equal((await scheduler.inspect()).runtimeGeneration, nextRuntime);
+  if (providerState === 'recorded') {
+    for (const code of ['PROJECT_ROOT_UNSAFE', 'PROJECT_NOT_FOUND']) {
+      generationPort.rehydrateExecution = async () => { throw Object.assign(new Error(code), { code }); };
+      const before = await scheduler.inspect();
+      const nextWorkspace = createImagegenProductionCoordinator(coordinatorOptions);
+      const nextPoll = await nextWorkspace.pollOnce();
+      assert.equal(nextPoll.status === 'blocked', code !== 'PROJECT_NOT_FOUND',
+        'a released quarantine from an absent project must not block another workspace');
+      assert.deepEqual((await scheduler.inspect()).releasedReservations, before.releasedReservations);
+      assert.equal((await scheduler.inspect()).reservations.length, 0);
+      assert.equal(imagegenCalls, 0);
+    }
+  }
 });
+}
+}
 
 test('a pending-only old runtime retires its withdrawn local claim after the atomic switch', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-pending-runtime-switch-'));
@@ -1407,6 +1474,60 @@ test('an account switch fails closed while the prior account still owns a durabl
   assert.equal(result.error.protectedRecovery, true);
   assert.equal(imagegenCalls, 0);
   assert.equal((await scheduler.inspect()).queues[0].pending.length, 1);
+});
+
+test('verified terminal foreign failure allows ordinary generation polling without changing old capacity', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'imagegen-terminal-foreign-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const priorAccount = 'f'.repeat(64);
+  const scheduler = await openImagegenGlobalScheduler({ applicationStateRoot: root,
+    accountIdentityHash: priorAccount, initialRuntimeGeneration: RUNTIME });
+  const identity = { projectId: 'prior-project', projectRootIdentity: 'prior-root',
+    lane: 'generation', executionId: `execution-${'3'.repeat(32)}`, slot: 1,
+    claimId: 'prior-claim', nonce: 'prior-nonce', fenceEpoch: 0,
+    runtimeGeneration: RUNTIME, threadId: 'prior-thread', turnId: 'prior-turn', itemId: 'prior-item' };
+  const admissionIdentity = { ...identity, threadId: null, turnId: null, itemId: null };
+  await scheduler.enqueue(admissionIdentity);
+  const dispatched = await scheduler.dispatch({ runtimeGeneration: RUNTIME });
+  await scheduler.bindInvocationIdentity({ admissionIdentity,
+    reservationToken: dispatched.grants[0].reservationToken,
+    invocationIdentity: { threadId: identity.threadId, turnId: identity.turnId, itemId: identity.itemId } });
+  const capacityFile = path.join(root, 'state', 'imagegen-capacity', `${priorAccount}.v1.json`);
+  const before = await readFile(capacityFile);
+  let generationPolls = 0, providerCalls = 0;
+  const workspace = await createWorkspace(root, []);
+  workspace.stagingPathFor = ({ projectId, lane, executionId, claimId }) => ({
+    stagingPath: path.join(workspace.workspaceRoot, projectId, lane, executionId, claimId)
+  });
+  const manager = createManager([]), admit = manager.withAccountScopedClientAdmission;
+  manager.withAccountScopedClientAdmission = operation => admit((client, account) => operation({ ...client,
+    readThread: async () => ({ thread: { id: identity.threadId, turns: [{
+      id: identity.turnId, status: 'completed', items: [{ type: 'imageGeneration',
+        id: identity.itemId, status: 'failed', result: '', savedPath: null }]
+    }] } })
+  }, account));
+  const coordinator = createImagegenProductionCoordinator({ applicationStateRoot: root,
+    codexAppServerManager: manager, managedCodexWorkspace: workspace,
+    managedCodexThreadStartCoordinator: {},
+    lanePorts: ['generation', 'gallery-revision', 'gallery-derivation'].map(lane => ({
+      lane, listPendingExecutions: async () => { if (lane === 'generation') generationPolls += 1; return []; },
+      beginExecution: async () => { throw new Error('no pending actions'); },
+      claimNext: async () => { throw new Error('no pending actions'); },
+      settleCompleted: async () => {}, settleFailed: async () => {},
+      renewExecution: async ({ execution }) => execution
+    })),
+    runAppServerAttempt: async () => { providerCalls += 1; },
+    createPinAdapter: () => ({ supported: false }),
+    resolveGeneratedImagesRoot: async () => path.join(root, 'generated'),
+    createReceipt: () => ({ readSnapshot: async () => ({ ...identity, state: 'image_started',
+      imageStartedAt: '2026-09-04T12:08:35.000Z', savedPath: null, pngSha256: null }) }),
+    setTimer: () => ({ unref() {} }), clearTimer: () => {}
+  });
+  const result = await coordinator.pollOnce();
+  assert.notEqual(result.status, 'blocked', JSON.stringify(result));
+  assert.ok(generationPolls > 0);
+  assert.equal(providerCalls, 0, 'the old failed request must never be rerun');
+  assert.deepEqual(await readFile(capacityFile), before, 'old history and reservation remain byte-identical');
 });
 
 const waitFor = async (predicate, timeoutMs = 5_000) => {
@@ -1639,6 +1760,50 @@ test('live settlement rereads claim authority after entering the final project g
   assert.equal(errors[0].code, 'IMAGEGEN_CLAIM_AUTHORITY_CHANGED_BEFORE_PUBLICATION');
   assert.equal(record.preparationState, 'protected_recovery');
   assert.equal(businessCommitAttempted, false);
+});
+
+for (const terminal of [false, true]) test(`a live provider failure hands off only verified terminal work (terminal: ${terminal})`, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-live-failed-handoff-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectId = 'live-failed-handoff', events = [], fenceLog = [], settled = [];
+  await mkdir(path.join(root, 'projects', projectId), { recursive: true });
+  const ports = ['generation', 'gallery-revision', 'gallery-derivation'].map(lane => makeLanePort({
+    lane, root, events, fenceLog, settled, projects: lane === 'generation' ? [projectId] : [], claimsPerSlot: 1
+  }));
+  let finished = 0, receiptSnapshot = null, schedulerUnderTest, imagegenCalls = 0;
+  ports[0].finishExecution = async () => { finished += 1; };
+  const manager = createManager(events), admit = manager.withAccountScopedClientAdmission;
+  manager.withAccountScopedClientAdmission = operation => admit((client, account) => operation({ ...client,
+    readThread: async () => ({ thread: { id: receiptSnapshot.threadId, turns: [{
+      id: receiptSnapshot.turnId, status: terminal ? 'completed' : 'inProgress',
+      items: [{ type: 'imageGeneration', id: receiptSnapshot.itemId, status: 'failed', result: '', savedPath: null }]
+    }] } })
+  }, account));
+  const coordinator = createImagegenProductionCoordinator({
+    applicationStateRoot: root, codexAppServerManager: manager,
+    managedCodexWorkspace: await createWorkspace(root, events), managedCodexThreadStartCoordinator: {}, lanePorts: ports,
+    ...createAuthorities(events),
+    createReceipt: () => ({ initializeClaim: async () => {}, readSnapshot: async () => receiptSnapshot }),
+    runAppServerAttempt: async ({ claimIdentity, onTurnBound, onImageStarted }) => {
+      imagegenCalls += 1;
+      receiptSnapshot = { ...claimIdentity, state: 'image_started',
+        threadId: 'live-thread', turnId: 'live-turn', itemId: 'live-item',
+        imageStartedAt: '2026-08-29T00:00:00.000Z', savedPath: null, pngSha256: null };
+      await onTurnBound(receiptSnapshot);
+      await onImageStarted(receiptSnapshot);
+      throw Object.assign(new Error('official non-quota failure'), { code: 'CODEX_IMAGEGEN_OFFICIAL_TERMINAL_UNCLASSIFIED' });
+    },
+    createPinAdapter: () => ({ supported: false }), resolveGeneratedImagesRoot: async () => path.join(root, 'generated'),
+    openScheduler: async options => { schedulerUnderTest = await openImagegenGlobalScheduler(options); return schedulerUnderTest; },
+    setTimer: () => ({ unref() {} }), clearTimer: () => {}
+  });
+  assert.notEqual((await coordinator.pollOnce()).status, 'blocked');
+  await waitFor(() => coordinator.inspect().activeGrants === 0 && coordinator.inspect().lastError !== null);
+  assert.equal(finished, terminal ? 1 : 0, 'failed no-image result must stop renewing the local execution lease');
+  assert.equal(coordinator.listProjectClaims({ projectId })[0].preparationState, 'protected_recovery');
+  assert.equal((await schedulerUnderTest.inspect()).reservations.length, 1, 'RecoveryPort still owns account release');
+  assert.equal(imagegenCalls, 1);
+  await coordinator.shutdown();
 });
 
 test('publication errors only persist a project gate for classified integrity conflicts', async (t) => {

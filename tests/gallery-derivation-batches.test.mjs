@@ -25,6 +25,45 @@ const service = (f, options = {}) => createGalleryRevisionService({ galleryServi
 
 const target = (name) => ({ kind: 'free', name, description: name, identityInstruction: '保留各自的主体身份' });
 
+test('derivation messages follow durable pause and cancellation instead of stale dispatch readiness', async (t) => {
+  const f = await prepareStyleFixture(t);
+  const supervisor = createGalleryRevisionSupervisor({ resolveProjectRoot: async () => f.root,
+    productionCoordinatorEnabled: true,
+    scanProjects: async () => [{ rootPath: f.root, metadata: { projectId: 'p' } }], productionCoordinatorEnabled: true });
+  const revisions = service(f, { supervisor });
+  const batch = await revisions.createDerivationBatch({ projectId: 'p', requestId: '9'.repeat(32),
+    instruction: '细节核对', items: [{ source: { imageId: f.imageId } }] });
+  const before = await readImageRevisionQueue(f.root);
+  assert.match(batch.execution.message, /可以派发/u);
+  const paused = await revisions.controlDerivationBatch({ projectId: 'p', batchId: batch.batchId, action: 'pause' });
+  assert.equal(paused.status, 'paused');
+  assert.match(paused.execution.message, /已暂停/u);
+  assert.doesNotMatch(paused.execution.message, /可以派发/u);
+  assert.match(paused.items[0].message, /已暂停/u);
+  const resumed = await revisions.controlDerivationBatch({ projectId: 'p', batchId: batch.batchId, action: 'resume' });
+  assert.match(resumed.execution.message, /可以派发/u);
+  const cancelled = await revisions.controlDerivationBatch({ projectId: 'p', batchId: batch.batchId, action: 'cancel' });
+  assert.equal(cancelled.status, 'cancelled');
+  assert.match(cancelled.execution.message, /已取消/u);
+  assert.match(cancelled.items[0].message, /已取消/u);
+  assert.doesNotMatch(cancelled.execution.message, /可以派发/u);
+  assert.deepEqual(await readImageRevisionQueue(f.root), before);
+  await f.unchanged();
+  const active = await revisions.createDerivationBatch({ projectId: 'p', requestId: '0'.repeat(32),
+    instruction: '在途核对', items: [{ source: { imageId: f.imageId } }] });
+  await complete(f, active, png, undefined, async () => {
+    const pausing = await revisions.controlDerivationBatch({ projectId: 'p', batchId: active.batchId, action: 'pause' });
+    assert.equal(pausing.active, 1);
+    assert.match(pausing.execution.message, /暂停收尾中/u);
+    const cancelling = await revisions.controlDerivationBatch({ projectId: 'p', batchId: active.batchId, action: 'cancel' });
+    assert.equal(cancelling.active, 1);
+    assert.match(cancelling.execution.message, /取消收尾中/u);
+  });
+  const final = (await revisions.listDerivationBatches({ projectId: 'p' })).batches.find((item) => item.batchId === active.batchId);
+  assert.equal(final.completed, 1);
+  assert.match(final.items[0].message, /图片已生成/u);
+});
+
 test('derivation intent counts waiting items and keeps all completed images through pause, restart and cancellation', async (t) => {
   const f = await prepareStyleFixture(t);
   const styles = (await f.gallery.listStyles({ projectId: 'p' })).styles;
@@ -216,10 +255,11 @@ test('pause fences submission and pooled claims; cancellation permits in-flight 
   assert.deepEqual(await capability.claimNext({ root: f.root, batchId: batch.batchId }), { done: true, stopped: true });
   await service(f).controlDerivationBatch({ projectId: 'p', batchId: batch.batchId, action: 'resume' });
   const supervisor = createGalleryRevisionSupervisor({ resolveProjectRoot: async () => f.root,
+    productionCoordinatorEnabled: true,
     scanProjects: async () => [{ rootPath: f.root, metadata: { projectId: 'p' } }] });
   await service(f).controlDerivationBatch({ projectId: 'p', batchId: batch.batchId, action: 'pause' });
-  assert.equal((await supervisor.listPendingActions()).length, 0);
-  await assert.rejects(supervisor.beginDispatch({ projectId: 'p', batchId: batch.batchId }));
+  assert.equal((await supervisor.listPendingActions({ consumer: 'app-server-sidecar' })).length, 0);
+  await assert.rejects(supervisor.beginManagedDispatch({ projectId: 'p', batchId: batch.batchId }));
   await service(f).controlDerivationBatch({ projectId: 'p', batchId: batch.batchId, action: 'resume' });
   await complete(f, batch, png, undefined, async () => {
     const cancelled = await service(f).controlDerivationBatch({ projectId: 'p', batchId: batch.batchId, action: 'cancel' });
@@ -235,6 +275,7 @@ test('public demand status exposes dispatch exhaustion and redispatch retries im
   const f = await prepareStyleFixture(t);
   let time = Date.now();
   const supervisor = createGalleryRevisionSupervisor({ resolveProjectRoot: async () => f.root,
+    productionCoordinatorEnabled: true,
     scanProjects: async () => [{ rootPath: f.root, metadata: { projectId: 'p' } }],
     now: () => new Date(time), dispatchLeaseMs: 1000, maxDispatchAttempts: 1 });
   const revisions = service(f, { supervisor });
@@ -242,7 +283,7 @@ test('public demand status exposes dispatch exhaustion and redispatch retries im
   const before = await readImageRevisionQueue(f.root);
   assert.equal((await supervisor.listBatches({ projectId: 'p' })).batches.length, 1);
   assert.equal((await revisions.listBatchStatuses({ projectId: 'p' })).batches.length, 0);
-  await supervisor.beginDispatch({ projectId: 'p', batchId: batch.batchId });
+  await supervisor.beginManagedDispatch({ projectId: 'p', batchId: batch.batchId });
   time += 1100;
   const failed = (await revisions.listDerivationBatches({ projectId: 'p' })).batches[0];
   assert.equal(failed.failed, 1); assert.equal(failed.canRetry, true); assert.equal(failed.canCancel, true);

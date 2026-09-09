@@ -5,7 +5,7 @@ export const UPSTREAM_PIPELINE_DISABLED_MESSAGE =
   '1.3.0 正式版暂未开放前置流水线；请使用外部资产表注册';
 export const LEGACY_CLASSIFICATION_DISABLED_CODE = 'LEGACY_CLASSIFICATION_DISABLED';
 export const LEGACY_CLASSIFICATION_DISABLED_MESSAGE =
-  '提示词分支分类只允许由专用 App Server 调度，旧流水线入口已禁用';
+  '提示词分支分类不通过旧前置流水线入口执行，请使用制作流程中的提示词处理';
 
 export const UPSTREAM_PIPELINE_ACTIONS = Object.freeze([
   'environment-check',

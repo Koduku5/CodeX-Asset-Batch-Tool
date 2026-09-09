@@ -1,3 +1,4 @@
+import { retiredScreenplayActionError } from '../retired-screenplay-action.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -6,6 +7,7 @@ import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runti
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { exactKeys, mergeBindingFrom, sameJson } from './first-merge-contracts.mjs';
+import { mergeAttemptCanRetry } from './merge-block-attempt-state.mjs';
 
 export const FIRST_MERGE_BLOCK_ID = 'block-001';
 export const MERGE_BLOCK_SIZE = 6;
@@ -65,27 +67,14 @@ const validateState = (value, document, blockIndex = 1) => {
   return structuredClone(value);
 };
 
-const makeState = (document, blockIndex, runFence, protocolVersion = 2) => {
-  const offset = (blockIndex - 1) * MERGE_BLOCK_SIZE;
-  return ({
-  protocolVersion,
-  blockId: blockIdFor(blockIndex),
+const makeState = (document) => ({
+  protocolVersion: 2, blockId: FIRST_MERGE_BLOCK_ID,
   sourceFingerprint: document.sourceFingerprint,
-  members: document.episodes
-    .slice(protocolVersion === 1 ? offset : 0, protocolVersion === 1 ? offset + MERGE_BLOCK_SIZE : undefined)
-    .map(({ episodeIndex }) => episodeIndex),
-  predecessor: null,
-  runFence: runFence ?? {
-    runId: `screenplay-run-${document.sourceFingerprint.slice(0, 16)}`,
-    executionId: `execution-${randomUUID().replaceAll('-', '')}`,
-    fenceEpoch: 1
-  },
-  rules: {
-    version: protocolVersion === 1 ? FIRST_MERGE_RULE_VERSION : SEASON_MERGE_RULE_VERSION,
-    fingerprint: protocolVersion === 1 ? FIRST_MERGE_RULE_FINGERPRINT : SEASON_MERGE_RULE_FINGERPRINT
-  }
-  });
-};
+  members: document.episodes.map(({ episodeIndex }) => episodeIndex), predecessor: null,
+  runFence: { runId: `screenplay-run-${document.sourceFingerprint.slice(0, 16)}`,
+    executionId: `execution-${randomUUID().replaceAll('-', '')}`, fenceEpoch: 1 },
+  rules: { version: SEASON_MERGE_RULE_VERSION, fingerprint: SEASON_MERGE_RULE_FINGERPRINT }
+});
 
 const readMergeBlock = async (projectRoot, document, blockIndex) => {
   const blockId = blockIdFor(blockIndex);
@@ -106,10 +95,10 @@ export const readFirstMergeBlock = async (projectRoot, document) => {
   return readMergeBlock(projectRoot, document, 1);
 };
 
-const ensureMergeBlock = async (projectRoot, document, blockIndex, runFence, protocolVersion) => {
+const ensureMergeBlock = async (projectRoot, document, blockIndex) => {
   const existing = await readMergeBlock(projectRoot, document, blockIndex);
   if (existing !== null) return existing;
-  const candidate = makeState(document, blockIndex, runFence, protocolVersion);
+  const candidate = makeState(document);
   try {
     await publishJsonExclusive(statePath(projectRoot, candidate.blockId), candidate);
     return structuredClone(candidate);
@@ -137,25 +126,13 @@ export const readMergeBlocks = async (projectRoot, document) => {
   return blocks;
 };
 
-export const ensureMergeBlocks = async (projectRoot, document, { protocolVersion = 2 } = {}) => {
-  const blocks = [];
-  let runFence = null;
-  for (let blockIndex = 1; blockIndex <= mergeBlockCount(document); blockIndex += 1) {
-    const block = await ensureMergeBlock(projectRoot, document, blockIndex, runFence, protocolVersion);
-    protocolVersion = block.protocolVersion;
-    if (runFence !== null && !sameJson(block.runFence, runFence)) {
-      fail('MERGE_BLOCK_STATE_INVALID', '固定归并计划的 run fence 不一致');
-    }
-    runFence = block.runFence;
-    blocks.push(block);
-    if (block.protocolVersion === 2) break;
-  }
-  return blocks;
+export const ensureMergeBlocks = async (projectRoot, document) => {
+  const existing = await readFirstMergeBlock(projectRoot, document);
+  if (existing?.protocolVersion === 1) throw retiredScreenplayActionError();
+  const block = await ensureMergeBlock(projectRoot, document, 1);
+  if (block.protocolVersion !== 2) throw retiredScreenplayActionError();
+  return [block];
 };
-
-export const ensureFirstMergeBlock = async (projectRoot, document) => (
-  (await ensureMergeBlocks(projectRoot, document, { protocolVersion: 1 }))[0]
-);
 
 export const mergeBlockStatus = (
   state,
@@ -237,6 +214,8 @@ export const mergeBlockStatus = (
     partitionHash: null,
     ...(attemptState === null ? {} : {
       mergeAttempts: attemptState.attempts,
+      attemptRevision: jsonSha256(attemptState),
+      canRetry: executionState === null && mergeAttemptCanRetry(attemptState),
       lastErrorCode: attemptState.lastErrorCode,
       lastErrorMessage: attemptState.lastErrorMessage
     }),

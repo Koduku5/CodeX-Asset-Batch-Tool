@@ -68,7 +68,7 @@ export const openAppServerCandidateSession = async ({
       connectionEpoch,
       isCurrentEpoch
     });
-    const client = createClient({ connection, clientInfo });
+    const client = createClient({ connection, clientInfo, experimentalApi: true });
     session = {
       candidate: verifiedCandidate,
       child,
@@ -112,5 +112,11 @@ export const loadVerifiedRuntimeManifest = async ({
   const verified = await verifyManifest(decoded, { environment, platform, signal });
   signal?.throwIfAborted();
   if (!Array.isArray(verified.candidates)) throw new TypeError('verified candidates must be an array');
+  // Discovery identifies the Desktop executable, not the asset runtime home.
+  // Every refresh must retain isolation as well as verify newly discovered binaries.
+  if (environment.KA_DESKTOP_CODEX_HOME) return verifyManifest({
+    version: verified.version, allowedRoot: verified.allowedRoot,
+    candidates: verified.candidates, codexHome: environment.KA_DESKTOP_CODEX_HOME
+  }, { environment, platform, signal });
   return verified;
 };

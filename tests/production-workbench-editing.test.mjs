@@ -140,11 +140,12 @@ test('unresolved identities block generation; partial failure reopens and retrie
   { code: 'PRODUCTION_ASSET_READONLY' });
   rejectWhite = false;
   data = (await f.generate('retry-missing')).data;
-  assert.equal(data.production.error, null);
+  assert.equal(data.production.error, null, JSON.stringify((await readProductionContent(f.project.projectRoot)).job));
   assert.equal(data.production.progress.completed, data.production.progress.total);
   assert.equal(f.calls.world, 1);
   assert.equal((await readProductionContent(f.project.projectRoot)).job.basisId, interrupted.job.basisId);
-  assert.deepEqual(f.noteCalls.filter((call) => !call.assetName.includes('白色礼服')).map((call) => call.assetName), completedNames);
+  for (const name of completedNames) assert.equal(f.noteCalls.filter(call => call.assetName === name).length, 1,
+    'completed notes must not be regenerated; previously queued notes may now run');
   assert.equal(await new IdentitySealStore(f.project.projectRoot).readCurrent(), null);
 });
 

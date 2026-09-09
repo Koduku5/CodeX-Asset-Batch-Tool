@@ -36,6 +36,7 @@ import { makeGallerySerializer } from './gallery/serialization.mjs';
 import { createGalleryMutationSerializer } from './gallery/mutation-serialization.mjs';
 import { createGalleryStyleOperations } from './gallery/style-operations.mjs';
 import { historicalAliasCoveredByReceipt } from './gallery/stable-output-paths.mjs';
+import { commitGalleryBindings, recoverBindingPublication } from './gallery/binding-publication.mjs';
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
   GALLERY_TYPES,
@@ -119,6 +120,7 @@ export function createGalleryService({
     const purgeRecovery = await recoverGalleryMutationJournals({
       projectRoot, paths, beforeWrite: checkpoint, currentVersionFault, lifecycleFault
     });
+    const bindingRecovered = await recoverBindingPublication({ projectRoot, paths, beforeWrite: checkpoint });
     const purgeTombstones = createPurgeTombstoneProjection(purgeRecovery);
     if (rejectPurgedImageId) purgeTombstones.assertMutable(rejectPurgedImageId);
     await checkpoint();
@@ -138,7 +140,7 @@ export function createGalleryService({
     }
     const derivedOrderByImageId = await readDerivedGroupOrder(projectRoot);
     await checkpoint();
-    if (allowStored && !lifecyclePublication) {
+    if (allowStored && !lifecyclePublication && !bindingRecovered) {
       const stored = await loadFreshStoredIndex(projectRoot, paths);
       await checkpoint();
       if (stored && purgeTombstones.excludesStored(stored)) {
@@ -152,6 +154,10 @@ export function createGalleryService({
     const receipts = await loadReceiptsImpl(projectRoot, paths, { beforeWrite: checkpoint });
     purgeTombstones.exclude(receipts);
     await checkpoint();
+    if (!lifecyclePublication && [...receipts.values()].some((receipt) => receipt.originKind === 'external_import')) {
+      await commitGalleryBindings({ context: { projectRoot, paths, lifecycle }, receipts,
+        bindings: lifecycle.bindings, beforeWrite: checkpoint, repairOnly: true });
+    }
     const currentState = applyRestorePublicationState({
       currentState: await readCurrentState(projectRoot, paths),
       publication: lifecyclePublication,
@@ -407,7 +413,8 @@ export function createGalleryService({
   const { importExternalImage, bindExternalAsset, unbindExternalAsset } =
     createGalleryExternalAssetOperations({
       ...lifecycleRuntime,
-      publishImportedOutput
+      publishImportedOutput,
+      bindingFault: dependencies.bindingFault
     });
   const { deleteImages, listTrash, restoreTrash, readTrashImage, permanentlyDeleteTrash } =
     createGalleryTrashOperations({

@@ -10,7 +10,6 @@ import {
   makeImageQueueClassificationBindingFingerprint
 } from '../../../engine/scripts/lib/image_queue_item_builder.mjs';
 import { MAX_IMAGE_ATTEMPTS, matchesAssetId } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
-import { makeImagegenOrchestratorHandoffText } from '../imagegen-orchestrator-ticket.mjs';
 import {
   inspectImageQueueAssetSource
 } from './queue-source-contracts.mjs';
@@ -634,5 +633,3 @@ export const generationBatchStatus = (batch, progress, queue, queueInfo, queueCo
 };
 
 export const batchMatchesPreset = (batch, preset) => isDeepStrictEqual(batch.presetFields, preset);
-
-export const makeHandoffText = makeImagegenOrchestratorHandoffText;

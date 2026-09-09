@@ -80,24 +80,7 @@ test('source modules stay below the reviewable implementation ceiling', async ()
   );
 });
 
-test('asset evidence compiler hotspots cannot grow during staged decomposition', async () => {
-  const paths = (await sourceFiles('engine/asset_evidence_compiler'))
-    .filter((relativePath) => !relativePath.includes('/tests/'));
-  const stagedCeilings = new Map([
-    ['engine/asset_evidence_compiler/project_pipeline.py', 1700],
-  ]);
-  const oversized = [];
-  for (const relativePath of paths) {
-    const ceiling = stagedCeilings.get(relativePath) ?? 900;
-    const lines = countLines(await read(relativePath));
-    if (lines > ceiling) oversized.push(`${relativePath} (${lines} > ${ceiling})`);
-  }
-  assert.deepEqual(
-    oversized,
-    [],
-    `asset compiler modules must be decomposed before growing further: ${oversized.join(', ')}`
-  );
-});
+
 
 test('public entries and compatibility facades remain thin', async () => {
   const ceilings = new Map([
@@ -107,11 +90,7 @@ test('public entries and compatibility facades remain thin', async () => {
     ['src/server/software-workspace.mjs', 400],
     ['engine/scripts/lib/prompt_catalog.mjs', 60],
     ['engine/scripts/lib/pipeline_runtime.mjs', 120],
-    ['engine/scripts/lib/pipeline_protocol.py', 60],
     ['engine/scripts/lib/api_batch/queue_runtime.py', 300],
-    ['engine/scripts/lib/pending_asset_resolution.py', 320],
-    ['engine/scripts/pipeline/resolve_pending_asset.py', 100],
-    ['engine/scripts/pipeline/validate_asset_records.py', 400],
     ['engine/scripts/commands/start_api_batch.ps1', 180],
     ['engine/scripts/commands/lib/api-batch-dialog.ps1', 450],
     ['desktop/PromptStudio.Desktop/MainWindow.cs', 220],
@@ -130,7 +109,6 @@ test('active coordinators keep extension headroom below the general ceiling', as
     ['src/ui/features/gallery/use-gallery.ts', 480],
     ['src/ui/services/gallery-adapter.mjs', 480],
     ['engine/scripts/lib/image-revision/pooled-worker.mjs', 480],
-    ['engine/scripts/pipeline/asset_visual_specs.py', 480],
     ['engine/scripts/lib/api_batch/item_runner.py', 480],
     ['engine/scripts/pipeline/batch_generate_images.py', 480]
   ]);
@@ -148,9 +126,6 @@ test('domain partitions do not depend back on their configured facades', async (
     ['engine/scripts/lib/api_batch/queue_validation.py', /api_batch\.queue_runtime/u],
     ['engine/scripts/lib/api_batch/queue_freshness.py', /api_batch\.queue_runtime/u],
     ['engine/scripts/lib/api_batch/item_state.py', /api_batch\.item_runner/u],
-    ['engine/scripts/lib/pending_asset_contracts.py', /pending_asset_resolution/u],
-    ['engine/scripts/lib/pending_asset_identity.py', /pending_asset_resolution/u],
-    ['engine/scripts/lib/pending_asset_episode.py', /pending_asset_resolution/u],
     ['src/server/software-workspace/runtime-materialization.mjs', /software-workspace\.mjs/u],
     ['src/server/gallery/revision-supervisor-state.mjs', /gallery-revision-supervisor\.mjs/u],
     ['src/server/gallery/service-contracts.mjs', /gallery-service\.mjs/u],
@@ -160,7 +135,6 @@ test('domain partitions do not depend back on their configured facades', async (
     ['src/ui/features/gallery/use-gallery-version-pages.ts', /use-gallery(?:\.ts)?["']/u],
     ['src/ui/services/gallery-adapter-dto.mjs', /gallery-adapter\.mjs/u],
     ['src/ui/services/project-workspace-pipeline-contracts.mjs', /(?:project-workspace-contracts|from\s+["'][^"']*\/server\/)/u],
-    ['engine/scripts/lib/asset_visual_spec_runtime.py', /asset_visual_specs/u],
     ['engine/scripts/lib/api_batch/item_transitions.py', /api_batch\.item_runner/u],
     ['engine/scripts/lib/api_batch/batch_workflow.py', /batch_generate_images/u],
     ['src/ui/features/workbench/workbench-shell.tsx', /workbench-app/u],
@@ -285,10 +259,6 @@ test('composed entrypoints load every required partition in dependency order', a
   assert.match(queueFacade, /from api_batch\.queue_freshness import/u);
   assert.match(queueFacade, /from api_batch\.queue_validation import/u);
 
-  const pendingFacade = await read('engine/scripts/lib/pending_asset_resolution.py');
-  assert.match(pendingFacade, /from pending_asset_contracts import/u);
-  assert.match(pendingFacade, /from pending_asset_episode import/u);
-  assert.match(pendingFacade, /from pending_asset_identity import/u);
 
   const workbench = await read('src/ui/features/workbench/workbench-app.tsx');
   assert.match(workbench, /from "@\/features\/workbench\/workbench-shell"/u);

@@ -18,9 +18,11 @@ import { deriveScreenplayTaskControl } from "@/features/workbench/screenplay-tas
 import { deriveScreenplayDeliveryStatus } from "./screenplay-delivery-status.mjs"
 import { safeMessage } from "@/features/workbench/workbench-utils"
 import type { JsonRecord } from "@/features/workbench/workbench-types"
+import type { ProductionWorkbenchData } from "./production-workbench-types"
 
 type ControllerOptions = {
   projectId: string | null
+  productionWorkbench?: ProductionWorkbenchData | null
   screenplayAvailable: boolean
   stages: JsonRecord[]
   notify: Notify
@@ -30,6 +32,7 @@ type ControllerOptions = {
 
 export function useScreenplayPipelineController({
   projectId,
+  productionWorkbench,
   screenplayAvailable,
   stages,
   notify,
@@ -186,7 +189,7 @@ export function useScreenplayPipelineController({
   }, [projectId, refreshStatus, screenplayAvailable])
 
   React.useEffect(() => {
-    const serverWorkActive = status?.schedulerActive === true
+    const serverWorkActive = status?.schedulerActive === true || status?.schedulerQueued === true
       || records(record(status?.run)?.activeCalls).length > 0
     if (!projectId || (!scheduling && !serverWorkActive)) return
     const timer = window.setInterval(() => void refreshStatus(true), 1500)
@@ -215,6 +218,7 @@ export function useScreenplayPipelineController({
   const run = record(status?.run)
   const lifecycle = String(run?.lifecycle ?? "prepared")
   const schedulerActive = status?.schedulerActive === true
+  const schedulerQueued = status?.schedulerQueued === true
   const assets = reviewAssets(review)
   const cases = reviewCases(review)
   const unresolvedCandidateIds = new Set(cases.flatMap((item) => (
@@ -230,11 +234,11 @@ export function useScreenplayPipelineController({
   const mergeAllowed = mergeSelection.length >= 2
     && new Set(mergeSelection.map((asset) => asset.category)).size === 1
     && mergeName.trim().length > 0
-  const { deliveryFinished, completionRecoveryRequired, publicationFinished } = deriveScreenplayDeliveryStatus(status, stageComplete("excel"))
+  const { deliveryFinished, completionRecoveryRequired, publicationFinished, analysisOwnsControls } = deriveScreenplayDeliveryStatus(status, stageComplete("excel"))
   const deliveryBusy = stageBusy !== null
   const taskControl = React.useMemo(() => deriveScreenplayTaskControl({
-    run: productionPublication ? null : run,
-    scheduling: productionPublication ? productionPublication.state === "publishing" : scheduling || schedulerActive,
+    run: productionPublication && !analysisOwnsControls ? null : run,
+    scheduling: productionPublication && !analysisOwnsControls ? productionPublication.state === "publishing" : scheduling || schedulerActive || schedulerQueued,
     deliveryBusy,
     loading,
     reviewBusy,
@@ -244,7 +248,7 @@ export function useScreenplayPipelineController({
     completedEpisodes,
   }) as ScreenplayPipelineTaskControl, [
     completedEpisodes, completionRecoveryRequired, deliveryBusy, deliveryFinished,
-    loading, review, reviewBusy, run, schedulerActive, scheduling, productionPublication,
+    loading, review, reviewBusy, run, schedulerActive, schedulerQueued, scheduling, productionPublication, analysisOwnsControls,
   ])
 
   const approveReview = React.useCallback(async () => {
@@ -254,6 +258,7 @@ export function useScreenplayPipelineController({
 
   return {
     projectId, screenplayAvailable, notify, onProjectRefresh,
+    productionWorkbench, monitorReviewCount: productionWorkbench?.review?.cases.length ?? cases.length,
     status, setStatus, review, loading, setLoading, scheduling, setScheduling,
     reviewBusy, stageBusy, setStageBusy, reviewApproved,
     selectedAssetIds, setSelectedAssetIds, mergeName, setMergeName,
@@ -264,7 +269,7 @@ export function useScreenplayPipelineController({
     stageComplete, selectionRequest, selectionIsCurrent, refreshStatus,
     loadReview, openProductionWorkbench, submitReviewCommand, undo, approveReview,
     episodes, mergeBlocks, committedBlocks, completedEpisodes, progress,
-    lifecycle, schedulerActive, assets, cases, unresolvedCandidateIds,
+    lifecycle, schedulerActive, schedulerQueued, assets, cases, unresolvedCandidateIds,
     visibleAssets, mergeSelection, mergeAllowed, deliveryFinished, productionPublication, publicationFinished,
     completionRecoveryRequired, deliveryBusy, taskControl,
   }

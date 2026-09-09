@@ -35,7 +35,8 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
   const modern = invocation.rules.version === 'screenplay-parallel-entity-visual-v2';
   const normalized = [];
   for (const operation of response.operations) {
-    if (!exactKeys(operation, [...OPERATION_KEYS, ...(modern ? [
+    const hasRationale = modern && Object.hasOwn(operation, 'reviewRationale');
+    if (!exactKeys(operation, [...OPERATION_KEYS, ...(hasRationale ? ['reviewRationale'] : []), ...(modern ? [
       'identityCandidateId', 'entityId', 'visualId', 'visualVersion', 'decision'
     ] : [])])
       || operation.type !== 'group'
@@ -47,7 +48,8 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       || !Array.isArray(operation.reviewReasons)
       || operation.reviewReasons.some((reason) => !MERGE_REVIEW_REASONS.includes(reason))
       || new Set(operation.reviewReasons).size !== operation.reviewReasons.length
-      || typeof operation.referenceCandidateId !== 'string') {
+      || typeof operation.referenceCandidateId !== 'string'
+      || hasRationale && (typeof operation.reviewRationale !== 'string' || !operation.reviewRationale.trim())) {
       fail('MERGE_OPERATIONS_INVALID', 'merge operation 结构或输入/规则指纹无效');
     }
     const local = new Set();
@@ -88,6 +90,7 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       )),
       inputFingerprint: operation.inputFingerprint,
       rulesFingerprint: operation.rulesFingerprint,
+      ...(hasRationale ? { reviewRationale: operation.reviewRationale } : {}),
       ...(modern ? { identity: {
         identityCandidateId: operation.identityCandidateId, entityId: operation.entityId,
         visualId: operation.visualId, visualVersion: operation.visualVersion, decision: operation.decision
@@ -113,6 +116,7 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       candidateIds: [...operation.candidateIds],
       referenceCandidateId: operation.referenceCandidateId,
       reviewReasons: [...operation.reviewReasons],
+      ...(operation.reviewRationale ? { reviewRationale: operation.reviewRationale } : {}),
       ...(modern ? { identity: operation.identity } : {})
     });
   });

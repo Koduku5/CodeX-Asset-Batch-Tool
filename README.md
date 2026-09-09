@@ -1,10 +1,10 @@
 # KA Asset Batch
 
-KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图交接放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
+KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项目管理、剧本拆分、资产分析、世界观汇总、Excel 制表、提示词路由、参考图、批量队列和出图执行放在同一个窗口中；Prompt Studio 是其中的开发者工作台，不是另一套独立软件。
 
 当前版本：`2.0.0`。支持 Windows 10/11 x64。
 
-`2.0.0` 接通剧本资产全链路：剧本切分、并发候选提取、逐块归并、人工审核、世界观、制作说明、当前正式资产 JSON 与最终 Excel 形成可暂停、继续、取消和崩溃恢复的上游流水线；Prompt Studio 再以当前正式资产 JSON 为唯一资产来源建立正式出图队列。主监听页保留六张阶段卡，等待批次区域按阶段展示进度，完成及外部表跳过阶段停止动效；Codex SDK 授权和任务日志位于默认收起的右侧栏。
+`2.0.0` 接通剧本资产全链路：剧本切分、并发候选提取、全剧实体与视觉归并、人工审核、世界观、制作说明、当前正式资产 JSON 与最终 Excel 形成可暂停、继续、取消和崩溃恢复的上游流水线；Prompt Studio 再以当前正式资产 JSON 为唯一资产来源建立正式出图队列。主监听页保留六张阶段卡，等待批次区域按阶段展示进度，完成及外部表跳过阶段停止动效；Codex SDK 授权和任务日志位于默认收起的右侧栏。
 
 `1.2.3` 修复“开始下一批”在配置未变化时仍重新启动提示词分支任务的问题：分类缓存完全匹配时直接复用已校验结果建立新的增量队列，不再唤起 Codex SDK；任一资产、Prompt、参考图或分支合同变化时仍只对失效项目重新判断。同时将内置 Codex SDK/CLI 更新至正式版 `0.149.1`，并移除应用对共享模型缓存写入版本的错误提前拒绝；缓存版本不一致时由内置 Codex 按官方缓存失效规则刷新，不再阻断提示词分支任务。
 
@@ -14,7 +14,6 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 `1.2.0` 明确拆分“开始下一批”和“重新判断并从头重建”：增量批次跳过已有有效成品并获得独立额度，重建批次从所选范围第一项重新生成，旧图保留在图库历史，新图成功后成为当前版本。取消与重建采用持久化的 60 秒安全收尾和旧会话写入隔离；图库返修、衍生任务改由桌面后台协调器自动派发，页面关闭后仍可与普通出图并发运行。
 
-`1.1.7` 将普通出图、图库返修和图库衍生统一到票据绑定的确定性 Worker 网关，杜绝并发 Worker 因自然语言判断错误而跨入另一工作池；票据校验、项目工作区复制、软件 Skill 完整性和 Release 必备文件使用同一合同，安装器输出在成功构筑后只保留当前版本及其校验清单。
 
 `1.1.6` 修复外部资产表注册时的伪流水线状态、任务 scope 校验报错与主线程解析卡顿；兼容当前 Codex ImageGen 会话证据结构，增强出图及图库返修的落库重试、恢复与诊断；覆盖升级时会先清理旧版程序 Payload，再安装新载荷，同时保留 `workspace` 与 `.local` 用户数据。
 
@@ -29,7 +28,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 - Windows 10/11 x64。最近一次完整发行样本的程序目录约 1.43 GB，建议安装前至少留出 2 GB 可用空间；项目剧本、Cache、Excel、图片和 WebView2 用户数据会另外占用空间。
 - 安装版已内置 .NET、Node.js、Python、`@oai/artifact-tool` 和 Codex CLI，不需要用户另外安装这些运行时。
 - 使用剧本分析 Agent 前，需要从软件内启动内置 Codex CLI 登录，并在浏览器中完成 Codex 授权；后续启动会复用本机登录状态。
-- 使用 Codex 内置 ImageGen 交接时，需要安装并登录 Codex App。Codex App 负责用户可见的出图任务和 `image_gen` 执行，不为本软件提供 Node、Python 或 Excel 运行时。
+- 内置 ImageGen 使用已登录的 Codex App Server。应用自带独立的 Node、Python 与 Excel 运行时。
 - 安装程序会在缺失时安装 Microsoft Edge WebView2 Runtime。
 - 使用 Infinite Canvas API 时，需要该服务的有效账号；账号密码和登录令牌只保留在本次软件进程内，不写入项目文件。
 
@@ -44,7 +43,7 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 - 完整的 Node.js 与 Python 运行时；
 - Excel 制表所需的 `@oai/artifact-tool` 及其依赖，以及 Python 侧的文档、图片和正式资产引擎依赖；
 - 锁定版本的 Node sidecar 生产依赖，包括 Codex SDK、Codex CLI 和 Windows x64 Codex 可执行文件；
-- 正式流水线、Prompt Catalog 和软件级 Skills；
+- 正式流水线、可编辑 Markdown 规则和 Prompt Catalog；
 - WebView2 官方引导程序。
 
 最近一次完整发行验证的程序目录约为 1.43 GB（Windows 显示约 1.33 GiB）；精确文件数、字节数和 SHA-256 以每次构建生成的 `release-manifest.json`、`update-manifest.json` 和 `SHA256SUMS.txt` 为准。安装程序本身经过压缩，大小不等于安装后的占用，项目数据和运行缓存也不包含在这个数字内。
@@ -55,11 +54,11 @@ KA Asset Batch 是面向剧本资产生产的 Windows 桌面软件。它把项�
 
 1. 新建项目，或把 `.txt` / `.md` / `.docx` 剧本拖入监听页；拖入剧本会建立项目并保存原始剧本。
 2. 启动或继续任务后，监听页依次显示剧本切分、剧本分析累计、世界观总览、资产设定、Excel 制表和资产生成状态。继续任务由服务端从当前可信阶段规划剩余步骤；例如已经进入 Excel 阶段时只执行正式校验和制表，不会重新切分剧本或生成资产设定。
-3. “剧本切分”由确定性编译器建立 Episode/Scene/Block 与稳定证据编号，并在 Block 内无损编译 Clause/Event/Argument；“资产分析”以唯一的 Clause-Scoped Wire V3 让 Agent 并发判断开放语义，再由本地 Resolver 统一仲裁 Assertion，随后完成跨集实体、视觉形态、制作资格、组件级人工确认和正式累计发布。页面阶段及五类累计 JSON 不变，现有世界观、视觉规格、Excel、注册资产和出图队列继续直接消费。
+3. 剧本按剧集与场景冻结来源；每集并发执行五类资产提取和剧情事件提取。全部剧集完成后统一进行实体与视觉归并，再进入当前人工核对、重要性、世界观、制作说明和正式交付流程。语义规则直接读取数据目录下的 Markdown。
 4. 每个项目拥有独立剧本、Cache、输出、队列和锁；切换当前项目或打开 Prompt Studio 不会停止后台任务，项目卡片会继续跟踪阶段切换和实际耗时。
 5. 打开“批量出图 / Prompt Studio”，选择制作风格、资产类别、出图限制、后端和各类别参考图。
 6. Prompt Studio 根据基础路由、参考图修饰器和 Agent 命中的条件分支生成最终 Prompt 与队列。
-7. 使用 Codex 内置 ImageGen 时，软件生成安全交接单，自动创建 Codex 调度任务并提交交接内容；软件内置 ImageGen Skill 会按项目新建或复用 `出图｜<项目ID>` 任务，领取队列、生成图片、落盘并回写状态。剪贴板仅在自动派发失败时用于人工恢复。
+7. 内置 ImageGen 的普通生成、图库返修和衍生均由 App Server 接管。程序管理账号并发、任务身份、输入文件和结果落盘，不创建桌面票据或复制 Skill。
 8. 使用 Infinite Canvas API 时，登录后从真实项目和模型列表选择目标，直接执行普通资产批量出图或目录批量重绘。
 9. Excel 和图片位于当前项目的 `输出` 目录，可从监听页直接打开项目目录或输出目录。
 10. 在监听页打开“项目图库”，按类型或 ID/名称查找图片、查看版本与 Prompt；选中不满意的当前版本可提交统一返修意见，新图经人工审核后再设为图库 current。
@@ -227,8 +226,8 @@ workspace/
 ```mermaid
 flowchart TD
   A["导入 TXT / Markdown / DOCX"] --> B["来源指纹与剧本切分"]
-  B --> C["最多十二个 Agent 并发提取逐集候选"]
-  C --> D["候选就绪即交给独立会话逐块归并"]
+  B --> C["逐集执行五类资产与剧情事件提取"]
+  C --> D["全部剧集完成后统一进行实体与视觉归并"]
   D --> P{"归并结果存在不确定项？"}
   P -->|"是"| Q["人工审核：独立 / 合并 / 新形态 / 排除"]
   Q --> R["固定脚本应用决定并整理资产 ID"]
@@ -242,7 +241,7 @@ flowchart TD
   F --> G["Agent 从已注册条件分支中判断"]
   G --> H["生成最终 Prompt 与带快照指纹的项目队列"]
   H --> I{"出图后端"}
-  I --> J["Codex App / image_gen"]
+  I --> J["App Server / image_gen"]
   I --> K["Infinite Canvas API"]
   J --> L["图片落盘、进度回写、断点续跑"]
   K --> L
@@ -267,22 +266,16 @@ CodeX-Asset-Batch-Tool/
 ├─ desktop/                     # .NET 10 WPF + WebView2 薄壳
 │  └─ PromptStudio.Desktop/
 ├─ engine/                      # 正式流水线，运行时不依赖外部安装包
-│  ├─ assets/                   # Excel 模板、Prompt Catalog、基础路由与修饰器
+│  ├─ assets/                   # 剧本 Markdown、Prompt Catalog、基础路由与修饰器
 │  └─ scripts/
 │     ├─ commands/              # 固定命令入口
 │     ├─ lib/                   # 原子 IO、锁、协议、安全与运行时
 │     └─ pipeline/              # 切分、汇总、制表、队列和进度动作
-├─ skills/                      # 软件运行时内置的四套公共 Skill
-│  ├─ .agents/skills/
-│  │  ├─ ka-episode-asset-analysis/ # Clause-Scoped Wire V3 高召回事实观察规则
-│  │  ├─ ka-world-overview-synthesis/ # 稳定世界观事实的分页汇总与一次修订
-│  │  └─ ka-asset-visual-specs/ # SDK 原生发现并显式调用的单资产视觉规格装填
-│  └─ registry.json             # 生产 Skill 的统一入口、revision 与内容指纹
 ├─ src/
 │  ├─ server/                   # 本地 API、项目隔离、编排、Catalog、后端服务
 │  └─ ui/
 │     ├─ components/ui/         # shadcn 风格的 Radix UI 原语
-│     ├─ features/              # workbench、Prompt Studio、待确认资产等业务域
+│     ├─ features/              # workbench、Prompt Studio、图库等业务域
 │     ├─ services/              # 前端 DTO 与调用适配器
 │     ├─ App.tsx                # 稳定应用入口
 │     └─ styles/
@@ -327,9 +320,9 @@ CodeX-Asset-Batch-Tool/
 - `engine/scripts/lib/pipeline-runtime/transaction-protocol/operations.mjs`：把写入、删除和调用方快照统一成固定事务操作，并在提交前执行 expected-before 指纹校验。
 - `engine/scripts/lib/pipeline-runtime/transaction-protocol/path-safety.mjs`：事务目标、快照与 Cache 根的路径边界、普通文件和目录联接防护。
 - `engine/scripts/lib/pipeline_protocol.py`：锁与可恢复事务的兼容门面；实现分别位于 `pipeline_lock_protocol.py`、`pipeline_transaction_protocol.py` 和独立的 `pipeline_transaction_guard.py`。
-- `engine/scripts/lib/pending_asset_decisions.py`：待确认资产草稿、撤销、CAS 与显式 finalize 编排。
-- `engine/scripts/lib/asset_visual_spec_staging.py`：逐资产 staging、恢复清理和最终合并。
-- `engine/scripts/lib/validation_receipt.mjs`、`workbook/delivery-transaction.mjs`：交付快照和工作簿崩溃恢复。
+- `src/server/production-workbench-review.mjs`、`production-workbench-operations.mjs`：工作台草稿、撤销、CAS 和正式发布前的审核编排。
+- `src/server/screenplay-pipeline/production-note-draft-store.mjs`、`production-note-draft-runner.mjs`：制作说明草稿、尝试记录、恢复和合并。
+- `engine/scripts/lib/workbook/delivery-transaction.mjs`、`current-formal-workbook.mjs`：交付快照、正式资产与工作簿事务恢复。
 - `src/server/server.mjs`：HTTP 服务组合入口；路由、服务装配、任务运行时和各协议契约位于相邻领域目录。
 - `desktop/PromptStudio.Desktop/`：WPF 生命周期、窗口舞台、WebView 桥接脚本与 RPC 领域使用 partial class 分离。
 
@@ -340,10 +333,11 @@ CodeX-Asset-Batch-Tool/
 - `software-workspace.mjs`：项目创建、重命名、删除、剧本、运行时快照和安全路径。
 - `project-root-index.mjs`：允许访问的真实项目根索引；一次扫描批量解析项目，避免列表请求对每个项目重复遍历工作区。
 - `project-card-snapshot-service.mjs`：在同一索引快照上批量读取项目卡片，最终统一校验项目根身份。
-- `pipeline-task-runner.mjs`、`pipeline-task/continuation.mjs`：任务状态机、服务端续跑决策、阶段后缀规划与执行租约续期。
+- `pipeline-task-runner.mjs`：固定建队命令、任务生命周期与执行租约。剧本分析由当前 screenplay pipeline Supervisor 编排。
 - `api-batch-supervisor.mjs`：无限画板 API 批次 job、状态和同项目任务互斥。
 - `builtin-generation-supervisor.mjs`：持久化内置出图意图，串联分类、建队、派发、出图、暂停和故障恢复。
-- `codex-agent-worker.mjs`：Codex SDK Agent 调度，也是跨进程执行编号进入统一上下文的唯一信任边界。
+- `screenplay-codex-turn-ports.mjs`：按当前剧本协议调用模型；每次尝试读取共享目录下的 Markdown 规则。
+- `imagegen-app-server-attempt.mjs`：普通生成、图库返修和衍生的 App Server 执行入口。
 - `prompt-registry-service.mjs`：Catalog schema、版本、指纹、基础路由和条件修饰器。
 - `prompt-branch-classification.mjs`：候选分支请求、Agent 回执校验和匹配原子写入。
 - `workbench-snapshot.mjs`、`workbench-snapshot/workbook-summary.mjs`：持久进度、活动执行、控制权限和可信工作簿收据的只读投影。
@@ -364,7 +358,6 @@ CodeX-Asset-Batch-Tool/
 - `DesktopPaths.cs`：解析 sidecar、engine、Node、Python、`artifact-tool` 和软件数据根，并验证发行 runtime manifest。
 - `DesktopSidecar.cs`：启动随机端口 sidecar、校验 ready/health、退出回收。
 - `DesktopRpcBridge.cs`：白名单 JSON-RPC；不接受任意命令和任意路径。
-- `BuiltinGenerationCoordinator.cs`：独立于 WebView 生命周期发现未终态任务，自动派发 Codex 调度会话并回传真实接管结果。
 - `CodexAutomationThread.cs`：在独立后台 MTA 上执行 Codex UI Automation，隔离跨进程 COM 扫描、读取与点击，避免阻塞 WPF UI 上下文。
 - `MainWindow.cs`：WebView2 安全配置、窗口舞台、导出保存框和后台协调器生命周期。
 - `WindowsJobObject.cs`：保证桌面退出时子进程树不残留。
@@ -393,7 +386,6 @@ CodeX-Asset-Batch-Tool/
 - `openProjectDirectory({ projectId, kind })`
 - `loadApiCatalog(...)`、`selectApiDirectory(...)`、`startApiBatch(...)`、`getApiBatchStatus(...)`
 - `openApiBatchSettings(...)` 仅保留旧客户端配置校验兼容，不启动任务
-- `prepareGalleryImageRevision({ projectId, batchId })`
 - `authorizeCodex()` 打开 Codex App；内置 Agent CLI 登录另走受控 HTTP 接口
 - `checkForUpdate()`、`downloadUpdate()`、`installUpdate()`
 - `setStudioDrawerOpen({ open, width? })`
@@ -584,7 +576,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 1. 协议和通用 IO 放 `engine/scripts/lib/`，具体动作放 `engine/scripts/pipeline/`，固定入口放 `engine/scripts/commands/`。
 2. 由 `pipeline-task-runner.mjs` 注册明确动作；不允许前端传入任意脚本。
 3. 每项动作必须支持项目根边界、锁、幂等/恢复、原子写入和清晰失败状态。
-4. 流水线编排属于宿主代码，更新对应的 `src/server/`、`engine/asset_evidence_compiler/` 与 `engine/scripts/` 契约；模型语义只更新 `skills/.agents/skills/` 下对应的原生 Skill。剧本事实观察使用 `ka-episode-asset-analysis`，实体、形态和制作规则由版本化新引擎合同管理，世界观总览使用 `ka-world-overview-synthesis`，正式资产视觉规格装填使用 `ka-asset-visual-specs`。不要在 `skills/` 根或每个项目中另建 Skill 副本。
+4. 流水线编排属于 `src/server/`，当前图片和表格脚本属于 `engine/scripts/`。剧本提取、剧情事件、实体视觉归并、重要性、世界观及制作说明的语义规则统一维护在 `engine/assets/剧本资产分析/`。APP 实际读取 `<数据根>/workspace/shared-assets/剧本资产分析/` 的可编辑 Markdown；发行包内 assets 是初始化默认值。内置图片三类任务直接使用 App Server，程序不依赖、复制或打包 Skill。
 
 ### 8.4 增加提示词路由/分支
 
@@ -660,4 +652,3 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\build-installer.
 补充参考：
 
 - `desktop/README.md`：WPF/WebView2 生命周期与发布布局。
-- `skills/.agents/skills/*/references/`：对应 Skill 在运行期必须读取的补充协议。

@@ -17,7 +17,7 @@ import {
   MANAGED_IMAGEGEN_CONTROLLER_LEASE_MS,
   readManagedImagegenSessions
 } from '../../../engine/scripts/lib/managed-imagegen-sessions.mjs';
-import { IMAGEGEN_MANAGED_POOL_GENERATION } from '../imagegen-orchestrator-ticket.mjs';
+const IMAGEGEN_MANAGED_POOL_GENERATION = 2; // Historical session reader.
 import {
   makeEmptySupervisorStore,
   REVISION_SUPERVISOR_STORE_VERSION,

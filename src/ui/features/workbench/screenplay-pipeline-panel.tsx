@@ -17,6 +17,7 @@ export const ScreenplayPipelinePanel = React.forwardRef<
   ScreenplayPipelinePanelProps
 >(function ScreenplayPipelinePanel({
   projectId,
+  productionWorkbench,
   screenplayAvailable,
   stages = [],
   notify,
@@ -28,6 +29,7 @@ export const ScreenplayPipelinePanel = React.forwardRef<
 }, ref) {
   const controller = useScreenplayPipelineController({
     projectId,
+    productionWorkbench,
     screenplayAvailable,
     stages,
     notify,

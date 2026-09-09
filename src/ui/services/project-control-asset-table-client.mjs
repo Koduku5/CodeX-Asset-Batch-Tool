@@ -1,3 +1,27 @@
+const WORKBOOK_ASSET_TYPES = new Set(['characters', 'creatures', 'extras', 'scenes', 'props']);
+
+export const prepareWorkbookTaskRequest = ({ projectId, action, workbookEpisodeStart = null,
+  workbookEpisodeEnd = null, workbookAssetTypes = [] }, fail) => {
+  workbookEpisodeStart ??= null; workbookEpisodeEnd ??= null; workbookAssetTypes ??= [];
+  if (!Array.isArray(workbookAssetTypes)
+    || workbookAssetTypes.some(item => !WORKBOOK_ASSET_TYPES.has(item))
+    || new Set(workbookAssetTypes).size !== workbookAssetTypes.length) {
+    fail('INVALID_WORKBOOK_SCOPE', '资产表类型范围无效');
+  }
+  const scoped = action === 'build-scoped-workbook';
+  if (scoped) {
+    if (!Number.isInteger(workbookEpisodeStart) || !Number.isInteger(workbookEpisodeEnd)
+      || workbookEpisodeStart < 1 || workbookEpisodeEnd > 10000
+      || workbookEpisodeStart > workbookEpisodeEnd || !workbookAssetTypes.length) {
+      fail('INVALID_WORKBOOK_SCOPE', '局部资产表必须指定有效的闭区间集数和至少一种资产类型');
+    }
+  } else if (workbookEpisodeStart !== null || workbookEpisodeEnd !== null || workbookAssetTypes.length) {
+    fail('INVALID_TASK_INPUT', '只有局部资产表任务可以指定集数和资产类型');
+  }
+  const requestBody = scoped ? { action, workbookEpisodeStart, workbookEpisodeEnd, workbookAssetTypes } : { action };
+  return { taskInput: { projectId, ...requestBody }, requestBody };
+};
+
 const workbookInput = (file, fail, maximumBytes) => {
   if (!file || typeof file !== 'object') {
     fail('INVALID_EXTERNAL_ASSET_WORKBOOK', '请选择 XLSX 资产表');

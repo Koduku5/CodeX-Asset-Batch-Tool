@@ -1,4 +1,6 @@
 import { fail } from './contracts.mjs';
+import { readEpisodeExtractionStates } from './episode-extraction-state.mjs';
+import { episodeHasUnresolvedFailure } from './episode-failure-gate.mjs';
 import { mergeBlockStatus, readMergeBlocks } from './first-merge-block-state.mjs';
 import { MergePartitionStore } from './first-merge-partition-store.mjs';
 import { readMergeAttemptState } from './merge-block-attempt-state.mjs';
@@ -19,6 +21,9 @@ export const createSchedulerMergeReadiness = ({
 }) => {
   const readMergeSnapshot = async (session) => {
     const { project, document } = session.context;
+    if ((await readEpisodeExtractionStates(project.projectRoot, document)).some(episodeHasUnresolvedFailure)) {
+      return Object.freeze({ status: 'waiting_episode_failure' });
+    }
     const blocks = await readMergeBlocks(project.projectRoot, document);
     if (blocks === null) fail('MERGE_BLOCK_NOT_FROZEN', '归并块计划尚未冻结');
     const store = new MergePartitionStore(project.projectRoot, {
@@ -37,12 +42,15 @@ export const createSchedulerMergeReadiness = ({
       document,
       block.members
     );
+    const attemptState = await readMergeAttemptState(project.projectRoot, block.blockId);
     return mergeBlockStatus(block, {
       episodeStates,
       candidateResults,
       predecessorBlockId: blockIndex === 0 ? null : blocks[blockIndex - 1].blockId,
       predecessorPartition: blockIndex === 0 ? null : chain[blockIndex - 1],
-      attemptState: await readMergeAttemptState(project.projectRoot, block.blockId)
+      // Retry is executable only if the underlying inputs and predecessor are
+      // still ready. The runner validates its durable binding and retry budget.
+      attemptState: attemptState?.status === 'retrying' ? null : attemptState
     });
   };
 

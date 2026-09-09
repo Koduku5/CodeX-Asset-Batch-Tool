@@ -57,6 +57,14 @@ test('generation observation keeps one stable session across asset changes', () 
   assert.notEqual(first.generationObservation.startedAt, second.generationObservation.startedAt)
 })
 
+test('live analysis supplies a stable stage timing observation across episode calls', () => {
+  const first = deriveWorkbenchExecutionState({ snapshot: snapshot({ phase: 'analysis' }) });
+  const next = deriveWorkbenchExecutionState({ snapshot: snapshot({ phase: 'analysis', taskId: 'episode-2' }) });
+  assert.equal(first.generationObservation.stageId, 'analysis');
+  assert.equal(first.generationObservation.sessionId, next.generationObservation.sessionId);
+  assert.equal(first.pipelineActuallyRunning, true);
+});
+
 test('stopped resumable analysis progress does not stay busy', () => {
   const state = deriveWorkbenchExecutionState({
     snapshot: snapshot({ phase: 'analysis', liveness: 'stopped', stageId: 'analysis', resumable: true }),
