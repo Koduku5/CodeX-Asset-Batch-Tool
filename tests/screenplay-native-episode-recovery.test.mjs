@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { prepareScreenplaySource } from '../src/server/screenplay-pipeline/source-document.mjs';
 import { extractEpisodeCandidates } from '../src/server/screenplay-pipeline/episode-candidate-extraction.mjs';
 import { readEpisodeCandidateResult } from '../src/server/screenplay-pipeline/episode-candidate-store.mjs';
-import { readEpisodeExtractionState, writeEpisodeExtractionState, transitionEpisodeDisposition } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
+import { CURRENT_EPISODE_SCHEMA_VERSION } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
+import { createEpisodeExtractionState, readEpisodeExtractionState, writeEpisodeExtractionState, transitionEpisodeDisposition } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
 
 // Execution/persistence contract only. Actual extraction quality is checked in the APP.
 const fixture = async t => {
@@ -18,7 +19,7 @@ const fixture = async t => {
 };
 const taskOutput = (input, category) => ({ episodeIndex: input.episodeIndex, category,
   sourceFingerprint: input.sourceFingerprint, ...(category === 'narrative' ? { narrativeEvents: [] } : { entities: [] }) });
-const nativeSession = ({ failCategory = null, unknownAfterChildren = false, invalidEvidence = false } = {}) => {
+const nativeSession = ({ failCategory = null, unknownAfterChildren = false, invalidEvidence = false, replayChildTurns = false } = {}) => {
   let round = 0;
   const executed = [];
   const retained = new Map();
@@ -30,7 +31,7 @@ const nativeSession = ({ failCategory = null, unknownAfterChildren = false, inva
     await input.recordSession(session);
     for (const task of input.tasks.filter(task => task.execute)) {
       executed.push(task.category);
-      const identity = { threadId: 'native-' + task.category, turnId: task.category + '-' + round };
+      const identity = { threadId: 'native-' + task.category, turnId: task.category + '-' + (replayChildTurns ? 1 : round) };
       await input.recordInvocationIdentity(identity);
       const response = { ...identity, category: task.category, output: taskOutput(input, task.category), toolCalls: [],
         ...(task.category === failCategory ? { error: { code: 'MODEL_UNAVAILABLE', message: 'model temporarily unavailable' } } : {}) };
@@ -116,4 +117,21 @@ test('continue grants exactly five more attempts to failed work and replay canno
   const replay = transitionEpisodeDisposition(again, { operationId: 'continue-one', disposition: 'retry' });
   assert.deepEqual(replay, again);
   assert.equal(replay.categories.find(category => category.category === 'people').failureLimit, 6);
+});
+
+test('replaying a child result after its running attempt was persisted settles that exact attempt', async t => {
+  const args = await fixture(t);
+  const pending = createEpisodeExtractionState({ ...args, schemaVersion: CURRENT_EPISODE_SCHEMA_VERSION });
+  const narrative = pending.categories.find(entry => entry.category === 'narrative');
+  narrative.status = 'running';
+  narrative.attempts.push({ attempt: 1, threadId: 'native-narrative', turnId: 'narrative-1', status: 'running', failure: null });
+  await writeEpisodeExtractionState(args.projectRoot, pending, args.document);
+  const adapter = nativeSession({ replayChildTurns: true });
+  const result = await extractEpisodeCandidates({ ...args, recoverOnly: true, runEpisodeSession: adapter.run });
+  assert.equal(result.status, 'succeeded', 'resume must finish the persisted child attempt instead of adding its identity twice');
+  const recovered = await readEpisodeExtractionState(args.projectRoot, 1, args.document);
+  assert.equal(recovered.parentFailures, 0, 'a repeated receipt must not exhaust the parent retry budget');
+  assert.deepEqual(recovered.categories.find(entry => entry.category === 'narrative').attempts, [
+    { attempt: 1, threadId: 'native-narrative', turnId: 'narrative-1', status: 'succeeded', failure: null },
+  ]);
 });

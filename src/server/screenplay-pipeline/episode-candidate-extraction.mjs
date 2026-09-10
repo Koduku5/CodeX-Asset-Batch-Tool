@@ -80,13 +80,17 @@ export const extractEpisodeCandidates = async ({
   });
   const saveResult = async (category, response) => {
     const entry = state.categories.find(item => item.category === category);
-    if (entry.attempts.some(attempt => attempt.threadId === response.threadId && attempt.turnId === response.turnId
-      && attempt.status !== 'running')) return;
-    const attempt = entry.attempts.length + 1;
+    const recordedAttempt = entry.attempts.find(attempt => attempt.threadId === response.threadId
+      && attempt.turnId === response.turnId);
+    if (recordedAttempt && (recordedAttempt.status !== 'running' || recordedAttempt !== entry.attempts.at(-1))) return;
+    // Receipt replay can resume between persisting the running identity and
+    // committing its validated result. Settle that attempt instead of appending
+    // a duplicate thread/turn identity and exhausting the parent retry budget.
+    const attempt = recordedAttempt?.attempt ?? entry.attempts.length + 1;
     await update(value => {
       const current = value.categories.find(item => item.category === category);
       current.status = 'running'; current.checkpoint = null; current.candidates = [];
-      current.attempts.push({ attempt, threadId: response.threadId, turnId: response.turnId, status: 'running', failure: null });
+      if (!recordedAttempt) current.attempts.push({ attempt, threadId: response.threadId, turnId: response.turnId, status: 'running', failure: null });
       return value;
     });
     try {

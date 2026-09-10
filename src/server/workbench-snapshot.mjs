@@ -509,7 +509,7 @@ export function createWorkbenchSnapshotReader(root, {
       }
     };
   };
-  const getSnapshot = async () => {
+  const captureSnapshot = async () => {
     const cacheRoot = await screenplayRoot();
     let info;
     try {
@@ -536,6 +536,15 @@ export function createWorkbenchSnapshotReader(root, {
       cacheRoot,
       () => getSnapshotUnlocked({ approvedRevision, approvedQueueUnavailable })
     );
+  };
+  let pendingSnapshot = null;
+  const getSnapshot = () => {
+    if (pendingSnapshot !== null) return pendingSnapshot;
+    // Project cards and the selected workspace poll the same reader. Share only
+    // the in-flight capture so they cannot flood the transaction lock; the next
+    // completed polling cycle still reads the latest persisted state.
+    pendingSnapshot = captureSnapshot().finally(() => { pendingSnapshot = null; });
+    return pendingSnapshot;
   };
   return Object.freeze({ getSnapshot });
 }
