@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { SeriesAssetLibrary } from '../src/server/series-assets.mjs';
 import { projectHistoricalSnapshot, historicalEvidenceIds, createHistoricalContextReader,
-  hydrateHistoricalFacts } from '../src/server/screenplay-pipeline/historical-retrieval.mjs';
+  requireSeriesRetrievalSnapshot } from '../src/server/screenplay-pipeline/historical-retrieval.mjs';
 import { buildRelatedMatchTasks } from '../src/server/screenplay-pipeline/matching-case-plan.mjs';
-import { createWorkbenchFixture } from './fixtures/production-workbench.mjs';
-import { readProductionWorkbench } from '../src/server/production-workbench-service.mjs';
-import { initialProductionContent, noteBinding, writeProductionContent } from '../src/server/production-workbench-storage.mjs';
-import { createProductionWorkbenchOperations } from '../src/server/production-workbench-operations.mjs';
+import { freezeSeriesRun, readSeriesChoices, refreshSeriesReviewSnapshot } from '../src/server/screenplay-pipeline/series-run.mjs';
+import { readReviewSeriesSource } from '../src/server/screenplay-pipeline/identity-review-series-source.mjs';
+import { screenplayPipelinePaths } from '../src/server/screenplay-pipeline/contracts.mjs';
 
 const seriesId = 'series-00000000-0000-4000-8000-000000000001';
 const settings = { enabled: true, seriesId, seasonNumber: 2 };
@@ -56,7 +55,7 @@ test('all categories and absent intermediate seasons remain eligible; OFF and un
   assert.throws(() => projectHistoricalSnapshot(snapshot, { ...settings, seriesId: seriesId.replace(/1$/, '2') }), { code: 'SERIES_SNAPSHOT_INVALID' });
 });
 
-test('legally published legacy aliases and facts with unknown source seasons never leak through an older entity', async t => {
+test('unsupported unscoped aliases and facts remain explicit gaps without reopening completed prior projections', async t => {
   const root = await mkdtemp(join(tmpdir(), 'historical-legacy-scope-')); t.after(() => rm(root, { recursive: true, force: true }));
   const library = new SeriesAssetLibrary(root), created = await library.create('旧来源兼容');
   const firstSettings = { ...settings, seriesId: created.seriesId, seasonNumber: 1 };
@@ -72,69 +71,15 @@ test('legally published legacy aliases and facts with unknown source seasons nev
     relationships: [{ statement: '第三季的未定源关系', targetEntityId: null, evidenceIds: [] }],
     factProjectionScopes: [{ scope: { projectId: 's1', seasonNumber: 1, sealId: 'seal-s1' } }] }] });
   const authority = await library.read(created.seriesId), before = structuredClone(authority);
-  assert.deepEqual(authority.entities[0].aliases, unknownAliases, 'the public legacy library accepts these representations');
+  assert.deepEqual(authority.entities[0].aliases, unknownAliases, 'projection must not mutate the stored authority');
   const projected = projectHistoricalSnapshot(authority, { ...firstSettings, seasonNumber: 2 });
   assert.deepEqual(projected.entities[0].aliases, []);
   assert.deepEqual(projected.entities[0].identityFacts, []);
   assert.deepEqual(projected.entities[0].relationships, []);
-  assert.deepEqual(projected.entities[0].factProjectionScopes, []);
+  assert.deepEqual(projected.entities[0].factProjectionScopes,
+    [{ scope: { projectId: 's1', seasonNumber: 1, sealId: 'seal-s1' } }]);
   assert.equal(projected.retrievalUnavailable.filter(item => item.code === 'HISTORICAL_FACT_SCOPE_UNAVAILABLE').length, 4);
-  const calls = [];
-  const hydrated = await hydrateHistoricalFacts({ snapshot: projected, workspace: { workspaceRoot: root,
-    getProject: async id => { calls.push(id); throw Object.assign(new Error('old source missing'), { code: 'PROJECT_NOT_FOUND' }); } } });
-  assert.deepEqual(calls, ['s1'], 'only an allowed prior locked source may restore the dropped legacy facts');
-  assert.equal(hydrated.retrievalUnavailable.at(-1).code, 'PROJECT_NOT_FOUND');
-  assert.deepEqual(hydrated.entities[0].aliases, []);
   assert.deepEqual(await library.read(created.seriesId), before);
-});
-
-test('missing old confirmed projects lower fact coverage without invoking extraction or changing history', async () => {
-  const snapshot = fixture(); delete snapshot.entities[0].identityFacts;
-  const before = structuredClone(snapshot), calls = [];
-  const result = await hydrateHistoricalFacts({ snapshot: projectHistoricalSnapshot(snapshot, settings),
-    workspace: { workspaceRoot: 'unused', getProject: async id => { calls.push(id); throw Object.assign(new Error('missing'), { code: 'PROJECT_NOT_FOUND' }); } } });
-  assert.deepEqual(calls, ['s1']); assert.deepEqual(snapshot, before);
-  assert.deepEqual(result.retrievalUnavailable.map(row => row.code), ['PROJECT_NOT_FOUND']);
-});
-
-test('dropped legacy aliases are restored only from the selected prior adopted source with their own source scope', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'historical-legacy-adopted-')); t.after(() => rm(root, { recursive: true, force: true }));
-  const f = await createWorkbenchFixture(root), projectId = f.project.projectId;
-  await f.supervisor.startReview({ projectId });
-  let data = await readProductionWorkbench(f.project);
-  const content = initialProductionContent(data);
-  content.world = { genre: '悬疑', text: '人工核定背景。' };
-  for (const asset of data.assets.filter(asset => !asset.isReuse)) content.notes[asset.key] = {
-    ...noteBinding(asset), text: `${asset.assetName}的人工制作说明`, manual: true };
-  await writeProductionContent(f.project.projectRoot, content);
-  data = await readProductionWorkbench(f.project);
-  await createProductionWorkbenchOperations({ workspace: f.workspace, supervisor: f.supervisor, delivery: {} })
-    .lock({ projectId, operationId: 'legacy-alias-source-lock', expectedRevision: data.production.revision });
-  const authority = await f.library.read(f.project.seriesAssets.seriesId), sourceHash = JSON.stringify(authority);
-  const localEntityId = authority.visuals.find(visual => visual.sourceProjectId === projectId).entityId;
-  const legacy = structuredClone(authority), entity = legacy.entities.find(entity => entity.entityId === localEntityId);
-  entity.name = '后来采用的规范名';
-  entity.aliases = ['小明', '第四季新增而来源不明的代号'];
-  const projectionSettings = { ...f.project.seriesAssets, seasonNumber: 3 };
-  const query = projectHistoricalSnapshot(legacy, projectionSettings), extractionCalls = f.calls.extraction;
-  assert.deepEqual(query.entities.find(entity => entity.entityId === localEntityId).aliases, []);
-  const hydrated = await hydrateHistoricalFacts({ workspace: f.workspace, snapshot: query, entityIds: [localEntityId] });
-  const result = projectHistoricalSnapshot(hydrated, projectionSettings);
-  const recovered = result.entities.find(entity => entity.entityId === localEntityId).aliases;
-  assert.ok(recovered.length > 0);
-  assert.ok(recovered.every(alias => alias.name === '小明' && alias.scope.projectId === projectId && alias.scope.seasonNumber === 2
-    && alias.evidenceIds.length > 0 && alias.evidenceIds.every(id => result.evidence[id])));
-  assert.equal(f.calls.extraction, extractionCalls, 'hydration reads the adopted source without extracting again');
-  assert.equal(JSON.stringify(await f.library.read(f.project.seriesAssets.seriesId)), sourceHash);
-});
-
-test('structured facts from one season do not mark other old source seals as fully projected', async () => {
-  const snapshot = fixture(), calls = [];
-  snapshot.seasons.unshift({ projectId: 's0', seasonNumber: 1, sealId: 'unprojected', assets: [{ entityId: 'H', visualId: 'old' }] });
-  snapshot.entities[0].factProjectionScopes = [{ scope: { projectId: 's1', seasonNumber: 1, sealId: 'old' } }];
-  await hydrateHistoricalFacts({ snapshot: projectHistoricalSnapshot(snapshot, settings),
-    workspace: { workspaceRoot: 'unused', getProject: async id => { calls.push(id); throw Object.assign(new Error('missing'), { code: 'PROJECT_NOT_FOUND' }); } } });
-  assert.deepEqual(calls, ['s0']);
 });
 
 test('historical context reads its own frozen source and rejects another source or a missing scene', async t => {
@@ -160,4 +105,57 @@ test('missing frozen historical archive exposes source insufficiency without inv
     code: 'HISTORICAL_SOURCE_UNAVAILABLE', sourceKind: 'historical', sourceFingerprint,
     episodeIndex: 2, sceneIndex: 3, reasonCode: 'ENOENT'
   });
+});
+
+test('current frozen series state requires its stored retrieval projection and does not infer one from raw authority', () => {
+  const snapshot = fixture(), retrievalSnapshot = projectHistoricalSnapshot(snapshot, settings);
+  assert.equal(requireSeriesRetrievalSnapshot({ settings, snapshot, retrievalSnapshot }), retrievalSnapshot);
+  assert.throws(() => requireSeriesRetrievalSnapshot({ settings, snapshot }), { code: 'SERIES_SNAPSHOT_INVALID' });
+  assert.throws(() => requireSeriesRetrievalSnapshot({ settings, snapshot, retrievalSnapshot: null }), { code: 'SERIES_SNAPSHOT_INVALID' });
+  assert.equal(requireSeriesRetrievalSnapshot({ settings: { enabled: false }, snapshot: null, retrievalSnapshot: null }), null);
+});
+
+test('historical visual flags sent to matching derive only from the current default assessment', () => {
+  for (const [assessment, oldFlag, expected] of [[undefined, true, false],
+    [{ status: 'undetermined', reason: '人工清空', evidenceIds: [], source: 'manual' }, true, false],
+    [{ status: 'default', reason: '原文常服', evidenceIds: ['visual'], source: 'agent' }, false, true]]) {
+    const snapshot = fixture();
+    snapshot.visuals[0].isDefault = oldFlag;
+    if (assessment) snapshot.visuals[0].defaultAssessment = assessment;
+    const before = structuredClone(snapshot), projected = projectHistoricalSnapshot(snapshot, settings);
+    const candidate = { candidateId: 'C', category: 'characters', episodeIndex: 1, sourceFingerprint: 'current',
+      proposedName: '顾医生', scriptSetting: '', keyEvidence: [], occurrenceFacts: [],
+      entity: { localId: 'c', name: '顾医生', aliases: [], evidence: [] } };
+    const [task] = buildRelatedMatchTasks([candidate], projected);
+    assert.equal(projected.visuals.find(visual => visual.visualId === 'old').isDefault, expected);
+    assert.equal(task.input.historicalVisuals.find(visual => visual.visualId === 'old').isDefault, expected);
+    assert.deepEqual(snapshot, before);
+  }
+});
+
+test('normal base and refreshed review snapshots work while missing current retrieval state is rejected without migration', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'historical-current-frozen-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = { workspaceRoot: join(root, 'workspace') };
+  await mkdir(workspace.workspaceRoot, { recursive: true });
+  const library = new SeriesAssetLibrary(workspace.workspaceRoot), series = await library.create('当前快照');
+  const project = { projectId: 'current-project', projectRoot: join(root, 'project'),
+    seriesAssets: { ...settings, seriesId: series.seriesId } };
+  await mkdir(project.projectRoot, { recursive: true });
+  const sourceFingerprint = 'a'.repeat(64), frozen = await freezeSeriesRun(workspace, project, sourceFingerprint);
+  assert.deepEqual(await readSeriesChoices(project), { entities: [], visuals: [] });
+  const matchingRoot = join(dirname(screenplayPipelinePaths(project.projectRoot).formalAssets), 'asset-matching');
+  const basePath = join(matchingRoot, 'series-snapshot.json');
+  const unsupported = structuredClone(frozen); delete unsupported.retrievalSnapshot;
+  await writeFile(basePath, JSON.stringify(unsupported));
+  const before = await readFile(basePath, 'utf8');
+  for (const read of [() => freezeSeriesRun(workspace, project, sourceFingerprint), () => readSeriesChoices(project),
+    () => readReviewSeriesSource(project.projectRoot, { sourceFingerprint }), () => refreshSeriesReviewSnapshot(workspace, project)]) {
+    await assert.rejects(read, { code: 'SERIES_SNAPSHOT_INVALID' });
+    assert.equal(await readFile(basePath, 'utf8'), before);
+  }
+  await writeFile(basePath, JSON.stringify(frozen));
+  await refreshSeriesReviewSnapshot(workspace, project);
+  assert.deepEqual(await readSeriesChoices(project), { entities: [], visuals: [] });
+  assert.deepEqual(await readReviewSeriesSource(project.projectRoot, { sourceFingerprint }), frozen.retrievalSnapshot);
 });

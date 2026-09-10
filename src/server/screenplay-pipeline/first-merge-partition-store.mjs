@@ -401,10 +401,6 @@ export class MergePartitionStore {
     });
   }
 
-  async readArchivedRevision(reference) {
-    const validated = validateReference(reference);
-    return this.#readRevision(validated.revisionId, validated);
-  }
 }
 
 // Ticket 08 compatibility: partition authority is shared by the full block chain.

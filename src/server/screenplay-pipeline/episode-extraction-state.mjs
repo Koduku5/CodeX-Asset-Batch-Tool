@@ -146,8 +146,7 @@ export const validateEpisodeExtractionState = (value, document, expectedEpisodeI
       || typeof value.reviewPending !== 'boolean'
       || value.categories.some(category => !Number.isSafeInteger(category.executionFailures) || category.executionFailures < 0
         || !Number.isSafeInteger(category.failureLimit) || category.failureLimit < 6
-        || category.checkpoint && !category.checkpoint.schemaId.endsWith(`/v${value.schemaVersion}`)
-          && !(value.repairId && category.retainedReceipt === true))) {
+        || category.checkpoint && !category.checkpoint.schemaId.endsWith(`/v${value.schemaVersion}`))) {
       fail('EPISODE_EXTRACTION_STATE_INVALID', '原生单集执行状态或重试预算无效');
     }
     for (const entry of [...value.session.turns, ...value.session.children.flatMap(child => child.turns)]) {

@@ -153,9 +153,7 @@ const createSupervisorFixture = ({ runCategoryTurn, runMergeTurn, ...options }) 
       ?? input.cases.find(item => operation.candidateIds?.some(id => item.candidates.some(candidate => candidate.candidateId === id)));
     return { results: input.cases.map(item => ({ ...resolutionResultFixture(item.taskId),
       operations: answer.operations.filter(operation => ownerCase(operation) === item)
-        .map(operation => ({ defaultAssessment: defaultAssessmentFixture(), ...operation,
-          inputFingerprint: operation.inputFingerprint === input.inputFingerprint ? item.inputFingerprint : operation.inputFingerprint,
-          rulesFingerprint: operation.rulesFingerprint === input.rulesFingerprint ? item.rulesFingerprint : operation.rulesFingerprint })) })) };
+        .map(operation => ({ defaultAssessment: defaultAssessmentFixture(), ...operation })) })) };
   } } : {})
 });
 const personCandidate = input => input.category === 'people' ? [{ proposedName: '角色' + input.episodeIndex,
@@ -163,8 +161,7 @@ const personCandidate = input => input.category === 'people' ? [{ proposedName: 
     text: '角色' + input.episodeIndex + '走进场景。' }] }] : [];
 const independentGroups = input => input.candidates.map(candidate => ({ type: 'group', category: candidate.category,
   candidateIds: [candidate.candidateId], referenceCandidateId: candidate.candidateId, identityCandidateId: candidate.candidateId,
-  entityId: '', visualId: '', visualVersion: 0, decision: 'new', reviewReasons: [],
-  inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint }));
+  entityId: '', visualId: '', visualVersion: 0, decision: 'new', reviewReasons: [] }));
 
 const createFixture = async (context, {
   extractDocxText, runEpisodeSession, runCategoryTurn, reconcileCategoryTurn, categoryAttemptIdentity,
@@ -1562,18 +1559,14 @@ const validMergeOperations = (invocation) => [{
   candidateIds: ['CAND-EP0001-CHAR-0001'],
   referenceCandidateId: 'CAND-EP0001-CHAR-0001',
   identityCandidateId: 'CAND-EP0001-CHAR-0001', entityId: "", visualId: "", visualVersion: 0, decision: "new",
-  reviewReasons: [],
-  inputFingerprint: invocation.inputFingerprint,
-  rulesFingerprint: invocation.rules.fingerprint
+  reviewReasons: []
 }, {
   type: 'group',
   category: 'props',
   candidateIds: ['CAND-EP0001-PROP-0001'],
   referenceCandidateId: 'CAND-EP0001-PROP-0001',
   identityCandidateId: 'CAND-EP0001-PROP-0001', entityId: "", visualId: "", visualVersion: 0, decision: "new",
-  reviewReasons: [],
-  inputFingerprint: invocation.inputFingerprint,
-  rulesFingerprint: invocation.rules.fingerprint
+  reviewReasons: []
 }];
 
 test('a proven local schema rejection stops after the shared six-attempt budget', async (context) => {

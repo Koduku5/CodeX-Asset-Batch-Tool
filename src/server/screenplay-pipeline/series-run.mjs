@@ -18,7 +18,7 @@ import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { readBoundedImmutableJson } from './immutable-json-store-support.mjs';
 import { assertSafeTargetChain } from '../software-workspace/path-safety.mjs';
-import { projectHistoricalSnapshot, hydrateHistoricalFacts, createHistoricalContextReader } from './historical-retrieval.mjs';
+import { projectHistoricalSnapshot, requireSeriesRetrievalSnapshot, createHistoricalContextReader } from './historical-retrieval.mjs';
 
 const rootFor = (project) => join(dirname(screenplayPipelinePaths(project.projectRoot).formalAssets), 'asset-matching');
 const readOptional = async (path) => {
@@ -42,7 +42,7 @@ export const readSeriesChoices = async (project) => {
   const frozen = await readOptional(join(rootFor(project), 'series-review-snapshot.json'))
     ?? await readOptional(join(rootFor(project), 'series-snapshot.json'));
   if (!frozen?.snapshot) return null;
-  const choices = frozen.retrievalSnapshot ?? projectHistoricalSnapshot(frozen.snapshot, frozen.settings, { projectId: project.projectId });
+  const choices = requireSeriesRetrievalSnapshot(frozen);
   return { entities: choices.entities, visuals: choices.visuals };
 };
 
@@ -54,6 +54,7 @@ export const readSeriesNumberingContext = async (project) => {
   if (!frozen?.snapshot || jsonSha256(frozen.settings) !== jsonSha256(settings)) {
     fail('SERIES_SNAPSHOT_INVALID', '本季封存编号需要一致的系列快照');
   }
+  requireSeriesRetrievalSnapshot(frozen);
   return { seasonNumber: settings.seasonNumber, snapshot: frozen.snapshot };
 };
 
@@ -62,9 +63,10 @@ export const refreshSeriesReviewSnapshot = async (workspace, project) => {
   if (!settings.enabled) fail('SERIES_DISABLED', '当前项目未开启跨季管理');
   const original = await readOptional(join(rootFor(project), 'series-snapshot.json'));
   if (!original?.settings.enabled || jsonSha256(settings) !== jsonSha256(original.settings)) fail('SERIES_SNAPSHOT_INVALID', '独立项目不能通过刷新自动迁移入库');
+  requireSeriesRetrievalSnapshot(original);
   const snapshot = await new SeriesAssetLibrary(workspace.workspaceRoot).read(settings.seriesId);
   await writeJsonFileAtomic(join(rootFor(project), 'series-review-snapshot.json'), { ...original, snapshot,
-    retrievalSnapshot: await buildHistoricalRetrieval(workspace, project, snapshot, settings) });
+    retrievalSnapshot: projectHistoricalSnapshot(snapshot, settings, { projectId: project.projectId }) });
 };
 
 export const preflightSeriesSeal = async (workspace, project, sourceRevision) => {
@@ -72,6 +74,7 @@ export const preflightSeriesSeal = async (workspace, project, sourceRevision) =>
   const frozen = await readOptional(join(rootFor(project), 'series-review-snapshot.json'))
     ?? await readOptional(join(rootFor(project), 'series-snapshot.json'));
   if (!frozen?.settings.enabled) return;
+  requireSeriesRetrievalSnapshot(frozen);
   const current = await new SeriesAssetLibrary(workspace.workspaceRoot).read(frozen.settings.seriesId);
   const sealed = await new IdentitySealStore(project.projectRoot).readCurrent();
   if (sealed && jsonSha256(sealed.sourceDraft) === jsonSha256(sourceRevision)
@@ -115,22 +118,16 @@ export const freezeSeriesRun = async (workspace, project, sourceFingerprint) => 
   const existing = await readOptional(path);
   if (existing) {
     if (existing.sourceFingerprint !== sourceFingerprint) fail('SERIES_SNAPSHOT_INVALID', '系列快照与原文版本不一致');
-    return { ...existing, retrievalSnapshot: existing.retrievalSnapshot ?? await buildHistoricalRetrieval(workspace, project, existing.snapshot, existing.settings) };
+    requireSeriesRetrievalSnapshot(existing);
+    return existing;
   }
   const settings = normalizeSeriesSettings(project.seriesAssets);
   const snapshot = settings.enabled ? await new SeriesAssetLibrary(workspace.workspaceRoot).snapshot(settings) : null;
   const value = { sourceFingerprint, settings, snapshot,
-    retrievalSnapshot: await buildHistoricalRetrieval(workspace, project, snapshot, settings) };
+    retrievalSnapshot: projectHistoricalSnapshot(snapshot, settings, { projectId: project.projectId }) };
   await mkdir(root, { recursive: true });
   try { await publishJsonExclusive(path, value); } catch (error) { if (error.code !== 'EEXIST') throw error; }
   return readOptional(path);
-};
-
-const buildHistoricalRetrieval = async (workspace, project, snapshot, settings) => {
-  const projected = projectHistoricalSnapshot(snapshot, settings, { projectId: project.projectId });
-  const hydrated = await hydrateHistoricalFacts({ workspace, snapshot: projected,
-    entityIds: projected?.entities.filter(entity => ['characters', 'extras'].includes(entity.category)).map(entity => entity.entityId) });
-  return projectHistoricalSnapshot(hydrated, settings, { projectId: project.projectId });
 };
 
 export const executeParallelMerge = async ({ workspace, project, invocation, control, runTurn, runEpisodeSession = null, maximumConcurrentTasks = 12, runtimeConfig = null }) => {
@@ -196,6 +193,7 @@ export const publishSeriesSeal = async ({ workspace, project, document, producti
   const frozen = await readOptional(join(rootFor(project), 'series-review-snapshot.json'))
     ?? await readOptional(join(rootFor(project), 'series-snapshot.json'));
   if (!frozen?.settings.enabled) return null; // Enabling after a sealed standalone run is not automatic migration.
+  requireSeriesRetrievalSnapshot(frozen);
   if (jsonSha256(normalizeSeriesSettings(project.seriesAssets)) !== jsonSha256(frozen.settings)) return null;
   const seal = await new IdentitySealStore(project.projectRoot).readCurrent();
   if (!seal) return null;

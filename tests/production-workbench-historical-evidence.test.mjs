@@ -47,3 +47,16 @@ test('explicit reference identity is an exact same-entity visual version, never 
       { referenceVisualId: null, referenceUnresolved: true });
   }
 });
+
+test('modern default references use only the current assessment and never infer an old boolean flag', () => {
+  const identity = { decision: 'new', entityId: 'entity-1' };
+  const visual = { entityId: 'entity-1', visualId: 'visual-1', version: 1, isDefault: true };
+  assert.deepEqual(reviewedFormalReference(identity, { visuals: [visual] }),
+    { referenceVisualId: null, referenceUnresolved: true });
+  for (const status of ['undetermined', 'non_default']) {
+    assert.deepEqual(reviewedFormalReference(identity, { visuals: [{ ...visual, defaultAssessment: { status } }] }),
+      { referenceVisualId: null, referenceUnresolved: true });
+  }
+  assert.deepEqual(reviewedFormalReference(identity, { visuals: [{ ...visual, isDefault: false,
+    defaultAssessment: { status: 'default' } }] }), { referenceVisualId: 'visual-1', referenceUnresolved: false });
+});

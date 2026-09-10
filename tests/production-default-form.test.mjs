@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorkbenchFixture } from './fixtures/production-workbench.mjs';
@@ -8,8 +8,7 @@ import { readProductionWorkbench } from '../src/server/production-workbench-serv
 import { initialProductionContent, noteBinding, writeProductionContent } from '../src/server/production-workbench-storage.mjs';
 import { createProductionWorkbenchOperations } from '../src/server/production-workbench-operations.mjs';
 import { readModernFormalIdentity } from '../src/server/gallery/modern-formal-identity.mjs';
-import { screenplayPipelinePaths } from '../src/server/screenplay-pipeline/contracts.mjs';
-import { projectHistoricalSnapshot, hydrateHistoricalFacts } from '../src/server/screenplay-pipeline/historical-retrieval.mjs';
+import { projectHistoricalSnapshot } from '../src/server/screenplay-pipeline/historical-retrieval.mjs';
 import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
 
 test('public review defaults support undo, lock and next-season projection without rewriting adopted history', async t => {
@@ -53,18 +52,13 @@ test('public review defaults support undo, lock and next-season projection witho
   assert.deepEqual(published.visuals[0], original.visuals[0]);
   assert.equal(published.visuals.find(visual => visual.name.includes('白色礼服')).defaultAssessment.source, 'manual');
   assert.equal(published.visuals.find(visual => visual.name.includes('白色礼服')).isDefault, true);
-  const paths = screenplayPipelinePaths(f.project.projectRoot);
   const modern = await readModernFormalIdentity({ id: projectId, projectRoot: f.project.projectRoot }, join(f.project.projectRoot, 'cache/screenplay'));
   assert.equal(modern.assets.find(asset => asset.assetName.includes('白色礼服')).isDefault, true);
   const query = projectHistoricalSnapshot(published, { ...f.project.seriesAssets, seasonNumber: 3 });
-  // Simulate an unrelated newer/current draft pointer: retrieval must read the
-  // seal's immutable revision directly and must not recover or rewrite CURRENT.
-  const current = await readFile(paths.identityReviewCurrent);
-  await writeFile(paths.identityReviewCurrent, '{"unrelated":"new draft"}');
   const localEntity = published.visuals.find(visual => visual.sourceProjectId === projectId).entityId;
-  delete query.entities.find(entity => entity.entityId === localEntity).identityFacts;
-  const hydrated = await hydrateHistoricalFacts({ workspace: f.workspace, snapshot: query, entityIds: [localEntity] });
-  assert.ok(Array.isArray(hydrated.entities.find(entity => entity.entityId === localEntity).identityFacts));
-  assert.equal((await readFile(paths.identityReviewCurrent, 'utf8')), '{"unrelated":"new draft"}');
-  await writeFile(paths.identityReviewCurrent, current);
+  const projected = query.entities.find(entity => entity.entityId === localEntity);
+  assert.ok(Array.isArray(projected.identityFacts));
+  assert.ok(Array.isArray(projected.relationships));
+  assert.ok(projected.factProjectionScopes.some(marker => marker.scope.projectId === projectId));
+  assert.ok(projected.evidenceIds.every(id => query.evidence[id]));
 });

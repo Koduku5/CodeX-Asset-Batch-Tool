@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, readFile, appendFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -9,11 +9,11 @@ import { prepareScreenplaySource } from '../src/server/screenplay-pipeline/sourc
 import { screenplayPipelinePaths } from '../src/server/screenplay-pipeline/contracts.mjs';
 import { extractEpisodeCandidates } from '../src/server/screenplay-pipeline/episode-candidate-extraction.mjs';
 import { canonicalCandidates } from '../src/server/screenplay-pipeline/episode-category-turn.mjs';
-import { readEpisodeCandidateResult } from '../src/server/screenplay-pipeline/episode-candidate-store.mjs';
+import { readEpisodeCandidateResult, validateEpisodeCandidateResult } from '../src/server/screenplay-pipeline/episode-candidate-store.mjs';
 import { episodeCandidateOutputSchema, CURRENT_EPISODE_SCHEMA_VERSION, jsonSha256 } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 import { requestEpisodeCandidateRepair, runEpisodeCandidateRepair, grantEpisodeCandidateRepairRetries, revalidateEpisodeCandidateRepairReceipt } from '../src/server/screenplay-pipeline/episode-candidate-repair.mjs';
 import { readEpisodeCandidateRevision } from '../src/server/screenplay-pipeline/episode-candidate-revisions.mjs';
-import { readEpisodeExtractionState } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
+import { readEpisodeExtractionState, writeEpisodeExtractionState, validateEpisodeExtractionState } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
 import { readScreenplayAgentPrompt } from '../src/server/screenplay-pipeline/agent-prompt-resource.mjs';
 import { nativeSessionFixture } from './fixtures/screenplay-native-session.mjs';
 import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agent-prompts.mjs';
@@ -170,7 +170,7 @@ test('exact native receipt revalidation preserves the failed charge and survives
   assert.equal(newer.state.semanticReworkRounds, 2);
 });
 
-test('v13 requires retrieval hints for each asset category while retaining exact source and old absent-field compatibility', async t => {
+test('v13 requires retrieval hint arrays for each asset category and retains exact source', async t => {
   const f = await fixture(t), quote = station;
   const entity = person('老张', [quote]);
   entity.retrievalHints = [{ searchPhrases: [' 站台车票 ', '站台车票'], qualification: '不是医院的老张', evidence: [quote] }];
@@ -181,13 +181,57 @@ test('v13 requires retrieval hints for each asset category while retaining exact
   const offset = candidates[0].entity.retrievalHints[0].evidence[0].sourceSpan;
   assert.equal(Buffer.from(f.document.normalizedText).subarray(offset.startByte, offset.endByte).toString(), quote.text);
   delete entity.retrievalHints;
-  assert.equal(Object.hasOwn(canonicalCandidates({ output, category: 'people', episode: f.document.episodes[0], document: f.document })[0].entity, 'retrievalHints'), false);
+  assert.throws(() => canonicalCandidates({ output, category: 'people', episode: f.document.episodes[0], document: f.document }),
+    { code: 'EPISODE_AGENT_OUTPUT_INVALID' });
+  entity.retrievalHints = null;
+  assert.throws(() => canonicalCandidates({ output, category: 'people', episode: f.document.episodes[0], document: f.document }),
+    { code: 'EPISODE_AGENT_OUTPUT_INVALID' });
   for (const category of ['people', 'scene_props', 'creatures']) {
     const schema = episodeCandidateOutputSchema({ category, episodeIndex: 1, sourceFingerprint: f.document.sourceFingerprint,
       version: CURRENT_EPISODE_SCHEMA_VERSION });
     assert.ok(schema.properties.entities.items.required.includes('retrievalHints'));
     new Ajv2020({ strict: true }).compile(schema);
   }
+});
+
+test('current reads, completed extraction replay and repair reject v12 receipts without upgrading or dispatching', async t => {
+  const f = await fixture(t), originalState = await readEpisodeExtractionState(f.projectRoot, 1, f.document);
+  const baseFile = join(screenplayPipelinePaths(f.projectRoot).coreferenceCandidates, '第0001集.json');
+  const originalBytes = await readFile(baseFile), oldState = structuredClone(originalState);
+  oldState.schemaVersion = 12;
+  for (const entry of oldState.categories) {
+    const schema = episodeCandidateOutputSchema({ episodeIndex: 1, category: entry.category,
+      sourceFingerprint: f.document.sourceFingerprint, version: 12 });
+    entry.checkpoint.schemaId = schema.$id; entry.checkpoint.schemaSha256 = jsonSha256(schema);
+    for (const candidate of entry.candidates) delete candidate.entity.retrievalHints;
+    for (const entity of entry.response.output.entities ?? []) delete entity.retrievalHints;
+  }
+  oldState.checkpoints = oldState.categories.map(entry => entry.checkpoint);
+  oldState.candidates = oldState.categories.flatMap(entry => entry.candidates);
+  const oldResult = { ...structuredClone(f.original), checkpoints: oldState.checkpoints, candidates: oldState.candidates };
+  await writeEpisodeExtractionState(f.projectRoot, oldState, f.document);
+  await writeFile(baseFile, JSON.stringify(oldResult));
+  const failIfDispatched = async () => assert.fail('old protocol cannot execute or consume a repair wave');
+  await assert.rejects(readEpisodeCandidateResult(f.projectRoot, 1, f.document), { code: 'EPISODE_EXTRACTION_RESTART_REQUIRED' });
+  await assert.rejects(extractEpisodeCandidates({ ...f, episodeIndex: 1, operationId: 'initial', runEpisodeSession: failIfDispatched }),
+    { code: 'EPISODE_EXTRACTION_RESTART_REQUIRED' });
+  assert.deepEqual(await readEpisodeExtractionState(f.projectRoot, 1, f.document), oldState);
+  await writeFile(baseFile, originalBytes);
+  await writeEpisodeExtractionState(f.projectRoot, originalState, f.document);
+  await assert.rejects(extractEpisodeCandidates({ ...f, episodeIndex: 1, operationId: 'initial', runEpisodeSession: failIfDispatched,
+    storage: { readState: async () => originalState, readResult: async () => oldResult } }), { code: 'EPISODE_EXTRACTION_RESTART_REQUIRED' });
+  const mixed = structuredClone(f.original); mixed.checkpoints[1] = oldResult.checkpoints[1];
+  assert.throws(() => validateEpisodeCandidateResult(mixed, f.document, 1), { code: 'EPISODE_EXTRACTION_RESTART_REQUIRED' });
+  const retained = structuredClone(originalState);
+  retained.repairId = 'f'.repeat(64); retained.categories[1].checkpoint = oldResult.checkpoints[1];
+  retained.categories[1].retainedReceipt = true; retained.checkpoints = retained.categories.map(entry => entry.checkpoint);
+  assert.throws(() => validateEpisodeExtractionState(retained, f.document, 1), { code: 'EPISODE_EXTRACTION_STATE_INVALID' });
+  const request = await requestEpisodeCandidateRepair({ ...f, episodeIndex: 1, operationId: 'reject-old-repair', categories: ['people'], reason: '当前协议才能修订' });
+  await writeEpisodeExtractionState(f.projectRoot, oldState, f.document);
+  await assert.rejects(runEpisodeCandidateRepair({ ...f, request, runEpisodeSession: failIfDispatched }), { code: 'EPISODE_EXTRACTION_RESTART_REQUIRED' });
+  assert.deepEqual(await readEpisodeExtractionState(f.projectRoot, 1, f.document), oldState);
+  assert.deepEqual(await readFile(baseFile), originalBytes);
+  assert.equal(await readEpisodeCandidateRevision(f.projectRoot, 1, f.document), null);
 });
 
 test('a completed episode repairs only people, retains three receipts, advances an immutable snapshot and replays without work', async t => {

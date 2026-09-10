@@ -37,6 +37,8 @@ const invalid = message => { throw Object.assign(new Error(message), { code: 'MA
 export function validateResolutionResult(result, validation) {
   const { invocation, members, input, kind, taskId, directoryIds, clueIds, focus } = validation;
   result = structuredClone(result);
+  // Normalized receipts carry host bindings; revalidation derives them again
+  // from the current host authority, never from model or persisted claims.
   for (const op of result.operations ?? []) { delete op.inputFingerprint; delete op.rulesFingerprint; }
   if (!new Ajv2020({ strict: true }).compile(resolutionResultSchema(invocation, members))(result)) invalid('消解问题答卷结构无效');
   if (result.taskId !== taskId) invalid('消解问题标识不匹配');

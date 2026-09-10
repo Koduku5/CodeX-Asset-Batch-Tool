@@ -7,6 +7,7 @@ import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runti
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORIES,
+  CURRENT_EPISODE_SCHEMA_VERSION,
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
   episodeExtractionTasks,
   episodeCandidateContext,
@@ -167,14 +168,12 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     });
 };
 
-export const validateEpisodeCandidateResult = (value, document, expectedEpisodeIndex, { allowMixedVersions = false } = {}) => {
+export const validateEpisodeCandidateResult = (value, document, expectedEpisodeIndex) => {
   const episode = document?.episodes?.find(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex);
-  const version = value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v13')) ? 13
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v12')) ? 12
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v11')) ? 11
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v10')) ? 10
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v9')) ? 9
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v8')) ? 8 : 7;
+  const version = CURRENT_EPISODE_SCHEMA_VERSION;
+  if (Array.isArray(value?.checkpoints) && value.checkpoints.some(item => !item?.schemaId?.endsWith(`/v${version}`))) {
+    fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '当前候选只接受 v13 协议，请重新分析旧资料');
+  }
   const tasks = episodeExtractionTasks(version);
   if (!episode
     || !exactKeys(value, [
@@ -189,7 +188,6 @@ export const validateEpisodeCandidateResult = (value, document, expectedEpisodeI
       ? episodeCandidateContext({ episode, normalizedText: document.normalizedText }) : episode)
     || !Array.isArray(value.checkpoints)
     || value.checkpoints.length !== tasks.length
-    || (!allowMixedVersions && version >= 8 && value.checkpoints.some((item) => !item?.schemaId?.endsWith(`/v${version}`)))
     || !Array.isArray(value.candidates)) {
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选持久状态字段无效');
   }
@@ -263,7 +261,7 @@ export const readOriginalEpisodeCandidateResult = async (projectRoot, episodeInd
     );
   } catch (error) {
     if (error?.code === 'ENOENT') return null;
-    if (error?.code === 'EPISODE_CANDIDATE_STATE_INVALID') throw error;
+    if (['EPISODE_CANDIDATE_STATE_INVALID', 'EPISODE_EXTRACTION_RESTART_REQUIRED'].includes(error?.code)) throw error;
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选持久状态无法读取', error);
   }
 };

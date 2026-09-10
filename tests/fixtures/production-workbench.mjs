@@ -108,8 +108,7 @@ export async function createWorkbenchFixture(root, { ambiguous = false, worldPor
         return { type: 'group', category: representative.category, candidateIds: candidates.map((item) => item.candidateId),
           referenceCandidateId: representative.candidateId, identityCandidateId: identity.candidateId,
           entityId: old ? season.assets[0].entityId : '', visualId: old ? season.assets[0].visualId : '',
-          visualVersion: old ? 1 : 0, decision: uncertain ? 'pending' : old ? 'reuse' : 'new', reviewReasons: uncertain ? ['identity'] : [],
-          inputFingerprint: input.inputFingerprint, rulesFingerprint: input.rulesFingerprint };
+          visualVersion: old ? 1 : 0, decision: uncertain ? 'pending' : old ? 'reuse' : 'new', reviewReasons: uncertain ? ['identity'] : [] };
       }), ...(ambiguous && input.candidates.some(item => item.entity.name === '黑帽男子')
         ? { status: 'source_insufficient', reason: '袖口银线相同，但原文未确认黑帽男子就是小明。' } : {}) };
       });

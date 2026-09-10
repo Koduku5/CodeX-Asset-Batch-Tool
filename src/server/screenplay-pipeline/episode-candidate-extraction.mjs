@@ -1,7 +1,7 @@
 import { fail } from './contracts.mjs';
 import { episodeExtractionTasks, CURRENT_EPISODE_SCHEMA_VERSION, episodeCandidateContext,
   episodeCandidateOutputSchema } from './episode-candidate-schema.mjs';
-import { readEpisodeCandidateResult, readEpisodeCandidateResults, writeEpisodeCandidateResult } from './episode-candidate-store.mjs';
+import { readEpisodeCandidateResult, readEpisodeCandidateResults, writeEpisodeCandidateResult, validateEpisodeCandidateResult } from './episode-candidate-store.mjs';
 import { runEpisodeCategoryTurn } from './episode-category-turn.mjs';
 import { createEpisodeExtractionState, readEpisodeExtractionState, readEpisodeExtractionStates, transitionEpisodeAggregateState,
   writeEpisodeExtractionState } from './episode-extraction-state.mjs';
@@ -24,8 +24,12 @@ export const extractEpisodeCandidates = async ({
   const episode = document.episodes.find(item => item.episodeIndex === episodeIndex);
   if (!episode) fail('EPISODE_NOT_FOUND', '内部 episodeIndex 不存在于规范化剧本');
   let state = await readState(projectRoot, episodeIndex, document) ?? initialState;
+  if (state && (state.protocolVersion !== 4 || state.schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION)) {
+    fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '当前提取只接受 v13 原生父子会话资料，请重新分析旧资料');
+  }
   const existing = await readResult(projectRoot, episodeIndex, document);
   if (existing) {
+    validateEpisodeCandidateResult(existing, document, episodeIndex);
     if (existing.operationId !== operationId) fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有其他 operation 的候选结果');
     if (state && state.status !== 'succeeded') {
       if (state.operationId !== operationId || state.categories.some(entry => entry.status !== 'succeeded')
@@ -40,8 +44,6 @@ export const extractEpisodeCandidates = async ({
     return existing;
   }
   if (state && state.operationId !== operationId) fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有不同 operation 的候选提取状态');
-  if (state && state.protocolVersion !== 4) fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '旧提取任务不能冒充原生父子会话，请重新分析');
-  if (state && state.schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION) fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '候选字段已更新，旧的未完成检查点保留，请重新分析以使用新规则');
   if (!state) {
     const [priorStates, priorResults] = await Promise.all([
       readEpisodeExtractionStates(projectRoot, document), readEpisodeCandidateResults(projectRoot, document)

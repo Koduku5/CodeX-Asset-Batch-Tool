@@ -60,6 +60,9 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
   let basis = basisFor();
   const stateKey = `${jsonSha256({ protocol: 'retrieval-run-v1', source: invocation.sourceFingerprint, runId: invocation.runFence?.runId ?? null })}-stage`;
   const priorState = await read(stateKey);
+  if (priorState && priorState.protocolVersion !== 3) {
+    stop('MATCHING_STAGE_STATE_INVALID', '消解记录不属于当前开发协议，请使用新的分析运行');
+  }
   const suppliedCandidateHash = jsonSha256(invocation.episodeCandidateResults);
   if (priorState?.revisedCandidateResults && (priorState.candidateBases ?? []).includes(suppliedCandidateHash)) {
     invocation.episodeCandidateResults = structuredClone(priorState.revisedCandidateResults);

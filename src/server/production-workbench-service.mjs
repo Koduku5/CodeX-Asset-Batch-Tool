@@ -17,6 +17,7 @@ import { workbenchEvidence } from './production-workbench-evidence.mjs';
 import { projectWorkbenchReview, unavailableWorkbenchReview } from './production-workbench-review.mjs';
 import { reviewedFormalReference } from './gallery/modern-formal-identity.mjs';
 import { readProductionContentView } from './production-workbench-content.mjs';
+import { requireSeriesRetrievalSnapshot } from './screenplay-pipeline/historical-retrieval.mjs';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const stableEntity = (projectId, key) => `entity-${digest([projectId, key]).slice(0, 32)}`;
@@ -94,7 +95,7 @@ export async function readProductionWorkbenchSource(inputProject, { workspaceRoo
   const savedFrozen = (await readIdentityJson(project.projectRoot, join(matchingRoot, 'series-review-snapshot.json'))).value
     ?? (await readIdentityJson(project.projectRoot, join(matchingRoot, 'series-snapshot.json'))).value;
   const frozen = savedFrozen?.sourceFingerprint === source.document?.sourceFingerprint
-    ? { ...savedFrozen, snapshot: savedFrozen.retrievalSnapshot ?? savedFrozen.snapshot } : null;
+    ? { ...savedFrozen, snapshot: requireSeriesRetrievalSnapshot(savedFrozen) } : null;
   const seasonUsage = (await readIdentityJson(project.projectRoot, join(matchingRoot, 'season-usage.json'))).value;
   const catalog = source.document ? await readNarrativeCatalog(project.projectRoot) : null;
   const projectedAssets = rows.map((asset, index) => {
@@ -112,12 +113,12 @@ export async function readProductionWorkbenchSource(inputProject, { workspaceRoo
     const historical = isReuse && frozen && frozen.sourceFingerprint === source.document?.sourceFingerprint
       ? frozen.snapshot?.visuals.find((item) => item.visualId === identity.visualId
         && item.entityId === identity.entityId && item.version === identity.visualVersion) : null;
+    const defaultAssessment = isReuse ? historical?.defaultAssessment : reviewed?.defaultAssessment;
     const reason = source.reason ?? (!candidateIds.length ? '当前生产条目没有已确认的剧本候选关联。'
       : candidates.length !== candidateIds.length ? '条目的部分来源候选缺失，暂不显示不完整的证据。' : null);
     return { ...baseAsset({ ...asset, draftAssetId: asset.draftAssetId ?? sealed?.draftAssetId }, index), entityId,
       candidateIds, identity: identity ?? null,
-      ...((historical?.defaultAssessment ?? reviewed?.defaultAssessment)
-        ? { defaultAssessment: historical?.defaultAssessment ?? reviewed.defaultAssessment } : {}),
+      ...(defaultAssessment ? { defaultAssessment } : {}),
       ...reviewedFormalReference(identity, frozen?.snapshot),
       candidates: candidates.map((candidate) => ({ candidateId: candidate.candidateId, assetName: candidate.proposedName,
         category: candidate.category, scriptSetting: candidate.scriptSetting,

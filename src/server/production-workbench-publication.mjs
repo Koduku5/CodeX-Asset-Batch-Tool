@@ -135,10 +135,9 @@ export async function publishReviewedProduction({ project, workspace, snapshot, 
       const label = asset.assetName.startsWith(`${asset.entityName}（`) && asset.assetName.endsWith('）')
         ? asset.assetName.slice(asset.entityName.length + 1, -1) : asset.assetName;
       const assessment = asset.defaultAssessment;
-      const marker = assessment ? assessment.status === 'default' ? '是' : assessment.status === 'non_default' ? '否' : ''
-        : typeof asset.identity?.isDefault === 'boolean' ? asset.identity.isDefault ? '是' : '否' : '';
+      const marker = assessment?.status === 'default' ? '是' : assessment?.status === 'non_default' ? '否' : '';
       return [record.assetId, [asset.entityName, label, marker, asset.entityId,
-        assessment?.reason ?? '人工核对的实体与造型归属']];
+        assessment?.reason ?? '尚未确认基础形态']];
     })), snapshots: [], outputIdentities: new Map()
   };
   const stagedWorkbook = join(working, 'reviewed.xlsx');

@@ -76,6 +76,16 @@ test('the retrieval protocol is accepted by the actual structured output boundar
   assertStrictOutputSchema(resolutionOutputSchema(invocationFor([]), []));
 });
 
+test('a prior development protocol cannot be migrated by changing its input basis', async () => {
+  const old = { protocolVersion: 2, basis: 'previous-protocol', wave: 1, contexts: {}, marker: 'unchanged' };
+  await assert.rejects(runParallelAssetMatching({ invocation: invocationFor([candidate('a', '医生')]),
+    readCheckpoint: async () => old,
+    writeCheckpoint: async () => assert.fail('no implicit protocol migration'),
+    runTurn: async () => assert.fail('no replacement execution') }), { code: 'MATCHING_STAGE_STATE_INVALID' });
+  assert.equal(old.protocolVersion, 2);
+  assert.equal(old.marker, 'unchanged');
+});
+
 test('changing model and retrieval inputs cannot replace an unknown physical family request', async () => {
   const records = new Map(), invocation = invocationFor([candidate('a', '医生', '陈医生有旧伤。')]);
   const options = { invocation, readCheckpoint: async key => structuredClone(records.get(key) ?? null),

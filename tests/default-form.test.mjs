@@ -41,7 +41,7 @@ test('default metadata survives immutable draft revisions and a stale revision c
   const second = await store.publish({ sourcePartition, expectedCurrentRef: reference, operationId: 'second', operationHash: 'c'.repeat(64),
     assets, deletedCandidateIds: [], resolvedConflictIds: [] });
   assert.equal((await store.readCurrent()).assets[1].defaultAssessment.source, 'manual');
-  assert.equal((await store.readArchivedRevision(reference)).assets[1].defaultAssessment, undefined);
+  assert.equal((await store.readRevision(reference)).assets[1].defaultAssessment, undefined);
   await assert.rejects(store.publish({ sourcePartition, expectedCurrentRef: reference, operationId: 'stale', operationHash: 'd'.repeat(64),
     assets: first.assets, deletedCandidateIds: [], resolvedConflictIds: [] }));
   assert.equal((await store.readCurrent()).draftHash, second.draftHash);

@@ -6,7 +6,7 @@
 # 冻结候选的旧目录编码 / 新检索编码对照和八组人工原文案例导出
 node tools/screenplay-analysis-report.mjs --output artifacts/architecture-acceptance/offline-new
 
-# 将已有项目的历史回执复制到独立新目录，再只读重放；不调用模型
+# 将已有 v11/v12 原始回执复制到独立新目录，离线核对原文并编译对照；不调用模型
 node tools/replay-screenplay-architecture-baseline.mjs --source-project "D:/path/to/historical-project" --output artifacts/architecture-acceptance/baseline-replay-new
 
 # 一个案例通过后才继续下一个；失败即停止扩展
@@ -24,7 +24,9 @@ node tools/screenplay-analysis-report.mjs --manifest <manifest.json> --sessions 
 
 输出目录必须新建；已有 `manifest.json` 会拒绝覆盖。真实工具建立独立临时 `CODEX_HOME`、工作目录和 App Server 进程，只复制认证文件以便运行，不输出认证内容。完成时删除认证副本并关闭自身 App Server，保留 session 日志和隔离项目供审计或真实定向修订使用。原应用项目和历史资产不写入。
 
-`replay-screenplay-architecture-baseline.mjs` 从 `--source-project` 复制 `cache/screenplay` 和 `.ka/project.json` 到 `--output/project`，使用当前读取器检查候选、已提交分区及完整原文覆盖，并保存 `baseline-replay.json`、`frozen-candidates.json` 和同一批冻结候选的编码字节对照。源项目与副本文件逐一核对 SHA-256；不跟随符号链接，不注册项目，也不写源项目。输出目录必须独立于源项目且不能互为父子目录，已有 `project` 副本会拒绝覆盖。项目 ID 默认取源目录名，需要时追加 `--project-id <原项目ID>`。这种零模型调用重放只证明历史回执可读取及当前输入可编译，历史决策仍使用原协议，不能作为新协议下的语义验收或实测速度结果。
+`replay-screenplay-architecture-baseline.mjs` 从 `--source-project` 复制 `cache/screenplay` 和 `.ka/project.json` 到 `--output/project`，通过工具私有的离线检查直接读取原始候选回执，再检查当前编译结果的完整原文覆盖。它针对既有三集 v11、五集 v12 档案，不依赖当前产品候选读取器支持这些旧协议，也不读取修订指针来替换原始回执。逐集核对四组回执是否齐备、候选数、来源及输入指纹，并按场景边界和 UTF-8 字节逐条核对候选、别称、事实、关系、事件和参与者的原文引用；不补写缺失字段，不迁移协议。保存 `baseline-replay.json`、`frozen-candidates.json` 和同一批冻结候选的编码字节对照；原 schema 标识及哈希原样保留，但不重新验证历史 schema 和历史分区裁决，分区文件仅作为档案列入清单。
+
+源项目与副本文件逐一核对 SHA-256；不跟随符号链接，不注册项目，也不写源项目。输出目录必须独立于源项目且不能互为父子目录，已有 `project` 副本会拒绝覆盖。项目 ID 默认取源目录名，需要时追加 `--project-id <原项目ID>`。这种零模型调用对照只证明原始档案的来源完整性及当前输入可编译，不表示产品运行时兼容旧协议，不能作为新协议下的语义验收或实测速度结果。已有历史报告中的 `currentReaderAcceptsHistoricalReceipts` 保留为当时记录，新报告以 `offlineOriginalReceiptsAndSourcesVerified` 明确本次范围，不回写旧证据。
 
 每轮保留实际输入、原始答卷、持久检查点、模型/推理设置、提示文件指纹、源文件指纹、精确父子身份、语义检查和用量报告。`prepared` 不表示已经派发；没有精确身份不计物理调用。没有 usage 事件表示 unavailable。共享线程按本次拥有的回合做累计差分；原生子日志只有在显式 `subagent_history_start_ordinal` 与父来源一致时才排除复制的父历史。
 

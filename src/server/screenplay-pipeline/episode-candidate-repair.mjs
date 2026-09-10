@@ -31,6 +31,12 @@ const blocked = state => Object.assign(new Error(state.lastFailure?.message ?? '
   outcomeUnknown: state.status === 'reconciling_outcome', retriesExhausted: state.status !== 'reconciling_outcome',
   failureCode: state.lastFailure?.code
 });
+const assertCurrentRepairState = state => {
+  if (state?.schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION
+    || state.categories.some(entry => entry.checkpoint && !entry.checkpoint.schemaId.endsWith(`/v${CURRENT_EPISODE_SCHEMA_VERSION}`))) {
+    fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '局部修订只接受完整 v13 原回执，请重新分析旧资料');
+  }
+};
 
 const canonicalContexts = (sourceContexts, document) => sourceContexts.map(context => {
   if (!context || !Number.isSafeInteger(context.episodeIndex) || !Number.isSafeInteger(context.sceneIndex)
@@ -159,6 +165,7 @@ export async function runEpisodeCandidateRepair({ projectId = null, projectRoot,
     if (jsonSha256(previous) !== request.previousResultHash) fail('EPISODE_REPAIR_SNAPSHOT_CONFLICT', '修订来源候选发生变化');
     const path = statePath(projectRoot, request);
     let pending = await readCandidateRevisionJson(projectRoot, path);
+    if (pending) assertCurrentRepairState(pending.state);
     if (pending && (pending.repairId !== request.repairId || !pending.prompts?.parent
       || pending.prompts.fingerprints.parent !== hashText(pending.prompts.parent)
       || Object.entries(pending.prompts.tasks).some(([category, prompt]) => pending.prompts.fingerprints.tasks[category] !== hashText(prompt))
@@ -173,16 +180,16 @@ export async function runEpisodeCandidateRepair({ projectId = null, projectRoot,
         || state.categories.some(entry => !entry.response?.threadId || !entry.response?.turnId || !entry.response.output)) {
         fail('EPISODE_REPAIR_RECEIPTS_REQUIRED', '局部修订需要完整原四组回执与父复核记录');
       }
+      assertCurrentRepairState(state);
       if (state.semanticReworkRounds >= 2) throw Object.assign(new Error('该集已用完两轮语义返工，局部修订不能清零额度'), {
         code: 'EPISODE_SEMANTIC_REWORK_EXHAUSTED', retriesExhausted: true, outcomeUnknown: false
       });
-      const resume = state.schemaVersion === CURRENT_EPISODE_SCHEMA_VERSION && state.session.answerTransportVersion === 1
+      const resume = state.session.answerTransportVersion === 1
         && jsonSha256(state.session.ruleFingerprints) === jsonSha256(prompts.fingerprints);
       const previousSession = structuredClone(state.session);
       if (!resume) state.session = { parentThreadId: null, turns: [], children: [],
         derivedFrom: { parentThreadId: previousSession.parentThreadId, repairId: request.repairId } };
       state.repairId = request.repairId;
-      state.schemaVersion = CURRENT_EPISODE_SCHEMA_VERSION;
       state.semanticReworkRounds += 1;
       state.reviewPending = true;
       state.lastFailure = null;
@@ -210,7 +217,7 @@ export async function runEpisodeCandidateRepair({ projectId = null, projectRoot,
         return structuredClone(pending.state);
       },
       writeResult: async (_, result) => {
-        pending.result = validateEpisodeCandidateResult(result, document, request.episodeIndex, { allowMixedVersions: true });
+        pending.result = validateEpisodeCandidateResult(result, document, request.episodeIndex);
         await writeCandidateRevisionJson(projectRoot, path, pending);
         return structuredClone(pending.result);
       }

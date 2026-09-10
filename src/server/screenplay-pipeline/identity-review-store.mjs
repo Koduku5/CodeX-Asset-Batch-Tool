@@ -373,8 +373,4 @@ export class IdentityReviewDraftStore {
     });
   }
 
-  async readArchivedRevision(reference) {
-    const validated = validateReference(reference);
-    return this.#readRevision(validated.revisionId, validated);
-  }
 }

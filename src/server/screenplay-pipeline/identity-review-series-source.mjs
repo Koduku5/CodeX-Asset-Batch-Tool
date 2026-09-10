@@ -2,7 +2,7 @@ import { dirname, join } from 'node:path';
 import { screenplayPipelinePaths, fail } from './contracts.mjs';
 import { readBoundedImmutableJson } from './immutable-json-store-support.mjs';
 import { assertSafeTargetChain } from '../software-workspace/path-safety.mjs';
-import { projectHistoricalSnapshot } from './historical-retrieval.mjs';
+import { requireSeriesRetrievalSnapshot } from './historical-retrieval.mjs';
 
 export async function readReviewSeriesSource(projectRoot, document) {
   const root = join(dirname(screenplayPipelinePaths(projectRoot).formalAssets), 'asset-matching');
@@ -12,7 +12,7 @@ export async function readReviewSeriesSource(projectRoot, document) {
     try {
       const value = await readBoundedImmutableJson(path, { errorCode: 'SERIES_SNAPSHOT_INVALID', label: '审核系列来源' });
       if (value.sourceFingerprint !== document.sourceFingerprint) fail('SERIES_SNAPSHOT_INVALID', '系列来源与当前剧本版本不一致');
-      return value.retrievalSnapshot ?? (value.settings?.enabled ? projectHistoricalSnapshot(value.snapshot, value.settings) : value.snapshot);
+      return requireSeriesRetrievalSnapshot(value);
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   return null;

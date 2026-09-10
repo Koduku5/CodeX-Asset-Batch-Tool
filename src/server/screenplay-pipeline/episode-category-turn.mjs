@@ -46,6 +46,7 @@ const canonicalOccurrenceFact = (fact, episode, normalizedText) => {
 export const canonicalCandidates = ({ output, category, episode, document }) => {
   const grouped = new Map();
   const rawCandidates = output.entities ? output.entities.flatMap((entity, index) => {
+    if (!Array.isArray(entity.retrievalHints)) fail('EPISODE_AGENT_OUTPUT_INVALID', '当前候选实体必须提供 retrievalHints 数组');
     const assetCategory = entity.category ?? category;
     const locate = (quote) => locateKeyEvidence({ quote, episode, document });
     const identity = {
@@ -54,10 +55,10 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
       ...(entity.subjectKind && assetCategory === 'extras' ? { subjectKind: entity.subjectKind } : {}),
       aliases: entity.aliases.map((alias) => ({ name: alias.name.trim(), evidence: alias.evidence.map(locate) })),
       ...canonicalPersonFacts({ entity, index, entities: output.entities, episodeIndex: episode.episodeIndex, locate }),
-      ...(Object.hasOwn(entity, 'retrievalHints') ? { retrievalHints: entity.retrievalHints.map(hint => ({
+      retrievalHints: entity.retrievalHints.map(hint => ({
         searchPhrases: [...new Set(hint.searchPhrases.map(phrase => phrase.trim()))],
         qualification: hint.qualification.trim(), evidence: hint.evidence.map(locate)
-      })) } : {}),
+      })),
       evidence: entity.evidence.map(locate)
     };
     return entity.visualForms.map((visual) => ({

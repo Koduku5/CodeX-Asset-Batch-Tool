@@ -5,7 +5,7 @@ import { assertSafeTargetChain } from '../software-workspace/path-safety.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
-import { jsonSha256 } from './episode-candidate-schema.mjs';
+import { jsonSha256, CURRENT_EPISODE_SCHEMA_VERSION } from './episode-candidate-schema.mjs';
 import { readOriginalEpisodeCandidateResult, validateEpisodeCandidateResult } from './episode-candidate-store.mjs';
 import { validateEpisodeExtractionState } from './episode-extraction-state.mjs';
 import { buildEpisodeRepairSourceBindings, validateEpisodeRepairSourceDispositions } from './episode-repair-sources.mjs';
@@ -54,6 +54,7 @@ export async function readEpisodeCandidateRevision(projectRoot, episodeIndex, do
     || record.episodeIndex !== episodeIndex || record.protocolVersion !== 1
     || record.resultSha256 !== jsonSha256(record.result)
     || !record.lineageByCandidateId || !record.replacements || !record.state || !record.request
+    || record.state.schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION
     || expectedRecordHash !== null && jsonSha256(record) !== expectedRecordHash) {
     fail('EPISODE_CANDIDATE_REVISION_INVALID', '候选修订缺少完整原答卷、来源或血缘');
   }
@@ -100,7 +101,7 @@ export async function readEpisodeCandidateRevision(projectRoot, episodeIndex, do
     !== jsonSha256(record.result.candidates.map(stripRevision))) {
     fail('EPISODE_CANDIDATE_REVISION_INVALID', '候选快照必须来自已验收分工回执');
   }
-  validateEpisodeCandidateResult(record.result, document, episodeIndex, { allowMixedVersions: true });
+  validateEpisodeCandidateResult(record.result, document, episodeIndex);
   const ids = record.result.candidates.map(candidate => candidate.candidateId);
   if (ids.some(id => !Array.isArray(record.lineageByCandidateId[id]) || !record.lineageByCandidateId[id].length
     || record.lineageByCandidateId[id].some(origin => typeof origin !== 'string' || !origin))) {

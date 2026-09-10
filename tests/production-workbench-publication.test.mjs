@@ -35,13 +35,13 @@ async function fixture(t) {
   return { ...f, read, makeOperations, storage: currentScreenplayStoragePaths(projectOwnerPath(f.project.projectRoot, 'screenplay')) };
 }
 
-test('workbook publication preserves agent/manual default assessments and manual clearing before legacy fallback', async t => {
+test('workbook publication uses current default assessments and never revives an absent or cleared choice', async t => {
   const f = await fixture(t), snapshot = await f.read();
   const cases = [
     ...['agent', 'manual'].flatMap(source => [['default', '是'], ['non_default', '否'], ['undetermined', '']]
       .map(([status, marker]) => ({ assessment: { status, source, reason: `${source}:${status}`, evidenceIds: [] },
         legacy: status !== 'default', marker, reason: `${source}:${status}` }))),
-    ...[[true, '是'], [false, '否'], [undefined, '']].map(([legacy, marker]) => ({ legacy, marker, reason: '人工核对的实体与造型归属' }))
+    { legacy: true, marker: '', reason: '尚未确认基础形态' }
   ];
   for (const item of cases) {
     const input = structuredClone(snapshot), asset = input.assets.find(asset => !asset.isReuse);
