@@ -18,6 +18,7 @@ import {
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 import { validStoredPersonFacts } from './person-facts.mjs';
 import { readEpisodeCandidateRevision } from './episode-candidate-revisions.mjs';
+import { sourceSpanText as sourceSlice } from './source-span-text.mjs';
 
 const resultPath = (projectRoot, episodeIndex) => join(
   screenplayPipelinePaths(projectRoot).coreferenceCandidates,
@@ -29,9 +30,6 @@ const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.
 const validSpan = (value) => exactKeys(value, ['endByte', 'startByte'])
   && Number.isSafeInteger(value.startByte) && Number.isSafeInteger(value.endByte)
   && value.startByte >= 0 && value.endByte > value.startByte;
-const sourceSlice = (text, span) => new TextDecoder('utf-8', { fatal: true })
-  .decode(Buffer.from(text, 'utf8').subarray(span.startByte, span.endByte));
-
 const occurrenceFactMatchesDocument = (value, episode, normalizedText) => {
   if (!exactKeys(value, ['sceneIndex', 'sourceSpan', 'text'])
     || !Number.isSafeInteger(value.sceneIndex) || value.sceneIndex < 1

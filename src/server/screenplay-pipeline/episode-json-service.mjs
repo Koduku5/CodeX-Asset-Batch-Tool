@@ -10,11 +10,7 @@ import {
   moveDirectoryNoReplace
 } from '../../../engine/scripts/lib/exact-namespace.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
-
-const sourceSlice = (normalizedText, { startByte, endByte }) => (
-  new TextDecoder('utf-8', { fatal: true })
-    .decode(Buffer.from(normalizedText, 'utf8').subarray(startByte, endByte))
-);
+import { sourceSpanText as sourceSlice } from './source-span-text.mjs';
 
 const pathInside = (root, target, { allowRoot = false } = {}) => {
   const offset = relative(root, target);

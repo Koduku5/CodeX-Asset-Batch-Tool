@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { sourceSpanText } from './source-span-text.mjs';
 import { narrativeEventOutputSchema } from './narrative-assessment.mjs';
 import { episodeNarrativeOutputSchema } from './episode-narrative.mjs';
 import { personFactsSchema } from './person-facts.mjs';
@@ -147,12 +148,7 @@ export const jsonSha256 = (value) => createHash('sha256')
 
 export const episodeCandidateContext = ({ episode, normalizedText }) => Object.freeze({
   ...structuredClone(episode),
-  text: new TextDecoder('utf-8', { fatal: true }).decode(
-    Buffer.from(normalizedText, 'utf8').subarray(
-      episode.sourceSpan.startByte,
-      episode.sourceSpan.endByte
-    )
-  )
+  text: sourceSpanText(normalizedText, episode.sourceSpan)
 });
 
 export const episodeCandidateInputFingerprint = ({
