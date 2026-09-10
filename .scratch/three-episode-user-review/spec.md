@@ -1,5 +1,7 @@
 # 剧本资产分析、证据阅读与制作说明修复规格
 
+2026-09-10 增量：原12票已完成并在06252d9干净发行。用户批准长剧本本地检索、跨季补证/默认贯通、候选局部修订与低成本分层验收，见 [增量规格](../long-script-recall-optimization/spec.md) 和 ADR0009。下文全目录覆盖及固定长规模重跑的历史约定按新决定修订，其余确认需求保留。
+
 Status: ready-for-agent
 
 Type: specification

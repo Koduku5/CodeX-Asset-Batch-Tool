@@ -1,5 +1,7 @@
 # 剧本资产分析：保持需求的规模调整方案
 
+2026-09-10 状态修订：本文原架构已完成原12票，真实证据及边界见 screenplay-analysis-repair/release-acceptance-current.md。用户已批准 [后续增量](../long-script-recall-optimization/spec.md)；每页全目录由ADR0009本地检索覆盖替代，长篇全轮不再作为每轮固定验收。以下日期和“尚未实施”描述保留为原设计历史。
+
 2026-09-09。状态：研究与设计完成，实施及真实 APP 验收尚未完成。
 
 最新执行授权：用户已要求把架构修改纳入 ticket 并开始实施，同时将业务分析推理强度改为 `low`。当前 APP 已保存 `gpt-6-astra / low / N=6`；下文实测数字仍为历史 xhigh，不能拿来宣称同条件架构提速。实施进度见 [任务进度](../screenplay-analysis-repair/progress.md)。
