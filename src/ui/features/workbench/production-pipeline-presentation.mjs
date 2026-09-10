@@ -81,7 +81,7 @@ export function analysisCurrentBatch(status) {
       if (last && index === last[1] + 1) last[1] = index;
       else ranges.push([index, index]);
     }
-    label = `正在提取${ranges.map(([first, last]) => `第 ${first} 至第 ${last} 集`).join('、')}候选`;
+    label = `正在提取候选：${ranges.map(([first, last]) => first === last ? `${first}` : `${first}-${last}`).join('，')}集`;
   } else if (calls.some((call) => call.kind === 'merge')) {
     label = status.analysisProgress?.phase === 'importance' ? '评估重要性中' : '正在消解';
   }

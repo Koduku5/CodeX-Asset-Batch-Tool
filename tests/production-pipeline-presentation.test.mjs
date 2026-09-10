@@ -87,7 +87,7 @@ test('active screenplay analysis owns the monitor title even when an older revie
   const status = { run: { lifecycle: 'running', activeCalls: [
     { kind: 'episode', key: '2' }, { kind: 'episode', key: '3' }
   ] }, episodes: [{ episodeIndex: 1 }, { episodeIndex: 2 }, { episodeIndex: 3 }, { episodeIndex: 4 }] };
-  assert.equal(presentation.analysisCurrentBatch(status).label, '正在提取第 2 至第 3 集候选');
+  assert.equal(presentation.analysisCurrentBatch(status).label, '正在提取候选：2-3集');
   assert.equal(presentation.productionCurrentBatch(old).state, 'complete');
   status.run.activeCalls = [{ kind: 'merge', key: 'block-001' }];
   assert.equal(presentation.analysisCurrentBatch(status).label, '正在消解');
