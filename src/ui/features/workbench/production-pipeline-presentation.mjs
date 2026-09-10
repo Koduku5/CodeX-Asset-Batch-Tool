@@ -1,4 +1,5 @@
 import { PIPELINE_STAGE_DESCRIPTOR_BY_ID } from '../../../shared/pipeline-stage-descriptors.mjs';
+import { extractionRequiresReanalysis } from './screenplay-task-control.mjs';
 
 const contentState = (state) => state === 'ready' ? 'complete'
   : state === 'generating' ? 'active' : ['failed', 'stale'].includes(state) ? 'warning' : 'waiting';
@@ -56,11 +57,16 @@ export function analysisCurrentBatch(status) {
   const base = { completed: 0, failed: 0, progress: { mode: 'none' }, message: '' };
   if (run.lifecycle === 'cancelled') return { ...base, source: 'screenplay-analysis', phase: run.cancellationPending ? 'preparing' : 'cancelled', state: run.cancellationPending ? 'running' : 'cancelled',
     label: run.cancellationPending ? '正在取消分析' : '分析已取消', statusLabel: run.cancellationPending ? '核对终态中' : '已取消' };
-  const failure = status.episodeExtractions?.find((item) => item.status === 'waiting_user_disposition')
-    ?? status.mergeBlocks?.find((item) => item.status === 'blocked');
-  if (failure) return { ...base, source: 'screenplay-analysis', phase: 'attention-required', state: 'failed', failed: 1,
-    label: '分析失败，等待处理', statusLabel: '待重试',
-    message: String(failure.lastFailure?.message ?? failure.lastErrorMessage ?? failure.lastErrorCode ?? '请继续重试或取消当前任务。') };
+  const failures = [...(status.episodeExtractions ?? []).filter(item => item.status === 'waiting_user_disposition'),
+    ...(status.mergeBlocks ?? []).filter(item => item.status === 'blocked')];
+  if (failures.length) {
+    const exhausted = extractionRequiresReanalysis(status.episodeExtractions);
+    const reasons = failures.map(failure => `${Number.isSafeInteger(failure.episodeIndex) ? `第 ${failure.episodeIndex} 集：` : ''}${String(
+      failure.lastFailure?.message ?? failure.lastErrorMessage ?? failure.lastErrorCode ?? '请继续重试或取消当前任务。')}`);
+    if (exhausted) reasons.push('语义返工已达两轮上限，继续任务不能增加额度。请修正规则后在新项目重新分析；当前结果与原始回执保留。');
+    return { ...base, source: 'screenplay-analysis', phase: 'attention-required', state: 'failed', failed: failures.length,
+      label: '分析失败，等待处理', statusLabel: exhausted ? '返工已达上限' : '待重试', message: reasons.join('\n') };
+  }
   if (['paused', 'pausing'].includes(run.lifecycle)) return { ...base, source: 'screenplay-analysis',
     phase: run.lifecycle, state: 'paused', label: run.lifecycle === 'pausing' ? '分析正在暂停' : '分析已暂停',
     statusLabel: run.lifecycle === 'pausing' ? '暂停中' : '已暂停' };

@@ -8,6 +8,7 @@ import {
   records,
 } from "@/features/workbench/screenplay-pipeline-model"
 import { PIPELINE_STAGE_DESCRIPTOR_BY_ID } from "@/../shared/pipeline-stage-descriptors.mjs"
+import { extractionRequiresReanalysis } from "./screenplay-task-control.mjs"
 
 export function useScreenplayPipelineActions(controller: ScreenplayPipelineController) {
   const {
@@ -173,6 +174,10 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     if (completionRecoveryRequired) return recover()
     if (readyForWorkbench()) return stopAtWorkbench()
     const failedExtractions = records(status?.episodeExtractions).filter(entry => entry.status === "waiting_user_disposition")
+    if (extractionRequiresReanalysis(failedExtractions)) {
+      notify("语义返工已达两轮上限，继续任务不能增加额度。请修正规则后在新项目重新分析；当前结果与回执保留。", "warning")
+      return
+    }
     if (failedExtractions.length > 0) {
       const request = selectionRequest()
       setScheduling(true)

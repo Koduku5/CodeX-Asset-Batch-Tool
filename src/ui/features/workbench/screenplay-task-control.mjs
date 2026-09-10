@@ -1,8 +1,12 @@
 const records = (value) => Array.isArray(value) ? value : [];
 
+export const extractionRequiresReanalysis = (episodes) => records(episodes).some(episode =>
+  episode.status === 'waiting_user_disposition' && episode.lastFailure?.code === 'EPISODE_SEMANTIC_REWORK_EXHAUSTED');
+
 /**
  * @param {{
  *   run?: Record<string, unknown> | null,
+ *   episodeExtractions?: Record<string, unknown>[],
  *   scheduling?: boolean,
  *   deliveryBusy?: boolean,
  *   loading?: boolean,
@@ -15,6 +19,7 @@ const records = (value) => Array.isArray(value) ? value : [];
  */
 export const deriveScreenplayTaskControl = ({
   run = null,
+  episodeExtractions = [],
   scheduling = false,
   deliveryBusy = false,
   loading = false,
@@ -37,7 +42,7 @@ export const deriveScreenplayTaskControl = ({
     busy,
     canCancel: Boolean(run) && !terminal && !recoveryRequired,
     canPause: Boolean(run) && lifecycle === 'running' && running && !recoveryRequired,
-    canStart: recoveryRequired ? !deliveryBusy : !terminal && !running,
+    canStart: recoveryRequired ? !deliveryBusy : !terminal && !running && !extractionRequiresReanalysis(episodeExtractions),
     intent: recoveryRequired
       ? 'recover'
       : Boolean(run) || lifecycle === 'paused' || hasReview || completedEpisodes > 0

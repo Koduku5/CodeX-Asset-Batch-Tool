@@ -238,6 +238,7 @@ export function useScreenplayPipelineController({
   const deliveryBusy = stageBusy !== null
   const taskControl = React.useMemo(() => deriveScreenplayTaskControl({
     run: productionPublication && !analysisOwnsControls ? null : run,
+    episodeExtractions: extractions,
     scheduling: productionPublication && !analysisOwnsControls ? productionPublication.state === "publishing" : scheduling || schedulerActive || schedulerQueued,
     deliveryBusy,
     loading,
@@ -247,7 +248,7 @@ export function useScreenplayPipelineController({
     hasReview: Boolean(review) || Boolean(productionPublication),
     completedEpisodes,
   }) as ScreenplayPipelineTaskControl, [
-    completedEpisodes, completionRecoveryRequired, deliveryBusy, deliveryFinished,
+    completedEpisodes, completionRecoveryRequired, deliveryBusy, deliveryFinished, extractions,
     loading, review, reviewBusy, run, schedulerActive, schedulerQueued, scheduling, productionPublication, analysisOwnsControls,
   ])
 
