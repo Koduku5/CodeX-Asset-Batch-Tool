@@ -26,7 +26,7 @@ test('recovery of an unobserved native dispatch retains unknown outcome without 
     startTurn: async () => { starts++; assert.fail('cannot replace an unknown turn'); } };
   const ports = createScreenplayCodexTurnPorts({ workingDirectory: process.cwd(), withAppServerClient: op => op(client) });
   await assert.rejects(ports.runEpisodeSession({ projectId: 'p', reconcile: true,
-    session: { parentThreadId: 'parent', answerTransportVersion: 2, pendingDispatch: true, turns: [], children: [] },
+    session: { parentThreadId: 'parent', answerTransportVersion: 3, pendingDispatch: true, turns: [], children: [] },
     tasks: [{ category: 'people', prompt: 'rules', outputSchema: { type: 'object', properties: {}, required: [] } }],
     prompt: 'parent', recordSession: async () => {}, recordInvocationIdentity: async () => {} }),
   { code: 'EPISODE_SESSION_OUTCOME_UNKNOWN', outcomeUnknown: true });
@@ -69,7 +69,7 @@ test('native children submit short evidence tables while the episode host receiv
     episode: {}, tasks, prompt: 'parent rules', recordSession: async () => {}, recordInvocationIdentity: async () => {},
     onChildResult: async item => { assert.equal(item.error, undefined); captured.push(item); } });
   assert.ok(observedPayload.tasks.every(task => task.outputSchema.required.includes('quoteTable')));
-  assert.equal(response.session.answerTransportVersion, 2);
+  assert.equal(response.session.answerTransportVersion, 3);
   assert.equal(response.results.length, 4);
   assert.ok(response.results.every(item => JSON.stringify(item.output) === JSON.stringify(raw.get(item.category))));
   assert.ok(captured.some(item => item.category === 'people'));
