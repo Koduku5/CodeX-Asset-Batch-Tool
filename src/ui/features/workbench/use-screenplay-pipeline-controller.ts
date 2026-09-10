@@ -192,8 +192,18 @@ export function useScreenplayPipelineController({
     const serverWorkActive = status?.schedulerActive === true || status?.schedulerQueued === true
       || records(record(status?.run)?.activeCalls).length > 0
     if (!projectId || (!scheduling && !serverWorkActive)) return
-    const timer = window.setInterval(() => void refreshStatus(true), 1500)
-    return () => window.clearInterval(timer)
+    let stopped = false
+    // Starting another read before this one completes invalidates its revision.
+    // Slow reads must still reach the UI instead of being superseded forever.
+    const poll = async () => {
+      await refreshStatus(true)
+      if (!stopped) timer = window.setTimeout(() => void poll(), 1500)
+    }
+    let timer = window.setTimeout(() => void poll(), 1500)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+    }
   }, [projectId, refreshStatus, scheduling, status])
 
   React.useEffect(() => {
