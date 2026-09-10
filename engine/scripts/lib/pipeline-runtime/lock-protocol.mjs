@@ -23,6 +23,7 @@ const currentProcessStartTime = new Date(Date.now() - process.uptime() * 1000).t
 const currentHost = os.hostname();
 const MUTATION_GUARD_WAIT_MS = 10;
 const MUTATION_GUARD_TIMEOUT_MS = 5000;
+const MUTATION_TAILS = new Map();
 const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
 
 const samePath = (left, right) => (
@@ -335,11 +336,15 @@ const releasePipelineLockUncoordinated = async (lockPath, expected, options = {}
   await fs.unlink(lockPath);
 };
 
-const acquireMutationGuard = async (lockPath) => {
+const mutationGuardPath = (lockPath) => {
   const layout = lockLayout(lockPath);
-  const guardPath = layout.known
+  return layout.known
     ? layout.storage.mutationLock
     : path.join(path.dirname(lockPath), ".pipeline.mutation.lock");
+};
+
+const acquireMutationGuard = async (lockPath) => {
+  const guardPath = mutationGuardPath(lockPath);
   const deadline = Date.now() + MUTATION_GUARD_TIMEOUT_MS;
   let lastError;
   while (Date.now() <= deadline) {
@@ -365,11 +370,26 @@ const acquireMutationGuard = async (lockPath) => {
 };
 
 const withLockMutation = async (lockPath, operation) => {
-  const guard = await acquireMutationGuard(lockPath);
+  // Publications and releases in this process share the same guard. Queue
+  // them before its cross-process timeout starts so local contention cannot
+  // exhaust a release and leave its still-live target owner stranded.
+  const resolvedGuard = path.resolve(mutationGuardPath(lockPath));
+  const key = process.platform === "win32" ? resolvedGuard.toLocaleLowerCase() : resolvedGuard;
+  const previous = MUTATION_TAILS.get(key);
+  let releaseLocal;
+  const current = new Promise((resolve) => { releaseLocal = resolve; });
+  MUTATION_TAILS.set(key, current);
   try {
-    return await operation();
+    if (previous) await previous;
+    const guard = await acquireMutationGuard(lockPath);
+    try {
+      return await operation();
+    } finally {
+      await releasePipelineLockUncoordinated(guard.guardPath, { token: guard.lock.token });
+    }
   } finally {
-    await releasePipelineLockUncoordinated(guard.guardPath, { token: guard.lock.token });
+    releaseLocal();
+    if (MUTATION_TAILS.get(key) === current) MUTATION_TAILS.delete(key);
   }
 };
 
