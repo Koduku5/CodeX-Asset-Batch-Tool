@@ -19,6 +19,7 @@ const GUARD_RELEASE_PENDING = "PIPELINE_TRANSACTION_GUARD_RELEASE_PENDING";
 const LOCK_MUTATION_GUARD_NAME = ".pipeline.mutation.lock";
 
 const pendingGuardReleases = new Map();
+const transactionTails = new Map();
 let transactionGuardRelease = releasePipelineLock;
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -221,7 +222,7 @@ const acquireTransactionGuard = async (cacheRoot, { onBusy = null } = {}) => {
   throw lastError ?? new Error("Pipeline transaction guard acquisition timed out");
 };
 
-export const withPipelineTransactionGuard = async (
+const withTransactionGuardUnqueued = async (
   cacheRoot,
   operation,
   {
@@ -254,4 +255,27 @@ export const withPipelineTransactionGuard = async (
   const evidence = retainPendingGuardRelease(guard, outcome);
   if (!suppressReleaseErrorAfterSuccess) throw makePendingReleaseError(evidence);
   return result;
+};
+
+export const withPipelineTransactionGuard = async (cacheRoot, operation, options = {}) => {
+  // Queue whole local transactions before attempting the cross-process guard.
+  // Retrying that guard for every local reader starves owners and consumes
+  // their callers' deadlines even though all work belongs to this process.
+  const key = guardKey(screenplayStoragePaths(cacheRoot).transactionGuard);
+  const previous = transactionTails.get(key);
+  let release;
+  const current = new Promise(resolve => { release = resolve; });
+  transactionTails.set(key, current);
+  try {
+    if (previous) {
+      // Keep the existing waiting notification, once, without filesystem retries.
+      if (options.onBusy) await options.onBusy(await readJson(screenplayStoragePaths(cacheRoot).transactionGuard));
+      await previous;
+    }
+    return await withTransactionGuardUnqueued(cacheRoot, operation, options);
+  } finally {
+    if (previous) await previous;
+    release();
+    if (transactionTails.get(key) === current) transactionTails.delete(key);
+  }
 };
