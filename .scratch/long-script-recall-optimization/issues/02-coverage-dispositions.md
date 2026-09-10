@@ -1,6 +1,6 @@
 # 覆盖未决与完成条件
 
-Status: ready-for-agent
+Status: done
 Blocked by: none（规格已确认；可与01并行）
 
 ## 工作内容
@@ -14,3 +14,5 @@ Blocked by: none（规格已确认；可与01并行）
 ## Comments
 
 2026-09-10 用户批准完整实施计划；原12票不重开，保留历史正式资料。
+
+2026-09-10 逐线索disposition及引用关系已贯通答卷、检查点与工作台；普通new/no_association不能抹除明确来源不足，事件页不能产生无对象范围的未决。必要比较、未完成返工与未知执行仍阻止下游。最终当前合同40项定向消解检查通过，真实来源不足组保留具体pending，隔离UI能显示双方与理由。详见 [验收报告](../acceptance-report.md)。

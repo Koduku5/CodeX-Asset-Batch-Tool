@@ -1,6 +1,6 @@
 # 跨季资料与默认形态
 
-Status: ready-for-agent
+Status: done
 Blocked by: none（与03共享锁定接口；最终接入依赖02）
 
 ## 工作内容
@@ -14,3 +14,9 @@ Blocked by: none（与03共享锁定接口；最终接入依赖02）
 ## Comments
 
 2026-09-10 用户批准完整实施计划；原12票不重开，保留历史正式资料。
+
+2026-09-10 已完成同系列前季冻结投影、按各自来源季过滤事实与别称、原采用 seal/draft/partition 的懒取证、来源不可用结构化返回及事实/关系引用闭包；历史 CURRENT 损坏不会迫使已确认来源改读新草稿。现代 defaultAssessment 沿 operation→partition→review→seal→library/gallery 保留，草稿默认修正支持清空、CAS及撤销，仅操作本季可编辑新造型。独立测试覆盖退役/未来季排除、已采用人工资料与选图保留、默认未决及精确源 seal 恢复；实际隔离 UI 10 项、公开 HTTP 8 项通过，历史 library.json 前后逐字节一致。来源与界面证据见 [隔离应用验收](../../../artifacts/architecture-acceptance/ui/acceptance.md)。
+
+2026-09-10 全套后定向修复：首次只读工作台从 partition 展示时曾漏传 defaultAssessment，而开始审核会正确复制，导致未编辑比较资产前后投影不一致；已补同一字段投影，保留原实体/形态/生产定义不可变及原子撤销的完整断言，并增加审核前可见未决默认的断言。另两项证据用途测试仅补 v13 必填 retrievalHints 空数组，既有视觉原文与虚构外观拒收断言未减弱。原全套3失败保留，修复后对应两文件5项定向通过，不能把原全套结果改写为全绿。
+
+2026-09-10 最新用户决定“开发阶段不需要兼容”覆盖本票前述兼容实现记录。已删除旧 seal/draft/partition 自动 hydration 及专用读取方法；当前冻结系列必须已有检索投影，未注明来源季的事实/别称排除并记录缺口。仍按需读取明确绑定的历史归档原文。默认仅以 defaultAssessment 为权威，旧 isDefault 不作回退，实际 Excel 默认列与理由已贯通。最终当前格式19项历史/默认测试及034a3de只读验收13项通过；两次真实HTTP确认/发布17项的原始证据另存，不声称再次执行确认。
