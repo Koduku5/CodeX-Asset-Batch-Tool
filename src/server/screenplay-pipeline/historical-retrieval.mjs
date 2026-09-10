@@ -42,23 +42,38 @@ export function projectHistoricalSnapshot(snapshot, settings, { projectId = null
   const seasonsBySource = sourceSeasons(snapshot);
   const before = season => Number.isSafeInteger(season) && season > 0 && season < normalized.seasonNumber;
   const evidence = Object.fromEntries(Object.entries(snapshot.evidence ?? {}).filter(([, quote]) => before(seasonsBySource.get(quote.sourceFingerprint))));
-  const allowedFact = fact => typeof fact === 'string' || (!fact.scope || before(fact.scope.seasonNumber))
-    && (fact.evidenceIds?.length ? fact.evidenceIds.some(id => evidence[id]) : !fact.scope || before(fact.scope.seasonNumber));
-  const factProjection = fact => typeof fact === 'string' ? fact : { ...fact,
-    ...(fact.evidenceIds ? { evidenceIds: fact.evidenceIds.filter(id => evidence[id]) } : {}) };
+  const hasSourceSeason = fact => fact && typeof fact === 'object'
+    && Number.isSafeInteger(fact.scope?.seasonNumber) && fact.scope.seasonNumber > 0;
+  const allowedFact = fact => hasSourceSeason(fact) && before(fact.scope.seasonNumber)
+    && (!fact.evidenceIds?.length || fact.evidenceIds.some(id => evidence[id]));
+  const factProjection = fact => ({ ...fact,
+    ...(fact.evidenceIds ? { evidenceIds: fact.evidenceIds.filter(id => evidence[id]) } : {}) });
   const visuals = (snapshot.visuals ?? []).filter(visual => before(originSeason(snapshot, visual))
     && visual.sourceProjectId !== projectId).map(visual => ({ ...visual,
       sourceSeasonNumber: originSeason(snapshot, visual), evidenceIds: (visual.evidenceIds ?? []).filter(id => evidence[id]) }));
   const ids = new Set(visuals.map(visual => visual.entityId));
-  const entities = (snapshot.entities ?? []).filter(entity => ids.has(entity.entityId)).map(entity => ({ ...entity,
-    aliases: (entity.aliases ?? []).filter(allowedFact).map(factProjection),
-    evidenceIds: (entity.evidenceIds ?? []).filter(id => evidence[id]),
-    evidenceScopes: (entity.evidenceScopes ?? []).filter(allowedFact).map(factProjection),
-    factProjectionScopes: (entity.factProjectionScopes ?? []).filter(allowedFact),
-    ...(entity.identityFacts ? { identityFacts: entity.identityFacts.filter(allowedFact).map(factProjection) } : {}),
-    ...(entity.relationships ? { relationships: entity.relationships.filter(allowedFact).map(factProjection) } : {}) }));
+  const retrievalUnavailable = structuredClone(snapshot.retrievalUnavailable ?? []);
+  const entities = (snapshot.entities ?? []).filter(entity => ids.has(entity.entityId)).map(entity => {
+    let needsSourceProjection = false;
+    for (const field of ['aliases', 'identityFacts', 'relationships', 'evidenceScopes']) for (const fact of entity[field] ?? []) {
+      if (hasSourceSeason(fact)) continue;
+      needsSourceProjection = true;
+      const missing = { entityId: entity.entityId, field, factHash: jsonSha256(fact), code: 'HISTORICAL_FACT_SCOPE_UNAVAILABLE' };
+      if (!retrievalUnavailable.some(previous => jsonSha256(previous) === jsonSha256(missing))) retrievalUnavailable.push(missing);
+    }
+    return { ...entity, aliases: (entity.aliases ?? []).filter(allowedFact).map(factProjection),
+      evidenceIds: (entity.evidenceIds ?? []).filter(id => evidence[id]),
+      evidenceScopes: (entity.evidenceScopes ?? []).filter(allowedFact).map(factProjection),
+      // Old generic markers do not prove that unscoped aliases/facts were
+      // projected. Revisit only allowed prior seals; never infer their season
+      // from the entity's oldest visual. The authority snapshot is untouched.
+      factProjectionScopes: needsSourceProjection ? [] : (entity.factProjectionScopes ?? []).filter(allowedFact),
+      ...(entity.identityFacts ? { identityFacts: entity.identityFacts.filter(allowedFact).map(factProjection) } : {}),
+      ...(entity.relationships ? { relationships: entity.relationships.filter(allowedFact).map(factProjection) } : {}) };
+  });
   const included = new Set(historicalEvidenceIds(entities, visuals));
   return { ...snapshot, entities, visuals,
+    ...(retrievalUnavailable.length ? { retrievalUnavailable } : {}),
     seasons: (snapshot.seasons ?? []).filter(season => before(season.seasonNumber) && season.projectId !== projectId),
     evidence: Object.fromEntries(Object.entries(evidence).filter(([id]) => included.has(id))),
     retrievalScope: { seasonNumber: normalized.seasonNumber, projectId, authorityHash: jsonSha256(snapshot) } };
@@ -112,8 +127,12 @@ export async function hydrateHistoricalFacts({ workspace, snapshot, entityIds = 
         return { entity, members };
       });
       for (const { entity, members } of assignments) {
-        for (const field of ['identityFacts', 'relationships']) {
-          const facts = members.flatMap(member => packed.candidates.find(row => row.candidateId === member.candidateId)?.entity[field] ?? [])
+        for (const field of ['aliases', 'identityFacts', 'relationships']) {
+          const facts = members.flatMap(member => {
+            const source = packed.candidates.find(row => row.candidateId === member.candidateId)?.entity;
+            return [...(source?.[field] ?? []), ...(field === 'aliases' && source?.name && source.name !== entity.name
+              ? [{ name: source.name, evidenceIds: source.evidenceIds ?? [] }] : [])];
+          })
             .map(fact => {
               if (field !== 'relationships') return { ...fact, scope };
               const { targetLocalId, ...rest } = fact;
