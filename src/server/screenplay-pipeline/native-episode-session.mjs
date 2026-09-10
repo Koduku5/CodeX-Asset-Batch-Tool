@@ -1,7 +1,9 @@
 import { closedJsonCodexOptions } from '../codex-sdk-options.mjs';
 import { createHash } from 'node:crypto';
 import { parseOutput, turnFailureDetails, isTurnExecutionSettled as executionSettled } from './codex-turn-contracts.mjs';
-import { episodeEvidenceTransport } from './episode-evidence-transport.mjs';
+import { episodeEvidenceTransport, EPISODE_ANSWER_TRANSPORT_VERSION } from './episode-evidence-transport.mjs';
+import { episodeAnswerCorrection } from './episode-answer-correction.mjs';
+import { validateEpisodeReview, EPISODE_REVIEW_INSTRUCTIONS } from './episode-review-contract.mjs';
 
 const terminal = (turn) => turn && ['completed', 'failed', 'interrupted'].includes(turn.status);
 const finalText = (turn) => turn.items.filter(item => item.type === 'agentMessage'
@@ -77,10 +79,10 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
     throw new TypeError('native episode session requires durable session and turn recording');
   }
   const session = structuredClone(invocation.session ?? { parentThreadId: null, turns: [], children: [] });
-  if (session.parentThreadId && session.answerTransportVersion !== 1) {
+  if (session.parentThreadId && session.answerTransportVersion !== EPISODE_ANSWER_TRANSPORT_VERSION) {
     throw errorWith('SCREENPLAY_RULES_CHANGED', '本集旧答卷传输约定已更换，请重新分析；原答卷继续保留');
   }
-  session.answerTransportVersion = 1;
+  session.answerTransportVersion = EPISODE_ANSWER_TRANSPORT_VERSION;
   const transports = new Map(invocation.tasks.map(task => [task.category, episodeEvidenceTransport(task.outputSchema)]));
   const ruleFingerprints = { parent: promptHash(invocation.prompt),
     tasks: Object.fromEntries(invocation.tasks.map(task => [task.category, promptHash(task.prompt)])) };
@@ -92,6 +94,16 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
     .map(identityKey));
   const previousTurns = new Map(session.children.map(child => [child.agentPath, child.turns.at(-1)?.turnId]));
   const reconciling = invocation.reconcile === true;
+  // Save the exact base BEFORE dispatch. Child observation can publish a new
+  // response while the parent is still running; recovery must not edit that
+  // new response a second time or substitute it for the original base.
+  if (!reconciling) session.correctionBaselines = invocation.candidateRepair ? {} : Object.fromEntries(
+    (invocation.correctionBaselines ?? []).filter(base => invocation.tasks.some(task => task.category === base.category && task.execute !== false))
+      .map(base => [base.category, structuredClone(base.output)]));
+  const corrections = new Map(invocation.tasks.filter(task => session.correctionBaselines?.[task.category])
+    .map(task => [task.category, episodeAnswerCorrection(task.outputSchema, session.correctionBaselines[task.category])]));
+  if (!reconciling) session.reviewAcceptedResults = (invocation.acceptedResults ?? [])
+    .filter(result => JSON.stringify(result.ruleFingerprints) === JSON.stringify(ruleFingerprints));
   const revalidation = invocation.receiptRevalidation;
   if (revalidation && (!reconciling || session.pendingDispatch || !session.parentThreadId
     || revalidation.parent.threadId !== session.parentThreadId
@@ -154,7 +166,7 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
     if (!terminal(turn) || turn.status !== 'completed') return { category: task.category, ...identity,
       error: turnFailureDetails(turn?.error ?? { message: `子任务状态：${turn?.status ?? 'unknown'}` }) };
     try {
-      return { category: task.category, ...identity, output: transports.get(task.category).restore(parseOutput(finalText(turn))),
+      return { category: task.category, ...identity, output: (corrections.get(task.category) ?? transports.get(task.category)).restore(parseOutput(finalText(turn))),
         ...(revalidation ? { rawOutputSha256: promptHash(finalText(turn)) } : {}),
         promptSha256: ruleFingerprints.tasks[task.category],
         toolCalls: turn.items.filter(item => !['userMessage', 'agentMessage', 'reasoning', 'contextCompaction'].includes(item.type)) };
@@ -214,11 +226,18 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
   const payload = {
     episodeIndex: invocation.episodeIndex, sourceFingerprint: invocation.sourceFingerprint,
     episode: invocation.episode, tasks: invocation.tasks.map(task => ({ ...task,
-      outputSchema: transports.get(task.category).schema })),
+      outputSchema: (corrections.get(task.category) ?? transports.get(task.category)).schema,
+      ...(corrections.has(task.category) ? { correction: {
+        baselineSha256: corrections.get(task.category).baselineSha256,
+        baseline: corrections.get(task.category).baseline
+      } } : {}) })),
     previousChildren: session.children.map(({ agentPath }) => agentPath),
-    retainedResults: (invocation.retainedResults ?? []).map(result => ({ ...result,
+    retainedResults: (invocation.retainedResults ?? []).filter(result => !corrections.has(result.category)).map(result => ({ ...result,
       output: transports.get(result.category).project(result.output) })),
     semanticReworkRound: invocation.semanticReworkRound ?? 0,
+    reviewInstructions: EPISODE_REVIEW_INSTRUCTIONS,
+    parentReviewFeedback: invocation.parentReviewFeedback ?? null,
+    acceptedResults: session.reviewAcceptedResults ?? [],
     ...(invocation.candidateRepair ? { candidateRepair: invocation.candidateRepair } : {})
   };
   let wake = null;
@@ -278,11 +297,12 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
   else {
     try {
       review = parseOutput(finalText(parentTurn));
-      const expected = invocation.tasks.map(task => task.category);
-      const addressed = [...review.accepted, ...review.rework.map(item => item.category)];
-      if (new Set(addressed).size !== expected.length || addressed.length !== expected.length
-        || addressed.some(category => !expected.includes(category))
-        || review.rework.some(item => typeof item.instruction !== 'string' || !item.instruction.trim())) throw new Error('主会话审核答卷缺少对应任务或包含重复任务');
+      const answers = new Map([...(invocation.retainedResults ?? []), ...results]
+        .filter(result => result.output).map(result => [result.category, result.output]));
+      review = validateEpisodeReview(review, { tasks: invocation.tasks, episode: invocation.episode,
+        acceptedCategories: (session.reviewAcceptedResults ?? []).filter(result => answers.has(result.category)
+          && result.outputSha256 === promptHash(JSON.stringify(answers.get(result.category))))
+          .map(result => result.category) });
     } catch (error) { review = null; parentError = { code: 'EPISODE_PARENT_REVIEW_INVALID', message: error.message }; }
   }
   return { session, results, review, parentError,

@@ -17,6 +17,7 @@ import { MergePartitionStore } from './first-merge-partition-store.mjs';
 import { isRecordedRepairContinuation } from './candidate-repair-binding.mjs';
 import { prepareHistoricalRepairContexts } from './historical-repair-context.mjs';
 import { revalidatePendingEpisodeReceipt } from './episode-receipt-revalidation.mjs';
+import { EPISODE_ANSWER_TRANSPORT_VERSION } from './episode-evidence-transport.mjs';
 
 const hashText = text => createHash('sha256').update(text, 'utf8').digest('hex');
 const unique = values => [...new Set(values)];
@@ -184,7 +185,7 @@ export async function runEpisodeCandidateRepair({ projectId = null, projectRoot,
       if (state.semanticReworkRounds >= 2) throw Object.assign(new Error('该集已用完两轮语义返工，局部修订不能清零额度'), {
         code: 'EPISODE_SEMANTIC_REWORK_EXHAUSTED', retriesExhausted: true, outcomeUnknown: false
       });
-      const resume = state.session.answerTransportVersion === 1
+      const resume = state.session.answerTransportVersion === EPISODE_ANSWER_TRANSPORT_VERSION
         && jsonSha256(state.session.ruleFingerprints) === jsonSha256(prompts.fingerprints);
       const previousSession = structuredClone(state.session);
       if (!resume) state.session = { parentThreadId: null, turns: [], children: [],

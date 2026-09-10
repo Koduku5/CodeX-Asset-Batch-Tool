@@ -7,6 +7,7 @@ import { prepareScreenplaySource } from '../src/server/screenplay-pipeline/sourc
 import { extractEpisodeCandidates } from '../src/server/screenplay-pipeline/episode-candidate-extraction.mjs';
 import { readEpisodeExtractionState, transitionEpisodeDisposition } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
 import { readEpisodeCandidateResult } from '../src/server/screenplay-pipeline/episode-candidate-store.mjs';
+import { jsonSha256 } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 
 const requestedCorrection = '补入第二次推门进入房间的出场原文；保留其余实体。';
 const fixture = async t => {
@@ -58,8 +59,36 @@ for (const kind of ['semantic', 'boundary']) test(`${kind} validation failure re
   assert.equal(attempts.length, 2);
   assert.equal(adapter.dispatched.filter(task => task.category !== 'scene_props').length, 3);
   const state = await readEpisodeExtractionState(args.projectRoot, 1, args.document);
+  for (const category of state.categories) {
+    assert.equal(category.parentAcceptance.outputSha256, jsonSha256(category.response.output));
+  }
   assert.equal(state.semanticReworkRounds, kind === 'semantic' ? 1 : 0);
   assert.equal(state.categories.find(task => task.category === 'scene_props').executionFailures, kind === 'boundary' ? 1 : 0);
+});
+
+test('parent contract failure preserves accepted answers and does not spend another semantic round', async t => {
+  const args = await fixture(t), adapter = session({ kind: 'boundary' });
+  let turns = 0;
+  const result = await extractEpisodeCandidates({ ...args, runEpisodeSession: async input => {
+    turns++;
+    if (turns === 2) {
+      assert.deepEqual(input.acceptedResults.map(item => item.category), ['people', 'creatures', 'narrative']);
+      assert.deepEqual(input.correctionBaselines.map(item => item.category), ['people', 'creatures', 'narrative']);
+    }
+    if (turns === 3) {
+      assert.ok(input.tasks.every(task => task.execute === false));
+      assert.equal(input.parentReviewFeedback.code, 'EPISODE_PARENT_REVIEW_INVALID');
+      return { results: [], review: { accepted: input.tasks.map(task => task.category), rework: [] }, parentError: null };
+    }
+    const round = await adapter.run(input);
+    return turns === 2 ? { ...round, review: null, parentError: { code: 'EPISODE_PARENT_REVIEW_INVALID',
+      message: '没有证据的重开不能派发子任务' } } : round;
+  } });
+  assert.equal(result.status, 'succeeded');
+  const state = await readEpisodeExtractionState(args.projectRoot, 1, args.document);
+  assert.equal(state.parentFailures, 1);
+  assert.equal(state.semanticReworkRounds, 0);
+  assert.equal(adapter.dispatched.filter(task => task.category === 'people').length, 1);
 });
 
 test('exhausted semantic rework retains both outstanding reasons without publishing or granting another round', async t => {

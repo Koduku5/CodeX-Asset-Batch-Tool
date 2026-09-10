@@ -5,6 +5,72 @@ import { episodeCandidateOutputSchema, CURRENT_EPISODE_SCHEMA_VERSION } from '..
 
 const domainSchema = episodeCandidateOutputSchema({ episodeIndex: 1, category: 'people', sourceFingerprint: 'a'.repeat(64),
   version: CURRENT_EPISODE_SCHEMA_VERSION });
+
+const visualAnswer = (visual) => ({ entities: [{ evidence: [], visualForms: [visual] }] });
+
+test('EP4-style selected settings are copied once and host-derived without swallowing their full context', () => {
+  const contract = episodeEvidenceTransport(domainSchema);
+  const quote = { sceneIndex: 13, text: '△苏清月看着陌生房间，简陋的木板墙、一张硬木床、一条毯子。' };
+  const setting = '简陋的木板墙、一张硬木床';
+  const original = visualAnswer({ proposedName: '一级破损庇护所内景', scriptSetting: setting,
+    visualDescription: setting, scriptSettingEvidence: [quote], evidence: [quote], occurrenceFacts: [quote] });
+  const encoded = contract.project(original);
+  const visual = encoded.entities[0].visualForms[0];
+  assert.ok(Array.isArray(visual.scriptSetting), 'the model must select source refs instead of copying setting text twice');
+  assert.deepEqual(visual.scriptSetting, visual.visualDescription);
+  assert.equal(encoded.quoteTable.filter(item => item.text === setting).length, 1);
+  assert.equal(encoded.quoteTable.find(item => item.id === visual.scriptSetting[0]).text, setting);
+  assert.deepEqual(contract.restore(encoded), original);
+  assert.equal(original.entities[0].visualForms[0].scriptSettingEvidence[0].text, quote.text);
+});
+
+test('selected settings require their own same-scene purpose context and preserve the complete qualification', () => {
+  const contract = episodeEvidenceTransport(domainSchema);
+  const context = { sceneIndex: 1, text: '传闻她不是护士，而是穿白大褂的演员。' };
+  const original = visualAnswer({ scriptSetting: '不是护士，而是穿白大褂的演员',
+    visualDescription: '穿白大褂', scriptSettingEvidence: [context], evidence: [context], occurrenceFacts: [context] });
+  const encoded = contract.project(original);
+  const restored = contract.restore(encoded);
+  assert.deepEqual(restored, original);
+  assert.equal(restored.entities[0].visualForms[0].scriptSettingEvidence[0].text, context.text);
+  for (const mutate of [
+    answer => { answer.entities[0].visualForms[0].scriptSettingEvidence = []; },
+    answer => { answer.entities[0].visualForms[0].evidence = []; },
+    answer => { const ref = answer.entities[0].visualForms[0].visualDescription[0];
+      answer.quoteTable.find(quote => quote.id === ref).sceneIndex = 2; },
+    answer => { answer.entities[0].visualForms[0].scriptSetting = original.entities[0].visualForms[0].scriptSetting; }
+  ]) {
+    const invalid = structuredClone(encoded);
+    mutate(invalid);
+    assert.throws(() => contract.restore(invalid), { code: 'EPISODE_EVIDENCE_REFERENCE_INVALID' });
+  }
+});
+
+test('a repeated spelling cannot borrow another scene or evidence purpose for selected visual text', () => {
+  const contract = episodeEvidenceTransport(domainSchema);
+  const answer = visualAnswer({ scriptSetting: ['Q1'], visualDescription: ['Q2'],
+    scriptSettingEvidence: ['Q3'], evidence: ['Q3'], occurrenceFacts: ['Q3'] });
+  answer.quoteTable = [{ id: 'Q1', sceneIndex: 1, text: '红衣' },
+    { id: 'Q2', sceneIndex: 2, text: '红衣' }, { id: 'Q3', sceneIndex: 1, text: '她穿着红衣。' }];
+  assert.throws(() => contract.restore(answer), { code: 'EPISODE_EVIDENCE_REFERENCE_INVALID' });
+  answer.entities[0].visualForms[0].visualDescription = [];
+  assert.equal(contract.restore(answer).entities[0].visualForms[0].scriptSetting, '红衣');
+  answer.entities[0].visualForms[0].scriptSetting = ['她穿着红衣。'];
+  assert.throws(() => contract.restore(answer), { code: 'EPISODE_EVIDENCE_REFERENCE_INVALID' });
+});
+
+test('empty settings use empty selections and a nonliteral projection cannot manufacture punctuation', () => {
+  const contract = episodeEvidenceTransport(domainSchema);
+  const quote = { sceneIndex: 13, text: '△苏清月看着陌生房间，简陋的木板墙、一张硬木床、一条毯子。' };
+  const answer = visualAnswer({ scriptSetting: '', visualDescription: '',
+    scriptSettingEvidence: [], evidence: [], occurrenceFacts: [quote] });
+  const encoded = contract.project(answer);
+  assert.deepEqual(encoded.entities[0].visualForms[0].scriptSetting, []);
+  assert.deepEqual(contract.restore(encoded), answer);
+  answer.entities[0].visualForms[0].scriptSetting = '简陋的木板墙、一张硬木床。';
+  answer.entities[0].visualForms[0].scriptSettingEvidence = [quote];
+  assert.throws(() => contract.project(answer), { code: 'EPISODE_EVIDENCE_REFERENCE_INVALID' });
+});
 test('one source quote can support separate purposes without duplicating its text in the child answer', () => {
   const contract = episodeEvidenceTransport(domainSchema);
   const quote = { sceneIndex: 1, text: '林舟不是林通。' };

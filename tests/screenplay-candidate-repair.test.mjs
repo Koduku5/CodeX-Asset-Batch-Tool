@@ -59,7 +59,7 @@ const withRules = (sharedAssetsRoot, run) => async input => {
   const tasks = await Promise.all(input.tasks.map(async task => ({ ...task,
     prompt: await readScreenplayAgentPrompt({ sharedAssetsRoot, task: 'candidate', category: task.category }) })));
   return run({ ...input, prompt, tasks, recordSession: session => input.recordSession({ ...session,
-    answerTransportVersion: 1, ruleFingerprints: { parent: hash(prompt),
+    answerTransportVersion: 2, ruleFingerprints: { parent: hash(prompt),
       tasks: Object.fromEntries(tasks.map(task => [task.category, hash(task.prompt)])) } }) });
 };
 async function fixture(t) {

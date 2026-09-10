@@ -1,6 +1,6 @@
 import { fail } from './contracts.mjs';
 import { episodeExtractionTasks, CURRENT_EPISODE_SCHEMA_VERSION, episodeCandidateContext,
-  episodeCandidateOutputSchema } from './episode-candidate-schema.mjs';
+  episodeCandidateOutputSchema, jsonSha256 } from './episode-candidate-schema.mjs';
 import { readEpisodeCandidateResult, readEpisodeCandidateResults, writeEpisodeCandidateResult, validateEpisodeCandidateResult } from './episode-candidate-store.mjs';
 import { runEpisodeCategoryTurn } from './episode-category-turn.mjs';
 import { createEpisodeExtractionState, readEpisodeExtractionState, readEpisodeExtractionStates, transitionEpisodeAggregateState,
@@ -136,6 +136,7 @@ export const extractEpisodeCandidates = async ({
       round = await runEpisodeSession({ projectId, operationId, episodeIndex, sourceFingerprint: document.sourceFingerprint,
         episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }), session: state.session,
         semanticReworkRound: state.semanticReworkRounds,
+        parentReviewFeedback: state.parentReviewFeedback ?? null,
         ...(repairContext ? { candidateRepair: repairContext } : {}),
         reconcile: state.status === 'reconciling_outcome' || state.session.pendingDispatch === true
           || state.session.turns.some(turn => turn.status === 'inProgress'),
@@ -151,6 +152,13 @@ export const extractEpisodeCandidates = async ({
           receipt: { threadId: entry.response.threadId, turnId: entry.response.turnId,
             schemaId: entry.checkpoint.schemaId, promptSha256: entry.checkpoint.promptSha256 ?? null }
         })),
+        // A failed correction may clear the checkpoint, but the last validated
+        // answer remains the only permitted base for a later bounded edit.
+        correctionBaselines: repairContext ? [] : state.categories.filter(entry => entry.response?.output)
+          .map(entry => ({ category: entry.category, output: entry.response.output })),
+        acceptedResults: state.categories.filter(entry => entry.status === 'succeeded'
+          && entry.parentAcceptance?.outputSha256 === jsonSha256(entry.response.output))
+          .map(entry => ({ category: entry.category, ...entry.parentAcceptance })),
         recordSession: session => update(value => { value.session = session; return value; }),
         onChildResult: response => saveResult(response.category, response),
         recordInvocationIdentity });
@@ -174,8 +182,21 @@ export const extractEpisodeCandidates = async ({
       } else await saveResult(response.category, response);
     }
     if (round.parentError) {
-      await update(value => { value.parentFailures += 1; value.lastFailure = round.parentError; value.reviewPending = true; return value; });
+      await update(value => { value.parentFailures += 1; value.lastFailure = round.parentError;
+        value.parentReviewFeedback = round.parentError; value.reviewPending = true; return value; });
     }
+    if (round.review && !round.parentError) await update(value => {
+      value.parentReviewFeedback = null;
+      const parent = value.session.turns.at(-1) ?? null;
+      for (const category of round.review.accepted) {
+        const entry = value.categories.find(item => item.category === category);
+        if (entry?.status === 'succeeded') entry.parentAcceptance = {
+          outputSha256: jsonSha256(entry.response.output), parentReceipt: parent,
+          ruleFingerprints: structuredClone(value.session.ruleFingerprints ?? null)
+        };
+      }
+      return value;
+    });
     const rework = new Map(state.categories.filter(entry => entry.semanticIssue)
       .map(entry => [entry.category, entry.instruction]));
     const executionFeedback = new Map();
