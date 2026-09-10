@@ -140,6 +140,8 @@ export const extractEpisodeCandidates = async ({
       round = await runEpisodeSession({ projectId, operationId, episodeIndex, sourceFingerprint: document.sourceFingerprint,
         episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }), session: state.session,
         semanticReworkRound: state.semanticReworkRounds,
+        semanticReworkLimit: state.semanticReworkLimit ?? 2,
+        manualRetry: state.manualRetry === true,
         parentReviewFeedback: state.parentReviewFeedback ?? null,
         ...(repairContext ? { candidateRepair: repairContext } : {}),
         reconcile: state.status === 'reconciling_outcome' || state.session.pendingDispatch === true
@@ -223,7 +225,7 @@ export const extractEpisodeCandidates = async ({
       return value;
     });
     if (rework.size) {
-      if (state.semanticReworkRounds >= 2) return stop('waiting_user_disposition',
+      if (state.manualRetry || state.semanticReworkRounds >= (state.semanticReworkLimit ?? 2)) return stop('waiting_user_disposition',
         { code: 'EPISODE_SEMANTIC_REWORK_EXHAUSTED', message: [...rework.values()].join('\n') });
       await update(value => {
         value.semanticReworkRounds += 1;

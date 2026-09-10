@@ -235,6 +235,9 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
     retainedResults: (invocation.retainedResults ?? []).filter(result => !corrections.has(result.category)).map(result => ({ ...result,
       output: transports.get(result.category).project(result.output) })),
     semanticReworkRound: invocation.semanticReworkRound ?? 0,
+    semanticReworkLimit: invocation.semanticReworkLimit ?? 2,
+    ...(invocation.manualRetry ? { retryAuthorization:
+      '用户已明确点击继续，只授权重试一次。保留成功答卷，只执行 tasks 中标记 execute 的部分；本轮仍有错误就报告原因并停止，等待用户决定。' } : {}),
     reviewInstructions: EPISODE_REVIEW_INSTRUCTIONS,
     parentReviewFeedback: invocation.parentReviewFeedback ?? null,
     acceptedResults: session.reviewAcceptedResults ?? [],

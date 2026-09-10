@@ -44,6 +44,6 @@ export async function grantMatchingRetries(projectRoot, operationId) {
     await assertSafeTargetChain(projectRoot, path, '消解重试记录');
     const state = validate(await readBoundedImmutableJson(path, { errorCode: 'MATCHING_RETRY_STATE_INVALID', label: '消解重试记录' }));
     if (state.failures < state.failureLimit || state.retryRequests.includes(operationId)) continue;
-    await writeJsonFileAtomic(path, { ...state, failureLimit: state.failureLimit + 5, retryRequests: [...state.retryRequests, operationId] });
+    await writeJsonFileAtomic(path, { ...state, failureLimit: state.failureLimit + 1, retryRequests: [...state.retryRequests, operationId] });
   }
 }

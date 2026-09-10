@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assessNarrativeForms } from '../src/server/screenplay-pipeline/narrative-assessment.mjs';
+import { grantNarrativeRetries } from '../src/server/screenplay-pipeline/narrative-recovery.mjs';
+import { screenplayPipelinePaths } from '../src/server/screenplay-pipeline/contracts.mjs';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
 const source = () => ({ sourceFingerprint: 'a'.repeat(64),
   forms: [1, 2, 3, 4].map(i => ({ formId: `form-${i}`, entityId: `entity-${i}`, name: `人物${i}`, evidenceIds: [`quote-${i}`] })),
@@ -35,7 +40,7 @@ test('only actual capacity rejection splits assets, preserving full plot, N conc
   assert.equal(peak, 2);
   failRight = false;
   for (const [key, value] of persistence.saved) if (key.endsWith('-retry') && value.failures === value.failureLimit) {
-    persistence.saved.set(key, { ...value, failureLimit: value.failureLimit + 5, retryRequests: ['user-continue'] });
+    persistence.saved.set(key, { ...value, failureLimit: value.failureLimit + 1, retryRequests: ['user-continue'] });
   }
   const result = await assessNarrativeForms({ ...source(), ...persistence, runTurn });
   assert.equal(result.assessments.length, 4); assert.equal(rootCalls, 1); assert.equal(leftCalls, 1); assert.equal(rightCalls, 6);
@@ -47,6 +52,44 @@ test('ordinary failures do not cause capacity splitting, never exceed first plus
     calls++; assert.equal(input.forms.length, 4); throw new Error('网络错误');
   } }), { retriesExhausted: true });
   assert.equal(calls, 6, 'in-memory direct callers also have a real persistent-in-call budget');
+});
+
+test('persisted importance continuation grants one attempt per failed family and preserves successful work', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-narrative-manual-once-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const checkpoints = join(dirname(screenplayPipelinePaths(root).formalAssets), 'narrative', 'checkpoints');
+  await mkdir(checkpoints, { recursive: true });
+  const readCheckpoint = async key => {
+    try { return JSON.parse(await readFile(join(checkpoints, `${key}.json`), 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  };
+  const writeCheckpoint = (key, value) => writeFile(join(checkpoints, `${key}.json`), JSON.stringify(value));
+  let leftCalls = 0, rightCalls = 0, rootCalls = 0;
+  let failing = true;
+  const runTurn = async input => {
+    if (input.forms.length === 4) { rootCalls++; throw capacity(); }
+    if (input.forms[0].name === '人物3') {
+      rightCalls++;
+      if (failing) throw new Error('known failure');
+    } else leftCalls++;
+    return answer(input);
+  };
+  const run = () => assessNarrativeForms({ ...source(), readCheckpoint, writeCheckpoint, runTurn });
+  await assert.rejects(run(), { retriesExhausted: true });
+  assert.equal(rightCalls, 5);
+  await grantNarrativeRetries(root, 'manual-once');
+  await grantNarrativeRetries(root, 'manual-once');
+  await assert.rejects(run(), { retriesExhausted: true });
+  assert.equal(rightCalls, 6);
+  await grantNarrativeRetries(root, 'manual-once');
+  await assert.rejects(run(), { retriesExhausted: true });
+  assert.equal(rightCalls, 6);
+  await grantNarrativeRetries(root, 'manual-next');
+  failing = false;
+  assert.equal((await run()).assessments.length, 4);
+  assert.equal(rightCalls, 7);
+  assert.equal(leftCalls, 1);
+  assert.equal(rootCalls, 1);
 });
 
 test('unknown outcome retains the exact receipt and forbids replacement until recovered', async () => {

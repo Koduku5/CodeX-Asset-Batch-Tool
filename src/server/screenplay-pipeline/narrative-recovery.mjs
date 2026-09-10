@@ -27,7 +27,7 @@ export async function grantNarrativeRetries(projectRoot, operationId) {
       || !Number.isSafeInteger(state.failureLimit) || state.failureLimit < 6 || state.failures > state.failureLimit
       || !Array.isArray(state.retryRequests) || !Array.isArray(state.chargedRequests)) throw new Error('重要性失败预算无效');
     if (state.failures < state.failureLimit || state.retryRequests.includes(operationId)) continue;
-    await writeJsonFileAtomic(path, { ...state, failureLimit: state.failureLimit + 5, retryRequests: [...state.retryRequests, operationId] });
+    await writeJsonFileAtomic(path, { ...state, failureLimit: state.failureLimit + 1, retryRequests: [...state.retryRequests, operationId] });
   }
 }
 

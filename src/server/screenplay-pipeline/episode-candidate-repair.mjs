@@ -322,8 +322,7 @@ export async function grantPendingEpisodeCandidateRepairRetries({ projectRoot, d
       const pending = await readCandidateRevisionJson(projectRoot, join(root, name));
       if (pending?.state?.status !== 'waiting_user_disposition'
         || pending.state.sourceFingerprint !== document.sourceFingerprint
-        || mergeOperationId && pending.mergeBinding?.operationId !== mergeOperationId
-        || pending.state.lastFailure?.code === 'EPISODE_SEMANTIC_REWORK_EXHAUSTED') continue;
+        || mergeOperationId && pending.mergeBinding?.operationId !== mergeOperationId) continue;
       const state = validateEpisodeExtractionState(pending.state, document, episode.episodeIndex);
       pending.state = transitionEpisodeDisposition(state, { operationId, disposition: 'retry' });
       await writeCandidateRevisionJson(projectRoot, join(root, name), pending);

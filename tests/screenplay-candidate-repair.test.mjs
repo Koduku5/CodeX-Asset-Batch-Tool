@@ -11,7 +11,7 @@ import { extractEpisodeCandidates } from '../src/server/screenplay-pipeline/epis
 import { canonicalCandidates } from '../src/server/screenplay-pipeline/episode-category-turn.mjs';
 import { readEpisodeCandidateResult, validateEpisodeCandidateResult } from '../src/server/screenplay-pipeline/episode-candidate-store.mjs';
 import { episodeCandidateOutputSchema, CURRENT_EPISODE_SCHEMA_VERSION, jsonSha256 } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
-import { requestEpisodeCandidateRepair, runEpisodeCandidateRepair, grantEpisodeCandidateRepairRetries, revalidateEpisodeCandidateRepairReceipt } from '../src/server/screenplay-pipeline/episode-candidate-repair.mjs';
+import { requestEpisodeCandidateRepair, runEpisodeCandidateRepair, grantPendingEpisodeCandidateRepairRetries, grantEpisodeCandidateRepairRetries, revalidateEpisodeCandidateRepairReceipt } from '../src/server/screenplay-pipeline/episode-candidate-repair.mjs';
 import { readEpisodeCandidateRevision } from '../src/server/screenplay-pipeline/episode-candidate-revisions.mjs';
 import { readEpisodeExtractionState, writeEpisodeExtractionState, validateEpisodeExtractionState } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
 import { readScreenplayAgentPrompt } from '../src/server/screenplay-pipeline/agent-prompt-resource.mjs';
@@ -304,7 +304,7 @@ test('unknown repair preserves the original current snapshot and resumes its exa
   assert.equal(result.changedCandidateIds.length, 2);
 });
 
-test('failed local repair spends only its original group budget and continue grants exactly five once', async t => {
+test('failed local repair spends only its original group budget and continue grants exactly one once', async t => {
   const f = await fixture(t);
   const request = await requestEpisodeCandidateRepair({ ...f, episodeIndex: 1, operationId: 'failure', categories: ['people'], reason: '核对老张' });
   let calls = 0;
@@ -324,14 +324,41 @@ test('failed local repair spends only its original group budget and continue gra
   const bypass = await requestEpisodeCandidateRepair({ ...f, episodeIndex: 1, operationId: 'new-id-same-failure', categories: ['people'], reason: '不能换号清账' });
   await assert.rejects(runEpisodeCandidateRepair({ ...f, request: bypass, runEpisodeSession: async () => assert.fail('cannot bypass original budget') }),
     { code: 'EPISODE_REPAIR_PENDING_CONFLICT' });
-  const granted = await grantEpisodeCandidateRepairRetries({ ...f, request, operationId: 'grant-five' });
-  assert.equal(granted.categories[0].failureLimit, 11);
+  const granted = await grantEpisodeCandidateRepairRetries({ ...f, request, operationId: 'grant-once' });
+  assert.equal(granted.categories[0].failureLimit, 7);
   assert.equal(granted.categories[0].executionFailures, 6);
   assert.ok(granted.categories.slice(1).every(category => category.executionFailures === 0 && category.failureLimit === 6));
-  assert.deepEqual(await grantEpisodeCandidateRepairRetries({ ...f, request, operationId: 'grant-five' }), granted);
+  assert.deepEqual(await grantEpisodeCandidateRepairRetries({ ...f, request, operationId: 'grant-once' }), granted);
   await runEpisodeCandidateRepair({ ...f, request,
     runEpisodeSession: withRules(f.sharedAssetsRoot, nativeSessionFixture(outputFor(true))) });
   assert.equal((await readEpisodeCandidateRevision(f.projectRoot, 1, f.document)).state.categories[0].executionFailures, 6);
+});
+
+test('manual continuation of a semantic repair grants one round to the same pending revision', async t => {
+  const f = await fixture(t);
+  const request = await requestEpisodeCandidateRepair({ ...f, episodeIndex: 1, operationId: 'semantic-repair',
+    categories: ['people'], reason: '核对同名人物的原文归属' });
+  let calls = 0;
+  const adapter = nativeSessionFixture(outputFor(true));
+  const needsReview = withRules(f.sharedAssetsRoot, async input => {
+    calls++;
+    const result = await adapter(input);
+    return { ...result, review: { accepted: ['scene_props', 'creatures', 'narrative'],
+      rework: [{ category: 'people', instruction: '重新核对站台与医院的主体归属' }] } };
+  });
+  await assert.rejects(runEpisodeCandidateRepair({ ...f, request, runEpisodeSession: needsReview }), { retriesExhausted: true });
+  const initialCalls = calls;
+  await grantPendingEpisodeCandidateRepairRetries({ ...f, operationId: 'manual-semantic-one' });
+  const granted = await grantEpisodeCandidateRepairRetries({ ...f, request, operationId: 'manual-semantic-one' });
+  assert.equal(granted.manualRetry, true);
+  assert.equal(granted.semanticReworkRounds, 3);
+  assert.equal(granted.semanticReworkLimit, 3);
+  await assert.rejects(runEpisodeCandidateRepair({ ...f, request, runEpisodeSession: needsReview }), { retriesExhausted: true });
+  assert.equal(calls, initialCalls + 1);
+  await grantPendingEpisodeCandidateRepairRetries({ ...f, operationId: 'manual-semantic-one' });
+  await assert.rejects(runEpisodeCandidateRepair({ ...f, request, runEpisodeSession: needsReview }), { retriesExhausted: true });
+  assert.equal(calls, initialCalls + 1, 'replaying the authorization cannot dispatch another repair');
+  assert.deepEqual(await readEpisodeCandidateResult(f.projectRoot, 1, f.document), f.original);
 });
 
 test('source dispositions require every original usage and reject copied wide quotes even when the extra target is undeclared', async t => {
@@ -542,7 +569,7 @@ async function publicRepairScenario(t, retryRepair = false, retryImportance = fa
   assert.equal(partition.groups.length, 3);
 }
 test('public supervisor coverage request repairs candidates through the native parent and completes matching plus importance', t => publicRepairScenario(t));
-test('public blocked merge retry after pause/continue grants the original failed repair exactly five and resumes retained native receipts', t => publicRepairScenario(t, true));
+test('public blocked merge retry after pause/continue grants the original failed repair exactly one and resumes retained native receipts', t => publicRepairScenario(t, true));
 test('public pause/continue after revised CURRENT and importance failure preserves the old merge basis and proves revised receipts', t => publicRepairScenario(t, false, true));
 
 test('new repair IDs inherit the two-round limit and cannot grant semantic work or discard exact evidence', async t => {

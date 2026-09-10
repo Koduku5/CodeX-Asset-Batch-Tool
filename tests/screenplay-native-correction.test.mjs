@@ -54,6 +54,21 @@ function nativeHarness(tasks, outputForTask, beforeStart = () => {}) {
   return { state, ports: createScreenplayCodexTurnPorts({ workingDirectory: process.cwd(), withAppServerClient: operation => operation(client) }) };
 }
 
+test('manual single-attempt authorization reaches the native parent alongside the current semantic limit', async () => {
+  const tasks = tasksFor();
+  const harness = nativeHarness(tasks, task => episodeEvidenceTransport({ schema: task.outputSchema,
+    sourceFingerprint: fingerprint }).project(answer(task.category)));
+  const result = await harness.ports.runEpisodeSession({ projectId: 'manual-once', episodeIndex: 1,
+    sourceFingerprint: fingerprint, episode: {}, tasks, prompt: '父会话规则',
+    manualRetry: true, semanticReworkRound: 3, semanticReworkLimit: 3,
+    recordSession: async () => {}, recordInvocationIdentity: async () => {}, onChildResult: async () => {} });
+  assert.equal(result.parentError, null);
+  assert.equal(harness.state.starts, 1);
+  assert.equal(harness.state.payload.semanticReworkRound, 3);
+  assert.equal(harness.state.payload.semanticReworkLimit, 3);
+  assert.match(harness.state.payload.retryAuthorization, /只授权重试一次/u);
+});
+
 test('native recovery applies the raw addition to its dispatch-frozen base after observed children replaced mutable answers', async () => {
   const tasks = tasksFor(), baseline = answer('people'), original = structuredClone(baseline);
   let journal, retained, persistedBeforeDispatch = false;

@@ -22,7 +22,7 @@ const fixture = () => {
   return { invocation, answer };
 };
 
-test('failed packets get five retries, queued packets wait, and explicit continuation grants only five more', async t => {
+test('failed packets get initial retries, queued packets wait, and each explicit continuation grants one attempt', async t => {
   const root = await mkdtemp(join(tmpdir(), 'ka-matching-retries-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const checkpointRoot = matchingCheckpointRoot(root), f = fixture(), calls = [];
@@ -49,7 +49,7 @@ test('failed packets get five retries, queued packets wait, and explicit continu
   assert.equal(calls.length, 7, 'restart without user disposition cannot replenish the budget');
   await grantMatchingRetries(root, 'continue-one'); await grantMatchingRetries(root, 'continue-one');
   await assert.rejects(runParallelAssetMatching({ ...options, runTurn }), { code: 'MERGE_PACKET_RETRIES_EXHAUSTED' });
-  assert.equal(calls.filter(id => id === failedId).length, 11);
+  assert.equal(calls.filter(id => id === failedId).length, 7);
   assert.equal(calls.filter(id => id === succeededId).length, 1, 'successful packet remains cached');
   assert.ok(calls.every(id => id === failedId || id === succeededId));
   await grantMatchingRetries(root, 'continue-two');

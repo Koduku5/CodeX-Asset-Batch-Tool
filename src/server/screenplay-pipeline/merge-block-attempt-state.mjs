@@ -90,7 +90,7 @@ export const readMergeRetryArchive = async (projectRoot, request) => {
   return { replayed: true, attempt };
 };
 
-// Caller owns both locks. Publish history first, then grant exactly five attempts.
+// Caller owns both locks. Publish history first, then grant exactly one attempt.
 // The operation ID makes recovery after either write idempotent.
 export const archiveBlockedMergeAttempt = async (projectRoot, request) => {
   const target = retryArchivePath(projectRoot, request);
@@ -107,7 +107,7 @@ export const archiveBlockedMergeAttempt = async (projectRoot, request) => {
   await assertSafeTargetChain(projectRoot, target, '归并重试历史');
   if (!replay) await publishJsonExclusive(target, attempt);
   await writeJsonFileAtomic(source, { ...attempt, protocolVersion: 3,
-    failureLimit: attempt.attempts + 5, exhausted: false, status: 'retrying',
+    failureLimit: attempt.attempts + 1, exhausted: false, status: 'retrying',
     retryRequests: [...(attempt.retryRequests ?? []), request.operationId] });
   return { replayed: Boolean(replay), attempt };
 };
