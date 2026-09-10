@@ -1,5 +1,5 @@
 import { runAppServerStructuredTurn, reconcileAppServerStructuredTurn } from './screenplay-pipeline/app-server-structured-turn.mjs';
-import { compactMatchingInput } from './screenplay-pipeline/matching-input.mjs';
+import { compactMatchingInput, compactCoverageWireInput } from './screenplay-pipeline/matching-input.mjs';
 import { runNativeEpisodeSession, interruptNativeEpisodeFamily } from './screenplay-pipeline/native-episode-session.mjs';
 import { createLimiter, readExactTerminal, resolveOnlyTurn, isUnflushedAppServerSession } from './screenplay-pipeline/codex-turn-contracts.mjs';
 import { createHash } from 'node:crypto';
@@ -182,7 +182,7 @@ export const createScreenplayCodexTurnPorts = ({
       const runtime = await readRuntimeConfig();
       return await withAppServerClient(client => runNativeEpisodeSession({ client, cwd, runtime, invocation, activeTurn }));
     } catch (error) {
-      await interruptUnsettledTurn(activeTurn, error);
+      if (!invocation.receiptRevalidation) await interruptUnsettledTurn(activeTurn, error);
       throw error;
     } finally { unregisterActiveTurn(invocation.projectId, activeTurn); }
   });
@@ -192,7 +192,8 @@ export const createScreenplayCodexTurnPorts = ({
     const { prompt, outputSchema, runtimeConfig = null, localImagePaths = [], ...taskData } = invocation;
     const result = await runStructuredTurn({
       prompt,
-      taskData: taskData.texts && taskData.evidence ? compactMatchingInput(taskData) : jsonClone(taskData),
+      taskData: taskData.phase === 'association_coverage' ? compactCoverageWireInput(taskData)
+        : taskData.texts && taskData.evidence ? compactMatchingInput(taskData) : jsonClone(taskData),
       outputSchema,
       runtimeConfig,
       localImagePaths,

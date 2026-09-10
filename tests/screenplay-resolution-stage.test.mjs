@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runParallelAssetMatching, buildRelatedMatchTasks } from '../src/server/screenplay-pipeline/parallel-asset-matching.mjs';
 import { coveragePages, buildAssociationDirectory } from '../src/server/screenplay-pipeline/resolution-plan.mjs';
+import { resolutionResultFixture, coverageAnswerFixture, defaultAssessmentFixture } from './fixtures/screenplay-resolution.mjs';
 
 const candidate = (id, name, text = '') => ({ candidateId: id, proposedName: name, category: 'characters', episodeIndex: 1,
   sourceFingerprint: 'a'.repeat(64), scriptSetting: '', keyEvidence: [], occurrenceFacts: [],
@@ -9,13 +10,12 @@ const candidate = (id, name, text = '') => ({ candidateId: id, proposedName: nam
     sourceSpan: { startByte: 0, endByte: Buffer.byteLength(text) } }] : [] } });
 const invocationFor = candidates => ({ inputFingerprint: 'b'.repeat(64), sourceFingerprint: 'a'.repeat(64),
   rules: { fingerprint: 'c'.repeat(64) }, episodeCandidateResults: [{ candidates }] });
-const result = taskId => ({ taskId, status: 'decided', reason: '', coverage: [], handledEventIds: [], operations: [], associations: [], requestedContexts: [] });
-const cover = input => ({ results: [{ ...result(input.taskId), coverage: input.focus.map(item => ({
-  candidateId: item.candidateId, handledClueIds: item.clueIds })), handledEventIds: (input.events ?? []).map(event => event.eventId) }] });
+const result = resolutionResultFixture;
+const cover = coverageAnswerFixture;
 const resolve = input => ({ results: input.cases.map(item => ({ ...result(item.taskId),
   operations: item.candidates.map(candidate => ({ type: 'group', category: candidate.category,
     candidateIds: [candidate.candidateId], referenceCandidateId: candidate.candidateId, identityCandidateId: candidate.candidateId,
-    decision: 'new', entityId: '', visualId: '', visualVersion: 0, reviewReasons: [] })) })) });
+    decision: 'new', entityId: '', visualId: '', visualVersion: 0, reviewReasons: [], defaultAssessment: defaultAssessmentFixture() })) })) });
 
 test('unrelated identities remain separate cases while a physical request may carry both', async () => {
   const candidates = [candidate('a', '小明'), candidate('b', '小红')];
@@ -197,7 +197,7 @@ test('name-only retrieval edges are allowed without manufacturing source evidenc
   assert.equal(compared[0].clues.length, 0);
 });
 
-test('event pages retain the global directory and cover every event even when it shares no candidate quote', () => {
+test('event pages cover every event without sending unrelated directory entries', () => {
   const index = buildAssociationDirectory([candidate('a', '陈平')], {}, Array.from({ length: 5 }, (_, i) => ({
     eventId: `event-${i}`, episodeIndex: i + 2, sourceFingerprint: 'source', summary: '揭露', participants: [],
     evidence: [{ text: '身份线索。'.repeat(30), sceneIndex: i + 2, sourceSpan: { startByte: i * 1000, endByte: i * 1000 + 450 } }]
@@ -205,7 +205,7 @@ test('event pages retain the global directory and cover every event even when it
   const pages = coveragePages(index, undefined, 500);
   assert.equal(pages.flatMap(page => page.events).length, 5);
   assert.ok(pages.some(page => !page.focus.length));
-  assert.ok(pages.every(page => page.directory.length === 1));
+  assert.ok(pages.every(page => page.directory.every(entry => entry.candidateId === 'a')));
 });
 
 test('event evidence references remain stable when new candidate and event context arrives', () => {
@@ -232,11 +232,15 @@ test('coverage omission cannot silently finish or start downstream comparisons',
   assert.equal(attempts, 6);
 });
 
-test('focal pages always retain the entire short directory without a candidate-count cap', () => {
+test('focal pages cover every candidate and material is scoped to retrieved comparisons', () => {
   const candidates = Array.from({ length: 90 }, (_, i) => candidate(`id${i}`, `人物${i}`, `线索${i}`));
+  candidates.forEach((item, index) => {
+    const quote = item.entity.evidence[0];
+    quote.sourceSpan = { startByte: index * 100, endByte: index * 100 + Buffer.byteLength(quote.text) };
+  });
   const pages = coveragePages(buildAssociationDirectory(candidates), undefined, 1000);
   assert.equal(pages.flatMap(page => page.focus).length, candidates.length);
-  assert.ok(pages.every(page => page.directory.length === candidates.length));
+  assert.ok(pages.every(page => page.focus.every(focus => page.directory.some(entry => entry.candidateId === focus.candidateId))));
 });
 
 test('changing selected effort invalidates model answers while replay at the same configuration is cached', async () => {
@@ -274,7 +278,7 @@ test('a later counterexample expands and invalidates the whole earlier compariso
     for (const item of input.cases) if (item.candidates.length === 1 && item.candidates[0].candidateId === 'c') {
       const target = answer.results.find(result => result.taskId === item.taskId);
       target.status = 'needs_context'; target.reason = '需要揭面场次';
-      target.requestedContexts = [{ episodeIndex: 1, sceneIndex: 2, candidateIds: ['c'] }];
+      target.requestedContexts = [{ sourceKind: 'current', sourceFingerprint: document.sourceFingerprint, episodeIndex: 1, sceneIndex: 2, candidateIds: ['c'] }];
       target.operations[0].decision = 'pending';
     }
     return answer;
@@ -294,7 +298,7 @@ test('same-material semantic requests stop instead of becoming six execution ret
       if (input.phase === 'association_coverage') return cover(input);
       calls++; const answer = resolve(input), item = answer.results[0];
       item.status = 'needs_context'; item.reason = '需要原场次';
-      item.requestedContexts = [{ episodeIndex: 1, sceneIndex: 1, candidateIds: ['a'] }]; item.operations[0].decision = 'pending';
+      item.requestedContexts = [{ sourceKind: 'current', sourceFingerprint: document.sourceFingerprint, episodeIndex: 1, sceneIndex: 1, candidateIds: ['a'] }]; item.operations[0].decision = 'pending';
       return answer;
     }
   }), { code: 'MATCHING_SEMANTIC_NO_PROGRESS', retriesExhausted: true });

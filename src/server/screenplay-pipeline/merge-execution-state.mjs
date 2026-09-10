@@ -19,7 +19,7 @@ const targetFor = (projectRoot, blockId) => join(
 const validate = (value, binding) => {
   if (!exactKeys(value, [
     'attempt', 'blockId', 'inputFingerprint', 'operationId', 'protocolVersion',
-    'reduction', 'response', 'runFence', 'stage'
+    'reduction', 'response', 'runFence', 'stage', ...(Object.hasOwn(value ?? {}, 'candidateRebindings') ? ['candidateRebindings'] : [])
   ])
     || value.protocolVersion !== 1
     || value.blockId !== binding.blockId
@@ -32,6 +32,12 @@ const validate = (value, binding) => {
     || !Number.isSafeInteger(value.runFence?.fenceEpoch) || value.runFence.fenceEpoch < 1
     || !Number.isSafeInteger(value.attempt) || value.attempt < 1
     || !STAGES.has(value.stage)
+    || (Object.hasOwn(value, 'candidateRebindings') && (!Array.isArray(value.candidateRebindings)
+      || !value.candidateRebindings.length || value.candidateRebindings.some(proof =>
+        proof.operationId !== value.operationId || !sameJson(proof.runFence, value.runFence)
+        || !/^[a-f0-9]{64}$/u.test(proof.previousInputFingerprint ?? '')
+        || !/^[a-f0-9]{64}$/u.test(proof.nextInputFingerprint ?? ''))
+      || value.candidateRebindings.at(-1).nextInputFingerprint !== value.inputFingerprint))
     || (['claimed', 'turn_started'].includes(value.stage)
       && (value.response !== null || value.reduction !== null))
     || (value.stage === 'turn_returned' && (value.response === null || value.reduction !== null))
@@ -107,6 +113,19 @@ export const recordMergeTurnStart = (projectRoot, binding, state) => write(
   binding,
   { ...state, stage: 'turn_started', response: null, reduction: null }
 );
+
+export const recordMergeCandidateRevisionResult = async (projectRoot, previousBinding, nextBinding, state, response, proof) => {
+  const previous = validate(state, previousBinding);
+  if (previous.stage !== 'turn_started' || previousBinding.operationId !== nextBinding.operationId
+    || !sameJson(previousBinding.runFence, nextBinding.runFence)
+    || proof.previousInputFingerprint !== previousBinding.inputFingerprint
+    || proof.nextInputFingerprint !== nextBinding.inputFingerprint) {
+    fail('MERGE_EXECUTION_STATE_INVALID', '仅允许经来源修订证明的当前消解结果更新候选收据');
+  }
+  return write(projectRoot, nextBinding, { ...previous, ...nextBinding, stage: 'turn_returned',
+    response: structuredClone(response), reduction: null,
+    candidateRebindings: [...(previous.candidateRebindings ?? []), structuredClone(proof)] });
+};
 
 // Caller holds the project merge claim and has reconciled every journaled dispatch.
 export const resumeReconciledMatching = async (projectRoot, expected) => {

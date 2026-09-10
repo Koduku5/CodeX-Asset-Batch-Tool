@@ -141,7 +141,7 @@ export const createScreenplayPipelineSupervisor = ({
   const promptedMergeTurn = runMergeTurn === null ? null : async (invocation, control) => {
     const runtimeConfig = readRuntimeConfig ? await readRuntimeConfig() : null;
     return executeParallelMerge({ workspace, project: await workspace.getProject(control.projectId),
-      runtimeConfig,
+      runtimeConfig, runEpisodeSession,
       maximumConcurrentTasks: runtimeConfig?.analysisConcurrency ?? (readProcessingSpeed === null ? 12 : await readProcessingSpeed()),
       invocation: await withAgentPrompt(invocation, { task: 'entity_visual_merge' }), control, runTurn: runMergeTurn });
   };

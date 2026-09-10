@@ -8,6 +8,8 @@ import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { packCandidateEvidence } from './key-evidence.mjs';
 import { runParallelAssetMatching } from './parallel-asset-matching.mjs';
 import { readScreenplayAgentPrompt } from './agent-prompt-resource.mjs';
+import { requestEpisodeCandidateRepair, runEpisodeCandidateRepair } from './episode-candidate-repair.mjs';
+import { mergeBindingFingerprint } from './first-merge-contracts.mjs';
 import { runProjectNarrative } from './narrative-project.mjs';
 import { readScreenplayPipelineState } from './state-store.mjs';
 import { MergePartitionStore } from './first-merge-partition-store.mjs';
@@ -16,6 +18,7 @@ import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { readBoundedImmutableJson } from './immutable-json-store-support.mjs';
 import { assertSafeTargetChain } from '../software-workspace/path-safety.mjs';
+import { projectHistoricalSnapshot, hydrateHistoricalFacts, createHistoricalContextReader } from './historical-retrieval.mjs';
 
 const rootFor = (project) => join(dirname(screenplayPipelinePaths(project.projectRoot).formalAssets), 'asset-matching');
 const readOptional = async (path) => {
@@ -39,7 +42,8 @@ export const readSeriesChoices = async (project) => {
   const frozen = await readOptional(join(rootFor(project), 'series-review-snapshot.json'))
     ?? await readOptional(join(rootFor(project), 'series-snapshot.json'));
   if (!frozen?.snapshot) return null;
-  return { entities: frozen.snapshot.entities, visuals: frozen.snapshot.visuals };
+  const choices = frozen.retrievalSnapshot ?? projectHistoricalSnapshot(frozen.snapshot, frozen.settings, { projectId: project.projectId });
+  return { entities: choices.entities, visuals: choices.visuals };
 };
 
 export const readSeriesNumberingContext = async (project) => {
@@ -59,7 +63,8 @@ export const refreshSeriesReviewSnapshot = async (workspace, project) => {
   const original = await readOptional(join(rootFor(project), 'series-snapshot.json'));
   if (!original?.settings.enabled || jsonSha256(settings) !== jsonSha256(original.settings)) fail('SERIES_SNAPSHOT_INVALID', '独立项目不能通过刷新自动迁移入库');
   const snapshot = await new SeriesAssetLibrary(workspace.workspaceRoot).read(settings.seriesId);
-  await writeJsonFileAtomic(join(rootFor(project), 'series-review-snapshot.json'), { ...original, snapshot });
+  await writeJsonFileAtomic(join(rootFor(project), 'series-review-snapshot.json'), { ...original, snapshot,
+    retrievalSnapshot: await buildHistoricalRetrieval(workspace, project, snapshot, settings) });
 };
 
 export const preflightSeriesSeal = async (workspace, project, sourceRevision) => {
@@ -110,17 +115,25 @@ export const freezeSeriesRun = async (workspace, project, sourceFingerprint) => 
   const existing = await readOptional(path);
   if (existing) {
     if (existing.sourceFingerprint !== sourceFingerprint) fail('SERIES_SNAPSHOT_INVALID', '系列快照与原文版本不一致');
-    return existing;
+    return { ...existing, retrievalSnapshot: existing.retrievalSnapshot ?? await buildHistoricalRetrieval(workspace, project, existing.snapshot, existing.settings) };
   }
   const settings = normalizeSeriesSettings(project.seriesAssets);
   const snapshot = settings.enabled ? await new SeriesAssetLibrary(workspace.workspaceRoot).snapshot(settings) : null;
-  const value = { sourceFingerprint, settings, snapshot };
+  const value = { sourceFingerprint, settings, snapshot,
+    retrievalSnapshot: await buildHistoricalRetrieval(workspace, project, snapshot, settings) };
   await mkdir(root, { recursive: true });
   try { await publishJsonExclusive(path, value); } catch (error) { if (error.code !== 'EEXIST') throw error; }
   return readOptional(path);
 };
 
-export const executeParallelMerge = async ({ workspace, project, invocation, control, runTurn, maximumConcurrentTasks = 12, runtimeConfig = null }) => {
+const buildHistoricalRetrieval = async (workspace, project, snapshot, settings) => {
+  const projected = projectHistoricalSnapshot(snapshot, settings, { projectId: project.projectId });
+  const hydrated = await hydrateHistoricalFacts({ workspace, snapshot: projected,
+    entityIds: projected?.entities.filter(entity => ['characters', 'extras'].includes(entity.category)).map(entity => entity.entityId) });
+  return projectHistoricalSnapshot(hydrated, settings, { projectId: project.projectId });
+};
+
+export const executeParallelMerge = async ({ workspace, project, invocation, control, runTurn, runEpisodeSession = null, maximumConcurrentTasks = 12, runtimeConfig = null }) => {
   const { document } = await readScreenplayPipelineState(project.projectRoot, project.projectId);
   const frozen = await freezeSeriesRun(workspace, project, document.sourceFingerprint);
   const root = rootFor(project);
@@ -134,27 +147,47 @@ export const executeParallelMerge = async ({ workspace, project, invocation, con
     await commit(() => writeJsonFileAtomic(join(root, 'progress.json'), progress));
   };
   await report({});
+  const readHistoricalContext = frozen.settings.enabled ? createHistoricalContextReader({ workspaceRoot: workspace.workspaceRoot,
+    settings: frozen.settings, snapshot: frozen.retrievalSnapshot }) : null;
   const result = await runParallelAssetMatching({ invocation, control, runTurn, maximumConcurrentTasks,
+    repairCandidates: runEpisodeSession && (async repair => {
+      const request = await requestEpisodeCandidateRepair({ projectRoot: project.projectRoot, document,
+        episodeIndex: repair.episodeIndex, operationId: `repair-${repair.repairId}`, candidateIds: repair.candidateIds,
+        mergeBinding: { operationId: control.operationId, inputFingerprint: invocation.inputFingerprint,
+          runFence: invocation.runFence, candidateReceiptHashes: invocation.candidateReceiptHashes },
+        reason: repair.reason, sourceContexts: repair.sourceContexts,
+        verifiedHistoricalContexts: repair.verifiedHistoricalContexts ?? [],
+        historicalAuthority: { settings: frozen.settings, snapshot: frozen.retrievalSnapshot, readContext: readHistoricalContext }, commit });
+      return runEpisodeCandidateRepair({ projectId: project.projectId, projectRoot: project.projectRoot, document,
+        request, episodeCandidateResults: repair.episodeCandidateResults, runEpisodeSession,
+        sharedAssetsRoot: workspace.sharedAssetsRoot, control: { ...control, commit } });
+    }),
     prompt: invocation.prompt,
     runtimeConfig,
     coveragePrompt: await readScreenplayAgentPrompt({ sharedAssetsRoot: workspace.sharedAssetsRoot, task: 'association_coverage' }),
-    snapshot: frozen.snapshot, document,
+    snapshot: frozen.retrievalSnapshot, document,
+    readHistoricalContext,
     readCheckpoint: (key) => readOptional(join(checkpointRoot, `${key}.json`)),
     writeCheckpoint: (key, result) => commit(() => writeJsonFileAtomic(join(checkpointRoot, `${key}.json`), result))
   });
   await writeJsonFileAtomic(join(root, 'metrics.json'), result.metrics);
+  const revisedHashes = (invocation.candidateReceiptHashes ?? []).map(({ episodeIndex }) => ({ episodeIndex,
+    receiptHash: jsonSha256(result.episodeCandidateResults.find(receipt => receipt.episodeIndex === episodeIndex)) }));
+  const revisedInputFingerprint = revisedHashes.length ? mergeBindingFingerprint({ ...invocation, candidateReceiptHashes: revisedHashes }) : invocation.inputFingerprint;
   await report({ phase: 'importance', totalForms: result.operations.length, startedAt: new Date().toISOString() });
   try {
     await runProjectNarrative({ projectRoot: project.projectRoot, document, sharedAssetsRoot: workspace.sharedAssetsRoot,
-      candidateResults: invocation.episodeCandidateResults, operations: result.operations, onProgress: report, commit,
-      control: { ...control, inputFingerprint: invocation.inputFingerprint, runFence: invocation.runFence }, runtimeConfig, maximumConcurrentTasks,
+      candidateResults: result.episodeCandidateResults, operations: result.operations, onProgress: report, commit,
+      control: { ...control, inputFingerprint: revisedInputFingerprint, runFence: invocation.runFence }, runtimeConfig, maximumConcurrentTasks,
       runTurn: (input, taskControl = control) => runTurn({ ...input, runtimeConfig }, taskControl), assertActive: () => control?.assertCanStart?.() });
     await report({ state: 'completed', completedForms: result.operations.length });
   } catch (error) {
     await report({ state: 'failed' }).catch(() => {});
     throw error;
   }
-  return { operations: result.operations };
+  return { operations: result.operations,
+    ...(jsonSha256(result.episodeCandidateResults) !== jsonSha256(invocation.episodeCandidateResults)
+      ? { candidateRevisionReceiptHashes: revisedHashes } : {}) };
 };
 
 export const publishSeriesSeal = async ({ workspace, project, document, productionAssets = null }) => {
@@ -200,11 +233,26 @@ export const publishSeriesSeal = async ({ workspace, project, document, producti
     }
     const production = productionAssets?.find((item) => item.assetId === asset.assetId && item.category === asset.category);
     if (productionAssets && !production) fail('SERIES_PUBLICATION_MISMATCH', '已核定制作内容与封存编号不一致');
+    const packedRelatives = packed.candidates.filter(item => relatives.some(relative => relative.candidateId === item.candidateId));
+    const scope = { projectId: project.projectId, seasonNumber: frozen.settings.seasonNumber, sealId: seal.sealId };
+    const entityEvidenceIds = [...new Set(packedRelatives.flatMap(item => item.entity.evidenceIds))];
     return { ...asset, ...(production ? { assetName: production.assetName,
       scriptSetting: production.scriptSetting, productionNotes: production.productionNotes } : {}),
       ...identity, entityKey: identity.identityCandidateId,
       entityName: candidate.entity?.name ?? candidate.proposedName,
       aliases: [...aliases.values()],
+      identityFacts: packedRelatives.flatMap(item => item.entity.identityFacts ?? []).map(fact => ({ ...fact, scope })),
+      relationships: packedRelatives.flatMap(item => item.entity.relationships ?? []).map(fact => {
+        const { targetLocalId, ...rest } = fact;
+        const targets = new Set(draft.assets.filter(row => row.candidateIds.some(id => byId.get(id)?.entity?.localId === targetLocalId))
+          .filter(row => row.identity?.decision !== 'pending').map(row => row.identity?.entityId || row.identity?.identityCandidateId).filter(Boolean));
+        const target = targets.size === 1 ? [...targets][0] : null;
+        return { ...rest, targetEntityId: frozen.snapshot.entities.some(entity => entity.entityId === target) ? target : null,
+          targetEntityKey: target, scope };
+      }),
+      entityEvidenceIds, evidenceScopes: [{ evidenceIds: entityEvidenceIds, scope }], factProjectionScopes: [{ scope }],
+      ...(draft.assets.find(item => item.draftAssetId === asset.draftAssetId)?.defaultAssessment
+        ? { defaultAssessment: structuredClone(draft.assets.find(item => item.draftAssetId === asset.draftAssetId).defaultAssessment) } : {}),
       evidenceIds: packed.candidates.filter((item) => asset.candidateIds.includes(item.candidateId)).flatMap((item) => item.evidenceIds) };
   });
   const library = new SeriesAssetLibrary(workspace.workspaceRoot);

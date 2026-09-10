@@ -14,6 +14,8 @@ import { archiveBlockedMergeAttempt, mergeAttemptCanRetry, mergeAttemptMatchesBi
 import { grantMatchingRetries } from './matching-retries.mjs';
 import { grantNarrativeRetries } from './narrative-recovery.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
+import { grantPendingEpisodeCandidateRepairRetries } from './episode-candidate-repair.mjs';
+import { recoverMergeCandidateRevisionBasis } from './merge-candidate-revisions.mjs';
 
 export const createBlockedMergeRetry = ({ withFrozenProjectSource }) => async ({
   projectId, blockId, operationId, expectedAttemptHash
@@ -63,9 +65,22 @@ export const requestBlockedMergeRetry = async ({ projectId, projectRoot, documen
           expectedPredecessor: predecessor, expectedRunFence: runFence });
         return { operationId: attempt.operationId, inputFingerprint: invocation.inputFingerprint };
       });
+      if (!mergeAttemptMatchesBindings(attempt, bindings)) {
+        for (const runFence of fences) {
+          const basis = await recoverMergeCandidateRevisionBasis({ projectRoot, document,
+            currentResults: inputs.candidateResults, snapshot: { operationId: attempt.operationId,
+              inputFingerprint: attempt.inputFingerprint, runFence } });
+          if (!basis) continue;
+          const { invocation } = prepareMergeInvocation({ block: { ...blocks[blockIndex], predecessor, runFence },
+            document, ...inputs, candidateResults: basis, predecessorChain: chain, operationId: attempt.operationId,
+            expectedPredecessor: predecessor, expectedRunFence: runFence });
+          bindings.push({ operationId: attempt.operationId, inputFingerprint: invocation.inputFingerprint });
+        }
+      }
       if (!mergeAttemptMatchesBindings(attempt, bindings)) fail('MERGE_RETRY_SOURCE_CHANGED', '失败记录不再匹配当前原文、候选、规则或前驱');
       await grantMatchingRetries(projectRoot, request.operationId);
       await grantNarrativeRetries(projectRoot, request.operationId);
+      await grantPendingEpisodeCandidateRepairRetries({ projectRoot, document, operationId: request.operationId, mergeOperationId: attempt.operationId });
       return result(await archiveBlockedMergeAttempt(projectRoot, request));
     });
   } finally {

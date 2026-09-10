@@ -18,6 +18,8 @@ import {
   recordMergeAttemptFailure
 } from './merge-block-attempt-state.mjs';
 import { readMergeBlockInputs } from './merge-block-inputs.mjs';
+import { authorizeMergeCandidateRevision, recoverMergeCandidateRevisionBasis,
+  verifyMergeCandidateRevisionProofs } from './merge-candidate-revisions.mjs';
 import { acquireProjectMergeClaim } from './merge-lock-execution.mjs';
 import { readScreenplayRun } from './run-control.mjs';
 import {
@@ -27,6 +29,7 @@ import {
   readMergeExecutionState,
   rebindUnsubmittedMergeClaim,
   recordMergeClaim,
+  recordMergeCandidateRevisionResult,
   recordMergeReduction,
   recordMergeTurnStart,
   recordMergeTurnResult
@@ -99,7 +102,7 @@ export const createMergeBlockRunner = ({
     if (blocks[blockIndex].protocolVersion !== 2) throw retiredScreenplayActionError();
     const requiredEpisodeIndexes = blocks.slice(0, blockIndex + 1)
       .flatMap(({ members }) => members);
-    const { episodeStates, candidateResults } = await readMergeBlockInputs(
+    let { episodeStates, candidateResults } = await readMergeBlockInputs(
       projectRoot,
       document,
       requiredEpisodeIndexes
@@ -130,16 +133,17 @@ export const createMergeBlockRunner = ({
       }
       const predecessorPartition = blockIndex === 0 ? null : chain[blockIndex - 1];
       const predecessor = partitionReference(predecessorPartition);
-      const prepared = prepareMergeInvocation({
+      const prepare = results => prepareMergeInvocation({
         block: { ...block, predecessor },
         document,
         episodeStates,
-        candidateResults,
+        candidateResults: results,
         predecessorChain: chain.slice(0, blockIndex),
         operationId,
         expectedPredecessor,
         expectedRunFence
       });
+      let prepared = prepare(candidateResults);
       await mergeMaybeFault('after_ready');
       const replayed = await store.findOperation(operationId, prepared.invocation);
       if (replayed !== null) {
@@ -168,7 +172,7 @@ export const createMergeBlockRunner = ({
         });
         return complete(committedBlockStatus(block, partition, predecessorBlockId));
       }
-      const binding = {
+      let binding = {
         blockId,
         operationId,
         inputFingerprint: prepared.invocation.inputFingerprint,
@@ -178,6 +182,26 @@ export const createMergeBlockRunner = ({
       let previousPrepared = null;
       let execution = null;
       let snapshot = await readMergeExecutionSnapshot(projectRoot, blockId);
+      const existingAttempt = await readMergeAttemptState(projectRoot, blockId);
+      // CURRENT may already have advanced while an interrupted outer turn still
+      // owns its original receipt set. Only its immutable repair chain can
+      // reconstruct that input; unrelated candidate edits remain a conflict.
+      const unsettled = snapshot ?? (existingAttempt?.operationId === operationId
+        ? { ...binding, inputFingerprint: existingAttempt.inputFingerprint } : null);
+      if (unsettled?.operationId === operationId && sameJson(unsettled.runFence, binding.runFence)
+        && unsettled.inputFingerprint !== binding.inputFingerprint) {
+        const basis = await recoverMergeCandidateRevisionBasis({ projectRoot, document,
+          currentResults: candidateResults, snapshot: unsettled });
+        if (basis) {
+          const prior = prepare(basis);
+          if (prior.invocation.inputFingerprint !== unsettled.inputFingerprint) {
+            fail('MERGE_CANDIDATE_REVISION_INVALID', '修订前候选回执不能重建当前归并输入');
+          }
+          candidateResults = basis;
+          prepared = prior;
+          binding = { ...binding, inputFingerprint: prior.invocation.inputFingerprint };
+        }
+      }
       if (snapshot?.stage === 'turn_started' && recoverMatchingTurn) {
         await recoverMatchingTurn({ projectRoot, snapshot, sourceFingerprint: document.sourceFingerprint, commit });
         snapshot = await readMergeExecutionSnapshot(projectRoot, blockId);
@@ -188,6 +212,7 @@ export const createMergeBlockRunner = ({
           && sameJson(snapshot.runFence, binding.runFence);
         if (belongsToCurrentExecution) {
           execution = await readMergeExecutionState(projectRoot, binding);
+          await verifyMergeCandidateRevisionProofs({ projectRoot, document, invocation: prepared.invocation, execution });
         } else {
           if (snapshot.stage === 'turn_started') {
             fail('MERGE_TURN_OUTCOME_UNKNOWN', '旧 epoch turn 已开始但没有可证明的终态，不得重复提交');
@@ -197,16 +222,29 @@ export const createMergeBlockRunner = ({
             || snapshot.runFence.fenceEpoch >= binding.runFence.fenceEpoch) {
             fail('MERGE_EXECUTION_STATE_INVALID', '旧 epoch merge 状态没有可接续的可信收据');
           }
-          previousPrepared = prepareMergeInvocation({
+          let previousCandidates = candidateResults;
+          const preparePrevious = results => prepareMergeInvocation({
             block: { ...plannedBlock, predecessor, runFence: snapshot.runFence },
             document,
             episodeStates,
-            candidateResults,
+            candidateResults: results,
             predecessorChain: chain.slice(0, blockIndex),
             operationId: snapshot.operationId,
             expectedPredecessor,
             expectedRunFence: snapshot.runFence
           });
+          previousPrepared = preparePrevious(previousCandidates);
+          if (previousPrepared.invocation.inputFingerprint !== snapshot.inputFingerprint) {
+            const basis = await recoverMergeCandidateRevisionBasis({ projectRoot, document,
+              currentResults: candidateResults, snapshot });
+            if (basis) {
+              previousCandidates = basis;
+              previousPrepared = preparePrevious(previousCandidates);
+              candidateResults = basis;
+              prepared = prepare(basis);
+              binding = { ...binding, inputFingerprint: prepared.invocation.inputFingerprint };
+            }
+          }
           previousBinding = {
             blockId,
             operationId: snapshot.operationId,
@@ -214,10 +252,12 @@ export const createMergeBlockRunner = ({
             runFence: structuredClone(snapshot.runFence)
           };
           execution = await readMergeExecutionState(projectRoot, previousBinding);
+          await verifyMergeCandidateRevisionProofs({ projectRoot, document, invocation: previousPrepared.invocation, execution });
         }
       }
-      const existingAttempt = await readMergeAttemptState(projectRoot, blockId);
       let previousAttemptBinding = previousBinding;
+      const earlierProof = execution?.candidateRebindings?.find(proof => proof.previousInputFingerprint === existingAttempt?.inputFingerprint);
+      if (earlierProof) previousAttemptBinding = { ...binding, inputFingerprint: earlierProof.previousInputFingerprint };
       if (existingAttempt !== null
         && existingAttempt.operationId === binding.operationId
         && !mergeAttemptMatchesBindings(existingAttempt, [binding, previousAttemptBinding])) {
@@ -229,9 +269,23 @@ export const createMergeBlockRunner = ({
           const oldFence = operation.result.runFence;
           if (!['pause', 'continue'].includes(operation.action)
             || oldFence.fenceEpoch >= binding.runFence.fenceEpoch) continue;
-          const inputFingerprint = mergeBindingFingerprint({
+          let inputFingerprint = mergeBindingFingerprint({
             ...prepared.invocation, runFence: oldFence
           });
+          if (inputFingerprint !== existingAttempt.inputFingerprint) {
+            const basis = await recoverMergeCandidateRevisionBasis({ projectRoot, document,
+              currentResults: candidateResults, snapshot: { operationId, inputFingerprint: existingAttempt.inputFingerprint, runFence: oldFence } });
+            if (basis) {
+              inputFingerprint = prepareMergeInvocation({ block: { ...plannedBlock, predecessor, runFence: oldFence },
+                document, episodeStates, candidateResults: basis, predecessorChain: chain.slice(0, blockIndex), operationId,
+                expectedPredecessor, expectedRunFence: oldFence }).invocation.inputFingerprint;
+              if (inputFingerprint === existingAttempt.inputFingerprint) {
+                candidateResults = basis;
+                prepared = prepare(basis);
+                binding = { ...binding, inputFingerprint: prepared.invocation.inputFingerprint };
+              }
+            }
+          }
           if (inputFingerprint === existingAttempt.inputFingerprint) {
             previousAttemptBinding = { ...binding, inputFingerprint, runFence: oldFence };
             break;
@@ -366,7 +420,31 @@ export const createMergeBlockRunner = ({
             attempts = await recordFailedAttempt(error);
             continue;
           }
-          execution = await commit(() => recordMergeTurnResult(
+          if (Object.hasOwn(response ?? {}, 'candidateRevisionReceiptHashes')) {
+            const refreshed = await readMergeBlockInputs(projectRoot, document, requiredEpisodeIndexes);
+            const nextPrepared = prepare(refreshed.candidateResults);
+            const proof = await authorizeMergeCandidateRevision({ projectRoot, document,
+              previousInvocation: prepared.invocation, nextInvocation: nextPrepared.invocation, binding,
+              receiptHashes: response.candidateRevisionReceiptHashes });
+            const { candidateRevisionReceiptHashes: _, ...agentResponse } = response;
+            // The handoff is a host receipt, not permission to rewrite arbitrary
+            // operation provenance. The inner driver ran against the old input.
+            if (Array.isArray(agentResponse.operations)) agentResponse.operations = agentResponse.operations.map(operation => {
+              if (operation.inputFingerprint !== binding.inputFingerprint
+                || operation.rulesFingerprint !== prepared.invocation.rules.fingerprint) {
+                fail('MERGE_INVOCATION_TAMPERED', '修订交接不能替换其他输入或规则的操作来源');
+              }
+              return { ...operation, inputFingerprint: nextPrepared.invocation.inputFingerprint };
+            });
+            const nextBinding = { ...binding, inputFingerprint: nextPrepared.invocation.inputFingerprint };
+            execution = await commit(() => recordMergeCandidateRevisionResult(
+              projectRoot, binding, nextBinding, execution, agentResponse, proof
+            ));
+            previousAttemptBinding = binding;
+            binding = nextBinding;
+            prepared = nextPrepared;
+            candidateResults = refreshed.candidateResults;
+          } else execution = await commit(() => recordMergeTurnResult(
             projectRoot, binding, execution, response
           ));
           await mergeMaybeFault('after_turn');
