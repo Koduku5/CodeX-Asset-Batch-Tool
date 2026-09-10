@@ -10,6 +10,7 @@ import { createProductionWorkbenchOperations } from '../src/server/production-wo
 import { readModernFormalIdentity } from '../src/server/gallery/modern-formal-identity.mjs';
 import { screenplayPipelinePaths } from '../src/server/screenplay-pipeline/contracts.mjs';
 import { projectHistoricalSnapshot, hydrateHistoricalFacts } from '../src/server/screenplay-pipeline/historical-retrieval.mjs';
+import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
 
 test('public review defaults support undo, lock and next-season projection without rewriting adopted history', async t => {
   const root = await mkdtemp(join(tmpdir(), 'production-default-')); t.after(() => rm(root, { recursive: true, force: true }));
@@ -38,7 +39,16 @@ test('public review defaults support undo, lock and next-season projection witho
   data = await readProductionWorkbench(f.project);
   const original = await f.library.read(f.project.seriesAssets.seriesId);
   const operations = createProductionWorkbenchOperations({ workspace: f.workspace, supervisor: f.supervisor, delivery: {} });
-  await operations.lock({ projectId, operationId: 'default-lock', expectedRevision: data.production.revision });
+  const locked = await operations.lock({ projectId, operationId: 'default-lock', expectedRevision: data.production.revision });
+  const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
+  const workbook = await SpreadsheetFile.importXlsx(await FileBlob.load(locked.production.lock.result.workbookPath));
+  const rows = workbook.worksheets.getItem('角色').getUsedRange(true).values;
+  const marker = rows[0].indexOf('基础形态'), reason = rows[0].indexOf('基础形态依据');
+  for (const [name, expected] of [['白色礼服', '是'], ['黑色校服', '否']]) {
+    const row = rows.slice(1).find(row => row[1].includes(name));
+    assert.equal(row[marker], expected);
+    assert.equal(row[reason], '人工修正基础形态');
+  }
   const published = await f.library.read(f.project.seriesAssets.seriesId);
   assert.deepEqual(published.visuals[0], original.visuals[0]);
   assert.equal(published.visuals.find(visual => visual.name.includes('白色礼服')).defaultAssessment.source, 'manual');

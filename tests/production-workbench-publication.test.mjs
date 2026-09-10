@@ -15,6 +15,7 @@ import { createExternalAssetRegistrationService } from '../src/server/external-a
 import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
 import { assertProductionPublicationReady } from '../engine/scripts/lib/production-publication-guard.mjs';
 import { currentScreenplayStoragePaths, projectOwnerPath } from '../engine/scripts/lib/project-storage-layout.mjs';
+import { publishReviewedProduction } from '../src/server/production-workbench-publication.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 async function fixture(t) {
@@ -33,6 +34,31 @@ async function fixture(t) {
     supervisor: f.supervisor, delivery: {}, publicationOptions });
   return { ...f, read, makeOperations, storage: currentScreenplayStoragePaths(projectOwnerPath(f.project.projectRoot, 'screenplay')) };
 }
+
+test('workbook publication preserves agent/manual default assessments and manual clearing before legacy fallback', async t => {
+  const f = await fixture(t), snapshot = await f.read();
+  const cases = [
+    ...['agent', 'manual'].flatMap(source => [['default', '是'], ['non_default', '否'], ['undetermined', '']]
+      .map(([status, marker]) => ({ assessment: { status, source, reason: `${source}:${status}`, evidenceIds: [] },
+        legacy: status !== 'default', marker, reason: `${source}:${status}` }))),
+    ...[[true, '是'], [false, '否'], [undefined, '']].map(([legacy, marker]) => ({ legacy, marker, reason: '人工核对的实体与造型归属' }))
+  ];
+  for (const item of cases) {
+    const input = structuredClone(snapshot), asset = input.assets.find(asset => !asset.isReuse);
+    if (item.assessment) asset.defaultAssessment = item.assessment; else delete asset.defaultAssessment;
+    if (item.legacy === undefined) delete asset.identity.isDefault; else asset.identity.isDefault = item.legacy;
+    const stop = new Error('publication cells inspected before workbook commit');
+    let inspected = false;
+    await assert.rejects(publishReviewedProduction({ project: f.project, workspace: f.workspace,
+      snapshot: input, operationId: 'inspect-default-publication', renderWorkbook: async ({ document, identity }) => {
+        const record = document.assets.find(row => row.assetName === asset.assetName);
+        assert.deepEqual(identity.cells.get(record.assetId).slice(2), [item.marker, asset.entityId, item.reason]);
+        inspected = true; throw stop;
+      } }), error => error === stop);
+    assert.equal(inspected, true);
+  }
+  assert.equal(await readCurrentFormalAssets(f.project.projectRoot), null, 'inspection never publishes a partial workbook');
+});
 
 test('final lock publishes actual reviewed Excel, formal IDs and evidence once; later edits wait for the next lock', async (t) => {
   const f = await fixture(t), projectId = f.project.projectId;

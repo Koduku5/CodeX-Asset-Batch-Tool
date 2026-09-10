@@ -134,8 +134,11 @@ export async function publishReviewedProduction({ project, workspace, snapshot, 
       const asset = snapshot.assets.find((item) => item.key === record.draftAssetId || item.assetId === record.assetId);
       const label = asset.assetName.startsWith(`${asset.entityName}（`) && asset.assetName.endsWith('）')
         ? asset.assetName.slice(asset.entityName.length + 1, -1) : asset.assetName;
-      return [record.assetId, [asset.entityName, label, typeof asset.identity?.isDefault === 'boolean'
-        ? asset.identity.isDefault ? '是' : '否' : '', asset.entityId, '人工核对的实体与造型归属']];
+      const assessment = asset.defaultAssessment;
+      const marker = assessment ? assessment.status === 'default' ? '是' : assessment.status === 'non_default' ? '否' : ''
+        : typeof asset.identity?.isDefault === 'boolean' ? asset.identity.isDefault ? '是' : '否' : '';
+      return [record.assetId, [asset.entityName, label, marker, asset.entityId,
+        assessment?.reason ?? '人工核对的实体与造型归属']];
     })), snapshots: [], outputIdentities: new Map()
   };
   const stagedWorkbook = join(working, 'reviewed.xlsx');
