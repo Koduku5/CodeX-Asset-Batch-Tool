@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 export const nativeSessionFixture = (outputForTask, onTask = () => {}) => async input => {
   const session = structuredClone(input.session);
-  session.parentThreadId ??= `parent-${input.episodeIndex}`;
+  session.parentThreadId ??= `parent-${input.episodeIndex}${input.candidateRepair?.parentMode === 'derived'
+    ? `-revision-${input.candidateRepair.repairId.slice(0, 12)}` : ''}`;
   session.turns.push({ threadId: session.parentThreadId, turnId: `parent-turn-${session.turns.length + 1}`, status: 'completed' });
   await input.recordSession(session);
   const results = [];
@@ -16,6 +17,9 @@ export const nativeSessionFixture = (outputForTask, onTask = () => {}) => async 
       } };
     if (task.category === 'people' && task.outputSchema?.properties?.entities?.items?.properties?.identityFacts) {
       for (const entity of response.output.entities ?? []) { entity.identityFacts ??= []; entity.relationships ??= []; }
+    }
+    if (task.outputSchema?.properties?.entities?.items?.properties?.retrievalHints) {
+      for (const entity of response.output.entities ?? []) entity.retrievalHints ??= [];
     }
     await input.recordInvocationIdentity({ threadId: response.threadId, turnId: response.turnId });
     await input.onChildResult(response); results.push(response);

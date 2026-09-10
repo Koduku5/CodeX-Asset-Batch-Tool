@@ -4,6 +4,19 @@ import { createScreenplayCodexTurnPorts } from '../src/server/screenplay-codex-t
 import { episodeEvidenceTransport } from '../src/server/screenplay-pipeline/episode-evidence-transport.mjs';
 import { episodeCandidateOutputSchema, CURRENT_EPISODE_SCHEMA_VERSION } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 
+test('literal evidence restores only an exact unique existing full quote and never guesses across rows or scenes', () => {
+  const transport = episodeEvidenceTransport({ type: 'object', properties: { quote: { type: 'object',
+    properties: { sceneIndex: { type: 'integer' }, text: { type: 'string' } } } } });
+  const table = [{ id: 'Q1', sceneIndex: 1, text: '老张拿着车票。' }];
+  assert.deepEqual(transport.restore({ quote: '老张拿着车票。', quoteTable: table }), { quote: { sceneIndex: 1, text: '老张拿着车票。' } });
+  assert.deepEqual(transport.restore({ quote: 'Q1', quoteTable: table }), { quote: { sceneIndex: 1, text: '老张拿着车票。' } });
+  for (const text of ['老张拿着车票', ' 老张拿着车票。', '老张拿著车票。', 'Q2', '医院的老张。']) {
+    assert.throws(() => transport.restore({ quote: text, quoteTable: table }), { code: 'EPISODE_EVIDENCE_REFERENCE_INVALID' });
+  }
+  for (const sceneIndex of [1, 2]) assert.throws(() => transport.restore({ quote: table[0].text,
+    quoteTable: [...table, { id: 'Q2', sceneIndex, text: table[0].text }] }), { code: 'EPISODE_EVIDENCE_REFERENCE_INVALID' });
+});
+
 test('recovery of an unobserved native dispatch retains unknown outcome without sending a replacement', async () => {
   let starts = 0;
   const client = { readThread: async () => ({ thread: { id: 'parent', turns: [] } }),
@@ -58,4 +71,41 @@ test('native children submit short evidence tables while the episode host receiv
   assert.equal(response.results.length, 4);
   assert.ok(response.results.every(item => JSON.stringify(item.output) === JSON.stringify(raw.get(item.category))));
   assert.ok(captured.some(item => item.category === 'people'));
+});
+
+test('a derived revision parent reviews retained receipts without spawning their missing native children', async () => {
+  const sourceFingerprint = 'a'.repeat(64), categories = ['people', 'scene_props', 'creatures', 'narrative'];
+  const tasks = categories.map(category => ({ category, execute: category === 'people', prompt: `${category} rules`,
+    outputSchema: episodeCandidateOutputSchema({ episodeIndex: 1, category, sourceFingerprint, version: CURRENT_EPISODE_SCHEMA_VERSION }) }));
+  const answer = category => ({ episodeIndex: 1, category, sourceFingerprint,
+    ...(category === 'narrative' ? { narrativeEvents: [] } : { entities: [] }) });
+  let parent, child, observed;
+  const client = {
+    startThread: async () => ({ thread: { id: 'revision-parent' } }),
+    startTurn: async input => {
+      observed = JSON.parse(input.input[0].text.split('\n').at(-1));
+      parent = { id: 'revision-parent', turns: [{ id: 'parent-turn', status: 'completed',
+        items: [{ type: 'agentMessage', text: JSON.stringify({ accepted: categories, rework: [] }) }] }] };
+      child = { id: 'people-child', parentThreadId: parent.id,
+        source: { subAgent: { thread_spawn: { agent_path: '/root/people', depth: 1 } } },
+        turns: [{ id: 'people-turn', status: 'completed', items: [{ type: 'agentMessage',
+          text: JSON.stringify(episodeEvidenceTransport(tasks[0].outputSchema).project(answer('people'))) }] }] };
+      return { turn: parent.turns[0] };
+    },
+    readThread: async id => ({ thread: id === parent.id ? parent : child }),
+    listThreads: async () => ({ data: [{ id: child.id }], nextCursor: null }),
+    subscribeNotifications: () => () => {}, interruptTurn: async () => assert.fail('completed revision must not be interrupted')
+  };
+  const ports = createScreenplayCodexTurnPorts({ workingDirectory: process.cwd(), withAppServerClient: op => op(client) });
+  const result = await ports.runEpisodeSession({ projectId: 'revision', episodeIndex: 1, sourceFingerprint, episode: {}, tasks,
+    prompt: 'parent rules', session: { parentThreadId: null, turns: [], children: [] },
+    retainedResults: categories.slice(1).map(category => ({ category, output: answer(category),
+      receipt: { threadId: `old-${category}`, turnId: 'old-turn', schemaId: 'v12' } })),
+    candidateRepair: { reason: '两位老张', sourceContexts: [{ episodeIndex: 2, sceneIndex: 3, text: '他们不是同一人。' }] },
+    recordSession: async () => {}, recordInvocationIdentity: async () => {} });
+  assert.equal(result.parentError, null);
+  assert.deepEqual(result.results.map(item => item.category), ['people']);
+  assert.equal(observed.retainedResults.length, 3);
+  assert.equal(observed.retainedResults[0].receipt.threadId, 'old-scene_props');
+  assert.equal(observed.candidateRepair.sourceContexts[0].text, '他们不是同一人。');
 });

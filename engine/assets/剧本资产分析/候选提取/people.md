@@ -15,3 +15,11 @@ visualDescription 单独保存当前造型可见的原文描述，例如明确�
 证据按用途独立判断。entities.evidence 保存身份与同一人判定的关键依据；visualForms.evidence 保存稳定外观、真实视觉变化及其反例；visualForms.occurrenceFacts 保存本集逐次实际出场。普通提名或拿手机之类出场动作不能机械复制进身份和视觉证据。没有相应关键依据时 evidence 为空；别称与实际出场各自至少有一条有效原文。
 
 所有引用的 sceneIndex 指向本集场景，text 逐字复制可唯一定位的连续原文，保留必要主语和限定。保留已明确可见、有独立指称或行动作用的人物，不因未知全剧重要性而漏掉。仅处理本组资产；本任务不调用工具。
+# 检索线索与局部修订
+
+每个人物实体均提交 retrievalHints，允许为空。对有依据的异名指向、身份揭露、外貌识别特征、否定与必要限定，填写 searchPhrases（原文词及少量有助于找到同一问题的简短检索表达）、qualification（保留否定、时间、说话者与未确定条件）及 evidence（本集准确原文）。检索表达不是事实或身份结论，不把同一事实的近义表达算作多个依据，不因词相近直接合并人物。没有原文依据时不编造检索线索。
+
+收到 candidateRepair 时，结合完整本集与 sourceContexts 核对被指出的混绑、遗漏或分类问题，返回本分工修订后的完整答卷。跨集补证仅帮助解释本集，不可将其他集文本标成本集证据；所有新候选仍须有本集实际出场依据。保留未受问题影响的本集内容，不替其他分工修改答卷。
+
+修订答卷为每个旧 sourceRef 提交 sourceDispositions，明确将原来源用途指派到新答卷的具体实体/造型/用途及准确片段，或给出具体撤销理由。targetIndex 是新 entities 从 1 开始的顺序；visualIndex 为造型序号，实体级用途填 0。不得漏项，不得仅把完整宽句无差别复制给拆分出的多人。
+独立历史补证：candidateRepair.verifiedHistoricalContexts 已由主机按冻结系列快照和历史原文位置核验，只用于理解身份反证。不得把其中的历史文字放进本集 quoteTable、候选证据或 sourceDispositions；所有新候选用途仍须引用当前完整 episode 的准确原文。

@@ -4,6 +4,7 @@ import { fail } from './contracts.mjs';
 import { locateKeyEvidence } from './key-evidence.mjs';
 import { canonicalEpisodeNarrative } from './episode-narrative.mjs';
 import { canonicalPersonFacts } from './person-facts.mjs';
+import { episodeRepairOutputSchema, validateEpisodeRepairSourceDispositions } from './episode-repair-sources.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
   CURRENT_EPISODE_SCHEMA_VERSION,
@@ -53,6 +54,10 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
       ...(entity.subjectKind && assetCategory === 'extras' ? { subjectKind: entity.subjectKind } : {}),
       aliases: entity.aliases.map((alias) => ({ name: alias.name.trim(), evidence: alias.evidence.map(locate) })),
       ...canonicalPersonFacts({ entity, index, entities: output.entities, episodeIndex: episode.episodeIndex, locate }),
+      ...(Object.hasOwn(entity, 'retrievalHints') ? { retrievalHints: entity.retrievalHints.map(hint => ({
+        searchPhrases: [...new Set(hint.searchPhrases.map(phrase => phrase.trim()))],
+        qualification: hint.qualification.trim(), evidence: hint.evidence.map(locate)
+      })) } : {}),
       evidence: entity.evidence.map(locate)
     };
     return entity.visualForms.map((visual) => ({
@@ -159,17 +164,18 @@ const attemptIdentity = (value, category) => {
 
 export const runEpisodeCategoryTurn = async ({
   runCategoryTurn, operationId, document, episode, category, attempt,
-  recordAttemptIdentity, schemaVersion = CURRENT_EPISODE_SCHEMA_VERSION
+  recordAttemptIdentity, schemaVersion = CURRENT_EPISODE_SCHEMA_VERSION, repairBindings = null
 }) => {
   if (schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION) fail('SCREENPLAY_REANALYSIS_REQUIRED', '提取协议已更新，请重新分析剧本');
-  const outputSchema = episodeCandidateOutputSchema({
+  const domainSchema = episodeCandidateOutputSchema({
     episodeIndex: episode.episodeIndex,
     category,
     sourceFingerprint: document.sourceFingerprint,
     version: schemaVersion
   });
-  const schemaId = outputSchema.$id;
-  const schemaSha256 = jsonSha256(outputSchema);
+  const outputSchema = episodeRepairOutputSchema(domainSchema, repairBindings);
+  const schemaId = domainSchema.$id;
+  const schemaSha256 = jsonSha256(domainSchema);
   const inputFingerprint = episodeCandidateInputFingerprint({
     sourceFingerprint: document.sourceFingerprint,
     episode,
@@ -250,6 +256,7 @@ export const runEpisodeCategoryTurn = async ({
     if (!validate(response.output)) {
       fail('EPISODE_AGENT_OUTPUT_INVALID', `单集 ${category} Agent 输出不符合严格 schema`);
     }
+    if (repairBindings !== null) validateEpisodeRepairSourceDispositions({ output: response.output, bindings: repairBindings, episode, document });
     candidates = category === 'narrative' ? [] : canonicalCandidates({ output: response.output, category, episode, document });
     if (category === 'narrative') {
       narrativeEvents = canonicalEpisodeNarrative({ output: response.output, episode, document });

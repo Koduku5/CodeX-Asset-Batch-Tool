@@ -35,7 +35,7 @@ const nativeSession = ({ failCategory = null, unknownAfterChildren = false, inva
       const response = { ...identity, category: task.category, output: taskOutput(input, task.category), toolCalls: [],
         ...(task.category === failCategory ? { error: { code: 'MODEL_UNAVAILABLE', message: 'model temporarily unavailable' } } : {}) };
       if (invalidEvidence && task.category === 'people') response.output.entities = [{ name: '小明', category: 'characters', subjectKind: 'individual',
-        aliases: [], identityFacts: [], relationships: [], evidence: [], visualForms: [{ proposedName: '小明', scriptSetting: '', evidence: [],
+        aliases: [], identityFacts: [], relationships: [], retrievalHints: [], evidence: [], visualForms: [{ proposedName: '小明', scriptSetting: '', evidence: [],
           visualDescription: '', scriptSettingEvidence: [],
           occurrenceFacts: [{ sceneIndex: 1, text: '小明穿红衣。' }] }] }];
       retained.set(task.category, response);

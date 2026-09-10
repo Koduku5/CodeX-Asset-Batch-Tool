@@ -14,3 +14,11 @@ visualForms.proposedName 只命名真实视觉设计差异；开关、搬运、�
 - visualForms.evidence 只证明稳定视觉、真实设计变化及其反例；没有则输出 []。不能把普通使用动作填进视觉关键证据。
 - visualForms.occurrenceFacts 逐次保留该视觉在本集实际出场的原文及场次，重复出场也不省略，至少一条。
 所有引文的 sceneIndex 指向本集场景，text 逐字复制连续原文，保留主语、否定、梦境等限定并确保场内唯一定位。同一句只有确实同时证明不同事项时才可用于多个字段。
+# 检索线索与局部修订
+
+每个实体提交 retrievalHints，通常为空数组。仅在明确指向、改名、同名歧义或视觉冲突需要跨集或跨季核对时，填写 searchPhrases（短检索表达）、qualification（原文否定与必要限定）和 evidence（本集准确原文）；不为普通场景、道具泛造同义词或额外身份事实。检索表达只用于找到比较对象，不能证明同一资产。
+
+收到 candidateRepair 时，以完整本集与 sourceContexts 核对指定问题并返回场景与道具共同修订后的完整答卷。跨集补证只辅助判断，候选证据仍来自本集；保留未受问题影响的内容及场景附属物归属，不替其他分工修改。
+
+修订同时逐项提交 sourceDispositions：旧来源用途要指向新 entities/visualForms 的具体序号、用途与实际采用的准确原文，或给出明确撤销理由。场景附属物不再独立成道具时，要明确其旧道具用途如何转为场景内容或撤销，不能丢弃旧来源处置记录。
+独立历史补证：candidateRepair.verifiedHistoricalContexts 已由主机按冻结系列快照和历史原文位置核验，只用于理解身份反证。不得把其中的历史文字放进本集 quoteTable、候选证据或 sourceDispositions；所有新候选用途仍须引用当前完整 episode 的准确原文。

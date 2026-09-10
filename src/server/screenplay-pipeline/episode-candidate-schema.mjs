@@ -9,7 +9,7 @@ export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
 export const EPISODE_CANDIDATE_CATEGORY_TOKENS = Object.freeze({
   characters: 'CHAR', extras: 'CROWD', scenes: 'SCENE', props: 'PROP', creatures: 'CREATURE'
 });
-export const CURRENT_EPISODE_SCHEMA_VERSION = 12;
+export const CURRENT_EPISODE_SCHEMA_VERSION = 13;
 export const episodeExtractionTasks = (version) => version >= 10
   ? ['people', 'scene_props', 'creatures', 'narrative'] : version >= 9
   ? ['characters', 'extras', 'scene_props', 'creatures', 'narrative'] : version >= 8
@@ -112,6 +112,20 @@ export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFin
   if (version >= 12 && category === 'people') {
     Object.assign(schema.properties.entities.items.properties, personFactsSchema(evidence));
     schema.properties.entities.items.required.push('identityFacts', 'relationships');
+  }
+  if (version >= 13) {
+    schema.properties.entities.items.properties.retrievalHints = {
+      type: 'array', maxItems: 100, items: {
+        type: 'object', additionalProperties: false,
+        required: ['searchPhrases', 'qualification', 'evidence'],
+        properties: {
+          searchPhrases: { type: 'array', minItems: 1, maxItems: 16,
+            items: { type: 'string', minLength: 1, maxLength: 200, pattern: '\\S' } },
+          qualification: { type: 'string', maxLength: 2000 }, evidence
+        }
+      }
+    };
+    schema.properties.entities.items.required.push('retrievalHints');
   }
   schema.required = ['episodeIndex', 'category', 'sourceFingerprint', 'entities'];
   if (version >= 6 && version < 8) {

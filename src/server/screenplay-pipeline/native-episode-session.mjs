@@ -92,6 +92,12 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
     .map(identityKey));
   const previousTurns = new Map(session.children.map(child => [child.agentPath, child.turns.at(-1)?.turnId]));
   const reconciling = invocation.reconcile === true;
+  const revalidation = invocation.receiptRevalidation;
+  if (revalidation && (!reconciling || session.pendingDispatch || !session.parentThreadId
+    || revalidation.parent.threadId !== session.parentThreadId
+    || revalidation.parent.turnId !== session.turns.at(-1)?.turnId)) {
+    throw errorWith('EPISODE_RECEIPT_REVALIDATION_INVALID', '原回执重验证只能读取已登记的原父子终态');
+  }
   const assertActive = () => {
     if (activeTurn.controller.signal.aborted) throw activeTurn.controller.signal.reason;
   };
@@ -108,6 +114,8 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
         ? existing.turns.filter(turn => !knownTurnIds.has(turn.id)).at(-1)
         : existing.turns.at(-1);
       if (!unresolved) throw errorWith('EPISODE_SESSION_OUTCOME_UNKNOWN', '暂不能证明上次单集请求是否开始，保留原会话等待对账', { outcomeUnknown: true });
+      if (revalidation && (unresolved.id !== revalidation.parent.turnId || unresolved.status !== 'completed'
+        || !receiptReady(existing, unresolved))) throw errorWith('EPISODE_RECEIPT_REVALIDATION_INVALID', '原父审核回执已改变或未终态');
       activeTurn.turnId = unresolved.id;
     } else await client.resumeThread(session.parentThreadId);
   } else {
@@ -147,6 +155,7 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
       error: turnFailureDetails(turn?.error ?? { message: `子任务状态：${turn?.status ?? 'unknown'}` }) };
     try {
       return { category: task.category, ...identity, output: transports.get(task.category).restore(parseOutput(finalText(turn))),
+        ...(revalidation ? { rawOutputSha256: promptHash(finalText(turn)) } : {}),
         promptSha256: ruleFingerprints.tasks[task.category],
         toolCalls: turn.items.filter(item => !['userMessage', 'agentMessage', 'reasoning', 'contextCompaction'].includes(item.type)) };
     } catch (error) { return { category: task.category, ...identity, error: { code: 'EPISODE_AGENT_OUTPUT_INVALID', message: error.message } }; }
@@ -168,6 +177,23 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
       }
     }
     for (const turn of parent.turns) await recordTurn(parent.id, turn);
+    if (revalidation) {
+      const parentTurn = parent.turns.at(-1);
+      if (parent.id !== revalidation.parent.threadId || parentTurn?.id !== revalidation.parent.turnId
+        || !receiptReady(parent, parentTurn) || parentTurn.status !== 'completed'
+        || revalidation.parent.rawOutputSha256 && revalidation.parent.rawOutputSha256 !== promptHash(finalText(parentTurn))) {
+        throw errorWith('EPISODE_RECEIPT_REVALIDATION_INVALID', '原父审核回执与重验证登记不一致');
+      }
+      for (const expected of revalidation.children) {
+        const matches = children.filter(child => child.id === expected.threadId
+          && child.source?.subAgent?.thread_spawn?.agent_path === `/root/${expected.category}`);
+        const child = matches[0], turn = child?.turns.at(-1);
+        if (matches.length !== 1 || turn?.id !== expected.turnId || turn.status !== 'completed' || !receiptReady(child, turn)
+          || expected.rawOutputSha256 && expected.rawOutputSha256 !== promptHash(finalText(turn))) {
+          throw errorWith('EPISODE_RECEIPT_REVALIDATION_INVALID', '原分类回执与重验证登记不一致');
+        }
+      }
+    }
     for (const child of children) {
       const source = child.source?.subAgent?.thread_spawn;
       if (child.parentThreadId !== parent.id || source?.depth !== 1 || !source.agent_path) {
@@ -178,7 +204,10 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
     await recordSession(structuredClone(session));
     for (const child of children) {
       const task = invocation.tasks.find(task => child.source.subAgent.thread_spawn.agent_path === `/root/${task.category}`);
-      if (task && receiptReady(child, child.turns.at(-1))) await invocation.onChildResult?.(childResult(task, child));
+      if (task?.execute !== false && task && receiptReady(child, child.turns.at(-1))
+        && (reconciling || previousTurns.get(`/root/${task.category}`) !== child.turns.at(-1)?.id)) {
+        await invocation.onChildResult?.(childResult(task, child));
+      }
     }
     return { parent, children };
   };
@@ -189,7 +218,8 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
     previousChildren: session.children.map(({ agentPath }) => agentPath),
     retainedResults: (invocation.retainedResults ?? []).map(result => ({ ...result,
       output: transports.get(result.category).project(result.output) })),
-    semanticReworkRound: invocation.semanticReworkRound ?? 0
+    semanticReworkRound: invocation.semanticReworkRound ?? 0,
+    ...(invocation.candidateRepair ? { candidateRepair: invocation.candidateRepair } : {})
   };
   let wake = null;
   const unsubscribe = client.subscribeNotifications({}, () => wake?.());
@@ -231,7 +261,7 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
     }
   } finally { unsubscribe(); }
   const parentTurn = observation.parent.turns.find(turn => turn.id === activeTurn.turnId);
-  const results = invocation.tasks.map(task => {
+  const results = invocation.tasks.filter(task => task.execute !== false).map(task => {
     const matches = observation.children.filter(child => child.source.subAgent.thread_spawn.agent_path === `/root/${task.category}`);
     if (matches.length !== 1) return { category: task.category,
       error: { code: 'EPISODE_NATIVE_CHILD_MISSING', message: `缺少唯一的 ${task.category} 原生子任务` } };
@@ -255,5 +285,7 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
         || review.rework.some(item => typeof item.instruction !== 'string' || !item.instruction.trim())) throw new Error('主会话审核答卷缺少对应任务或包含重复任务');
     } catch (error) { review = null; parentError = { code: 'EPISODE_PARENT_REVIEW_INVALID', message: error.message }; }
   }
-  return { session, results, review, parentError };
+  return { session, results, review, parentError,
+    ...(revalidation ? { parentReceipt: { threadId: observation.parent.id, turnId: parentTurn.id,
+      rawOutputSha256: promptHash(finalText(parentTurn)) } } : {}) };
 }

@@ -6,20 +6,25 @@ import { runEpisodeCategoryTurn } from './episode-category-turn.mjs';
 import { createEpisodeExtractionState, readEpisodeExtractionState, readEpisodeExtractionStates, transitionEpisodeAggregateState,
   writeEpisodeExtractionState } from './episode-extraction-state.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
+import { episodeRepairOutputSchema } from './episode-repair-sources.mjs';
 
 export const extractEpisodeCandidates = async ({
   projectId = null, projectRoot, document, episodeIndex, operationId, runEpisodeSession,
   recoverOnly = false, authorizeCategoryAttempt = async () => {}, authorizeCompletion = async () => {},
   commit = async operation => { await authorizeCompletion(); return operation(); },
-  recordInvocationIdentity = async () => {}
+  recordInvocationIdentity = async () => {}, storage = null, initialState = null, repairContext = null
 }) => {
+  const readState = storage?.readState ?? readEpisodeExtractionState;
+  const writeState = storage?.writeState ?? writeEpisodeExtractionState;
+  const readResult = storage?.readResult ?? readEpisodeCandidateResult;
+  const writeResult = storage?.writeResult ?? writeEpisodeCandidateResult;
   if (!Number.isSafeInteger(episodeIndex) || episodeIndex < 1) fail('INVALID_EPISODE_INDEX', 'episodeIndex 必须是从 1 开始的内部剧集索引');
   if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
   if (document.phase !== 'frozen') fail('SCREENPLAY_SOURCE_NOT_FROZEN', '开始单集候选提取前必须冻结剧本来源');
   const episode = document.episodes.find(item => item.episodeIndex === episodeIndex);
   if (!episode) fail('EPISODE_NOT_FOUND', '内部 episodeIndex 不存在于规范化剧本');
-  let state = await readEpisodeExtractionState(projectRoot, episodeIndex, document);
-  const existing = await readEpisodeCandidateResult(projectRoot, episodeIndex, document);
+  let state = await readState(projectRoot, episodeIndex, document) ?? initialState;
+  const existing = await readResult(projectRoot, episodeIndex, document);
   if (existing) {
     if (existing.operationId !== operationId) fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有其他 operation 的候选结果');
     if (state && state.status !== 'succeeded') {
@@ -29,7 +34,7 @@ export const extractEpisodeCandidates = async ({
         || JSON.stringify(state.categories.flatMap(entry => entry.candidates)) !== JSON.stringify(existing.candidates)) {
         fail('EPISODE_EXTRACTION_STATE_INVALID', '已发布候选与单集答卷或主会话审核状态不一致');
       }
-      state = await commit(() => writeEpisodeExtractionState(projectRoot,
+      state = await commit(() => writeState(projectRoot,
         transitionEpisodeAggregateState(state, { status: 'succeeded', mergeReadiness: 'ready_with_candidates' }), document));
     }
     return existing;
@@ -56,7 +61,7 @@ export const extractEpisodeCandidates = async ({
   let writes = Promise.resolve();
   const update = operation => {
     const next = writes.then(() => commit(async () => {
-      state = await writeEpisodeExtractionState(projectRoot, operation(structuredClone(state)), document);
+      state = await writeState(projectRoot, operation(structuredClone(state)), document);
       return state;
     }));
     writes = next.catch(() => {});
@@ -81,6 +86,7 @@ export const extractEpisodeCandidates = async ({
     });
     try {
       const result = await runEpisodeCategoryTurn({ operationId, document, episode, category, attempt, schemaVersion,
+        repairBindings: repairContext?.bindingsByCategory?.[category] ?? null,
         recordAttemptIdentity: async identity => recordInvocationIdentity(identity),
         runCategoryTurn: async invocation => {
           await invocation.recordAttemptIdentity(response);
@@ -92,6 +98,7 @@ export const extractEpisodeCandidates = async ({
         const current = value.categories.find(item => item.category === category);
         current.status = 'succeeded'; current.checkpoint = result.checkpoint; current.candidates = result.candidates;
         current.response = response; current.instruction = null; current.semanticIssue = false;
+        delete current.retainedReceipt;
         current.attempts.at(-1).status = 'succeeded';
         return value;
       });
@@ -122,15 +129,21 @@ export const extractEpisodeCandidates = async ({
       round = await runEpisodeSession({ projectId, operationId, episodeIndex, sourceFingerprint: document.sourceFingerprint,
         episode: episodeCandidateContext({ episode, normalizedText: document.normalizedText }), session: state.session,
         semanticReworkRound: state.semanticReworkRounds,
+        ...(repairContext ? { candidateRepair: repairContext } : {}),
         reconcile: state.status === 'reconciling_outcome' || state.session.pendingDispatch === true
           || state.session.turns.some(turn => turn.status === 'inProgress'),
         tasks: tasks.map(category => {
           const entry = state.categories.find(item => item.category === category);
           return { category, execute: entry.status !== 'succeeded' || entry.instruction !== null,
             instruction: entry.instruction,
-            outputSchema: episodeCandidateOutputSchema({ episodeIndex, category, sourceFingerprint: document.sourceFingerprint, version: schemaVersion }) };
+            outputSchema: episodeRepairOutputSchema(episodeCandidateOutputSchema({ episodeIndex, category,
+              sourceFingerprint: document.sourceFingerprint, version: schemaVersion }), repairContext?.bindingsByCategory?.[category] ?? null) };
         }),
-        retainedResults: state.categories.filter(entry => entry.status === 'succeeded').map(entry => ({ category: entry.category, output: entry.response.output })),
+        retainedResults: state.categories.filter(entry => entry.status === 'succeeded').map(entry => ({
+          category: entry.category, output: entry.response.output,
+          receipt: { threadId: entry.response.threadId, turnId: entry.response.turnId,
+            schemaId: entry.checkpoint.schemaId, promptSha256: entry.checkpoint.promptSha256 ?? null }
+        })),
         recordSession: session => update(value => { value.session = session; return value; }),
         onChildResult: response => saveResult(response.category, response),
         recordInvocationIdentity });
@@ -177,7 +190,7 @@ export const extractEpisodeCandidates = async ({
     }
     if (round.parentError || state.categories.some(entry => entry.status !== 'succeeded')) continue;
     await update(value => { value.reviewPending = false; return value; });
-    const result = await commit(() => writeEpisodeCandidateResult(projectRoot, {
+    const result = await commit(() => writeResult(projectRoot, {
       status: 'succeeded', operationId, episodeIndex, sourceFingerprint: document.sourceFingerprint,
       episode: structuredClone(episode), checkpoints: state.categories.map(entry => entry.checkpoint),
       candidates: state.categories.flatMap(entry => entry.candidates)

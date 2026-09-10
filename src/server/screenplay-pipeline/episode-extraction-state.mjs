@@ -8,7 +8,7 @@ import {
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { episodeCandidateCategoryIsValid } from './episode-candidate-store.mjs';
-import { episodeExtractionTasks } from './episode-candidate-schema.mjs';
+import { episodeExtractionTasks, jsonSha256 } from './episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 
 const stateRoot = (projectRoot) => join(
@@ -40,7 +40,21 @@ const validFailure = (value) => value && typeof value === 'object' && !Array.isA
   && ['kind', 'code', 'message'].every((key) => typeof value[key] === 'string' && value[key])
   && ['retry_new_thread', 'retry_exhausted', 'reconcile_exact_turn'].includes(value.action);
 
-const validateState = (value, document, expectedEpisodeIndex) => {
+const validReceiptRevalidation = (category, state) => {
+  const proof = category.receiptRevalidation, attempt = category.attempts.at(-1), response = category.response;
+  return state.protocolVersion === 4 && state.repairId && proof?.protocolVersion === 1
+    && (proof.repairId === state.repairId || category.retainedReceipt === true && /^[a-f0-9]{64}$/u.test(proof.repairId ?? ''))
+    && attempt?.status === 'failed' && attempt.failure?.code === 'EPISODE_AGENT_OUTPUT_INVALID' && category.executionFailures >= 1
+    && proof.failedAttemptSha256 === jsonSha256(attempt) && proof.category === category.category
+    && proof.threadId === attempt.threadId && proof.turnId === attempt.turnId
+    && response?.threadId === proof.threadId && response?.turnId === proof.turnId
+    && /^[a-f0-9]{64}$/u.test(proof.rawOutputSha256 ?? '') && response.rawOutputSha256 === proof.rawOutputSha256
+    && proof.outputSha256 === jsonSha256(response.output) && proof.promptSha256 === response.promptSha256
+    && proof.promptSha256 === category.checkpoint?.promptSha256
+    && (category.retainedReceipt === true || proof.promptSha256 === state.session?.ruleFingerprints?.tasks?.[category.category]);
+};
+
+export const validateEpisodeExtractionState = (value, document, expectedEpisodeIndex) => {
   const native = value?.protocolVersion === 4;
   const tasks = episodeExtractionTasks(native ? 10 : value?.protocolVersion === 3 ? 9 : value?.protocolVersion === 2 ? 8 : 7);
   if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -94,7 +108,7 @@ const validateState = (value, document, expectedEpisodeIndex) => {
       threadIds.add(native ? `${attempt.threadId}\0${attempt.turnId}` : attempt.threadId);
     }
     if (category.status === 'succeeded' && (!category.checkpoint
-      || category.attempts.at(-1)?.status !== 'succeeded'
+      || category.attempts.at(-1)?.status !== 'succeeded' && !validReceiptRevalidation(category, value)
       || !episodeCandidateCategoryIsValid({
         checkpoint: category.checkpoint,
         candidates: category.candidates,
@@ -121,7 +135,7 @@ const validateState = (value, document, expectedEpisodeIndex) => {
     }
   }
   if (native) {
-    if (![10, 11, 12].includes(value.schemaVersion)
+    if (![10, 11, 12, 13].includes(value.schemaVersion)
       || !Number.isSafeInteger(value.semanticReworkRounds) || value.semanticReworkRounds < 0 || value.semanticReworkRounds > 2
       || !Number.isSafeInteger(value.parentFailures) || value.parentFailures < 0
       || !Number.isSafeInteger(value.parentFailureLimit) || value.parentFailureLimit < 6
@@ -132,7 +146,8 @@ const validateState = (value, document, expectedEpisodeIndex) => {
       || typeof value.reviewPending !== 'boolean'
       || value.categories.some(category => !Number.isSafeInteger(category.executionFailures) || category.executionFailures < 0
         || !Number.isSafeInteger(category.failureLimit) || category.failureLimit < 6
-        || category.checkpoint && !category.checkpoint.schemaId.endsWith(`/v${value.schemaVersion}`))) {
+        || category.checkpoint && !category.checkpoint.schemaId.endsWith(`/v${value.schemaVersion}`)
+          && !(value.repairId && category.retainedReceipt === true))) {
       fail('EPISODE_EXTRACTION_STATE_INVALID', '原生单集执行状态或重试预算无效');
     }
     for (const entry of [...value.session.turns, ...value.session.children.flatMap(child => child.turns)]) {
@@ -238,7 +253,7 @@ export const readEpisodeExtractionState = async (projectRoot, episodeIndex, docu
       for (const category of value.categories ?? []) category.failureLimit ??= value.failureLimit;
       delete value.failureLimit;
     }
-    return validateState(
+    return validateEpisodeExtractionState(
       value,
       document,
       episodeIndex
@@ -270,7 +285,7 @@ export const readEpisodeExtractionStates = async (projectRoot, document) => {
 };
 
 export const writeEpisodeExtractionState = async (projectRoot, value, document) => {
-  const validated = validateState(value, document, value.episodeIndex);
+  const validated = validateEpisodeExtractionState(value, document, value.episodeIndex);
   const target = statePath(projectRoot, value.episodeIndex);
   await mkdir(dirname(target), { recursive: true });
   await writeJsonFileAtomic(target, validated);

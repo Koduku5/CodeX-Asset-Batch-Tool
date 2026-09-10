@@ -33,10 +33,10 @@ const adapter = (visualDescription = '年龄18岁') => {
       const output = { episodeIndex: 1, sourceFingerprint: input.sourceFingerprint, category: task.category,
         ...(task.category === 'narrative' ? { narrativeEvents: [] } : { entities: [] }) };
       if (task.category === 'people') output.entities = [
-        { name: '苏宇', category: 'characters', subjectKind: 'individual', aliases: [], evidence: [], identityFacts: [], relationships: [],
+        { name: '苏宇', category: 'characters', subjectKind: 'individual', aliases: [], evidence: [], identityFacts: [], relationships: [], retrievalHints: [],
           visualForms: [{ proposedName: '苏宇', scriptSetting: `${setting}\n${condition}`, visualDescription,
             scriptSettingEvidence: [quote(setting), quote(condition)], evidence: [quote(setting)], occurrenceFacts: [quote(setting)] }] },
-        { name: '林通', category: 'characters', subjectKind: 'individual', aliases: [], evidence: [], identityFacts: [], relationships: [],
+        { name: '林通', category: 'characters', subjectKind: 'individual', aliases: [], evidence: [], identityFacts: [], relationships: [], retrievalHints: [],
           visualForms: [{ proposedName: '林通', scriptSetting: '', visualDescription: '', scriptSettingEvidence: [], evidence: [], occurrenceFacts: [quote(phone)] }] }
       ];
       const response = { category: task.category, threadId: task.category, turnId: `turn-${round}`, output, toolCalls: [] };

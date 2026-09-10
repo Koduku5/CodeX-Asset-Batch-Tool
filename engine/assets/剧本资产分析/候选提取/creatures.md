@@ -11,3 +11,11 @@ evidence 的 sceneIndex 指向本集场景；text 逐字复制连续原文，保
 三个证据字段独立判断。entities.evidence 只保留身份关系、别名揭晓、同一对象或否定关系的依据；普通提及名称和出场动作不能填充身份关系依据，没有时输出 []。visualForms.evidence 只保留稳定外观、真实形态变化与反例，没有时输出 []。visualForms.occurrenceFacts 保留每次实际出场，至少一条。不得为了填满字段将同一句普通动作复制进身份和视觉证据；同句确实同时证明不同事项时才可跨字段引用。aliases 中每个别名仍必须有明确的原文依据。
 
 本次仅提取资产，不承担剧情事件提取或全季重要性评估。visualForms.occurrenceFacts 逐次记录该视觉在本集实际出场的连续原文及场次，重复出场也必须保留；evidence 另存少量身份与视觉关键证据。普通对象不能仅因本集尚未显示重要性就排除，保留明确可见且有独立指称或实际行动作用的候选，制作资格在后续判断。
+# 检索线索与局部修订
+
+每个实体提交 retrievalHints，通常为空数组。仅在明确身份指向、改名、同名歧义或视觉冲突需核对时填写 searchPhrases、qualification 与 evidence。检索表达必须有本集准确原文支持并保留否定及条件，不补造生物身份，不因词相似认定同一生物。
+
+收到 candidateRepair 时，结合完整本集与 sourceContexts 修订指定问题并返回本分工完整答卷；跨集文本只辅助解释，不可冒充本集证据。没有生物仍提交空答卷，保留其他分工的结论。
+
+每个旧来源用途在 sourceDispositions 中恰好处理一次：指派到新答卷的具体实体/造型/用途及准确片段，或给出明确撤销理由；不得把同一宽句按同一用途复制给多个生物。
+独立历史补证：candidateRepair.verifiedHistoricalContexts 已由主机按冻结系列快照和历史原文位置核验，只用于理解身份反证。不得把其中的历史文字放进本集 quoteTable、候选证据或 sourceDispositions；所有新候选用途仍须引用当前完整 episode 的准确原文。
