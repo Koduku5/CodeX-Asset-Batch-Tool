@@ -18,12 +18,16 @@ const writeJson = async (target, data) => { await mkdir(join(target, '..'), { re
 
 test('reviewed new visual only resolves a unique default of its confirmed historical entity', () => {
   const identity = { decision: 'new', entityId: 'confirmed-person' };
-  const visual = { entityId: identity.entityId, visualId: 'base-visual', isDefault: true };
+  const visual = { entityId: identity.entityId, visualId: 'base-visual',
+    defaultAssessment: { status: 'default', reason: '已确认的基础形态', evidenceIds: [], source: 'manual' } };
   assert.deepEqual(reviewedFormalReference(identity, { visuals: [visual] }), { referenceVisualId: 'base-visual', referenceUnresolved: false });
-  for (const visuals of [[], [{ ...visual, entityId: 'same-name-other-person' }], [{ ...visual, isDefault: false }],
+  for (const visuals of [[], [{ ...visual, entityId: 'same-name-other-person' }],
+    [{ ...visual, defaultAssessment: { ...visual.defaultAssessment, status: 'non_default' } }],
     [{ ...visual, retired: true }], [visual, { ...visual, visualId: 'other-default' }]]) {
     assert.deepEqual(reviewedFormalReference(identity, { visuals }), { referenceVisualId: null, referenceUnresolved: true });
   }
+  assert.deepEqual(reviewedFormalReference(identity, { visuals: [{ entityId: identity.entityId,
+    visualId: 'old-boolean-only', isDefault: true }] }), { referenceVisualId: null, referenceUnresolved: true });
   assert.deepEqual(reviewedFormalReference({ decision: 'reuse', entityId: identity.entityId }, { visuals: [visual] }), {});
   assert.deepEqual(reviewedFormalReference({ decision: 'new', entityId: '' }, { visuals: [visual] }), {});
 });
