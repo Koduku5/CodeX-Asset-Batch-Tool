@@ -1,6 +1,5 @@
-import { nativeSessionFixture } from './fixtures/screenplay-native-session.mjs';
 import { nativeEntitiesFixture } from './fixtures/screenplay-native-entities.mjs';
-import { coverageAnswerFixture, resolutionResultFixture } from './fixtures/screenplay-resolution.mjs';
+import { coverageAnswerFixture, defaultAssessmentFixture, resolutionResultFixture } from './fixtures/screenplay-resolution.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -15,12 +14,12 @@ import {
 } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 import {
-  EPISODE_CANDIDATE_CATEGORIES,
   jsonSha256
 } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 import { readMergeBlocks } from '../src/server/screenplay-pipeline/first-merge-block-state.mjs';
 import { mergeBindingFingerprint } from '../src/server/screenplay-pipeline/first-merge-contracts.mjs';
 import { recordMergeAttemptFailure } from '../src/server/screenplay-pipeline/merge-block-attempt-state.mjs';
+import { matchingCheckpointRoot } from '../src/server/screenplay-pipeline/matching-retries.mjs';
 import { acquireProjectMergeClaim } from '../src/server/screenplay-pipeline/merge-lock-execution.mjs';
 import {
   recordScreenplayCancelInterruptions,
@@ -43,6 +42,7 @@ import { createAppServerNotificationRouter } from '../src/server/codex-app-serve
 import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agent-prompts.mjs';
 
 const MAX_NORMALIZED_SCREENPLAY_BYTES = 5 * 1024 * 1024;
+const NATIVE_TASK_CATEGORIES = ['people', 'scene_props', 'creatures', 'narrative'];
 
 const screenplayEpisodes = (count) => Array.from({ length: count }, (_, index) => [
   `第${index + 1}集 剧集${index + 1}`,
@@ -102,12 +102,43 @@ const writeStoredDocxBody = async (docxPath, normalizedByteLength, { leadingBom 
 // Adapt deterministic test answers at the current native execution and resolution seams.
 const createSupervisorFixture = ({ runCategoryTurn, runMergeTurn, ...options }) => createScreenplayPipelineSupervisor({
   ...options,
-  ...(runCategoryTurn && !options.runEpisodeSession ? { runEpisodeSession: nativeSessionFixture(async (task, input) => {
-    const answer = await runCategoryTurn({ ...input, category: task.category, prompt: task.prompt,
-      outputSchema: task.outputSchema, attempt: input.session.turns.length + 1, recordAttemptIdentity: async () => {} });
-    return task.category === 'narrative' ? { narrativeEvents: answer?.output?.narrativeEvents ?? [] }
-      : { entities: nativeEntitiesFixture(answer?.output?.candidates ?? [], task, input) };
-  }) } : {}),
+  ...(runCategoryTurn && !options.runEpisodeSession ? { runEpisodeSession: async input => {
+    const session = structuredClone(input.session);
+    session.parentThreadId ??= `parent-${input.episodeIndex}`;
+    session.turns.push({ threadId: session.parentThreadId, turnId: `parent-turn-${session.turns.length + 1}`, status: 'completed' });
+    await input.recordSession(session);
+    // Native children start together. Persistence/claim tests intentionally hold
+    // their replies behind a barrier and must not use the serial fixture helper.
+    const settled = await Promise.allSettled(input.tasks.filter(task => task.execute).map(async task => {
+      const response = { category: task.category, threadId: `${session.parentThreadId}-${task.category}`,
+        turnId: `turn-${task.category}-${session.turns.length}`, toolCalls: [],
+        promptSha256: createHash('sha256').update(task.prompt).digest('hex') };
+      try {
+        const answer = await runCategoryTurn({ ...input, category: task.category, prompt: task.prompt,
+          outputSchema: task.outputSchema, attempt: session.turns.length, recordAttemptIdentity: async () => {} });
+        const { candidates, ...output } = answer?.output ?? {};
+        response.output = { episodeIndex: input.episodeIndex, category: task.category,
+          sourceFingerprint: input.sourceFingerprint, ...output,
+          ...(task.category === 'narrative' ? { narrativeEvents: output.narrativeEvents ?? [] }
+            : { entities: Object.hasOwn(output, 'entities') ? output.entities
+              : Array.isArray(candidates) ? nativeEntitiesFixture(candidates, task, input) : candidates }) };
+        response.toolCalls = answer?.toolCalls ?? [];
+        if (Array.isArray(response.output.entities)) for (const entity of response.output.entities) {
+          if (task.category === 'people') { entity.identityFacts ??= []; entity.relationships ??= []; }
+          entity.retrievalHints ??= [];
+        }
+      } catch (error) {
+        response.error = { code: error.code ?? 'EPISODE_CATEGORY_EXTRACTION_FAILED', message: error.message };
+      }
+      await input.recordInvocationIdentity({ threadId: response.threadId, turnId: response.turnId });
+      await input.onChildResult(response);
+      return response;
+    }));
+    const rejected = settled.find(result => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
+    return { session, results: settled.map(result => result.value),
+      review: { accepted: input.tasks.map(task => task.category), rework: [] }, parentError: null };
+  } } : {}),
   ...(runMergeTurn ? { runMergeTurn: async (input, control) => {
     if (input.forms) return { assessments: input.forms.map(form => ({ formId: form.formId,
       status: 'assessed', level: 'general', reason: '在本集出场。', tags: [], focus: '', evidenceIds: form.evidenceIds })),
@@ -117,10 +148,12 @@ const createSupervisorFixture = ({ runCategoryTurn, runMergeTurn, ...options }) 
     const answer = await runMergeTurn({ ...input, candidates, projectId: control.projectId, rules: { fingerprint: input.rulesFingerprint },
       blockId: 'block-001' }, control);
     if (!Array.isArray(answer?.operations)) return answer;
+    const ownerCase = operation => input.cases.find(item => item.candidates.some(candidate =>
+      candidate.candidateId === (operation.identityCandidateId ?? operation.referenceCandidateId)))
+      ?? input.cases.find(item => operation.candidateIds?.some(id => item.candidates.some(candidate => candidate.candidateId === id)));
     return { results: input.cases.map(item => ({ ...resolutionResultFixture(item.taskId),
-      operations: answer.operations.filter(operation => !operation.candidateIds?.length
-        || operation.candidateIds.some(id => item.candidates.some(candidate => candidate.candidateId === id)))
-        .map(operation => ({ ...operation,
+      operations: answer.operations.filter(operation => ownerCase(operation) === item)
+        .map(operation => ({ defaultAssessment: defaultAssessmentFixture(), ...operation,
           inputFingerprint: operation.inputFingerprint === input.inputFingerprint ? item.inputFingerprint : operation.inputFingerprint,
           rulesFingerprint: operation.rulesFingerprint === input.rulesFingerprint ? item.rulesFingerprint : operation.rulesFingerprint })) })) };
   } } : {})
@@ -136,7 +169,7 @@ const independentGroups = input => input.candidates.map(candidate => ({ type: 'g
 const createFixture = async (context, {
   extractDocxText, runEpisodeSession, runCategoryTurn, reconcileCategoryTurn, categoryAttemptIdentity,
   runMergeTurn, partitionMaybeFault, mergeMaybeFault, interruptProjectTurns,
-  reconcileExcelCompletion, mergeProtocolVersion = 1
+  reconcileExcelCompletion, candidateFixtureVersion = 1
 } = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-pipeline-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -733,7 +766,7 @@ test('the global episode pool caps a 12-ticket by four-task native soak without 
     runMergeTurn: async () => ({ operations: [] })
   });
   const created = await fixture.supervisor.createProject({
-    displayName: '十二乘五受控浸泡',
+    displayName: '十二乘四受控浸泡',
     screenplay: { filename: 'fifteen-episodes.txt', buffer: Buffer.from(screenplayEpisodes(15)) }
   });
   await fixture.supervisor.start({ projectId: created.projectId });
@@ -888,7 +921,7 @@ test('episode grants advance ready projects fairly before a large project may bo
         reportFirstWave();
       }
       await firstWaveRelease;
-      return EPISODE_CANDIDATE_CATEGORIES.map(() => 'paused');
+      return NATIVE_TASK_CATEGORIES.map(() => 'paused');
     },
     runMergeTurn: async () => ({ operations: [] })
   });
@@ -1412,6 +1445,11 @@ test('a separate process cannot enter the merge Agent while the project owner is
   const nextMessage = (type) => new Promise((resolve, reject) => {
     const onMessage = (message) => {
       messages.push(message);
+      if (message?.type === 'rejected') {
+        cleanup();
+        reject(Object.assign(new Error(message.message ?? 'merge child rejected before completion'), { code: message.code }));
+        return;
+      }
       if (message?.type !== type) return;
       cleanup();
       resolve(message);
@@ -1485,18 +1523,15 @@ const createReadyMergeFixture = async (context, responseForInvocation, options =
             ? [{ proposedName: '铜钥匙', scriptSetting: '铜钥匙', occurrenceFacts: [evidenceFor('铜钥匙')] }]
             : []
       };
-      if (options.mergeProtocolVersion === 2) {
+      if (options.candidateFixtureVersion === 2) {
         if (invocation.category === 'narrative') output.narrativeEvents = [];
-        else output.entities = output.candidates.map((candidate) => ({
-          name: candidate.proposedName, aliases: [], evidence: candidate.occurrenceFacts,
-          visualForms: [{ ...candidate, evidence: candidate.occurrenceFacts }]
-        }));
+        else output.entities = nativeEntitiesFixture(output.candidates, { category: invocation.category }, invocation);
         delete output.candidates;
       }
       return { output, toolCalls: [] };
     },
     runMergeTurn: responseForInvocation,
-    mergeProtocolVersion: options.mergeProtocolVersion ?? 1,
+    candidateFixtureVersion: options.candidateFixtureVersion ?? 1,
     ...(options.mergeMaybeFault ? { mergeMaybeFault: options.mergeMaybeFault } : {}),
     ...(options.partitionMaybeFault ? { partitionMaybeFault: options.partitionMaybeFault } : {})
   });
@@ -1566,89 +1601,100 @@ for (const rejected of [{
   label: 'duplicate consumption',
   code: 'MERGE_CANDIDATE_DUPLICATED',
   response: (invocation) => ({ operations: [
-    validMergeOperations(invocation)[0],
-    validMergeOperations(invocation)[0],
+    { ...validMergeOperations(invocation)[0], candidateIds: ['CAND-EP0001-CHAR-0001', 'CAND-EP0001-CHAR-0001'] },
     validMergeOperations(invocation)[1]
   ] })
 }, {
   label: 'unknown consumed candidate',
-  code: 'MERGE_UNKNOWN_CANDIDATE_REFERENCE',
+  code: 'MATCHING_TASK_OUTPUT_INVALID',
   response: (invocation) => ({ operations: [{
     ...validMergeOperations(invocation)[0],
     candidateIds: ['CAND-UNKNOWN-0001'],
     referenceCandidateId: 'CAND-UNKNOWN-0001'
-  }] })
+  }, validMergeOperations(invocation)[1]] })
 }, {
-  label: 'cross-category consumption',
+  label: 'cross-category assignment',
   code: 'MERGE_CATEGORY_CROSSOVER',
   response: (invocation) => ({ operations: [{
     ...validMergeOperations(invocation)[0],
-    candidateIds: ['CAND-EP0001-PROP-0001'],
-    referenceCandidateId: 'CAND-EP0001-PROP-0001'
-  }] })
+    category: 'props'
+  }, validMergeOperations(invocation)[1]] })
 }, {
   label: 'unknown representative reference',
-  code: 'MERGE_UNKNOWN_CANDIDATE_REFERENCE',
+  code: 'MATCHING_TASK_OUTPUT_INVALID',
   response: (invocation) => ({ operations: [{
     ...validMergeOperations(invocation)[0],
     referenceCandidateId: 'CAND-UNKNOWN-0002'
-  }] })
+  }, validMergeOperations(invocation)[1]] })
 }, {
   label: 'cross-category representative reference',
-  code: 'MERGE_CATEGORY_CROSSOVER',
+  code: 'MATCHING_TASK_OUTPUT_INVALID',
   response: (invocation) => ({ operations: [{
     ...validMergeOperations(invocation)[0],
     referenceCandidateId: 'CAND-EP0001-PROP-0001'
-  }] })
-}, {
-  label: 'tampered input fingerprint',
-  code: 'MERGE_OPERATIONS_INVALID',
-  response: (invocation) => ({ operations: [{
-    ...validMergeOperations(invocation)[0],
-    inputFingerprint: 'f'.repeat(64)
-  }] })
-}, {
-  label: 'tampered rules fingerprint',
-  code: 'MERGE_OPERATIONS_INVALID',
-  response: (invocation) => ({ operations: [{
-    ...validMergeOperations(invocation)[0],
-    rulesFingerprint: 'e'.repeat(64)
-  }] })
+  }, validMergeOperations(invocation)[1]] })
 }, {
   label: 'agent-selected partition identity',
-  code: 'MERGE_OPERATIONS_INVALID',
-  response: (invocation) => ({
-    operations: validMergeOperations(invocation),
-    partitionRevision: 'agent-decided-revision'
-  })
+  code: 'MATCHING_TASK_OUTPUT_INVALID',
+  response: (invocation) => ({ results: invocation.cases.map(item => ({ ...resolutionResultFixture(item.taskId),
+    partitionRevision: 'agent-decided-revision', operations: item.candidates.map(candidate => ({
+      ...validMergeOperations(invocation).find(operation => operation.identityCandidateId === candidate.candidateId),
+      defaultAssessment: defaultAssessmentFixture()
+    })) })) })
 }]) {
   test(`first merge rejects ${rejected.label} without publishing a partition`, async (context) => {
-    const setup = await createReadyMergeFixture(context, rejected.response);
+    let calls = 0;
+    const setup = await createReadyMergeFixture(context, invocation => { calls++; return rejected.response(invocation); });
 
     await assert.rejects(setup.merge(), (error) => error?.code === 'MERGE_BLOCK_BLOCKED'
-      && error.cause?.code === rejected.code);
+      && error.cause?.code === 'MERGE_PACKET_RETRIES_EXHAUSTED' && error.cause.failureCode === rejected.code);
 
     const status = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
     assert.equal(status.mergeBlocks[0].status, 'blocked');
-    assert.equal(status.mergeBlocks[0].mergeAttempts, 3);
-    assert.equal(status.mergeBlocks[0].lastErrorCode, rejected.code);
+    assert.equal(calls, 6, 'one initial physical request and five retries share the failed task family');
+    assert.equal(status.mergeBlocks[0].mergeAttempts, 1, 'the outer block records exhaustion once and does not add a second retry loop');
+    assert.equal(status.mergeBlocks[0].lastErrorCode, 'MERGE_PACKET_RETRIES_EXHAUSTED');
     assert.equal(status.mergeBlocks[0].partitionRevision, null);
     assert.equal(status.mergeBlocks[0].partitionHash, null);
+    const project = await setup.fixture.workspace.getProject(setup.created.projectId);
+    const directory = matchingCheckpointRoot(project.projectRoot);
+    const families = await Promise.all((await readdir(directory)).filter(name => name.endsWith('-retry.json'))
+      .map(name => readFile(join(directory, name), 'utf8').then(JSON.parse)));
+    assert.ok(families.some(family => family.failures === 6 && family.lastError.code === rejected.code));
+    assert.ok(families.every(family => family.failures <= 6));
   });
 }
 
-test('first merge fails closed when the Agent mutates its invocation binding', async (context) => {
+for (const field of ['inputFingerprint', 'rulesFingerprint']) {
+  test(`first merge uses the host binding rather than the model claimed ${field}`, async context => {
+    const setup = await createReadyMergeFixture(context, async invocation => ({
+      operations: validMergeOperations(invocation).map(operation => ({ ...operation, [field]: 'f'.repeat(64) }))
+    }));
+    const committed = await setup.merge();
+    assert.equal(committed.status, 'committed');
+    const partition = await setup.fixture.supervisor.getPartition({ projectId: setup.created.projectId,
+      partitionRevision: committed.partitionRevision });
+    assert.notEqual(partition.inputFingerprint, 'f'.repeat(64));
+    assert.deepEqual(partition.rules, setup.frozen.mergeBlocks[0].rules);
+    assert.deepEqual(partition.runFence, setup.frozen.mergeBlocks[0].runFence);
+    assert.deepEqual(partition.groups.flatMap(group => group.candidateIds).sort(), ['CAND-EP0001-CHAR-0001', 'CAND-EP0001-PROP-0001']);
+  });
+}
+
+test('model-facing input cannot replace the host candidate receipts or frozen rule binding', async (context) => {
   const setup = await createReadyMergeFixture(context, async (invocation) => {
-    invocation.candidateReceiptHashes.length = 0;
+    assert.equal(invocation.candidateReceiptHashes, undefined);
+    invocation.candidateReceiptHashes = [];
     invocation.rules.fingerprint = 'f'.repeat(64);
     return { operations: validMergeOperations(invocation) };
   });
 
-  await assert.rejects(setup.merge(), { code: 'MERGE_INVOCATION_TAMPERED' });
-
-  const status = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
-  assert.equal(status.mergeBlocks[0].partitionRevision, null);
-  assert.equal(status.mergeBlocks[0].partitionHash, null);
+  const committed = await setup.merge();
+  const partition = await setup.fixture.supervisor.getPartition({ projectId: setup.created.projectId,
+    partitionRevision: committed.partitionRevision });
+  assert.equal(partition.candidateReceiptHashes.length, 1);
+  assert.deepEqual(partition.rules, setup.frozen.mergeBlocks[0].rules);
+  assert.deepEqual(partition.runFence, setup.frozen.mergeBlocks[0].runFence);
 });
 
 test('a succeeded member without its verified candidate receipt is not reported ready', async (context) => {
@@ -1949,7 +1995,7 @@ test('tampering an immutable partition revision fails closed through public read
   }), { code: 'MERGE_PARTITION_STATE_INVALID' });
 });
 
-test('one frozen episode persists five category checkpoints and canonical appearance candidates', async (context) => {
+test('one frozen episode persists four native task checkpoints and canonical appearance candidates', async (context) => {
   const invocations = [];
   const screenplay = [
     '第一集 雾港',
@@ -1964,19 +2010,18 @@ test('one frozen episode persists five category checkpoints and canonical appear
   };
   const firstLin = byteSpan('林舟穿黑色风衣');
   const secondLin = byteSpan('林舟仍穿黑色风衣');
-  const warehouse = byteSpan('仓库');
+  const warehouse = byteSpan('第1场 仓库');
   const rifle = byteSpan('长枪');
   const whale = byteSpan('灰鲸');
   const secondSceneStartByte = Buffer.byteLength(screenplay.slice(0, screenplay.indexOf('第2场')));
   const outputs = {
-    characters: [
-      { proposedName: '林舟', scriptSetting: '黑色风衣', occurrenceFacts: [secondLin] },
-      { proposedName: '林舟', scriptSetting: '黑色风衣', occurrenceFacts: [firstLin, firstLin] }
+    people: [{ proposedName: '林舟', scriptSetting: '黑色风衣', occurrenceFacts: [secondLin, firstLin, firstLin] }],
+    scene_props: [
+      { category: 'scenes', proposedName: '雾港仓库', scriptSetting: '仓库', occurrenceFacts: [warehouse] },
+      { category: 'props', proposedName: '守卫长枪', scriptSetting: '长枪', occurrenceFacts: [rifle] }
     ],
-    extras: [],
-    scenes: [{ proposedName: '雾港仓库', scriptSetting: '仓库', occurrenceFacts: [warehouse] }],
-    props: [{ proposedName: '守卫长枪', scriptSetting: '长枪', occurrenceFacts: [rifle] }],
-    creatures: [{ proposedName: '灰鲸', scriptSetting: '灰鲸从雾中浮出', occurrenceFacts: [whale] }]
+    creatures: [{ proposedName: '灰鲸', scriptSetting: '灰鲸从雾中浮出', occurrenceFacts: [whale] }],
+    narrative: []
   };
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => {
@@ -2013,27 +2058,26 @@ test('one frozen episode persists five category checkpoints and canonical appear
   const restarted = createSupervisorFixture({ workspace: fixture.workspace });
   const status = await restarted.getStatus({ projectId: created.projectId });
 
+  assert.equal(extracted.status, 'succeeded', JSON.stringify(extracted.categories));
   assert.deepEqual(
     invocations.map(({ category }) => category).sort(),
-    [...EPISODE_CANDIDATE_CATEGORIES].sort()
+    [...NATIVE_TASK_CATEGORIES].sort()
   );
-  assert.equal(invocations.every(({ outputSchema, schemaId, schemaSha256, prompt,
-    inputFingerprint }) => outputSchema.$id === schemaId
-      && /^[a-f0-9]{64}$/u.test(schemaSha256)
-      && typeof prompt === 'string' && prompt.endsWith('test prompt\n')
-      && /^[a-f0-9]{64}$/u.test(inputFingerprint)), true);
+  assert.equal(invocations.every(({ outputSchema, prompt, sourceFingerprint }) =>
+    outputSchema.properties.sourceFingerprint.const === sourceFingerprint
+      && outputSchema.properties.episodeIndex.const === 1
+      && typeof prompt === 'string' && prompt.endsWith('test prompt\n')), true);
   assert.deepEqual(
-    Object.keys(invocations[0].outputSchema.properties.candidates.items.properties.occurrenceFacts.items.properties).sort(),
+    Object.keys(invocations[0].outputSchema.properties.entities.items.properties.visualForms.items.properties.occurrenceFacts.items.properties).sort(),
     ['sceneIndex', 'text']
   );
   assert.deepEqual(extracted.checkpoints.map(({ category, status: checkpointStatus }) => ({
     category, status: checkpointStatus
   })), [
-    { category: 'characters', status: 'succeeded' },
-    { category: 'extras', status: 'succeeded' },
-    { category: 'scenes', status: 'succeeded' },
-    { category: 'props', status: 'succeeded' },
-    { category: 'creatures', status: 'succeeded' }
+    { category: 'people', status: 'succeeded' },
+    { category: 'scene_props', status: 'succeeded' },
+    { category: 'creatures', status: 'succeeded' },
+    { category: 'narrative', status: 'succeeded' }
   ]);
   const character = extracted.candidates.find(({ category }) => category === 'characters');
   assert.equal(character.candidateId, 'CAND-EP0001-CHAR-0001');
@@ -2333,7 +2377,7 @@ test('public status rejects persisted candidates that no longer bind to the froz
         episodeIndex,
         category,
         sourceFingerprint,
-        candidates: category === 'props' ? [{
+        candidates: category === 'scene_props' ? [{
           proposedName: '门铃',
           scriptSetting: '门铃',
           occurrenceFacts: [{
@@ -2369,7 +2413,7 @@ test('public status rejects persisted candidates that no longer bind to the froz
   );
 
   const wrongCount = structuredClone(original);
-  wrongCount.checkpoints.find(({ category }) => category === 'props').candidateCount = 2;
+  wrongCount.checkpoints.find(({ category }) => category === 'scene_props').candidateCount = 2;
   await writeFile(target, `${JSON.stringify(wrongCount)}\n`, 'utf8');
   await assert.rejects(
     fixture.supervisor.getStatus({ projectId: created.projectId }),
@@ -2413,7 +2457,7 @@ test('strict Agent and evidence failures exhaust without forging a category chec
     ['formal id', ({ episodeIndex, category, sourceFingerprint }) => ({
       output: {
         episodeIndex, category, sourceFingerprint,
-        candidates: [{ ...validCandidate, assetId: 'CHAR-001' }]
+        entities: [{ name: '门铃', category: 'characters', aliases: [], evidence: [], subjectKind: 'individual', identityFacts: [], relationships: [], retrievalHints: [], assetId: 'CHAR-001', visualForms: [] }]
       },
       toolCalls: []
     }), 'EPISODE_AGENT_OUTPUT_INVALID'],
@@ -2462,17 +2506,21 @@ test('strict Agent and evidence failures exhaust without forging a category chec
       operationId: `invalid-${label.replaceAll(' ', '-')}`
     });
     const status = await fixture.supervisor.getStatus({ projectId: created.projectId });
-    const characters = waiting.categories.find(({ category }) => category === 'characters');
+    const characters = waiting.categories.find(({ category }) => category === 'people');
 
     assert.equal(waiting.status, 'waiting_user_disposition', label);
     assert.equal(status.extractions, undefined, label);
-    assert.equal(waiting.checkpoints.length, 4, label);
+    assert.equal(waiting.checkpoints.length, 3, label);
     assert.equal(characters.checkpoint, null, label);
     assert.deepEqual(characters.candidates, [], label);
     assert.deepEqual(characters.attempts.map(({ failure }) => failure.code), [
-      expectedCode, expectedCode, expectedCode
+      ...Array(expectedCode === 'EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID' ? 3 : 6).fill(expectedCode)
     ], label);
-    assert.equal(characters.attempts.at(-1).failure.action, 'retry_exhausted', label);
+    if (expectedCode === 'EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID') {
+      assert.equal(waiting.semanticReworkRounds, 2, label);
+      assert.equal(waiting.lastFailure.code, 'EPISODE_SEMANTIC_REWORK_EXHAUSTED', label);
+      assert.equal(characters.executionFailures, 0, label);
+    } else assert.equal(characters.attempts.at(-1).failure.action, 'retry_exhausted', label);
   }
 });
 
@@ -2515,7 +2563,7 @@ test('restart status revalidates successful category checkpoints inside a failed
     '第0001集.json'
   );
   const forged = JSON.parse(await readFile(journalPath, 'utf8'));
-  forged.categories.find(({ category }) => category === 'characters')
+  forged.categories.find(({ category }) => category === 'people')
     .checkpoint.inputFingerprint = 'f'.repeat(64);
   await writeFile(journalPath, `${JSON.stringify(forged)}\n`, 'utf8');
 
@@ -3109,10 +3157,10 @@ test('pause drains started category turns while closing episode retry and merge 
   const drainedEpisode = await extraction;
   assert.equal(drainedEpisode.status, 'running');
   assert.equal(
-    drainedEpisode.categories.find(({ category }) => category === 'props').attempts.length,
+    drainedEpisode.categories.find(({ category }) => category === 'scene_props').attempts.length,
     1
   );
-  assert.equal(calls.filter(({ category }) => category === 'props').length, 1);
+  assert.equal(calls.filter(({ category }) => category === 'scene_props').length, 1);
 
   const paused = await fixture.supervisor.getStatus({ projectId: created.projectId });
   assert.equal(paused.run.lifecycle, 'paused');
@@ -4391,11 +4439,11 @@ test('cancel drains every category branch before settling the episode admission'
   const fixture = await createFixture(context, {
     runCategoryTurn: async (invocation) => {
       startedCategories.add(invocation.category);
-      if (startedCategories.size === EPISODE_CANDIDATE_CATEGORIES.length) {
+      if (startedCategories.size === NATIVE_TASK_CATEGORIES.length) {
         reportAllCategories();
       }
       await firstCategoryGate;
-      if (invocation.category !== EPISODE_CANDIDATE_CATEGORIES[0]) {
+      if (invocation.category !== NATIVE_TASK_CATEGORIES[0]) {
         await peerCategoryGate;
       }
       return {
@@ -4450,7 +4498,7 @@ test('cancel drains every category branch before settling the episode admission'
 
   assert.equal(earlyOutcome, 'draining');
   assert.equal(settled.error?.code, 'SCREENPLAY_RUN_FENCE_RETIRED');
-  assert.equal(startedCategories.size, EPISODE_CANDIDATE_CATEGORIES.length);
+  assert.equal(startedCategories.size, NATIVE_TASK_CATEGORIES.length);
 });
 
 test('continue preserves the run DAG and checkpoints while rotating execution and fence epoch', async (context) => {
@@ -4517,11 +4565,8 @@ test('continue preserves the run DAG and checkpoints while rotating execution an
   assert.deepEqual(continuedStatus.episodeExtractions, beforePause.episodeExtractions);
   assert.equal(continuedStatus.mergeBlocks[0].partitionRevision, firstPartition.partitionRevision);
   assert.deepEqual(continuedStatus.mergeBlocks[0].predecessor, null);
-  assert.deepEqual(continuedStatus.mergeBlocks[1].predecessor, {
-    revisionId: firstPartition.partitionRevision,
-    partitionHash: firstPartition.partitionHash
-  });
-  assert.deepEqual(continuedStatus.mergeBlocks[1].runFence, continued.run.runFence);
+  assert.equal(continuedStatus.mergeBlocks.length, 1);
+  assert.deepEqual(continuedStatus.mergeBlocks[0].runFence, firstPartition.runFence);
   assert.deepEqual(await fixture.supervisor.continue({
     projectId: created.projectId,
     operationId: 'continue-operation'
@@ -4534,22 +4579,19 @@ test('continue preserves the run DAG and checkpoints while rotating execution an
     operationId: 'continue-extract-7'
   });
   assert.equal(categoryCalls, callsBeforeReplay);
-  const secondPartition = await fixture.supervisor.merge({
-    projectId: created.projectId,
-    blockId: 'block-002',
-    operationId: 'continue-merge-002',
-    expectedPredecessor: {
-      revisionId: firstPartition.partitionRevision,
-      partitionHash: firstPartition.partitionHash
-    },
-    expectedRunFence: continued.run.runFence
+  await assert.rejects(fixture.supervisor.merge({
+    projectId: created.projectId, blockId: 'block-001', operationId: 'continue-merge-001',
+    expectedPredecessor: null, expectedRunFence: firstPartition.runFence
+  }), { code: 'MERGE_RUN_FENCE_CONFLICT' });
+  const preservedPartition = await fixture.supervisor.getPartition({
+    projectId: created.projectId, partitionRevision: firstPartition.partitionRevision
   });
-  assert.deepEqual(secondPartition.runFence, continued.run.runFence);
-  assert.equal(mergeCalls, 2);
+  assert.equal(preservedPartition.partitionHash, firstPartition.partitionHash);
+  assert.equal(mergeCalls, 0, 'an empty full-project candidate set needs no model turn');
 });
 
-for (const mergeProtocolVersion of [1, 2]) {
-  test(`pause inside a merge does not consume retries and resumes (protocol ${mergeProtocolVersion})`, async (context) => {
+for (const candidateFixtureVersion of [1, 2]) {
+  test(`pause inside a merge does not consume retries and resumes (${candidateFixtureVersion === 1 ? 'candidate-row fixture' : 'native-entity fixture'})`, async (context) => {
     let setup;
     let paused = false;
     setup = await createReadyMergeFixture(context, async (invocation, control) => {
@@ -4558,7 +4600,7 @@ for (const mergeProtocolVersion of [1, 2]) {
         await setup.fixture.supervisor.pause({ projectId: setup.created.projectId, operationId: 'pause-inside-merge' });
         await control.assertCanStart();
       }
-      return mergeProtocolVersion === 1 ? { operations: validMergeOperations(invocation) } : {
+      return candidateFixtureVersion === 1 ? { operations: validMergeOperations(invocation) } : {
         operations: invocation.candidates.map((candidate) => ({
           type: 'group', category: candidate.category, candidateIds: [candidate.candidateId],
           referenceCandidateId: candidate.candidateId, identityCandidateId: candidate.candidateId,
@@ -4566,7 +4608,7 @@ for (const mergeProtocolVersion of [1, 2]) {
           inputFingerprint: invocation.inputFingerprint, rulesFingerprint: invocation.rulesFingerprint
         }))
       };
-    }, { mergeProtocolVersion });
+    }, { candidateFixtureVersion });
     const { supervisor } = setup.fixture;
     const { projectId } = setup.created;
     await supervisor.runScheduler({ operationId: 'schedule-inside-pause' });
@@ -4578,13 +4620,13 @@ for (const mergeProtocolVersion of [1, 2]) {
     assert.equal((await supervisor.getStatus({ projectId })).mergeBlocks[0].status, 'committed');
   });
 
-  test(`automatic scheduler resumes a paused merge with the admitted fence (protocol ${mergeProtocolVersion})`, async (context) => {
+  test(`automatic scheduler resumes a paused merge with the admitted fence (${candidateFixtureVersion === 1 ? 'candidate-row fixture' : 'native-entity fixture'})`, async (context) => {
     let mergeCalls = 0;
     let submittedFence;
-    const setup = await createReadyMergeFixture(context, async (invocation) => {
+    const setup = await createReadyMergeFixture(context, async (invocation, control) => {
       mergeCalls += 1;
-      submittedFence = invocation.runFence;
-      if (mergeProtocolVersion === 2) return {
+      submittedFence = control.runFence;
+      if (candidateFixtureVersion === 2) return {
         operations: invocation.candidates.map((candidate) => ({
           type: 'group', category: candidate.category,
           candidateIds: [candidate.candidateId], referenceCandidateId: candidate.candidateId,
@@ -4594,7 +4636,7 @@ for (const mergeProtocolVersion of [1, 2]) {
         }))
       };
       return { operations: validMergeOperations(invocation) };
-    }, { mergeProtocolVersion });
+    }, { candidateFixtureVersion });
     const { supervisor } = setup.fixture;
     const { projectId } = setup.created;
     const before = await supervisor.getStatus({ projectId });
@@ -4608,7 +4650,7 @@ for (const mergeProtocolVersion of [1, 2]) {
     const after = await supervisor.getStatus({ projectId });
     const expectedMergeCalls = 1;
     assert.equal(mergeCalls, expectedMergeCalls);
-    if (mergeProtocolVersion === 1) assert.deepEqual(submittedFence, continued.run.runFence);
+    if (candidateFixtureVersion === 1) assert.deepEqual(submittedFence, continued.run.runFence);
     assert.equal(continued.run.runFence.fenceEpoch, before.run.runFence.fenceEpoch + 1);
     assert.deepEqual(after.episodeExtractions, before.episodeExtractions);
     assert.equal(after.mergeBlocks[0].status, 'committed');
@@ -4634,7 +4676,7 @@ for (const fixtureKind of ['valid', 'wrong-input', 'exhausted']) {
     const inputFingerprint = fixtureKind === 'wrong-input' ? '0'.repeat(64) : mergeBindingFingerprint({
       ...block, sourceFingerprint: before.sourceFingerprint
     });
-    for (let count = 0; count < (fixtureKind === 'exhausted' ? 3 : 1); count += 1) {
+    for (let count = 0; count < (fixtureKind === 'exhausted' ? 6 : 1); count += 1) {
       await recordMergeAttemptFailure(projectRoot, { blockId: block.blockId, operationId,
         inputFingerprint, errorCode: 'SCREENPLAY_RUN_PAUSED', errorMessage: 'legacy pause failure' });
     }
@@ -4697,14 +4739,14 @@ test('restart recover rebuilds readiness only from the persisted DAG and never r
   assert.deepEqual(recovered.dag, {
     readyEpisodeTickets: [7],
     recoverableEpisodeAttempts: [],
-    readyMergeClaims: ['block-001'],
+    readyMergeClaims: [],
     recoverableMergeAttempts: [],
     waitingPredecessor: [],
     committedBlocks: []
   });
   assert.equal(recovered.status.phase, 'frozen');
-  assert.equal(recovered.status.mergeBlocks[0].status, 'ready');
-  assert.equal(recovered.status.mergeBlocks[1].status, 'collecting_members');
+  assert.equal(recovered.status.mergeBlocks.length, 1);
+  assert.equal(recovered.status.mergeBlocks[0].status, 'collecting_members');
   assert.equal(recovered.status.episodeExtractions.length, 6);
 });
 
@@ -4824,7 +4866,7 @@ test('Continue rebinds a proven-unsubmitted old-epoch claim without duplicating 
   assert.equal(mergeCalls, 1);
 });
 
-test('an invalid old-epoch turn receipt enters the persisted retry protocol after Continue', async (context) => {
+test('Continue reuses the validated replacement answer after local rejection and an old-epoch receipt crash', async (context) => {
   let faultArmed = true;
   let mergeCalls = 0;
   const setup = await createReadyMergeFixture(context, async (invocation) => {
