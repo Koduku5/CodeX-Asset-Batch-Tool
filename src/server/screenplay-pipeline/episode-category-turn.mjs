@@ -75,15 +75,24 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
     const proposedName = candidate.proposedName.trim();
     const scriptSetting = candidate.scriptSetting.trim();
     const settingPassages = scriptSetting.split(/\r?\n/gu).map((value) => value.trim()).filter(Boolean);
-    if (settingPassages.some((passage) => !episodeText.includes(passage))) {
-      fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID', '剧本设定必须逐字来自所选剧集原文');
+    const invalidSettings = settingPassages.filter(passage => !episodeText.includes(passage));
+    const subject = `实体 ${JSON.stringify(candidate.entity?.name ?? proposedName)}、造型 ${JSON.stringify(proposedName)}`;
+    if (invalidSettings.length) {
+      fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID',
+        `剧本设定必须逐字来自所选剧集原文；${subject} 的 scriptSetting 中无法定位的片段：${JSON.stringify(invalidSettings)}`);
     }
     const hasVisualDescription = Object.hasOwn(candidate, 'visualDescription');
     const visualDescription = hasVisualDescription ? candidate.visualDescription.trim() : null;
-    if (hasVisualDescription && (settingPassages.some(passage => !candidate.scriptSettingEvidence.some(quote => quote.text.includes(passage)))
-      || visualDescription.split(/\r?\n/gu).map(value => value.trim()).filter(Boolean)
-        .some(passage => !candidate.keyEvidence.some(quote => quote.text.includes(passage))))) {
-      fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID', '剧本设定和造型描述必须分别由对应用途的连续原文证据支持');
+    if (hasVisualDescription) {
+      const unsupported = {
+        scriptSetting: settingPassages.filter(passage => !candidate.scriptSettingEvidence.some(quote => quote.text.includes(passage))),
+        visualDescription: visualDescription.split(/\r?\n/gu).map(value => value.trim()).filter(Boolean)
+          .filter(passage => !candidate.keyEvidence.some(quote => quote.text.includes(passage)))
+      };
+      if (unsupported.scriptSetting.length || unsupported.visualDescription.length) {
+        fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID',
+          `剧本设定和造型描述必须分别由对应用途的连续原文证据支持；${subject} 缺少对应用途依据的片段：${JSON.stringify(unsupported)}`);
+      }
     }
     const key = output.entities ? index : `${proposedName}\0${scriptSetting}`;
     const group = grouped.get(key) ?? { proposedName, scriptSetting, category: candidate.category ?? category, entity: candidate.entity,

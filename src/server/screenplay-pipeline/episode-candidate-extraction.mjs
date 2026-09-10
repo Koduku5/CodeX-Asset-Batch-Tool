@@ -8,6 +8,9 @@ import { createEpisodeExtractionState, readEpisodeExtractionState, readEpisodeEx
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 import { episodeRepairOutputSchema } from './episode-repair-sources.mjs';
 
+const combineInstructions = (...values) => values.filter(Boolean).reduce((combined, value) =>
+  combined.includes(value) ? combined : combined ? `${combined}\n${value}` : value, '');
+
 export const extractEpisodeCandidates = async ({
   projectId = null, projectRoot, document, episodeIndex, operationId, runEpisodeSession,
   recoverOnly = false, authorizeCategoryAttempt = async () => {}, authorizeCompletion = async () => {},
@@ -113,7 +116,9 @@ export const extractEpisodeCandidates = async ({
         current.attempts.at(-1).status = 'failed';
         current.attempts.at(-1).failure = { kind: error.failureKind ?? 'boundary', code: error.code ?? 'EPISODE_CHILD_FAILED',
           message: error.message, action: current.status === 'exhausted' ? 'retry_exhausted' : 'retry_new_thread' };
-        current.instruction = error.message;
+        // A malformed replacement is not evidence that the original correction
+        // was addressed. Keep it alongside the new validation feedback.
+        current.instruction = combineInstructions(error.message, current.instruction);
         value.lastFailure = { code: error.code ?? 'EPISODE_CHILD_FAILED', message: error.message };
         return value;
       });
@@ -173,9 +178,25 @@ export const extractEpisodeCandidates = async ({
     }
     const rework = new Map(state.categories.filter(entry => entry.semanticIssue)
       .map(entry => [entry.category, entry.instruction]));
+    const executionFeedback = new Map();
     for (const item of round.review?.rework ?? []) {
-      if (state.categories.find(entry => entry.category === item.category)?.status === 'succeeded') rework.set(item.category, item.instruction);
+      const entry = state.categories.find(entry => entry.category === item.category);
+      if (entry?.status === 'succeeded' || entry?.semanticIssue) {
+        rework.set(item.category, combineInstructions(rework.get(item.category), item.instruction));
+      } else if (entry) {
+        // The failed physical attempt is already charged to the execution
+        // budget. Forward the parent's findings on that same retry without
+        // losing them or charging a second, semantic round for malformed output.
+        executionFeedback.set(item.category, combineInstructions(entry.instruction, item.instruction));
+      }
     }
+    if (rework.size || executionFeedback.size) await update(value => {
+      for (const [category, instruction] of [...rework, ...executionFeedback]) {
+        value.categories.find(entry => entry.category === category).instruction = instruction;
+      }
+      value.reviewPending = true;
+      return value;
+    });
     if (rework.size) {
       if (state.semanticReworkRounds >= 2) return stop('waiting_user_disposition',
         { code: 'EPISODE_SEMANTIC_REWORK_EXHAUSTED', message: [...rework.values()].join('\n') });
