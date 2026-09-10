@@ -2,6 +2,7 @@ import { packCandidateEvidence } from './key-evidence.mjs';
 import { fail } from './contracts.mjs';
 import { canAssignCandidateCategory, matchingDomain } from './actor-classification.mjs';
 import { historicalDirectoryId } from './resolution-plan.mjs';
+import { historicalEvidenceIds } from './historical-retrieval.mjs';
 
 const normalize = (value) => value.normalize('NFKC').trim().toLocaleLowerCase();
 const namesOf = (candidate) => [candidate.entity?.name ?? candidate.proposedName,
@@ -78,7 +79,7 @@ export const buildRelatedMatchTasks = (candidates, snapshot = null, narrativeEve
       && (selectedHistory.has(entity.entityId) || [entity.name, ...entity.aliases.map((alias) => typeof alias === 'string' ? alias : alias.name)]
         .some((name) => names.has(normalize(name)) || Boolean(name) && identityText.includes(normalize(name)))));
     const ids = new Set(historicalEntities.map((entity) => entity.entityId));
-    const historicalVisuals = (snapshot?.visuals ?? []).filter((visual) => ids.has(visual.entityId));
+    const historicalVisuals = (snapshot?.visuals ?? []).filter((visual) => ids.has(visual.entityId) && !visual.retired);
     const identityQuotes = members.flatMap((candidate) => [
       ...(candidate.entity?.evidence ?? []), ...(candidate.entity?.aliases ?? []).flatMap((alias) => alias.evidence),
       ...(candidate.keyEvidence ?? candidate.occurrenceFacts)
@@ -89,8 +90,8 @@ export const buildRelatedMatchTasks = (candidates, snapshot = null, narrativeEve
           && anchor.episodeIndex === event.episodeIndex && anchor.sceneIndex === quote.sceneIndex
           && anchor.sourceSpan.startByte < quote.sourceSpan.endByte && quote.sourceSpan.startByte < anchor.sourceSpan.endByte)));
     const packed = packCandidateEvidence(members, { includeOccurrences: false, narrativeEvents: relatedEvents });
-    const historicalEvidence = Object.fromEntries(historicalVisuals.flatMap((visual) => (visual.evidenceIds ?? [])
-      .filter((id) => snapshot.evidence[id]).map((id) => [id, snapshot.evidence[id]])));
+    const historicalEvidence = Object.fromEntries(historicalEvidenceIds(historicalEntities, historicalVisuals)
+      .filter(id => snapshot?.evidence?.[id]).map(id => [id, snapshot.evidence[id]]));
     const input = { ...packed, historicalEntities, historicalVisuals, historicalEvidence };
     return { members, input };
   });

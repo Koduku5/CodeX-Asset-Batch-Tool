@@ -4,6 +4,7 @@ export type PersonRelationshipFact = { targetName: string; targetEntityId: strin
 export type ScriptEvidencePurposes = { visualDescription?: string; scriptSettingEvidence?: Evidence[]; identityFacts?: PersonIdentityFact[]; relationships?: PersonRelationshipFact[] }
 export type ProductionIdentity = { decision: "new" | "reuse" | "pending"; entityId: string; identityCandidateId: string; visualId: string; visualVersion: number; referenceVisualId?: string; referenceVisualVersion?: number }
 export type ProductionImportance = { level: string | null; status: string; reason: string; focus: string; stale: boolean }
+export type DefaultAssessment = { status: "default" | "non_default" | "undetermined"; reason: string; evidenceIds: string[]; source: "agent" | "manual" }
 export type ReviewCandidate = ScriptEvidencePurposes & { candidateId: string; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[] }
 export type ProductionWorkbenchAsset = ScriptEvidencePurposes & {
   key: string; entityId: string; entityName: string; assetId: string | null; draftAssetId: string | null
@@ -13,6 +14,7 @@ export type ProductionWorkbenchAsset = ScriptEvidencePurposes & {
   aliases?: { name: string; evidence: Evidence[] }[]
   candidateIds?: string[]; candidates?: ReviewCandidate[]; identity?: ProductionIdentity | null
   referenceVisualId?: string | null; referenceVisualVersion?: number; referenceUnresolved?: boolean
+  defaultAssessment?: DefaultAssessment
 }
 export type ReviewSide = ScriptEvidencePurposes & { observedName?: string | null; aliases?: { name: string; evidence: Evidence[] }[]; identityEvidence?: Evidence[]; identityEvidenceUnavailableReason?: string | null; key: string; candidateIds: string[]; draftAssetId: string | null; entityId: string | null; assetName: string; category: string; scriptSetting: string; occurrences: Evidence[]; scriptEvidence: Evidence[]; importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason?: string | null }
 export type ReviewCase = { caseId: string; draftAssetIds: string[]; conflictTypes: string[]; sides: ReviewSide[]; comparisonUnavailableReason: string | null; reviewRationale?: string | null }

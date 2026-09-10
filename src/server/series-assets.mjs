@@ -257,6 +257,11 @@ export class SeriesAssetLibrary {
         for (const alias of asset.aliases ?? []) {
           if (!entity.aliases.some((previous) => jsonSha256(previous) === jsonSha256(alias))) entity.aliases.push(alias);
         }
+        for (const field of ['identityFacts', 'relationships', 'evidenceScopes', 'factProjectionScopes']) {
+          if (!Array.isArray(asset[field])) continue;
+          entity[field] = [...new Map([...(entity[field] ?? []), ...asset[field]].map(value => [jsonSha256(value), value])).values()];
+        }
+        if (asset.entityEvidenceIds?.length) entity.evidenceIds = [...new Set([...(entity.evidenceIds ?? []), ...asset.entityEvidenceIds])];
         let visual;
         if (asset.decision === 'reuse') {
           visual = current.visuals.find((item) => item.visualId === asset.visualId && item.version === asset.visualVersion);
@@ -266,6 +271,8 @@ export class SeriesAssetLibrary {
             sourceProjectId: projectId, sourceSeasonNumber: settings.seasonNumber, sourceAssetId: asset.assetId,
             name: asset.assetName, scriptSetting: asset.scriptSetting,
             ...(typeof asset.productionNotes === 'string' ? { productionNotes: asset.productionNotes } : {}),
+            ...(asset.defaultAssessment ? { defaultAssessment: structuredClone(asset.defaultAssessment),
+              isDefault: asset.defaultAssessment.status === 'default' } : {}),
             evidenceIds: asset.evidenceIds ?? [], images: [] };
           current.visuals.push(visual);
         } else fail('SERIES_DECISION_INVALID', '系列归属尚未确认');
@@ -276,6 +283,11 @@ export class SeriesAssetLibrary {
         if (current.evidence[key] && jsonSha256(current.evidence[key]) !== jsonSha256(value)) fail('SERIES_EVIDENCE_CONFLICT', '证据编号冲突');
         current.evidence[key] = value;
       }
+      for (const entity of current.entities) if (entity.relationships) entity.relationships = entity.relationships.map(fact => {
+        if (fact.scope?.sealId !== sealId || fact.scope?.projectId !== projectId || !Object.hasOwn(fact, 'targetEntityKey')) return fact;
+        const { targetEntityKey, ...stored } = fact;
+        return { ...stored, targetEntityId: stored.targetEntityId || entityIds.get(targetEntityKey) || null };
+      });
       const season = { projectId, seasonNumber: settings.seasonNumber, sealId, assets: usage };
       current.seasons.push(season);
       current.revision += 1;

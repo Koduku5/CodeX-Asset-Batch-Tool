@@ -57,6 +57,10 @@ export function validateReviewedSeriesProduction(data, project, usage) {
       visual.productionNotes = asset.productionNotes;
       visual.name = asset.assetName;
       visual.scriptSetting = asset.scriptSetting;
+      if (asset.defaultAssessment) {
+        visual.defaultAssessment = structuredClone(asset.defaultAssessment);
+        visual.isDefault = asset.defaultAssessment.status === 'default';
+      }
     }
   }
   return season;

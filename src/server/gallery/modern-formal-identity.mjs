@@ -6,6 +6,7 @@ import { IdentityReviewDraftStore } from '../screenplay-pipeline/identity-review
 import { readScreenplayPipelineState } from '../screenplay-pipeline/state-store.mjs';
 import { readEpisodeCandidateResults } from '../screenplay-pipeline/episode-candidate-store.mjs';
 import { screenplayPipelinePaths } from '../screenplay-pipeline/contracts.mjs';
+import { projectHistoricalSnapshot } from '../screenplay-pipeline/historical-retrieval.mjs';
 import { fail } from './errors.mjs';
 
 const stableStyleId = (...parts) => `style-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`;
@@ -37,7 +38,9 @@ export async function readModernFormalIdentity(context, cacheRoot) {
   const byCandidate = new Map(candidates.map((candidate) => [candidate.candidateId, candidate]));
   const matchingRoot = join(cacheRoot, 'asset-matching');
   const read = async (name) => (await readIdentityJson(context.projectRoot, join(matchingRoot, name))).value;
-  const frozen = await read('series-review-snapshot.json') ?? await read('series-snapshot.json');
+  const savedFrozen = await read('series-review-snapshot.json') ?? await read('series-snapshot.json');
+  const frozen = savedFrozen ? { ...savedFrozen, snapshot: savedFrozen.retrievalSnapshot
+    ?? (savedFrozen.settings?.enabled ? projectHistoricalSnapshot(savedFrozen.snapshot, savedFrozen.settings, { projectId: context.id }) : savedFrozen.snapshot) } : null;
   const seasonUsage = await read('season-usage.json');
   return { version: 1, settings: frozen?.settings, assets: seal.assets.map((asset) => {
     const reviewed = draft.assets.find((item) => item.draftAssetId === asset.draftAssetId);
@@ -52,6 +55,7 @@ export async function readModernFormalIdentity(context, cacheRoot) {
     const originProject = visual?.sourceProjectId ?? firstSeason?.projectId;
     const originId = visual?.sourceAssetId ?? firstSeason?.assets.find((item) => item.visualId === visual.visualId)?.assetId;
     const originSeason = visual?.sourceSeasonNumber ?? firstSeason?.seasonNumber;
+    const defaultAssessment = visual?.defaultAssessment ?? reviewed.defaultAssessment;
     const creationSource = visual?.galleryStyle?.creationSource ?? (originProject ? {
       projectId: originProject, seasonNumber: originSeason,
       galleryStyleId: stableStyleId(originProject, visual.visualId, visual.entityId)
@@ -64,7 +68,9 @@ export async function readModernFormalIdentity(context, cacheRoot) {
       historicalEntityId: usage?.entityId || identity?.entityId || null,
       visualId: usage?.visualId || identity?.visualId || null,
       entityName: candidate.entity?.name ?? candidate.proposedName,
-      decision: identity?.decision ?? 'new', isDefault: false,
+      decision: identity?.decision ?? 'new',
+      isDefault: visual ? visual.isDefault === true : reviewed.defaultAssessment?.status === 'default',
+      ...(defaultAssessment ? { defaultAssessment, reason: defaultAssessment.reason } : {}),
       ...reviewedFormalReference(identity, frozen?.snapshot),
       ...(creationSource ? { creationSource } : {}), ...(firstFormalBinding ? { firstFormalBinding } : {}) };
   }) };

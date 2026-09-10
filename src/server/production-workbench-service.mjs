@@ -62,6 +62,7 @@ async function readSource(project, draft, seal) {
 const partitionAssets = (partition, byCandidate) => (partition?.groups ?? []).map((group) => ({
   draftAssetId: `draft-${group.groupId}`, category: group.category, candidateIds: group.candidateIds,
   assetName: byCandidate.get(group.referenceCandidateId)?.proposedName ?? '来源候选不可用', identity: group.identity,
+  ...(group.defaultAssessment ? { defaultAssessment: structuredClone(group.defaultAssessment) } : {}),
   scriptSetting: [...new Set(group.candidateIds.map((id) => byCandidate.get(id)?.scriptSetting).filter(Boolean))].join('\n\n')
 }));
 
@@ -92,7 +93,8 @@ export async function readProductionWorkbenchSource(inputProject, { workspaceRoo
   const matchingRoot = join(cacheRoot, 'asset-matching');
   const savedFrozen = (await readIdentityJson(project.projectRoot, join(matchingRoot, 'series-review-snapshot.json'))).value
     ?? (await readIdentityJson(project.projectRoot, join(matchingRoot, 'series-snapshot.json'))).value;
-  const frozen = savedFrozen?.sourceFingerprint === source.document?.sourceFingerprint ? savedFrozen : null;
+  const frozen = savedFrozen?.sourceFingerprint === source.document?.sourceFingerprint
+    ? { ...savedFrozen, snapshot: savedFrozen.retrievalSnapshot ?? savedFrozen.snapshot } : null;
   const seasonUsage = (await readIdentityJson(project.projectRoot, join(matchingRoot, 'season-usage.json'))).value;
   const catalog = source.document ? await readNarrativeCatalog(project.projectRoot) : null;
   const projectedAssets = rows.map((asset, index) => {
@@ -114,6 +116,8 @@ export async function readProductionWorkbenchSource(inputProject, { workspaceRoo
       : candidates.length !== candidateIds.length ? '条目的部分来源候选缺失，暂不显示不完整的证据。' : null);
     return { ...baseAsset({ ...asset, draftAssetId: asset.draftAssetId ?? sealed?.draftAssetId }, index), entityId,
       candidateIds, identity: identity ?? null,
+      ...((historical?.defaultAssessment ?? reviewed?.defaultAssessment)
+        ? { defaultAssessment: historical?.defaultAssessment ?? reviewed.defaultAssessment } : {}),
       ...reviewedFormalReference(identity, frozen?.snapshot),
       candidates: candidates.map((candidate) => ({ candidateId: candidate.candidateId, assetName: candidate.proposedName,
         category: candidate.category, scriptSetting: candidate.scriptSetting,

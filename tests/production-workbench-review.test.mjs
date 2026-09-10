@@ -41,6 +41,8 @@ test('review persists actual comparison targets and edits entity/form relationsh
     revision = result.draft.reference; return read();
   };
   const black = before.assets.find((asset) => asset.assetName === '小明（黑色校服）');
+  assert.equal(black.defaultAssessment.status, 'undetermined',
+    'completed matching exposes its default assessment before review initialization');
   const white = before.assets.find((asset) => asset.assetName === '小明（白色礼服）');
   const hat = before.assets.find((asset) => asset.assetName.startsWith('黑帽'));
   const reused = before.assets.find((asset) => asset.isReuse);

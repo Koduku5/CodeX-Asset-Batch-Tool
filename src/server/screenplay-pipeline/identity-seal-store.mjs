@@ -352,4 +352,10 @@ export class IdentitySealStore {
       return revision;
     });
   }
+
+  // Historical retrieval must not follow CURRENT or recover a newer publication.
+  async readRevision(sealId) {
+    if (!UUID_PATTERN.test(sealId ?? '')) fail('IDENTITY_SEAL_STATE_INVALID', '历史 seal 引用无效');
+    return this.#readRevision(sealId);
+  }
 }

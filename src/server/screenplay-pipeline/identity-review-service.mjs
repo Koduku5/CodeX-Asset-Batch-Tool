@@ -1,5 +1,6 @@
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { validAssetIdentity } from './asset-identity-contract.mjs';
+import { reconcileDraftDefaults, setDraftDefaultForm } from './default-form.mjs';
 import { canAssignCandidateCategory, compatibleActorSubjects } from './actor-classification.mjs';
 import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
 import {
@@ -75,6 +76,7 @@ const initialAssets = (partition, candidateById) => partition.groups.map((group)
     assetName: candidateById.get(group.referenceCandidateId).proposedName,
     scriptSetting: combinedScriptSetting(candidates),
     ...(group.identity ? { identity: structuredClone(group.identity) } : {}),
+    ...(group.defaultAssessment ? { defaultAssessment: structuredClone(group.defaultAssessment) } : {}),
     candidateIds: [...group.candidateIds]
   };
 });
@@ -175,12 +177,15 @@ const generatedDraftAssetId = (operationId, offset, candidateIds) => (
 
 const applyCommand = (revision, command, operationId, candidateById, choices) => {
   const relationship = applyReviewRelationshipCommand(revision, command, candidateById, choices);
-  if (relationship) return relationship;
+  if (relationship) return { ...relationship, assets: reconcileDraftDefaults(revision.assets, relationship.assets) };
   const assets = structuredClone(revision.assets);
   const deletedCandidateIds = [...revision.deletedCandidateIds];
   let touchedCandidateIds;
   let resolvedConflictTypes;
-  if (exactKeys(command, ['draftAssetId', 'identity', 'type']) && command.type === 'set_identity') {
+  if (exactKeys(command, ['type', 'identityCandidateId', 'draftAssetId']) && command.type === 'set_default_form') {
+    touchedCandidateIds = setDraftDefaultForm(assets, command);
+    resolvedConflictTypes = [];
+  } else if (exactKeys(command, ['draftAssetId', 'identity', 'type']) && command.type === 'set_identity') {
     const asset = requireAsset(assets, command.draftAssetId);
     if (!validAssetIdentity(command.identity)
       || !reviewAnchorMatchesCategory(assets, candidateById, command.identity.identityCandidateId, asset.category)
@@ -323,7 +328,7 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
   } else {
     fail('IDENTITY_REVIEW_COMMAND_INVALID', '审核公共命令结构或类型无效');
   }
-  return { assets, deletedCandidateIds, touchedCandidateIds, resolvedConflictTypes };
+  return { assets: reconcileDraftDefaults(revision.assets, assets), deletedCandidateIds, touchedCandidateIds, resolvedConflictTypes };
 };
 
 export const startIdentityReview = async ({ projectRoot, document, maybeFault }) => {

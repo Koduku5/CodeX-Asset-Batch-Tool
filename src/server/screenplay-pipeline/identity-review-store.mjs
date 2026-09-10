@@ -7,6 +7,7 @@ import { syncDirectoryBestEffort } from '../../../engine/scripts/lib/pipeline-ru
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { validAssetIdentity } from './asset-identity-contract.mjs';
+import { validDefaultAssessment } from './default-form.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORIES,
   jsonSha256
@@ -69,6 +70,7 @@ const validateAssets = (assets, deletedCandidateIds) => {
   const draftIds = new Set();
   for (const asset of assets) {
     if (!exactKeys(asset, [...ASSET_KEYS, ...(asset.identity ? ['identity'] : []),
+      ...(Object.hasOwn(asset, 'defaultAssessment') ? ['defaultAssessment'] : []),
       ...(Object.hasOwn(asset, 'comparisonCandidateIds') ? ['comparisonCandidateIds'] : []),
       ...(Object.hasOwn(asset, 'importanceStale') ? ['importanceStale'] : [])])
       || (Object.hasOwn(asset, 'comparisonCandidateIds') && (!Array.isArray(asset.comparisonCandidateIds)
@@ -76,6 +78,7 @@ const validateAssets = (assets, deletedCandidateIds) => {
         || new Set(asset.comparisonCandidateIds).size !== asset.comparisonCandidateIds.length))
       || (Object.hasOwn(asset, 'importanceStale') && typeof asset.importanceStale !== 'boolean')
       || (asset.identity && !validAssetIdentity(asset.identity))
+      || (Object.hasOwn(asset, 'defaultAssessment') && !validDefaultAssessment(asset.defaultAssessment))
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || draftIds.has(asset.draftAssetId)
       || typeof asset.assetName !== 'string' || !asset.assetName.trim()
@@ -368,5 +371,10 @@ export class IdentityReviewDraftStore {
       if (revision === null) fail('IDENTITY_REVIEW_REVISION_NOT_FOUND', '审核 draft revision 不存在');
       return revision;
     });
+  }
+
+  async readArchivedRevision(reference) {
+    const validated = validateReference(reference);
+    return this.#readRevision(validated.revisionId, validated);
   }
 }

@@ -15,6 +15,10 @@ export const parallelMatchSchema = (invocation, members) => {
     episodeCandidateResults: [{ candidates: members }] }));
   const item = schema.properties.operations.items;
   Object.assign(item.properties, IDENTITY_PROPERTIES);
+  item.properties.defaultAssessment = { type: 'object', additionalProperties: false,
+    properties: { status: { type: 'string', enum: ['default', 'non_default', 'undetermined'] }, reason: { type: 'string', minLength: 1 },
+      evidenceIds: { type: 'array', items: { type: 'string' } }, source: { type: 'string', enum: ['agent', 'manual'] } },
+    required: ['status', 'reason', 'evidenceIds', 'source'] };
   item.required.push(...Object.keys(IDENTITY_PROPERTIES));
   return schema;
 };
@@ -41,7 +45,7 @@ export const validateMatch = (response, schema, members, input) => {
     }
     if (op.entityId && !input.historicalEntities.some((entity) => entity.entityId === op.entityId && entity.category === op.category)) fail('SERIES_ENTITY_INVALID', '引用了未提供的历史实体');
     if (op.decision === 'reuse' && !input.historicalVisuals.some((visual) => (
-      visual.visualId === op.visualId && visual.entityId === op.entityId && visual.version === op.visualVersion
+      visual.visualId === op.visualId && visual.entityId === op.entityId && visual.version === op.visualVersion && !visual.retired
     ))) fail('SERIES_VISUAL_INVALID', '引用了错误的历史视觉或版本');
     if (op.entityId) {
       if (historicalAnchors.has(op.entityId) && historicalAnchors.get(op.entityId) !== op.identityCandidateId) {
@@ -69,4 +73,3 @@ export const validateMatch = (response, schema, members, input) => {
   )) }, schema, members, input);
   return response;
 };
-

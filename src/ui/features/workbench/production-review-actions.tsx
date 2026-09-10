@@ -5,9 +5,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { EvidenceList } from "./production-workbench-evidence"
 import { categories, type ProductionWorkbenchAsset, type ProductionReview, type ReviewCommand, type ReviewMutation } from "./production-workbench-types"
 
-type Action = "assign" | "detach" | "independent" | "merge" | "split" | "delete" | "rename" | "category" | "reuse" | "reference"
-export type ReviewEditorAction = "detach" | "merge" | "split" | "reference" | "independent" | "delete" | "reuse"
-const actionNames: Record<Action, string> = { assign: "归入已有实体", detach: "从当前实体剥离", independent: "保持独立", merge: "合并重复造型", split: "拆分误合并", delete: "不纳入本季", rename: "修改资产名称", category: "修改类别", reuse: "重新选择复用造型", reference: "选择新造型的参考" }
+type Action = "assign" | "detach" | "independent" | "merge" | "split" | "delete" | "rename" | "category" | "reuse" | "reference" | "default"
+export type ReviewEditorAction = "detach" | "merge" | "split" | "reference" | "independent" | "delete" | "reuse" | "default"
+const actionNames: Record<Action, string> = { assign: "归入已有实体", detach: "从当前实体剥离", independent: "保持独立", merge: "合并重复造型", split: "拆分误合并", delete: "不纳入本季", rename: "修改资产名称", category: "修改类别", reuse: "重新选择复用造型", reference: "选择新造型的参考", default: "修正基础形态" }
 const selectClass = "min-h-10 w-full min-w-0 rounded-lg border bg-background px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring"
 
 export function QueuePairRelationDialog({ assets, busy, mutationError, mutate, onClose, onEditAsset }: {
@@ -52,6 +52,9 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, initialA
   const [action, setAction] = React.useState<Action>(initialAction ?? (selectable ? "independent" : "merge"))
   const [target, setTarget] = React.useState("")
   const [visualId, setVisualId] = React.useState("")
+  const defaultForms = assets.filter(item => item.draftAssetId && !item.isReuse && item.identity?.decision === "new"
+    && item.entityId === asset.entityId)
+  const [defaultId, setDefaultId] = React.useState(defaultForms.find(item => item.defaultAssessment?.status === "default")?.draftAssetId ?? "")
   const [chosen, setChosen] = React.useState<string[]>(() => [...new Set([asset.draftAssetId!, ...initialIds])])
   const [keep, setKeep] = React.useState(asset.draftAssetId!)
   const [name, setName] = React.useState(asset.assetName)
@@ -69,11 +72,12 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, initialA
   const entity = targets.find((item) => item.key === target)
   const visual = entity?.visuals.find((item) => `${item.visualId}:${item.visualVersion}` === visualId)
   const selectedRows = rows.filter((item) => chosen.includes(item.draftAssetId!))
-  const isReadOnlyEdit = asset.isReuse && ["rename", "category", "split", "reference"].includes(action)
+  const isReadOnlyEdit = asset.isReuse && ["rename", "category", "split", "reference", "default"].includes(action)
   const availableActions: ReviewEditorAction[] = ["independent", "detach", "delete"]
   if (!asset.isReuse && (asset.candidateIds?.length ?? 0) > 1) availableActions.push("split")
   if (review.entityTargets.some((entity) => entity.category === asset.category && entity.entityId && entity.visuals.length)) availableActions.push("reuse")
   if (!asset.isReuse && asset.identity?.entityId && referenceEntities.length) availableActions.push("reference")
+  if (!asset.isReuse && asset.identity?.decision === "new") availableActions.push("default")
   const submit = async (event: React.FormEvent) => {
     event.preventDefault(); setError("")
     if (busy || isReadOnlyEdit) return
@@ -90,6 +94,8 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, initialA
       command = { type: "rename", draftAssetId: id, assetName: name.trim() }
     } else if (action === "category") command = { type: "change_category", draftAssetId: id, category }
     else if (action === "independent") command = { type: "keep_independent", draftAssetIds: [id] }
+    else if (action === "default") command = { type: "set_default_form", identityCandidateId: asset.identity?.identityCandidateId,
+      draftAssetId: defaultId || null }
     else if (action === "merge") {
       if (selectedRows.length < 2) { setError("请至少选择两个条目。"); return }
       if (action === "merge" && !chosen.includes(keep)) { setError("请选择要保留名称与说明的造型。"); return }
@@ -118,6 +124,13 @@ export function ReviewActionDialog({ asset, assets, review, initialIds, initialA
       <form onSubmit={(event) => void submit(event)}><fieldset className="space-y-5" disabled={busy}>
         {selectable && <label className="block space-y-2 text-sm">处理此项<select aria-label="单项处理操作" className={selectClass} value={action} onChange={(event) => { setAction(event.target.value as ReviewEditorAction); setError(""); setTarget(""); setVisualId("") }}>{availableActions.map((value) => <option key={value} value={value}>{value === "delete" ? "删除此项" : actionNames[value]}</option>)}</select></label>}
         {isReadOnlyEdit && <p role="status" className="rounded-lg border p-3 text-sm text-muted-foreground">这项使用来源造型的资料，不能直接改写。若匹配错误，请先“从当前实体剥离”或“重新选择复用造型”。</p>}
+        {action === "default" && !isReadOnlyEdit && <div className="space-y-3">
+          <label className="block space-y-2 text-sm">日常／基础默认形态<select aria-label="日常／基础默认形态" className={selectClass} value={defaultId} onChange={event => setDefaultId(event.target.value)}>
+            <option value="">暂未确定</option>{defaultForms.map(item => <option key={item.draftAssetId!} value={item.draftAssetId!}>{item.assetName}</option>)}
+          </select></label>
+          <p className="text-sm text-muted-foreground">{asset.defaultAssessment?.reason ?? "当前尚未确认基础形态。"}</p>
+          <p className="text-xs text-muted-foreground">选择本季新造型的基础形态，锁定后供后续季核对；来源季已有选择保持不变。无法确定时可暂留未定。</p>
+        </div>}
         {action === "reference" && !isReadOnlyEdit && <div className="space-y-2 rounded-lg border p-3 text-sm">
           <p>{asset.referenceUnresolved ? "尚未确认参考：请明确选择来源造型。" : savedReference ? `当前制作参考：${savedReference.assetName}${asset.identity?.referenceVisualId ? "（手动选择）" : "（默认参考）"}` : "这项尚未关联可用的历史参考。"}</p>
           {!referenceEntities.length && <p className="text-muted-foreground">只有已确认归属的历史实体才能选择其参考造型。请先核对实体归属。</p>}

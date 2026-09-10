@@ -5,6 +5,7 @@ import {
 } from './episode-candidate-schema.mjs';
 import { fail } from './contracts.mjs';
 import { canAssignCandidateCategory, compatibleActorSubjects } from './actor-classification.mjs';
+import { validDefaultAssessment } from './default-form.mjs';
 import {
   exactKeys,
   MERGE_REVIEW_REASONS,
@@ -36,7 +37,8 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
   const normalized = [];
   for (const operation of response.operations) {
     const hasRationale = modern && Object.hasOwn(operation, 'reviewRationale');
-    if (!exactKeys(operation, [...OPERATION_KEYS, ...(hasRationale ? ['reviewRationale'] : []), ...(modern ? [
+    const hasDefault = modern && Object.hasOwn(operation, 'defaultAssessment');
+    if (!exactKeys(operation, [...OPERATION_KEYS, ...(hasDefault ? ['defaultAssessment'] : []), ...(hasRationale ? ['reviewRationale'] : []), ...(modern ? [
       'identityCandidateId', 'entityId', 'visualId', 'visualVersion', 'decision'
     ] : [])])
       || operation.type !== 'group'
@@ -49,7 +51,8 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       || operation.reviewReasons.some((reason) => !MERGE_REVIEW_REASONS.includes(reason))
       || new Set(operation.reviewReasons).size !== operation.reviewReasons.length
       || typeof operation.referenceCandidateId !== 'string'
-      || hasRationale && (typeof operation.reviewRationale !== 'string' || !operation.reviewRationale.trim())) {
+      || hasRationale && (typeof operation.reviewRationale !== 'string' || !operation.reviewRationale.trim())
+      || hasDefault && (!validDefaultAssessment(operation.defaultAssessment) || operation.defaultAssessment.source !== 'agent')) {
       fail('MERGE_OPERATIONS_INVALID', 'merge operation 结构或输入/规则指纹无效');
     }
     const local = new Set();
@@ -91,6 +94,7 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       inputFingerprint: operation.inputFingerprint,
       rulesFingerprint: operation.rulesFingerprint,
       ...(hasRationale ? { reviewRationale: operation.reviewRationale } : {}),
+      ...(hasDefault ? { defaultAssessment: structuredClone(operation.defaultAssessment) } : {}),
       ...(modern ? { identity: {
         identityCandidateId: operation.identityCandidateId, entityId: operation.entityId,
         visualId: operation.visualId, visualVersion: operation.visualVersion, decision: operation.decision
@@ -117,6 +121,7 @@ export const reduceMergeOperations = ({ response, invocation, candidates }) => {
       referenceCandidateId: operation.referenceCandidateId,
       reviewReasons: [...operation.reviewReasons],
       ...(operation.reviewRationale ? { reviewRationale: operation.reviewRationale } : {}),
+      ...(operation.defaultAssessment ? { defaultAssessment: operation.defaultAssessment } : {}),
       ...(modern ? { identity: operation.identity } : {})
     });
   });
