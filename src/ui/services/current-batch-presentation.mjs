@@ -105,8 +105,12 @@ export function deriveCurrentBatchPresentation({ activeTask, run }) {
 // over a stale generation result, including an older completed or cancelled
 // generation run. Once analysis returns null, the generation/production state
 // can be shown again.
-export function selectCurrentBatchPresentation({ generation, screenplay }) {
+export function selectCurrentBatchPresentation({ generation, screenplay, projectStatusPending = false }) {
   if (screenplay?.source === 'screenplay-analysis') return screenplay;
   if (generation?.phase === 'idle' && screenplay) return screenplay;
+  if (generation?.phase === 'idle' && projectStatusPending) return {
+    ...generation, label: '正在读取项目状态', statusLabel: '同步中',
+    message: '项目状态尚未读取完成，暂不显示运行进度。', progress: { mode: 'indeterminate' },
+  };
   return generation;
 }

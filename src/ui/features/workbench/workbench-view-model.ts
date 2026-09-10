@@ -142,13 +142,15 @@ export function derivePipelinePresentation({
 }) {
   const summary = activeProject?.statusSummary ?? {}
   const batchCounts = snapshot?.batch?.counts ?? {}
+  const projectStatusPending = Boolean(activeProject) && !snapshotAvailable
   const activeProjectIsIsolated = activeProject?.storageMode === "isolated-project"
   const pipelineStages = snapshot?.pipeline?.stages ?? PIPELINE_STAGE_DESCRIPTORS.map(({
     id, label, action, interaction,
   }) => ({
     id,
     label,
-    state: "idle",
+    state: projectStatusPending ? "waiting" : "idle",
+    ...(projectStatusPending ? { statusLabel: "状态待同步" } : {}),
     ...(action === null ? {} : { action }),
     ...(interaction === null ? {} : { interaction }),
   }))
@@ -210,7 +212,7 @@ export function derivePipelinePresentation({
   const maintenanceStageMessage = maintenanceTask && !pipelineActuallyRunning
     ? `正在${String(maintenanceTask.label ?? "执行项目维护操作")}`
     : null
-  const currentStageLabel = builtinStageMessage
+  const currentStageLabel = (projectStatusPending ? "正在读取项目状态" : null) ?? builtinStageMessage
     ?? maintenanceStageMessage
     ?? (activeTask?.status === "paused" && !pipelineActuallyRunning
       ? parallelAnalysisLabel ? `${parallelAnalysisLabel}（已暂停）` : "流水线已暂停"
@@ -243,7 +245,7 @@ export function derivePipelinePresentation({
     ? snapshot?.screenplay?.label ?? snapshot?.screenplay?.filename ?? "已导入剧本"
     : (typeof externalAssetFilename === "string" && externalAssetFilename.trim()
       ? `外部资产表：${externalAssetFilename.trim()}`
-      : externalAssetRoute ? "外部资产表" : "尚未导入剧本")
+      : externalAssetRoute ? "外部资产表" : projectStatusPending ? "正在读取剧本来源" : "尚未导入剧本")
   const completedStageCount = displayPipelineStages.filter((stage: JsonRecord) => (
     ["complete", "registered", "skipped"].includes(String(stage.state))
   )).length
@@ -256,9 +258,9 @@ export function derivePipelinePresentation({
     : displayPipelineStages.length
       ? Math.min(100, ((completedStageCount + (activeStageProgress ?? 0) / 100) / displayPipelineStages.length) * 100)
       : 0
-  const showSummaryProgressPercent = currentPipelinePhase === "complete"
+  const showSummaryProgressPercent = !projectStatusPending && (currentPipelinePhase === "complete"
     || !activePipelineStage
-    || activeStageProgress !== null
+    || activeStageProgress !== null)
 
   return {
     activeProjectIsIsolated,

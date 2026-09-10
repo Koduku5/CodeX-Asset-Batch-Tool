@@ -383,7 +383,8 @@ test('screenplay UI restores the six stage cards and routes them to the dedicate
   assert.doesNotMatch(app, /upstreamStagesAvailable/u);
   assert.match(app, /<ScreenplayPipelinePanel[\s\S]*headless/u);
   assert.match(app, /batch=\{screenplayRuntime\.displayedBatch\}/u);
-  assert.match(screenplayRuntime, /selectCurrentBatchPresentation\(\{ generation: currentBatch, screenplay: progress \}\)/u);
+  assert.match(screenplayRuntime, /selectCurrentBatchPresentation\(\{ generation: currentBatch, screenplay: progress,/u);
+  assert.match(screenplayRuntime, /projectStatusPending: Boolean\(activeProjectId && !snapshot\)/u);
   assert.match(screenplayRuntime, /controlsActive = available && currentBatch\.phase === "idle"/u);
   assert.match(app, /screenplayTaskControl: screenplayRuntime\.controlsActive \?/u);
   assert.doesNotMatch(app, /deliveryComplete=/u);

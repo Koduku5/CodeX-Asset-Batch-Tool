@@ -35,7 +35,9 @@ export function useWorkbenchScreenplayRuntime({
     activeTask,
     run: builtinGenerationRun,
   }) as CurrentBatchPresentation
-  const displayedBatch = selectCurrentBatchPresentation({ generation: currentBatch, screenplay: progress })
+  const displayedBatch = selectCurrentBatchPresentation({ generation: currentBatch, screenplay: progress,
+    projectStatusPending: Boolean(activeProjectId && !snapshot),
+  })
   const controlsActive = available && currentBatch.phase === "idle"
   const activateStage = React.useCallback((stage: JsonRecord) => {
     if (available && stage.id !== "generation") {
