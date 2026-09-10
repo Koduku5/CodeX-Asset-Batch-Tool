@@ -1,7 +1,7 @@
 import { lstat, readFile } from 'node:fs/promises';
 import {
   acquirePipelineLock,
-  releasePipelineLock
+  releasePipelineLockIfPresent
 } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
@@ -384,7 +384,7 @@ export const readState = async (projectRoot, document, blocks) => {
 
 const executeRunControlLocked = createScreenplayRunControlLockExecutor({
   acquireLock: acquirePipelineLock,
-  releaseLock: releasePipelineLock,
+  releaseLock: releasePipelineLockIfPresent,
   waitForRetry: waitForControlRetry,
   maxAttempts: MAX_CONTROL_ATTEMPTS
 });
