@@ -49,9 +49,10 @@ export function episodeEvidenceTransport(domainSchema) {
       return transform(domainSchema, body, id => {
         if (typeof id !== 'string') invalid('子答卷引用了未知原文证据');
         if (table.has(id)) return structuredClone(table.get(id));
-        // A literal full quote is a lossless alternate reference only when its
-        // existing table row is unique. Never infer a scene from repeated text.
-        const matches = [...table.values()].filter(quote => quote.text === id);
+        // Several IDs may encode the exact same source. They are equivalent,
+        // not competing evidence; a different scene remains ambiguous.
+        const matches = [...new Map([...table.values()].filter(quote => quote.text === id)
+          .map(quote => [quote.sceneIndex, quote])).values()];
         if (matches.length !== 1) invalid(matches.length > 1 ? '子答卷原文证据对应多个条目，必须使用唯一编号' : '子答卷引用了未知原文证据');
         return structuredClone(matches[0]);
       });

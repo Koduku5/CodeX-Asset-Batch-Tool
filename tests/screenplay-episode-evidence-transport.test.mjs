@@ -28,6 +28,22 @@ test('the same quotation in different scenes keeps separate source references', 
   assert.deepEqual(contract.restore(encoded), payload);
 });
 
+test('equivalent IDs and a literal quote restore all purposes and canonicalize without mutating the original receipt', () => {
+  const contract = episodeEvidenceTransport(domainSchema);
+  const quote = { sceneIndex: 8, text: '手机传来震动，林通拿起手机一看，居然出现了新消息。' };
+  const receipt = { entities: [{ evidence: ['Q16'], visualForms: [{ evidence: [],
+    occurrenceFacts: ['Q17', quote.text] }] }], quoteTable: [{ id: 'Q16', ...quote }, { id: 'Q17', ...quote }] };
+  const before = structuredClone(receipt);
+  const restored = contract.restore(receipt);
+  assert.deepEqual(restored.entities[0].evidence, [quote]);
+  assert.deepEqual(restored.entities[0].visualForms[0].occurrenceFacts, [quote, quote]);
+  assert.deepEqual(restored.entities[0].visualForms[0].evidence, []);
+  const canonical = contract.project(restored);
+  assert.equal(canonical.quoteTable.length, 1);
+  assert.deepEqual(contract.restore(canonical), restored);
+  assert.deepEqual(receipt, before);
+});
+
 test('duplicate or unknown quote IDs fail instead of borrowing another source', () => {
   const contract = episodeEvidenceTransport(domainSchema);
   assert.throws(() => contract.restore({ quoteTable: [{ id: 'Q1', sceneIndex: 1, text: '甲' },

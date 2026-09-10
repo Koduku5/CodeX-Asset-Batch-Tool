@@ -4,7 +4,7 @@ import { createScreenplayCodexTurnPorts } from '../src/server/screenplay-codex-t
 import { episodeEvidenceTransport } from '../src/server/screenplay-pipeline/episode-evidence-transport.mjs';
 import { episodeCandidateOutputSchema, CURRENT_EPISODE_SCHEMA_VERSION } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 
-test('literal evidence restores only an exact unique existing full quote and never guesses across rows or scenes', () => {
+test('literal evidence restores only an exact unique source and never guesses across scenes', () => {
   const transport = episodeEvidenceTransport({ type: 'object', properties: { quote: { type: 'object',
     properties: { sceneIndex: { type: 'integer' }, text: { type: 'string' } } } } });
   const table = [{ id: 'Q1', sceneIndex: 1, text: '老张拿着车票。' }];
@@ -13,8 +13,10 @@ test('literal evidence restores only an exact unique existing full quote and nev
   for (const text of ['老张拿着车票', ' 老张拿着车票。', '老张拿著车票。', 'Q2', '医院的老张。']) {
     assert.throws(() => transport.restore({ quote: text, quoteTable: table }), { code: 'EPISODE_EVIDENCE_REFERENCE_INVALID' });
   }
-  for (const sceneIndex of [1, 2]) assert.throws(() => transport.restore({ quote: table[0].text,
-    quoteTable: [...table, { id: 'Q2', sceneIndex, text: table[0].text }] }), { code: 'EPISODE_EVIDENCE_REFERENCE_INVALID' });
+  assert.deepEqual(transport.restore({ quote: table[0].text,
+    quoteTable: [...table, { id: 'Q2', sceneIndex: 1, text: table[0].text }] }), { quote: { sceneIndex: 1, text: table[0].text } });
+  assert.throws(() => transport.restore({ quote: table[0].text,
+    quoteTable: [...table, { id: 'Q2', sceneIndex: 2, text: table[0].text }] }), { code: 'EPISODE_EVIDENCE_REFERENCE_INVALID' });
 });
 
 test('recovery of an unobserved native dispatch retains unknown outcome without sending a replacement', async () => {
