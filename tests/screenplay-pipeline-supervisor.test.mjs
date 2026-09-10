@@ -3853,7 +3853,8 @@ test('cancel fences a merge turn result before its persistent journal can advanc
   });
   releaseTurn();
 
-  await assert.rejects(merging, { code: 'SCREENPLAY_RUN_FENCE_RETIRED' });
+  await assert.rejects(merging, error => error.code === 'MERGE_TURN_OUTCOME_UNKNOWN'
+    && error.outcomeUnknown === true && error.cause?.code === 'SCREENPLAY_RUN_FENCE_RETIRED');
   const after = await setup.fixture.supervisor.getStatus({ projectId: setup.created.projectId });
   assert.equal(after.mergeBlocks[0].mergeExecution.stage, 'turn_started');
   assert.equal(after.mergeBlocks[0].partitionRevision, null);
@@ -4298,7 +4299,7 @@ test('tampered admission ids fail before cancellation can resolve a path outside
   await running.catch(() => undefined);
 });
 
-test('pausing gates write commands, permits cancel upgrade, and drains an active merge', async (context) => {
+test('pausing drains the active merge answer, gates the next assessment, and permits cancel upgrade', async (context) => {
   let mergeStarted;
   let releaseMerge;
   const entered = new Promise((resolve) => { mergeStarted = resolve; });
@@ -4334,11 +4335,14 @@ test('pausing gates write commands, permits cancel upgrade, and drains an active
   }), { code: 'SCREENPLAY_RUN_NOT_PAUSED' });
 
   releaseMerge();
-  const committed = await merging;
-  assert.equal(committed.status, 'committed');
-  assert.equal((await setup.fixture.supervisor.getStatus({
+  await assert.rejects(merging, { code: 'SCREENPLAY_RUN_PAUSED' });
+  const drained = await setup.fixture.supervisor.getStatus({
     projectId: setup.created.projectId
-  })).run.lifecycle, 'paused');
+  });
+  assert.equal(drained.run.lifecycle, 'paused');
+  assert.deepEqual(drained.run.activeCalls, []);
+  assert.equal(drained.mergeBlocks[0].partitionRevision, null);
+  assert.equal(drained.mergeBlocks[0].mergeAttempts, undefined, 'pause cannot consume an execution failure');
   assert.deepEqual(await setup.fixture.supervisor.pause({
     projectId: setup.created.projectId,
     operationId: 'pause-active-merge'
@@ -5090,14 +5094,27 @@ test('restart retires a dead admission and reconciles exact persisted turns afte
       newTurnCalls += 1;
       assert.fail('exact persisted turns must reconcile without a new turn');
     },
-    reconcileCategoryTurn: async ({ episodeIndex, category, threadId, turnId,
-      sourceFingerprint }) => ({
-      status: 'succeeded',
-      threadId,
-      turnId,
-      output: { episodeIndex, category, sourceFingerprint, candidates: [] },
-      toolCalls: []
-    })
+    runEpisodeSession: async input => {
+      assert.equal(input.reconcile, true, 'recovery reads the saved native family without dispatch');
+      const session = structuredClone(input.session);
+      assert.equal(session.parentThreadId, 'crashed-parent-thread');
+      assert.deepEqual(session.children.map(child => child.agentPath).sort(),
+        NATIVE_TASK_CATEGORIES.map(category => `/root/${category}`).sort());
+      for (const turn of [...session.turns, ...session.children.flatMap(child => child.turns)]) {
+        assert.equal(turn.status, 'inProgress');
+        turn.status = 'completed';
+        await input.recordInvocationIdentity({ threadId: turn.threadId, turnId: turn.turnId });
+      }
+      await input.recordSession(session);
+      const results = session.children.map(child => {
+        const category = child.agentPath.slice('/root/'.length);
+        return { category, threadId: child.threadId, turnId: child.turns[0].turnId, toolCalls: [],
+          output: { episodeIndex: input.episodeIndex, category, sourceFingerprint: input.sourceFingerprint,
+            ...(category === 'narrative' ? { narrativeEvents: [] } : { entities: [] }) } };
+      });
+      for (const result of results) await input.onChildResult(result);
+      return { session, results, review: { accepted: NATIVE_TASK_CATEGORIES, rework: [] }, parentError: null };
+    }
   });
   const recovered = await restarted.recover({ projectId: created.projectId });
   assert.equal(recovered.status.run.lifecycle, 'paused');
@@ -5123,9 +5140,12 @@ test('restart retires a dead admission and reconciles exact persisted turns afte
   assert.equal(reconciledEpisode.categories.every(({ attempts }) => (
     attempts.length === 1 && attempts[0].status === 'succeeded'
   )), true);
+  assert.deepEqual(reconciledEpisode.categories.map(({ category, attempts }) => ({ category,
+    threadId: attempts[0].threadId, turnId: attempts[0].turnId })), NATIVE_TASK_CATEGORIES.map(category => ({ category,
+    threadId: `crashed-${category}-thread`, turnId: `crashed-${category}-turn` })));
 });
 
-test('pause closes a merge waiter before it can claim after the active owner commits', async (context) => {
+test('pause closes a merge waiter while the active answer drains before the next assessment', async (context) => {
   let firstEntered;
   let releaseFirst;
   const entered = new Promise((resolve) => { firstEntered = resolve; });
@@ -5164,7 +5184,7 @@ test('pause closes a merge waiter before it can claim after the active owner com
   });
   assert.equal(pausing.run.lifecycle, 'pausing');
   releaseFirst();
-  assert.equal((await active).status, 'committed');
+  await assert.rejects(active, { code: 'SCREENPLAY_RUN_PAUSED' });
   assert.deepEqual(await waiting, { status: 'rejected', code: 'SCREENPLAY_RUN_PAUSED' });
   assert.equal(peerAgentCalls, 0);
   assert.equal((await setup.fixture.supervisor.getStatus({
