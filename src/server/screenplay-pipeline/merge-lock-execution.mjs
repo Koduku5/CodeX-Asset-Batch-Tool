@@ -23,7 +23,9 @@ const acquireTransientLock = async (
       });
       break;
     } catch (error) {
-      if (error?.code !== 'PIPELINE_LOCKED') throw error;
+      // Do not multiply an exhausted lower mutation-guard deadline by the
+      // publication target's independent retry budget.
+      if (error?.code !== 'PIPELINE_LOCKED' || error.lock?.kind === 'lock_mutation') throw error;
       if (attempt + 1 < maxAttempts) await wait(RETRY_DELAY_MS);
     }
   }

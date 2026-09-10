@@ -80,7 +80,9 @@ export const createScreenplayRunControlLockExecutor = ({
           }, { checkTransaction: false, recoverStale: attempt % 100 === 0 });
           break;
         } catch (error) {
-          if (error?.code !== 'PIPELINE_LOCKED') throw error;
+          // The lower guard already spent its deadline; only target-owner
+          // contention belongs to this separate retry budget.
+          if (error?.code !== 'PIPELINE_LOCKED' || error.lock?.kind === 'lock_mutation') throw error;
           await waitForRetry();
         }
       }
