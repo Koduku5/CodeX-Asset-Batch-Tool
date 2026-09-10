@@ -1,5 +1,7 @@
 # 实施进度
 
+最新业务状态：60 集人工窗口测试的首批 6 集全部发生两轮返工，2 集通过、4 集阻塞，长剧本业务验收未通过。新增任务 [08](issues/08-manual-run-rework-feedback.md) 已完成程序/规则/界面修复，同一第 2 集独立复验一轮返工后通过父复核与程序校验。此局部结果不代表其他 59 集已通过；下表 01—07 保留此前实施收口，不能代表本次实跑全绿。详见 [60 集实测记录](manual-60-regression.md)。
+
 2026-09-10。基线 `06252d90b52b5e1f1d6d70692fd476d35be5a303`，分支 `codex/long-script-recall-optimization`，独立工作树 `D:/skill/CodeX-Asset-Batch-Tool-architecture`。原 main、APP 4179 及 r3 不改写。原 12 张修复票保持 done。
 
 | 工作包 | 当前证据与状态 |
