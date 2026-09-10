@@ -51,3 +51,5 @@
 完成提交后尝试更新现有 4192 测试服务。重启前已核对 PID 34512、专属子进程、对应 launch 路径及 activeCalls=[]，但自动审批以“blocked by policy”拒绝重启命令，没有返回更具体原因；命令未执行。服务仍为 PID 34512 / 产品 813610f。
 
 已将刚同步的五份共享 MD 按前后 SHA 校验后恢复到本次更新前的备份，避免旧服务与新规则混用，见 `rule-stage-rollback.json`。源代码的新 MD 和提交保留；当前页面仍显示原四集失败及两轮耗尽，不能将刷新页面视为新代码验收。将新代码与 MD 一并接入现有窗口仍未完成，须在获准重启后执行。
+
+随后用户明确要求删除失败项目，由其重新导入运行。删除前重新验证归档副本 111 个持久文件 SHA；通过正式 `DELETE /api/projects/project-8cfc144c8daa` 得到 HTTP 200 / deleted=true，再次 GET 项目列表为零。诊断与原始快照在项目目录外保留，页面回到等待导入；该删除不等于服务更新。删除回执见 `diagnosis/user-requested-project-delete.json`，不再要求已删除活动项目仍存在。4192 仍为旧进程；browserMode 下无正常 HTTP shutdown/reload 入口，重启受阻不以其他命令或端口绕过。新进程的既有 prompts 初始化会按已核验的来源 SHA 更新五份共享 MD。
