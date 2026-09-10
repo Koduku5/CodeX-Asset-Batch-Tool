@@ -1,5 +1,7 @@
 # 实施进度
 
+最新增量：任务 [09](issues/09-first-pass-prevention.md) 的来源 v3、冻结答卷局部纠错、父审核依据与恢复已实现。原 EP2 同代码 astra/low 四组首次有效、零语义返工，父中断一次恢复后通过局部独立检查；当前窗口保存的 terra/medium 同源仍有语义失败。完整 60 集未通过，原项目未重跑。工程完整 2914 项中 1 个旧测试装载器失败，修正后相关 24 项通过；详情与三次真实成本见 [首次预防报告](first-pass-prevention-report.md)。以下保留此前历史结果。
+
 最新业务状态：60 集人工窗口测试的首批 6 集全部发生两轮返工，2 集通过、4 集阻塞，长剧本业务验收未通过。新增任务 [08](issues/08-manual-run-rework-feedback.md) 已完成程序/规则/界面修复，同一第 2 集独立复验一轮返工后通过父复核与程序校验。此局部结果不代表其他 59 集已通过；下表 01—07 保留此前实施收口，不能代表本次实跑全绿。详见 [60 集实测记录](manual-60-regression.md)。
 
 2026-09-10。基线 `06252d90b52b5e1f1d6d70692fd476d35be5a303`，分支 `codex/long-script-recall-optimization`，独立工作树 `D:/skill/CodeX-Asset-Batch-Tool-architecture`。原 main、APP 4179 及 r3 不改写。原 12 张修复票保持 done。

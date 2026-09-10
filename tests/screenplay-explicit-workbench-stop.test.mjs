@@ -8,6 +8,7 @@ const source = await readFile(new URL('../src/ui/features/workbench/use-screenpl
 const model = await readFile(new URL('../src/ui/features/workbench/screenplay-pipeline-model.ts', import.meta.url), 'utf8');
 const compiledModel = (await transformWithOxc(model, 'screenplay-pipeline-model.ts')).code;
 const descriptors = new URL('../src/shared/pipeline-stage-descriptors.mjs', import.meta.url).href;
+const taskControl = new URL('../src/ui/features/workbench/screenplay-task-control.mjs', import.meta.url).href;
 const calls = [];
 const adapter = new Proxy({}, { get: (_, method) => async () => { calls.push(method); return { run: {}, mergeBlocks: [{ status: 'committed' }] }; } });
 const adapterKey = `pipelineStopTest${crypto.randomUUID().replaceAll('-', '')}`;
@@ -17,6 +18,7 @@ const compiled = (await transformWithOxc(source, 'use-screenplay-pipeline-action
  if (path.endsWith('workbench-utils')) return 'const safeMessage = (error, fallback) => error?.message || fallback;\n';
  if (path.endsWith('screenplay-pipeline-model')) return statement.replace(path, dataModule(compiledModel));
  if (path.endsWith('pipeline-stage-descriptors.mjs')) return statement.replace(path, descriptors);
+ if (path.endsWith('screenplay-task-control.mjs')) return statement.replace(path, taskControl);
  throw new Error(`Unexpected dependency ${path}`);
 });
 const { useScreenplayPipelineActions } = await import(dataModule(compiled));

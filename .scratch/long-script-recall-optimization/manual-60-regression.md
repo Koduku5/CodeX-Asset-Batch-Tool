@@ -1,5 +1,7 @@
 # 60 集人工窗口测试：高返工率与增量修复
 
+最新任务 09 已完成来源传输 v3、冻结条目纠错和父审核依据：同源 astra/low 零语义返工且独立已知案例通过，terra/medium 仍语义失败；原 60 集结果不变。见 [首次预防报告](first-pass-prevention-report.md)，下文保留任务 08 的原始状态与证据。
+
 2026-09-10，独立工作树 codex/long-script-recall-optimization；原运行源码 4bf0e5，APP 4192，项目 project-8cfc144c8daa。用户手动导入真实 60 集 DOCX 并启动，模型 gpt-6-astra / low，按集 N=6。原 main、原 APP、已发布资料未改写。
 
 ## 原始结果（业务未通过）
