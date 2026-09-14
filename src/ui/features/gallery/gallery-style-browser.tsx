@@ -13,7 +13,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
   entityId: controlledEntityId, onEntityChange }: {
   styles: readonly GalleryStyle[]; organized: boolean; query: string; enabledTypes: ReadonlySet<GalleryAssetType>
   selectedImageIds: ReadonlySet<string>; imageUrl: (id: string) => string
-  onOpen: (style: GalleryStyle) => Promise<void>; onSelect: (style: GalleryStyle, checked: boolean) => Promise<void>
+  onOpen: (style: GalleryStyle) => Promise<void>; onSelect: (styles: readonly GalleryStyle[], checked: boolean) => Promise<void>
   onDelete?: (style: GalleryStyle) => Promise<void>
   renderActions?: (style: GalleryStyle) => React.ReactNode
   renderContext?: (style: GalleryStyle) => React.ReactNode
@@ -57,8 +57,8 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
     const start = members.findIndex((member) => member.galleryStyleId === anchor.current)
     const end = members.indexOf(style)
     const chosen = shift && start >= 0 ? members.slice(Math.min(start, end), Math.max(start, end) + 1) : [style]
+    await onSelect(chosen.filter((member) => member.currentImageId), checked)
     if (!shift || start < 0) anchor.current = style.galleryStyleId
-    for (const member of chosen) if (member.currentImageId) await onSelect(member, checked)
   }
   const cards = organized && !entityId ? [...groups.values()] : members.map((style) => [style])
   const visibleCardLimit = onLoadMore ? cards.length : limit

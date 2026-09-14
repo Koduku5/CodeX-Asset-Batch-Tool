@@ -7,6 +7,7 @@ import type {
   GalleryVersion,
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 
 type SharedRef<T> = { current: T }
 
@@ -24,6 +25,7 @@ export function useGalleryVersionPages({
   adapter,
   contextVersion,
   knownAssets,
+  open,
   projectId,
   setState,
   setVersionPages,
@@ -34,15 +36,25 @@ export function useGalleryVersionPages({
   adapter: GalleryAdapterLike
   contextVersion: SharedRef<number>
   knownAssets: SharedRef<Map<string, GalleryAsset>>
+  open: boolean
   projectId: string | null
   setState: React.Dispatch<React.SetStateAction<GalleryState | null>>
   setVersionPages: React.Dispatch<React.SetStateAction<ReadonlyMap<string, VersionPageState>>>
   versionPagesRef: SharedRef<ReadonlyMap<string, VersionPageState>>
   versionRequests: SharedRef<Map<string, number>>
 }) {
+  const [readScope] = React.useState(createGalleryReadScope)
+  const activeSessionKey = React.useRef("")
+  activeSessionKey.current = `${open}\0${projectId ?? ""}`
+  React.useLayoutEffect(() => {
+    readScope.cancelAll()
+    return () => readScope.cancelAll()
+  }, [open, projectId, readScope])
+
   const loadAssetVersions = React.useCallback(async (assetId: string, offset = 0) => {
-    if (!projectId || activeProjectId.current !== projectId) return
+    if (!open || !projectId || activeProjectId.current !== projectId) return
     const requestProjectId = projectId
+    const requestSessionKey = activeSessionKey.current
     const requestContext = contextVersion.current
     const requestVersion = (versionRequests.current.get(assetId) ?? 0) + 1
     versionRequests.current.set(assetId, requestVersion)
@@ -50,6 +62,7 @@ export function useGalleryVersionPages({
       ? versionPagesRef.current.get(assetId)?.generation ?? null
       : knownAssets.current.get(assetId)?.versionGeneration ?? null
     if (offset > 0 && !expectedGeneration) return
+    const read = readScope.start(`versions:${assetId}`)
     setVersionPages((current) => new Map(current).set(assetId, {
       versions: offset ? current.get(assetId)?.versions ?? [] : [],
       total: current.get(assetId)?.total ?? 0,
@@ -65,8 +78,10 @@ export function useGalleryVersionPages({
         limit: 50,
         offset,
         expectedGeneration,
+        signal: read.signal,
       })
       if (requestContext !== contextVersion.current
+        || requestSessionKey !== activeSessionKey.current
         || activeProjectId.current !== requestProjectId
         || versionRequests.current.get(assetId) !== requestVersion) return
       if (expectedGeneration && page.generation !== expectedGeneration) {
@@ -98,6 +113,7 @@ export function useGalleryVersionPages({
       return page.asset
     } catch (versionError) {
       if (requestContext !== contextVersion.current
+        || requestSessionKey !== activeSessionKey.current
         || activeProjectId.current !== requestProjectId
         || versionRequests.current.get(assetId) !== requestVersion) return
       if ((versionError as { code?: string })?.code === "GALLERY_VERSION_PAGE_CHANGED") {
@@ -129,13 +145,17 @@ export function useGalleryVersionPages({
           error: safeMessage(versionError, "版本历史读取失败"),
         })
       })
+    } finally {
+      read.finish()
     }
   }, [
     activeProjectId,
     adapter,
     contextVersion,
     knownAssets,
+    open,
     projectId,
+    readScope,
     setState,
     setVersionPages,
     versionPagesRef,

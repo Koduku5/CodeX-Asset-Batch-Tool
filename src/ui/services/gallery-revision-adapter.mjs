@@ -4,10 +4,12 @@ import {
 } from './gallery-adapter-contracts.mjs';
 import { validateDerivationBatch } from './gallery-derivation-batch-contract.mjs';
 
+const NO_ABORT_SIGNAL = /** @type {AbortSignal | undefined} */ (undefined);
+
 export class GalleryRevisionAdapterBase {
-  async listDerivationBatches({ projectId: requestedProjectId }) {
+  async listDerivationBatches({ projectId: requestedProjectId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
-    return this.request(`/api/projects/${encodeURIComponent(id)}/gallery/derivation-batches`, { method: 'GET' }, (value) => {
+    return this.request(`/api/projects/${encodeURIComponent(id)}/gallery/derivation-batches`, { method: 'GET', signal }, (value) => {
       if (value?.version !== 1 || value.projectId !== id || !Array.isArray(value.batches)) fail('INVALID_RESPONSE', '衍生批次列表无效');
       const batches = value.batches.map(validateDerivationBatch);
       if (batches.some((batch) => batch.projectId !== id)) fail('PROJECT_MISMATCH', '衍生批次不属于当前项目');
@@ -46,11 +48,11 @@ export class GalleryRevisionAdapterBase {
       { method: 'PUT', body: JSON.stringify({ concurrency }) }, validatePoolConfig, '保存图库任务并发配置');
   }
 
-  async listRevisionBatches({ projectId: requestedProjectId }) {
+  async listRevisionBatches({ projectId: requestedProjectId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     const result = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/revisions`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateRevisionBatchList,
       '读取返修批次'
     );

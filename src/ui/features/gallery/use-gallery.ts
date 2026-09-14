@@ -120,6 +120,7 @@ export function useGallery({
     adapter,
     contextVersion,
     knownAssets,
+    open,
     projectId,
     setState,
     setVersionPages,
@@ -175,6 +176,10 @@ export function useGallery({
     ))
     if (!hasRange) selectionAnchorImageId.current = imageId
   }, [visibleAssets])
+
+  const toggleSelections = React.useCallback((imageIds: readonly string[], checked: boolean) => {
+    setSelectedImageIds((current) => updateGallerySelection(current, imageIds, checked))
+  }, [])
 
   const selectVisibleAssets = React.useCallback((checked: boolean) => {
     const visibleImageIds = visibleAssets.map((asset) => asset.currentImageId)
@@ -348,6 +353,7 @@ export function useGallery({
     showOnlyType,
     state,
     toggleSelection,
+    toggleSelections,
     updatingImageId,
     visibleAssets,
   }

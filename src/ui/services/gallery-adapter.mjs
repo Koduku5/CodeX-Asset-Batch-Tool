@@ -38,6 +38,7 @@ import {
 } from './gallery-browse-contract.mjs';
 import { createGalleryRequestId } from './gallery-request-id.mjs';
 export { GalleryAdapterError } from './gallery-adapter-contracts.mjs';
+const NO_ABORT_SIGNAL = /** @type {AbortSignal | undefined} */ (undefined);
 export class GalleryAdapter extends GalleryLifecycleAdapterBase {
   async listRevisionHistory({
     projectId: requestedProjectId,
@@ -45,7 +46,8 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     query = '',
     offset = 0,
     limit = 48,
-    expectedGeneration = /** @type {string | null} */ (null)
+    expectedGeneration = /** @type {string | null} */ (null),
+    signal = NO_ABORT_SIGNAL
   }) {
     const id = projectId(requestedProjectId);
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit)
@@ -61,7 +63,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       ...(types ? { types: types.join(',') } : {}),
       ...(expectedGeneration ? { generation: expectedGeneration } : {})
     });
-    const result = await this.request(`/api/projects/${encodeURIComponent(id)}/gallery/revision-history?${search}`, { method: 'GET' }, validateRevisionHistory, '读取返修历史');
+    const result = await this.request(`/api/projects/${encodeURIComponent(id)}/gallery/revision-history?${search}`, { method: 'GET', signal }, validateRevisionHistory, '读取返修历史');
     if (result.projectId !== id || result.page.offset !== offset || result.page.limit !== limit
       || (expectedGeneration && result.generation !== expectedGeneration)) {
       fail('PROJECT_MISMATCH', '返修历史与请求不一致');
@@ -133,7 +135,8 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     view = 'styles',
     entityId = /** @type {string | null} */ (null),
     expectedGeneration = /** @type {string | null} */ (null),
-    interactionId = createGalleryRequestId()
+    interactionId = createGalleryRequestId(),
+    signal = NO_ABORT_SIGNAL
   }) {
     const id = projectId(requestedProjectId);
     if (!Array.isArray(types) || new Set(types).size !== types.length
@@ -161,7 +164,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     });
     const page = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/browse?${search}`,
-      { method: 'GET', headers: { 'x-ka-gallery-interaction-id': interactionId } },
+      { method: 'GET', headers: { 'x-ka-gallery-interaction-id': interactionId }, signal },
       validateBrowsePage,
       '读取图库浏览页'
     );
@@ -193,11 +196,11 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     return result;
   }
 
-  async getBrowseMaintenanceStatus({ projectId: requestedProjectId }) {
+  async getBrowseMaintenanceStatus({ projectId: requestedProjectId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     const status = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/browse/maintenance`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateBrowseMaintenanceStatus,
       '读取图库同步状态'
     );
@@ -205,19 +208,19 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     return status;
   }
 
-  async listStyles({ projectId: requestedProjectId }) {
+  async listStyles({ projectId: requestedProjectId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     const catalog = await this.request(`/api/projects/${encodeURIComponent(id)}/gallery/styles`,
-      { method: 'GET' }, validateStyleCatalog, '读取图库造型');
+      { method: 'GET', signal }, validateStyleCatalog, '读取图库造型');
     if (catalog.projectId !== id) fail('PROJECT_MISMATCH', '图库造型不属于当前项目');
     return catalog;
   }
 
-  async getState({ projectId: requestedProjectId }) {
+  async getState({ projectId: requestedProjectId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     const state = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateState,
       '读取图库'
     );
@@ -232,7 +235,8 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     limit = 48,
     offset = 0,
     refresh = false,
-    expectedGeneration = /** @type {string | null} */ (null)
+    expectedGeneration = /** @type {string | null} */ (null),
+    signal = NO_ABORT_SIGNAL
   }) {
     const id = projectId(requestedProjectId);
     if (!Array.isArray(types)
@@ -260,7 +264,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     });
     const page = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery?${search}`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validatePage,
       '读取图库分页'
     );
@@ -277,7 +281,8 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     assetId,
     limit = 50,
     offset = 0,
-    expectedGeneration = /** @type {string | null} */ (null)
+    expectedGeneration = /** @type {string | null} */ (null),
+    signal = NO_ABORT_SIGNAL
   }) {
     const id = projectId(requestedProjectId);
     const idOfAsset = requestedAssetId(assetId);
@@ -296,7 +301,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     });
     const page = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/assets/${encodeURIComponent(idOfAsset)}/versions?${search}`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateVersionPage,
       '读取图库版本分页'
     );
@@ -310,12 +315,12 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     return page;
   }
 
-  async listImageGroups({ projectId: requestedProjectId, assetId }) {
+  async listImageGroups({ projectId: requestedProjectId, assetId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     const idOfAsset = requestedAssetId(assetId);
     const result = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/assets/${encodeURIComponent(idOfAsset)}/groups`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateImageGroupList,
       '读取图片组列表'
     );
@@ -325,14 +330,14 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     return result;
   }
 
-  async getImageGroup({ projectId: requestedProjectId, groupId: requestedGroupId }) {
+  async getImageGroup({ projectId: requestedProjectId, groupId: requestedGroupId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     const groupId = requestedId(
       requestedGroupId, '图片组编号', 'INVALID_GALLERY_GROUP_ID', IMAGE_GROUP_ID
     );
     const result = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/groups/${encodeURIComponent(groupId)}`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateImageGroupDetail,
       '读取图片组详情'
     );
@@ -342,14 +347,14 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     return result;
   }
 
-  async getImageGroupCurrentVersion({ projectId: requestedProjectId, groupId: requestedGroupId }) {
+  async getImageGroupCurrentVersion({ projectId: requestedProjectId, groupId: requestedGroupId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     const groupId = requestedId(
       requestedGroupId, '图片组编号', 'INVALID_GALLERY_GROUP_ID', IMAGE_GROUP_ID
     );
     const result = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/groups/${encodeURIComponent(groupId)}/current`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateImageGroupCurrentVersion,
       '读取图片组当前版本'
     );
@@ -364,7 +369,8 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     groupId: requestedGroupId,
     limit = 24,
     offset = 0,
-    expectedGeneration = null
+    expectedGeneration = null,
+    signal = NO_ABORT_SIGNAL
   }) {
     const id = projectId(requestedProjectId);
     const groupId = requestedId(
@@ -383,7 +389,7 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     });
     const result = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/groups/${encodeURIComponent(groupId)}/history?${search}`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateImageGroupHistoryPage,
       '读取图片组历史分页'
     );
@@ -422,12 +428,12 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     return receipt;
   }
 
-  async getImageDetail({ projectId: requestedProjectId, imageId: requestedImageId }) {
+  async getImageDetail({ projectId: requestedProjectId, imageId: requestedImageId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
     const detail = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateImageDetail,
       '读取图片详情'
     );
@@ -435,11 +441,11 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     return detail;
   }
 
-  async listDerivationPresets({ projectId: requestedProjectId }) {
+  async listDerivationPresets({ projectId: requestedProjectId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     return this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/derivation-presets`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateDerivationPresetList,
       '读取图片衍生预设'
     );

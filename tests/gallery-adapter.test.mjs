@@ -581,6 +581,7 @@ test('gallery adapter carries one interaction id through browse reads and projec
         } });
     }
   });
+  const controller = new AbortController();
   const page = await adapter.listBrowsePage({
     projectId: 'project-a',
     types: ['characters'],
@@ -589,11 +590,13 @@ test('gallery adapter carries one interaction id through browse reads and projec
     offset: 0,
     view: 'styles',
     entityId: 'hero',
-    interactionId
+    interactionId,
+    signal: controller.signal
   });
   assert.equal(page.items[0].versionCount, 2);
   assert.equal(page.items[0].entity.name, '赵媛');
   assert.equal(calls[0].init.headers['x-ka-gallery-interaction-id'], interactionId);
+  assert.equal(calls[0].init.signal, controller.signal);
   assert.match(calls[0].url, /gallery\/browse\?/u);
   assert.match(calls[0].url, /types=characters/u);
   assert.match(calls[0].url, /view=styles/u);

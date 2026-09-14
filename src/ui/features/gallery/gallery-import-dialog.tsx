@@ -32,6 +32,7 @@ import type {
 } from "@/features/gallery/gallery-types"
 import type { FileSelectionRequest } from "@/lib/app-types"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
 
 type ImportMode = "external" | "bound"
@@ -104,6 +105,7 @@ export function GalleryImportDialog({
   const inputRef = React.useRef<HTMLInputElement>(null)
   const handledFileSelectionRequestRef = React.useRef(0)
   const targetRequest = React.useRef(0)
+  const [readScope] = React.useState(createGalleryReadScope)
 
   const fixedTarget = React.useMemo<GalleryImportTarget | null>(() => {
     if (!boundAsset || boundAsset.assetType === "external") return null
@@ -135,8 +137,9 @@ export function GalleryImportDialog({
     }
     if (!projectId) return
     const requestId = ++targetRequest.current
+    const read = readScope.start("targets")
     setLoadingTargets(true)
-    void adapter.listImportTargets({ projectId, limit: 100, offset: 0 }).then((result) => {
+    void adapter.listImportTargets({ projectId, limit: 100, offset: 0, signal: read.signal }).then((result) => {
       if (requestId !== targetRequest.current) return
       setTargets(result.targets)
       setNextTargetOffset(result.page.nextOffset)
@@ -150,10 +153,11 @@ export function GalleryImportDialog({
     }).catch((error) => {
       if (requestId === targetRequest.current) notify(safeMessage(error, "读取可绑定资产失败"), "error")
     }).finally(() => {
+      read.finish()
       if (requestId === targetRequest.current) setLoadingTargets(false)
     })
-    return () => { targetRequest.current += 1 }
-  }, [adapter, fixedTarget, notify, open, projectId])
+    return () => { targetRequest.current += 1; readScope.cancel("targets") }
+  }, [adapter, fixedTarget, notify, open, projectId, readScope])
 
   React.useEffect(() => {
     if (!open || fixedTarget || !projectId || !policy.allowBound) return
@@ -161,6 +165,7 @@ export function GalleryImportDialog({
     setNextTargetOffset(null)
     setTargetGeneration(null)
     const timeout = window.setTimeout(() => {
+      const read = readScope.start("targets")
       setLoadingTargets(true)
       void adapter.listImportTargets({
         projectId,
@@ -168,6 +173,7 @@ export function GalleryImportDialog({
         assetType: targetType === "all" ? null : targetType,
         limit: 100,
         offset: 0,
+        signal: read.signal,
       }).then((result) => {
         if (requestId !== targetRequest.current) return
         setTargets(result.targets)
@@ -182,18 +188,21 @@ export function GalleryImportDialog({
       }).catch((error) => {
         if (requestId === targetRequest.current) notify(safeMessage(error, "搜索绑定资产失败"), "error")
       }).finally(() => {
+        read.finish()
         if (requestId === targetRequest.current) setLoadingTargets(false)
       })
     }, 250)
     return () => {
       targetRequest.current += 1
+      readScope.cancel("targets")
       window.clearTimeout(timeout)
     }
-  }, [adapter, fixedTarget, notify, open, policy.allowBound, projectId, query, targetReloadVersion, targetType])
+  }, [adapter, fixedTarget, notify, open, policy.allowBound, projectId, query, readScope, targetReloadVersion, targetType])
 
   const loadMoreTargets = async () => {
     if (!projectId || nextTargetOffset === null || !targetGeneration || loadingTargets) return
     const requestId = ++targetRequest.current
+    const read = readScope.start("targets")
     setLoadingTargets(true)
     try {
       const result = await adapter.listImportTargets({
@@ -203,6 +212,7 @@ export function GalleryImportDialog({
         limit: 100,
         offset: nextTargetOffset,
         expectedGeneration: targetGeneration,
+        signal: read.signal,
       })
       if (requestId !== targetRequest.current) return
       const existing = new Set(targets.map(targetKey))
@@ -220,6 +230,7 @@ export function GalleryImportDialog({
       }
       notify(safeMessage(error, "继续读取绑定资产失败"), "error")
     } finally {
+      read.finish()
       if (requestId === targetRequest.current) setLoadingTargets(false)
     }
   }

@@ -6,3 +6,24 @@ export const updateGallerySelection = (current, imageIds, checked) => {
   }
   return next;
 };
+
+/**
+ * @template T
+ * @param {{
+ *   items: readonly T[],
+ *   checked: boolean,
+ *   prepare: (item: T) => Promise<unknown>,
+ *   imageId: (item: T) => string,
+ *   commit: (imageIds: readonly string[], checked: boolean) => void
+ * }} options
+ */
+export const prepareAndCommitGallerySelection = async ({
+  items,
+  checked,
+  prepare,
+  imageId,
+  commit
+}) => {
+  await Promise.all(items.map(prepare));
+  commit(items.map(imageId), checked);
+};

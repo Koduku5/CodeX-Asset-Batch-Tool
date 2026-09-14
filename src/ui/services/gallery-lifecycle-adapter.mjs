@@ -16,6 +16,8 @@ import {
 } from './gallery-import-adapter-contracts.mjs';
 import { GalleryRevisionAdapterBase } from './gallery-revision-adapter.mjs';
 
+const NO_ABORT_SIGNAL = /** @type {AbortSignal | undefined} */ (undefined);
+
 export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
   trashImageUrl({ projectId: requestedProjectId, deletionId, imageId: requestedImageId }) {
     const id = projectId(requestedProjectId);
@@ -32,7 +34,8 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
     assetType = null,
     limit = 50,
     offset = 0,
-    expectedGeneration = /** @type {string | null} */ (null)
+    expectedGeneration = /** @type {string | null} */ (null),
+    signal = NO_ABORT_SIGNAL
   }) {
     const id = projectId(requestedProjectId);
     if (typeof query !== 'string' || query.length > 256
@@ -52,7 +55,7 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
     });
     const result = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/import-targets?${search}`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateImportTargets,
       '读取图库导入目标'
     );
@@ -152,11 +155,11 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
     );
   }
 
-  async listTrash({ projectId: requestedProjectId }) {
+  async listTrash({ projectId: requestedProjectId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
     const result = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/trash`,
-      { method: 'GET' },
+      { method: 'GET', signal },
       validateTrashState,
       '读取图库回收站'
     );

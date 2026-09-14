@@ -6,6 +6,7 @@ import type {
   GalleryRevisionBatchStatus,
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 
 const ACTIVE_POLL_MS = 2_500
 const IDLE_POLL_MS = 30_000
@@ -34,6 +35,7 @@ export function useGalleryRevisionBatches({
   const activeProjectId = React.useRef(projectId)
   activeProjectId.current = projectId
   const inFlight = React.useRef(new Set<string>())
+  const [readScope] = React.useState(createGalleryReadScope)
   const refreshInFlight = React.useRef<{
     projectId: string
     promise: Promise<readonly GalleryRevisionBatchStatus[]>
@@ -49,7 +51,8 @@ export function useGalleryRevisionBatches({
     let operation = refreshInFlight.current
     if (!operation || operation.projectId !== requestProjectId) {
       const request = ++requestVersion.current
-      const promise = adapter.listRevisionBatches({ projectId }).then((result) => {
+      const read = readScope.start("batches")
+      const promise = adapter.listRevisionBatches({ projectId, signal: read.signal }).then((result) => {
         if (context === contextVersion.current && request === requestVersion.current
           && activeProjectId.current === requestProjectId) {
           setBatches(result.batches)
@@ -63,6 +66,7 @@ export function useGalleryRevisionBatches({
         }
         return []
       }).finally(() => {
+        read.finish()
         if (refreshInFlight.current?.projectId === requestProjectId
           && request === requestVersion.current) {
           refreshInFlight.current = null
@@ -77,9 +81,10 @@ export function useGalleryRevisionBatches({
         setLoading(false)
       }
     })
-  }, [adapter, projectId])
+  }, [adapter, projectId, readScope])
 
   React.useEffect(() => {
+    readScope.cancelAll()
     contextVersion.current += 1
     requestVersion.current += 1
     inFlight.current.clear()
@@ -89,9 +94,19 @@ export function useGalleryRevisionBatches({
     setLoading(false)
     setDispatchingIds(new Set())
     if (projectId) void refresh()
-  }, [projectId, refresh])
+  }, [projectId, readScope, refresh])
 
   const hasActiveBatches = batches.some((batch) => !isTerminal(batch))
+
+  React.useEffect(() => {
+    if (!open && !hasActiveBatches) {
+      contextVersion.current += 1
+      requestVersion.current += 1
+      refreshInFlight.current = null
+      readScope.cancel("batches")
+      setLoading(false)
+    }
+  }, [hasActiveBatches, open, readScope])
 
   React.useEffect(() => {
     if (!projectId) return

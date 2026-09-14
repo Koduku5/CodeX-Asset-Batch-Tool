@@ -3,6 +3,7 @@ import { Check, RefreshCw, Sparkles, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
+import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 import type { GalleryAdapterLike, GalleryAssetType, GalleryNotify, GalleryRevisionHistoryItem } from "./gallery-types"
 
 const versionLabel = (item: GalleryRevisionHistoryItem) => `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}`
@@ -23,6 +24,7 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
   const [busy, setBusy] = React.useState<string | null>(null)
   const [deleting, setDeleting] = React.useState<GalleryRevisionHistoryItem | null>(null)
   const request = React.useRef(0)
+  const [readScope] = React.useState(createGalleryReadScope)
   const itemsRef = React.useRef<readonly GalleryRevisionHistoryItem[]>([])
   itemsRef.current = items
   const generationRef = React.useRef<string | null>(null)
@@ -32,6 +34,7 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
     const id = ++request.current
     const expectedGeneration = offset > 0 ? generationRef.current : null
     if (offset > 0 && !expectedGeneration) return
+    const read = readScope.start("history")
     setLoading(true); setError("")
     try {
       const page = await adapter.listRevisionHistory({
@@ -40,6 +43,7 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
         types: typesKey ? typesKey.split(",") as GalleryAssetType[] : [],
         offset,
         expectedGeneration,
+        signal: read.signal,
       })
       if (id !== request.current) return
       if (offset > 0 && page.items.some((item) => (
@@ -59,14 +63,14 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
         return
       }
       setError(cause instanceof Error ? cause.message : "读取返修历史失败")
-    } finally { if (id === request.current) setLoading(false) }
-  }, [adapter, projectId, query, typesKey])
+    } finally { read.finish(); if (id === request.current) setLoading(false) }
+  }, [adapter, projectId, query, readScope, typesKey])
   React.useEffect(() => {
     setItems([])
     setGeneration(null)
     setNextOffset(null)
     void load()
-    return () => { request.current += 1 }
+    return () => { request.current += 1; readScope.cancelAll() }
   }, [load, refreshToken])
   const act = async (item: GalleryRevisionHistoryItem, operation: "adopt" | "delete" | "revise") => {
     if (busy) return

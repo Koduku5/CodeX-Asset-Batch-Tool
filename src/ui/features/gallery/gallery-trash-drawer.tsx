@@ -18,6 +18,7 @@ import type {
   GalleryTrashEntry,
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 
 const remainingLabel = (purgeAt: string) => {
   const hours = Math.max(0, Math.ceil((Date.parse(purgeAt) - Date.now()) / 3_600_000))
@@ -51,27 +52,51 @@ export function GalleryTrashDrawer({
   const [selected, setSelected] = React.useState<ReadonlySet<string>>(new Set())
   const [loading, setLoading] = React.useState(false)
   const [busyIds, setBusyIds] = React.useState<ReadonlySet<string>>(new Set())
+  const requestVersion = React.useRef(0)
+  const [readScope] = React.useState(createGalleryReadScope)
+  const activeProjectId = React.useRef(projectId)
+  activeProjectId.current = projectId
+  const activeOpen = React.useRef(open)
+  activeOpen.current = open
 
   const load = React.useCallback(async () => {
     if (!open || !projectId) return
+    const request = ++requestVersion.current
+    const requestProjectId = projectId
+    const read = readScope.start("trash")
     setLoading(true)
     try {
-      const result = await adapter.listTrash({ projectId })
+      const result = await adapter.listTrash({ projectId, signal: read.signal })
+      if (request !== requestVersion.current || !activeOpen.current
+        || activeProjectId.current !== requestProjectId) return
       setEntries(result.entries)
       setSelected((current) => new Set([...current].filter((id) => (
         result.entries.some((entry) => entry.deletionId === id)
       ))))
     } catch (error) {
-      notify(safeMessage(error, "读取回收站失败"), "error")
+      if (request === requestVersion.current && activeOpen.current
+        && activeProjectId.current === requestProjectId) {
+        notify(safeMessage(error, "读取回收站失败"), "error")
+      }
     } finally {
-      setLoading(false)
+      read.finish()
+      if (request === requestVersion.current && activeOpen.current
+        && activeProjectId.current === requestProjectId) {
+        setLoading(false)
+      }
     }
-  }, [adapter, notify, open, projectId])
+  }, [adapter, notify, open, projectId, readScope])
 
   React.useEffect(() => { void load() }, [load])
-  React.useEffect(() => {
-    if (!open) setSelected(new Set())
-  }, [open])
+  React.useLayoutEffect(() => {
+    if (!open) {
+      requestVersion.current += 1
+      readScope.cancelAll()
+      setSelected(new Set())
+      setEntries([])
+      setLoading(false)
+    }
+  }, [open, projectId, readScope])
 
   const mutate = async (targets: readonly GalleryTrashEntry[], action: "restore" | "purge") => {
     if (!projectId || !targets.length) return

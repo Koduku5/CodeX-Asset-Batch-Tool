@@ -26,6 +26,7 @@ import type {
   GalleryNotify,
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 
 type BindingRequest =
   | { externalAssetId: string; targetAsset: null }
@@ -58,6 +59,7 @@ export function GalleryBindingDialog({
   const [nextOffset, setNextOffset] = React.useState<number | null>(null)
   const [reloadVersion, setReloadVersion] = React.useState(0)
   const requestVersion = React.useRef(0)
+  const [readScope] = React.useState(createGalleryReadScope)
 
   React.useEffect(() => {
     if (!open) return
@@ -76,6 +78,7 @@ export function GalleryBindingDialog({
     setGeneration(null)
     setNextOffset(null)
     const timeout = window.setTimeout(() => {
+      const read = readScope.start("candidates")
       setLoading(true)
       const reading = request.targetAsset
         ? adapter.listBrowsePage({
@@ -85,12 +88,13 @@ export function GalleryBindingDialog({
             view: "styles",
             limit: 100,
             offset: 0,
+            signal: read.signal,
           }).then((result) => ({
             generation: result.generation,
             nextOffset: result.page.nextOffset,
             externalCandidates: result.items,
           }))
-        : adapter.listImportTargets({ projectId, query, limit: 100, offset: 0 })
+        : adapter.listImportTargets({ projectId, query, limit: 100, offset: 0, signal: read.signal })
           .then((result) => ({
             generation: result.generation,
             nextOffset: result.page.nextOffset,
@@ -107,18 +111,21 @@ export function GalleryBindingDialog({
           notify(safeMessage(error, request.targetAsset ? "读取外部资产失败" : "读取绑定目标失败"), "error")
         }
       }).finally(() => {
+        read.finish()
         if (requestId === requestVersion.current) setLoading(false)
       })
     }, 200)
     return () => {
       requestVersion.current += 1
+      readScope.cancel("candidates")
       window.clearTimeout(timeout)
     }
-  }, [adapter, notify, open, projectId, query, reloadVersion, request])
+  }, [adapter, notify, open, projectId, query, readScope, reloadVersion, request])
 
   const loadMore = async () => {
     if (!projectId || !request || nextOffset === null || !generation || loading) return
     const requestId = ++requestVersion.current
+    const read = readScope.start("candidates")
     setLoading(true)
     try {
       if (request.targetAsset) {
@@ -130,6 +137,7 @@ export function GalleryBindingDialog({
           limit: 100,
           offset: nextOffset,
           expectedGeneration: generation,
+          signal: read.signal,
         })
         if (requestId !== requestVersion.current) return
         const existing = new Set(externalCandidates.map((item) => item.galleryStyleId))
@@ -145,6 +153,7 @@ export function GalleryBindingDialog({
           limit: 100,
           offset: nextOffset,
           expectedGeneration: generation,
+          signal: read.signal,
         })
         if (requestId !== requestVersion.current) return
         const existing = new Set(targets.map((item) => item.assetKey))
@@ -164,6 +173,7 @@ export function GalleryBindingDialog({
       }
       notify(safeMessage(error, "继续读取绑定候选失败"), "error")
     } finally {
+      read.finish()
       if (requestId === requestVersion.current) setLoading(false)
     }
   }

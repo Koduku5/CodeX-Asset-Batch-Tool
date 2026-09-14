@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button"
 import type { GalleryAdapterLike, GalleryNotify } from "./gallery-types"
 import type { DerivationBatch, DerivationControl } from "./gallery-derivation-types"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 
 const labels = { waiting_reference: "等待参考图", queued: "已就绪", active: "正在执行", pausing: "暂停收尾中", paused: "已暂停",
   cancelling: "取消收尾中", cancelled: "已取消", completed: "已完成", completed_with_failures: "完成但有失败", failed: "失败" }
@@ -20,6 +21,7 @@ export function useGalleryDerivationBatches({ projectId, adapter, refreshVersion
   onImages.current = onImagesChanged
   const completion = React.useRef("")
   const currentProject = React.useRef(projectId)
+  const [readScope] = React.useState(createGalleryReadScope)
   currentProject.current = projectId
   React.useEffect(() => {
     setBatches([]); setError(""); setBusy(""); setConfirmCancel(""); completion.current = ""
@@ -31,8 +33,9 @@ export function useGalleryDerivationBatches({ projectId, adapter, refreshVersion
     let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
       let active = true
+      const read = readScope.start("batches")
       try {
-        const result = await adapter.listDerivationBatches({ projectId })
+        const result = await adapter.listDerivationBatches({ projectId, signal: read.signal })
         if (stopped) return
         setBatches(result.batches); setError("")
         const fingerprint = JSON.stringify(result.batches.map((batch) => [batch.batchId, batch.completed]))
@@ -40,11 +43,11 @@ export function useGalleryDerivationBatches({ projectId, adapter, refreshVersion
         completion.current = fingerprint
         active = result.batches.some((batch) => !["completed", "completed_with_failures", "cancelled"].includes(batch.status))
       } catch (cause) { if (!stopped) setError(safeMessage(cause, "衍生批次读取失败")) }
-      finally { if (!stopped) { setLoading(false); timer = setTimeout(() => void poll(), active ? 2500 : 30000) } }
+      finally { read.finish(); if (!stopped) { setLoading(false); timer = setTimeout(() => void poll(), active ? 2500 : 30000) } }
     }
     void poll()
-    return () => { stopped = true; clearTimeout(timer) }
-  }, [adapter, projectId, refreshVersion, revision, open])
+    return () => { stopped = true; readScope.cancelAll(); clearTimeout(timer) }
+  }, [adapter, projectId, readScope, refreshVersion, revision, open])
   const control = async (batch: DerivationBatch, action: DerivationControl) => {
     if (!projectId || busy) return
     const requestedProject = projectId

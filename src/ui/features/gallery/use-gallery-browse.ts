@@ -10,6 +10,10 @@ import type {
   GalleryStyle,
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
+import {
+  createGalleryCommitGate,
+  createGalleryReadScope,
+} from "@/services/gallery-read-lifecycle.mjs"
 import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
 
 const PAGE_SIZE = 48
@@ -80,7 +84,8 @@ export function useGalleryBrowse({
   const [sync, setSync] = React.useState<GalleryBrowseSync | null>(null)
   const [maintenance, setMaintenance] = React.useState<GalleryBrowseMaintenanceStatus | null>(null)
   const [error, setError] = React.useState("")
-  const requestVersion = React.useRef(0)
+  const [commitGate] = React.useState(createGalleryCommitGate)
+  const [readScope] = React.useState(createGalleryReadScope)
   const maintenanceReloadRequested = React.useRef(false)
   const itemsRef = React.useRef<readonly GalleryBrowseItem[]>([])
   itemsRef.current = items
@@ -95,17 +100,32 @@ export function useGalleryBrowse({
   const activeContext = React.useRef({ projectId, filterKey })
   activeContext.current = { projectId, filterKey }
 
+  React.useLayoutEffect(() => {
+    commitGate.invalidate()
+    readScope.cancel("browse")
+    setLoading(false)
+    setLoadingMore(false)
+    setRefreshing(false)
+    setMaintaining(false)
+  }, [commitGate, filterKey, open, projectId, readScope])
+
   const load = React.useCallback(async ({
     append = false,
     rebuild = false,
   }: { append?: boolean; rebuild?: boolean } = {}) => {
     if (!enabled || !open || !projectId) return
-    const request = ++requestVersion.current
     const requestProjectId = projectId
     const requestFilterKey = filterKey
     const offset = append ? nextOffsetRef.current : 0
     const expectedGeneration = append ? generationRef.current : null
     if (append && (offset === null || !expectedGeneration)) return
+    const requestContextKey = `${requestProjectId}\0${requestFilterKey}`
+    const request = commitGate.begin(requestContextKey)
+    const isCurrent = () => commitGate.isCurrent(
+      request,
+      `${activeContext.current.projectId ?? ""}\0${activeContext.current.filterKey}`,
+    )
+    const read = readScope.start("browse")
     const interactionId = createGalleryRequestId()
     setError("")
     if (append) setLoadingMore(true)
@@ -117,7 +137,7 @@ export function useGalleryBrowse({
         try {
           await adapter.rebuildBrowseProjection({ projectId, interactionId })
         } finally {
-          setMaintaining(false)
+          if (isCurrent() && !read.signal.aborted) setMaintaining(false)
         }
       }
       if (rebuild) {
@@ -133,6 +153,7 @@ export function useGalleryBrowse({
         entityId,
         expectedGeneration,
         interactionId,
+        signal: read.signal,
       })
       let page
       try {
@@ -143,9 +164,7 @@ export function useGalleryBrowse({
         await rebuildProjection()
         page = await readPage()
       }
-      if (request !== requestVersion.current
-        || activeContext.current.projectId !== requestProjectId
-        || activeContext.current.filterKey !== requestFilterKey) return
+      if (!isCurrent()) return
       if (expectedGeneration && page.generation !== expectedGeneration) {
         throw Object.assign(new Error("图库浏览投影已更新"), {
           code: "GALLERY_BROWSE_GENERATION_CHANGED",
@@ -164,9 +183,7 @@ export function useGalleryBrowse({
       setSync(page.sync)
       if (page.sync.status === "ready") maintenanceReloadRequested.current = false
     } catch (loadError) {
-      if (request !== requestVersion.current
-        || activeContext.current.projectId !== requestProjectId
-        || activeContext.current.filterKey !== requestFilterKey) return
+      if (!isCurrent()) return
       if (append && (loadError as { code?: string })?.code === "GALLERY_BROWSE_GENERATION_CHANGED") {
         generationRef.current = null
         nextOffsetRef.current = null
@@ -177,18 +194,18 @@ export function useGalleryBrowse({
       }
       setError(safeMessage(loadError, "图库浏览目录读取失败"))
     } finally {
-      if (request === requestVersion.current
-        && activeContext.current.projectId === requestProjectId
-        && activeContext.current.filterKey === requestFilterKey) {
+      read.finish()
+      if (isCurrent()) {
         setLoading(false)
         setLoadingMore(false)
         setRefreshing(false)
       }
     }
-  }, [adapter, enabled, enabledTypes, entityId, filterKey, open, projectId, query, view])
+  }, [adapter, commitGate, enabled, enabledTypes, entityId, filterKey, open, projectId, query, readScope, view])
 
   React.useEffect(() => {
-    requestVersion.current += 1
+    readScope.cancelAll()
+    commitGate.invalidate()
     initialLoadKey.current = ""
     setItems([])
     setGeneration(null)
@@ -202,7 +219,7 @@ export function useGalleryBrowse({
     setSync(null)
     setMaintenance(null)
     maintenanceReloadRequested.current = false
-  }, [enabled, entityId, open, projectId, view])
+  }, [commitGate, enabled, entityId, open, projectId, readScope, view])
 
   React.useEffect(() => {
     if (!enabled || !open || !projectId) return
@@ -218,9 +235,13 @@ export function useGalleryBrowse({
       || (!refreshing && !maintaining && sync?.status !== "syncing")) return
     let cancelled = false
     let reloaded = false
+    let polling = false
     const poll = async () => {
+      if (polling) return
+      polling = true
+      const read = readScope.start("maintenance")
       try {
-        const status = await adapter.getBrowseMaintenanceStatus!({ projectId })
+        const status = await adapter.getBrowseMaintenanceStatus!({ projectId, signal: read.signal })
         if (cancelled || activeContext.current.projectId !== projectId) return
         setMaintenance(status)
         if (status.state === "failed") {
@@ -241,15 +262,19 @@ export function useGalleryBrowse({
         }
       } catch {
         // The foreground rebuild/read remains the source of user-facing errors.
+      } finally {
+        polling = false
+        read.finish()
       }
     }
     void poll()
     const timer = window.setInterval(() => void poll(), 150)
     return () => {
       cancelled = true
+      readScope.cancel("maintenance")
       window.clearInterval(timer)
     }
-  }, [adapter, enabled, load, maintaining, open, projectId, refreshing, sync?.status])
+  }, [adapter, enabled, load, maintaining, open, projectId, readScope, refreshing, sync?.status])
 
   const loadMore = React.useCallback(() => load({ append: true }), [load])
   const invalidate = React.useCallback(() => load(), [load])

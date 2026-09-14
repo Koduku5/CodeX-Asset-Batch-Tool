@@ -9,6 +9,7 @@ import type {
 } from "@/features/gallery/gallery-types"
 import type { VersionPageState } from "@/features/gallery/use-gallery-version-pages"
 import { safeMessage } from "@/lib/error-message"
+import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 
 const GALLERY_PAGE_SIZE = 48
 const SEARCH_DEBOUNCE_MS = 250
@@ -53,6 +54,7 @@ export function useGalleryAssetPages({
   const [refreshing, setRefreshing] = React.useState(false)
   const [error, setError] = React.useState("")
   const stateRequest = React.useRef(0)
+  const [readScope] = React.useState(createGalleryReadScope)
   const initialRefreshKey = React.useRef("")
   const assetGenerationRef = React.useRef<string | null>(null)
   assetGenerationRef.current = assetGeneration
@@ -61,6 +63,14 @@ export function useGalleryAssetPages({
   )).join(',')}`
   const activeFilterKey = React.useRef(filterKey)
   activeFilterKey.current = filterKey
+
+  React.useLayoutEffect(() => {
+    stateRequest.current += 1
+    readScope.cancel("assets")
+    setLoading(false)
+    setLoadingMore(false)
+    setRefreshing(false)
+  }, [filterKey, readScope])
 
   const loadPage = React.useCallback(async ({
     append = false,
@@ -74,6 +84,7 @@ export function useGalleryAssetPages({
     const requestFilterKey = activeFilterKey.current
     const expectedGeneration = append ? assetGenerationRef.current : null
     if (append && (!expectedGeneration || offset <= 0)) return
+    const read = readScope.start("assets")
     if (!append) {
       assetGenerationRef.current = null
       setAssetGeneration(null)
@@ -93,6 +104,7 @@ export function useGalleryAssetPages({
         offset,
         refresh: forceRefresh,
         expectedGeneration,
+        signal: read.signal,
       })
       if (request !== stateRequest.current
         || requestContext !== contextVersion.current
@@ -153,6 +165,7 @@ export function useGalleryAssetPages({
         setError(safeMessage(loadError, "图库读取失败"))
       }
     } finally {
+      read.finish()
       if (request === stateRequest.current
         && requestContext === contextVersion.current
         && activeProjectId.current === requestProjectId
@@ -171,12 +184,14 @@ export function useGalleryAssetPages({
     open,
     projectId,
     query,
+    readScope,
     setSelectedImageIds,
     setVersionPages,
     versionRequests,
   ])
 
   React.useEffect(() => {
+    readScope.cancelAll()
     stateRequest.current += 1
     initialRefreshKey.current = ""
     setState(null)
@@ -188,7 +203,7 @@ export function useGalleryAssetPages({
     setLoading(false)
     setLoadingMore(false)
     setRefreshing(false)
-  }, [invalidationVersion, open, projectId])
+  }, [invalidationVersion, open, projectId, readScope])
 
   React.useEffect(() => {
     if (!autoLoad || !open || !projectId) return

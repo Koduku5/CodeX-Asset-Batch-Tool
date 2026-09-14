@@ -425,8 +425,8 @@ export type GalleryOperationPolicy = {
 
 
 export type GalleryAdapterLike = {
-  listRevisionHistory(input: { projectId: string; types?: readonly GalleryAssetType[]; query?: string; offset?: number; limit?: number; expectedGeneration?: string | null }): Promise<GalleryRevisionHistory>
-  listStyles(input: { projectId: string }): Promise<{ version: 1; projectId: string; styles: readonly GalleryStyle[] }>
+  listRevisionHistory(input: { projectId: string; types?: readonly GalleryAssetType[]; query?: string; offset?: number; limit?: number; expectedGeneration?: string | null; signal?: AbortSignal }): Promise<GalleryRevisionHistory>
+  listStyles(input: { projectId: string; signal?: AbortSignal }): Promise<{ version: 1; projectId: string; styles: readonly GalleryStyle[] }>
   listBrowsePage(input: {
     projectId: string
     types: GalleryAssetType[]
@@ -437,6 +437,7 @@ export type GalleryAdapterLike = {
     entityId?: string | null
     expectedGeneration?: string | null
     interactionId?: string
+    signal?: AbortSignal
   }): Promise<GalleryBrowsePage>
   rebuildBrowseProjection(input: {
     projectId: string
@@ -444,12 +445,13 @@ export type GalleryAdapterLike = {
   }): Promise<{ version: 1; projectId: string; generation: string; itemCount: number }>
   getBrowseMaintenanceStatus?(input: {
     projectId: string
+    signal?: AbortSignal
   }): Promise<GalleryBrowseMaintenanceStatus>
   imageUrl(input: { projectId: string; imageId: string }): string
   thumbnailUrl(input: { projectId: string; imageId: string }): string
   previewUrl(input: { projectId: string; imageId: string }): string
   trashImageUrl(input: { projectId: string; deletionId: string; imageId: string }): string
-  getState(input: { projectId: string }): Promise<GalleryState>
+  getState(input: { projectId: string; signal?: AbortSignal }): Promise<GalleryState>
   listPage(input: {
     projectId: string
     types: GalleryAssetType[]
@@ -458,6 +460,7 @@ export type GalleryAdapterLike = {
     offset: number
     refresh?: boolean
     expectedGeneration?: string | null
+    signal?: AbortSignal
   }): Promise<GalleryPage>
   listVersions(input: {
     projectId: string
@@ -465,18 +468,22 @@ export type GalleryAdapterLike = {
     limit: number
     offset: number
     expectedGeneration?: string | null
+    signal?: AbortSignal
   }): Promise<GalleryVersionPage>
   listImageGroups(input: {
     projectId: string
     assetId: string
+    signal?: AbortSignal
   }): Promise<GalleryImageGroupList>
   getImageGroup(input: {
     projectId: string
     groupId: string
+    signal?: AbortSignal
   }): Promise<GalleryImageGroupDetail>
   getImageGroupCurrentVersion(input: {
     projectId: string
     groupId: string
+    signal?: AbortSignal
   }): Promise<GalleryImageGroupCurrentVersion>
   listImageGroupHistory(input: {
     projectId: string
@@ -484,8 +491,9 @@ export type GalleryAdapterLike = {
     limit?: number
     offset?: number
     expectedGeneration?: string | null
+    signal?: AbortSignal
   }): Promise<GalleryImageGroupHistoryPage>
-  getImageDetail(input: { projectId: string; imageId: string }): Promise<GalleryImageDetail>
+  getImageDetail(input: { projectId: string; imageId: string; signal?: AbortSignal }): Promise<GalleryImageDetail>
   listImportTargets(input: {
     projectId: string
     query?: string
@@ -493,6 +501,7 @@ export type GalleryAdapterLike = {
     limit?: number
     offset?: number
     expectedGeneration?: string | null
+    signal?: AbortSignal
   }): Promise<GalleryImportTargets>
   importGalleryImage(input: {
     projectId: string
@@ -514,11 +523,12 @@ export type GalleryAdapterLike = {
     imageId: string
     scope: "single" | "branch" | "asset"
   }): Promise<unknown>
-  listTrash(input: { projectId: string }): Promise<GalleryTrashState>
+  listTrash(input: { projectId: string; signal?: AbortSignal }): Promise<GalleryTrashState>
   restoreTrash(input: { projectId: string; deletionId: string }): Promise<unknown>
   permanentlyDeleteTrash(input: { projectId: string; deletionId: string }): Promise<unknown>
   listDerivationPresets(input: {
     projectId: string
+    signal?: AbortSignal
   }): Promise<{ version: 1; presets: readonly GalleryDerivationPreset[] }>
   createDerivation(input: {
     projectId: string
@@ -533,7 +543,7 @@ export type GalleryAdapterLike = {
     projectId: string; items: readonly import("./gallery-derivation-types").DerivationDemand[]
     instruction?: string; parameters?: { aspectRatio: string }; presetId: string | null; requestId: string
   }): Promise<import("./gallery-derivation-types").DerivationBatch>
-  listDerivationBatches(input: { projectId: string }): Promise<{ version: 1; projectId: string; batches: readonly import("./gallery-derivation-types").DerivationBatch[] }>
+  listDerivationBatches(input: { projectId: string; signal?: AbortSignal }): Promise<{ version: 1; projectId: string; batches: readonly import("./gallery-derivation-types").DerivationBatch[] }>
   controlDerivationBatch(input: { projectId: string; batchId: string; action: import("./gallery-derivation-types").DerivationControl }): Promise<import("./gallery-derivation-types").DerivationBatch>
   setCurrent(input: {
     projectId: string
@@ -565,7 +575,7 @@ export type GalleryAdapterLike = {
     projectId: string
     concurrency: number
   }): Promise<GalleryPoolConfig>
-  listRevisionBatches(input: { projectId: string }): Promise<GalleryRevisionBatchList>
+  listRevisionBatches(input: { projectId: string; signal?: AbortSignal }): Promise<GalleryRevisionBatchList>
   getRevisionBatch(input: {
     projectId: string
     batchId: string

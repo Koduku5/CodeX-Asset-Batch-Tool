@@ -28,7 +28,7 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(browse, /const invalidate = React\.useCallback\(\(\) => load\(\)/u);
   assert.match(browse, /expectedGeneration/u);
   assert.match(browse, /GALLERY_BROWSE_GENERATION_CHANGED/u);
-  assert.match(browse, /activeContext\.current\.projectId !== requestProjectId/u);
+  assert.match(browse, /commitGate\.isCurrent/u);
   assert.match(browse, /const filterKey = `\$\{view\}\\0\$\{entityId \?\? ""\}/u);
   assert.match(browse, /createGalleryRequestId\(\)/u);
   assert.match(hook, /useGalleryVersionPages/u);
@@ -56,7 +56,7 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(imageDetails, /activeProjectId\.current !== requestProjectId/u);
   assert.match(
     imageDetails,
-    /detailRequests\.current\.get\(imageId\) === request[\s\S]*detailRequests\.current\.delete\(imageId\)/u
+    /consumer\?\.promise === request[\s\S]*detailRequests\.current\.delete\(imageId\)[\s\S]*consumer\.release\(\)/u
   );
   assert.match(hook, /loaded\.generation !== base\.versionGeneration/u);
   assert.match(hook, /createGalleryRequestId\(\)/u);
@@ -67,8 +67,8 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(hook, /activeProjectId\.current !== requestProjectId/u);
   assert.match(hook, /contextVersion\.current \+= 1[\s\S]*knownAssets\.current\.clear\(\)[\s\S]*setInvalidationVersion/u);
   assert.match(hook, /current\.has\(asset\.currentImageId\)[\s\S]*next\.add\(receipt\.currentImageId\)/u);
-  assert.match(assetPages, /\[invalidationVersion, open, projectId\]/u);
-  assert.match(imageGroups, /\[invalidationVersion, open, projectId\]/u);
+  assert.match(assetPages, /\[invalidationVersion, open, projectId, readScope\]/u);
+  assert.match(imageGroups, /\[invalidationVersion, open, projectId, readScope\]/u);
   assert.match(imageDetails, /\[invalidationVersion, open, projectId\]/u);
   assert.match(dialog, /adapter\.thumbnailUrl/u);
   assert.match(dialog, /autoLoad: false/u);

@@ -37,6 +37,7 @@ import { GalleryBindingDialog } from "@/features/gallery/gallery-binding-dialog"
 import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
 import { GalleryToolRail } from "@/features/gallery/gallery-tool-rail"
 import { GallerySelectionBar } from "@/features/gallery/gallery-selection-bar"
+import { prepareAndCommitGallerySelection } from "@/features/gallery/gallery-selection.mjs"
 import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
 import { GalleryExportButton } from "@/features/gallery/gallery-export-button"
 import { SeriesGalleryDialog } from '@/features/series/series-gallery-dialog'
@@ -118,8 +119,9 @@ export function GalleryDialog({
   })
   const visibleStyles = browse.styles
   const refreshGallery = React.useCallback(async () => {
+    gallery.clearSelection()
     await browse.refresh()
-  }, [browse.refresh])
+  }, [browse.refresh, gallery.clearSelection])
   const refreshAfterMutation = React.useCallback(async () => {
     gallery.invalidateMutationState()
     await Promise.all([browse.invalidate(), onStateInvalidated?.()])
@@ -407,10 +409,17 @@ export function GalleryDialog({
                   const imageAssetId = style.assetId ?? style.imageAssetId ?? style.galleryStyleId
                   gallery.openLightbox(imageAssetId, style.currentImageId ?? style.coverImageId ?? null)
                 }}
-                onSelect={async (style, checked) => {
-                  if (!style.currentImageId) return
-                  await gallery.ensureAsset(style.assetId ?? style.imageAssetId ?? style.galleryStyleId)
-                  gallery.toggleSelection(style.currentImageId, checked)
+                onSelect={async (styles, checked) => {
+                  const selectable = styles.filter((style) => style.currentImageId)
+                  await prepareAndCommitGallerySelection({
+                    items: selectable,
+                    checked,
+                    prepare: (style) => gallery.ensureAsset(
+                      style.assetId ?? style.imageAssetId ?? style.galleryStyleId,
+                    ),
+                    imageId: (style) => style.currentImageId!,
+                    commit: gallery.toggleSelections,
+                  })
                 }}
                 hasMore={browse.hasMore}
                 loadingMore={browse.loadingMore}

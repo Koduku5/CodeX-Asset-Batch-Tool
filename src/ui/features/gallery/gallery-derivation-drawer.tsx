@@ -6,6 +6,7 @@ import type { GalleryAdapterLike, GalleryAsset, GalleryDerivationPreset, Gallery
 import { safeMessage } from "@/lib/error-message"
 import { cn } from "@/lib/utils"
 import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
+import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 
 export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets, imageIds, adapter, notify, onCreated }: {
   open: boolean; onOpenChange: (open: boolean) => void; projectId: string | null
@@ -19,17 +20,19 @@ export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets,
   const generation = React.useRef(0)
   const inFlight = React.useRef(false)
   const retry = React.useRef<{ key: string; id: string } | null>(null)
+  const [readScope] = React.useState(createGalleryReadScope)
   const refresh = React.useCallback(async () => {
     const version = ++generation.current
     if (!open || !projectId) return
+    const read = readScope.start("presets")
     setLoading(true); setError("")
     try {
-      const result = await adapter.listDerivationPresets({ projectId })
+      const result = await adapter.listDerivationPresets({ projectId, signal: read.signal })
       if (version === generation.current) setPresets(result.presets)
     } catch (cause) { if (version === generation.current) setError(safeMessage(cause, "预设读取失败")) }
-    finally { if (version === generation.current) setLoading(false) }
-  }, [adapter, open, projectId])
-  React.useEffect(() => { setPresets([]); retry.current = null; void refresh(); return () => { generation.current++ } }, [refresh])
+    finally { read.finish(); if (version === generation.current) setLoading(false) }
+  }, [adapter, open, projectId, readScope])
+  React.useEffect(() => { setPresets([]); retry.current = null; void refresh(); return () => { generation.current++; readScope.cancelAll() } }, [readScope, refresh])
   const currentIds = assets.map((asset) => asset.currentImageId)
   const valid = assets.length > 0 && assets.every((asset, index) => asset.currentImageId
     && (!imageIds || imageIds[index] === asset.currentImageId)
