@@ -1,4 +1,5 @@
 import { isGalleryRequestId } from '../../../shared/gallery-batch-contract.mjs';
+import { randomUUID } from 'node:crypto';
 
 export const GALLERY_PATH = /^\/api\/projects\/([^/]+)\/gallery(?:\/(.*))?$/u;
 export const isGalleryApiPath = (pathname) => GALLERY_PATH.test(pathname);
@@ -13,6 +14,38 @@ export const requireGalleryRequestId = (value, HttpError) => {
     throw new HttpError(400, 'INVALID_GALLERY_REQUEST_ID', '图库请求编号必须为 32 位小写十六进制');
   }
   return value;
+};
+
+export const galleryInteractionId = (request, HttpError) => {
+  const value = request.headers?.['x-ka-gallery-interaction-id'];
+  if (value === undefined) return randomUUID().replaceAll('-', '');
+  if (typeof value !== 'string' || !/^[a-f0-9]{32}$/u.test(value)) {
+    throw new HttpError(400, 'INVALID_GALLERY_INTERACTION_ID', '图库交互编号无效');
+  }
+  return value;
+};
+
+export const parseBrowseQuery = (request, pathname, HttpError) => {
+  const url = new URL(String(request.url || pathname), 'http://127.0.0.1');
+  const allowed = new Set(['limit', 'offset', 'query', 'types', 'generation']);
+  for (const key of url.searchParams.keys()) {
+    if (!allowed.has(key) || url.searchParams.getAll(key).length > 1) {
+      throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库浏览查询参数无效');
+    }
+  }
+  const generation = url.searchParams.get('generation');
+  if (generation !== null && !/^[a-f0-9]{64}$/u.test(generation)) {
+    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库浏览 generation 无效');
+  }
+  return {
+    ...(url.searchParams.has('limit') ? { limit: url.searchParams.get('limit') } : {}),
+    ...(url.searchParams.has('offset') ? { offset: url.searchParams.get('offset') } : {}),
+    ...(url.searchParams.has('query') ? { query: url.searchParams.get('query') } : {}),
+    ...(url.searchParams.has('types') ? {
+      types: url.searchParams.get('types') ? url.searchParams.get('types').split(',') : []
+    } : {}),
+    ...(generation !== null ? { expectedGeneration: generation } : {})
+  };
 };
 
 export const parseListQuery = (request, pathname, HttpError) => {

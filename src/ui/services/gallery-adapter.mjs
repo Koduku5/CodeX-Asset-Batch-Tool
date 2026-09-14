@@ -30,6 +30,8 @@ import {
 import { GalleryLifecycleAdapterBase } from './gallery-lifecycle-adapter.mjs';
 import { validateStyleCatalog } from './gallery-style-contract.mjs';
 import { validateRevisionHistory } from './gallery-revision-history-contract.mjs';
+import { validateBrowsePage, validateBrowseRebuild } from './gallery-browse-contract.mjs';
+import { createGalleryRequestId } from './gallery-request-id.mjs';
 export { GalleryAdapterError } from './gallery-adapter-contracts.mjs';
 export class GalleryAdapter extends GalleryLifecycleAdapterBase {
   async listRevisionHistory({ projectId: requestedProjectId, types, query = '', offset = 0, limit = 48 }) {
@@ -87,6 +89,67 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
     return browserApiResourceUrl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/thumbnail`);
+  }
+
+  async listBrowsePage({
+    projectId: requestedProjectId,
+    types,
+    query = '',
+    limit = 48,
+    offset = 0,
+    expectedGeneration = /** @type {string | null} */ (null),
+    interactionId = createGalleryRequestId()
+  }) {
+    const id = projectId(requestedProjectId);
+    if (!Array.isArray(types) || new Set(types).size !== types.length
+      || types.some((type) => !ASSET_TYPES.has(type))
+      || typeof query !== 'string' || query.length > 256 || query.includes('\0')
+      || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000
+      || (expectedGeneration !== null && !/^[a-f0-9]{64}$/u.test(expectedGeneration))
+      || (offset > 0 && expectedGeneration === null)
+      || !/^[a-f0-9]{32}$/u.test(interactionId)) {
+      fail('INVALID_GALLERY_PAGE', '图库浏览分页条件无效');
+    }
+    const search = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      query,
+      types: types.join(','),
+      ...(expectedGeneration ? { generation: expectedGeneration } : {})
+    });
+    const page = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/browse?${search}`,
+      { method: 'GET', headers: { 'x-ka-gallery-interaction-id': interactionId } },
+      validateBrowsePage,
+      '读取图库浏览页'
+    );
+    if (page.projectId !== id || page.page.offset !== offset || page.page.limit !== limit
+      || (expectedGeneration && page.generation !== expectedGeneration)) {
+      fail('PROJECT_MISMATCH', '图库浏览页与请求不一致');
+    }
+    return page;
+  }
+
+  async rebuildBrowseProjection({
+    projectId: requestedProjectId,
+    interactionId = createGalleryRequestId()
+  }) {
+    const id = projectId(requestedProjectId);
+    if (!/^[a-f0-9]{32}$/u.test(interactionId)) {
+      fail('INVALID_GALLERY_INTERACTION_ID', '图库交互编号无效');
+    }
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/browse/rebuild`,
+      {
+        method: 'POST',
+        headers: { 'x-ka-gallery-interaction-id': interactionId }
+      },
+      validateBrowseRebuild,
+      '重建图库浏览投影'
+    );
+    if (result.projectId !== id) fail('PROJECT_MISMATCH', '图库浏览投影不属于当前项目');
+    return result;
   }
 
   async listStyles({ projectId: requestedProjectId }) {

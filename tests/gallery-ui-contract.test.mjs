@@ -5,8 +5,9 @@ import test from 'node:test';
 const source = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
 test('gallery UI uses server pages, explicit primary image groups, thumbnails, and generation-bound version history', async () => {
-  const [hook, assetPages, versionPages, imageGroups, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter, requestIds] = await Promise.all([
+  const [hook, browse, assetPages, versionPages, imageGroups, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter, requestIds] = await Promise.all([
     source('src/ui/features/gallery/use-gallery.ts'),
+    source('src/ui/features/gallery/use-gallery-browse.ts'),
     source('src/ui/features/gallery/use-gallery-asset-pages.ts'),
     source('src/ui/features/gallery/use-gallery-version-pages.ts'),
     source('src/ui/features/gallery/use-gallery-image-groups.ts'),
@@ -21,6 +22,12 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
     source('src/ui/services/gallery-request-id.mjs')
   ]);
   assert.match(hook, /useGalleryAssetPages/u);
+  assert.match(browse, /adapter\.listBrowsePage/u);
+  assert.match(browse, /adapter\.rebuildBrowseProjection/u);
+  assert.match(browse, /expectedGeneration/u);
+  assert.match(browse, /GALLERY_BROWSE_GENERATION_CHANGED/u);
+  assert.match(browse, /activeContext\.current\.projectId !== requestProjectId/u);
+  assert.match(browse, /createGalleryRequestId\(\)/u);
   assert.match(hook, /useGalleryVersionPages/u);
   assert.match(hook, /useGalleryImageDetails/u);
   assert.doesNotMatch(hook, /adapter\.listPage|adapter\.listVersions|adapter\.getImageDetail/u);
@@ -55,6 +62,10 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(hook, /requestContext !== contextVersion\.current/u);
   assert.match(hook, /activeProjectId\.current !== requestProjectId/u);
   assert.match(dialog, /adapter\.thumbnailUrl/u);
+  assert.match(dialog, /lightweightFlatBrowse = !seriesEnabled && !organized/u);
+  assert.match(dialog, /autoLoad: !lightweightFlatBrowse/u);
+  assert.match(dialog, /enabled: lightweightFlatBrowse/u);
+  assert.match(dialog, /hasMore=\{lightweightFlatBrowse && browse\.hasMore\}/u);
   assert.match(dialog, /previousTerminalFingerprint = React\.useRef<string \| null>\(null\)/u);
   assert.match(lightbox, /loadMoreVersions/u);
   assert.match(lightbox, /detail\?\.revisionInstruction/u);

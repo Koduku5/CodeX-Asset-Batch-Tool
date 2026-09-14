@@ -471,6 +471,77 @@ test('gallery adapter requests and validates bounded server-side pages', async (
   );
 });
 
+test('gallery adapter carries one interaction id through browse reads and projection rebuilds', async () => {
+  const generation = '7'.repeat(64);
+  const interactionId = '8'.repeat(32);
+  const calls = [];
+  const item = {
+    galleryStyleId: `style-${'9'.repeat(32)}`,
+    entityId: 'hero',
+    entity: {
+      entityId: 'hero',
+      name: '赵媛',
+      defaultStyleId: `style-${'9'.repeat(32)}`,
+      defaultReason: '常服是基础形态'
+    },
+    name: '常服',
+    assetType: 'characters',
+    assetId: 'CHAR-001-EP1',
+    imageAssetId: 'CHAR-001-EP1',
+    currentImageId: originalImageId,
+    coverImageId: originalImageId,
+    versionCount: 2,
+    pendingReviewCount: 1,
+    source: {
+      creationProjectId: 'project-a',
+      creationSeasonNumber: null,
+      firstFormalProjectId: 'project-a',
+      firstFormalSeasonNumber: null,
+      firstFormalAssetId: 'CHAR-001-EP1',
+      firstFormalAssetType: 'characters',
+      currentProjectId: null,
+      currentSeasonNumber: null
+    },
+    sortKey: '00\n赵媛\n常服',
+    searchText: '赵媛\n常服\nchar-001-ep1'
+  };
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return url.endsWith('/browse/rebuild')
+        ? response({ ok: true, data: {
+          version: 1, projectId: 'project-a', generation, itemCount: 1
+        } })
+        : response({ ok: true, data: {
+          version: 1,
+          projectId: 'project-a',
+          projectMode: 'ordinary',
+          generation,
+          sync: { status: 'ready', updatedAt: '2026-09-14T00:00:00.000Z' },
+          items: [item],
+          page: { offset: 0, limit: 48, total: 1, nextOffset: null }
+        } });
+    }
+  });
+  const page = await adapter.listBrowsePage({
+    projectId: 'project-a',
+    types: ['characters'],
+    query: '赵媛',
+    limit: 48,
+    offset: 0,
+    interactionId
+  });
+  assert.equal(page.items[0].versionCount, 2);
+  assert.equal(page.items[0].entity.name, '赵媛');
+  assert.equal(calls[0].init.headers['x-ka-gallery-interaction-id'], interactionId);
+  assert.match(calls[0].url, /gallery\/browse\?/u);
+  assert.match(calls[0].url, /types=characters/u);
+  const rebuilt = await adapter.rebuildBrowseProjection({ projectId: 'project-a', interactionId });
+  assert.equal(rebuilt.generation, generation);
+  assert.equal(calls[1].init.method, 'POST');
+  assert.equal(calls[1].init.headers['x-ka-gallery-interaction-id'], interactionId);
+});
+
 test('gallery adapter binds later version pages to a stable generation', async () => {
   const generation = 'e'.repeat(64);
   const calls = [];

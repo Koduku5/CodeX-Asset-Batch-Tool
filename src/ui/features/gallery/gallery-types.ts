@@ -329,6 +329,47 @@ export type GalleryPage = {
   }
 }
 
+export type GalleryBrowseItem = {
+  readonly galleryStyleId: string
+  readonly entityId: string
+  readonly entity: GalleryStyle["entity"]
+  readonly name: string
+  readonly assetType: GalleryAssetType
+  readonly assetId: string | null
+  readonly imageAssetId: string
+  readonly currentImageId: string | null
+  readonly coverImageId: string | null
+  readonly versionCount: number
+  readonly pendingReviewCount: number
+  readonly source: {
+    readonly creationProjectId: string | null
+    readonly creationSeasonNumber: number | null
+    readonly firstFormalProjectId: string | null
+    readonly firstFormalSeasonNumber: number | null
+    readonly firstFormalAssetId: string | null
+    readonly firstFormalAssetType: GalleryAssetType | null
+    readonly currentProjectId: string | null
+    readonly currentSeasonNumber: number | null
+  }
+  readonly sortKey: string
+  readonly searchText: string
+}
+
+export type GalleryBrowsePage = {
+  readonly version: 1
+  readonly projectId: string
+  readonly projectMode: "ordinary" | "season"
+  readonly generation: string
+  readonly sync: { readonly status: "ready"; readonly updatedAt: string }
+  readonly items: readonly GalleryBrowseItem[]
+  readonly page: {
+    readonly offset: number
+    readonly limit: number
+    readonly total: number
+    readonly nextOffset: number | null
+  }
+}
+
 export type GalleryOperationPolicy = {
   readonly version: 1
   readonly projectId: string | null
@@ -353,6 +394,19 @@ export type GalleryOperationPolicy = {
 export type GalleryAdapterLike = {
   listRevisionHistory(input: { projectId: string; types?: readonly GalleryAssetType[]; query?: string; offset?: number; limit?: number }): Promise<GalleryRevisionHistory>
   listStyles(input: { projectId: string }): Promise<{ version: 1; projectId: string; styles: readonly GalleryStyle[] }>
+  listBrowsePage(input: {
+    projectId: string
+    types: GalleryAssetType[]
+    query: string
+    limit: number
+    offset: number
+    expectedGeneration?: string | null
+    interactionId?: string
+  }): Promise<GalleryBrowsePage>
+  rebuildBrowseProjection(input: {
+    projectId: string
+    interactionId?: string
+  }): Promise<{ version: 1; projectId: string; generation: string; itemCount: number }>
   imageUrl(input: { projectId: string; imageId: string }): string
   thumbnailUrl(input: { projectId: string; imageId: string }): string
   trashImageUrl(input: { projectId: string; deletionId: string; imageId: string }): string

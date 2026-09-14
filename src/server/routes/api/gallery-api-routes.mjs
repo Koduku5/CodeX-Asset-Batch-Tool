@@ -1,6 +1,6 @@
 import {
   GALLERY_PATH, IMAGE_GROUP_ID, IMAGE_ID, REVISION_BATCH_ID,
-  parseListQuery, parseVersionPageQuery,
+  galleryInteractionId, parseBrowseQuery, parseListQuery, parseVersionPageQuery,
   requireGalleryRequestId, sendImmutablePng
 } from './gallery-api-contracts.mjs';
 import { createGalleryLifecycleApiRouteHandler } from './gallery-lifecycle-api-routes.mjs';
@@ -31,6 +31,36 @@ export const createGalleryApiRouteHandler = (context) => {
         ? services.projectExecutionCoordinator.withGalleryMutationAdmission(projectId, operation)
         : operation()
     );
+
+    if (resource === 'browse') {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      const interactionId = galleryInteractionId(request, HttpError);
+      try {
+        const result = await services.galleryService.listBrowseWithTrace({
+          projectId,
+          interactionId,
+          ...parseBrowseQuery(request, pathname, HttpError)
+        });
+        sendJson(response, 200, { ok: true, data: result.page }, result.headers);
+      } catch (error) { throw serviceHttpError(error); }
+      return;
+    }
+
+    if (resource === 'browse/rebuild') {
+      requireMethod(request, 'POST');
+      await requireEmptyBody(request);
+      const interactionId = galleryInteractionId(request, HttpError);
+      try {
+        const data = await withGalleryMutation(() => (
+          services.galleryService.rebuildBrowseProjection({ projectId, interactionId })
+        ));
+        sendJson(response, 200, { ok: true, data }, {
+          'x-ka-gallery-interaction-id': interactionId
+        });
+      } catch (error) { throw serviceHttpError(error); }
+      return;
+    }
 
     if (resource === 'revision-history') {
       requireMethod(request, 'GET');

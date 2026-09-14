@@ -37,6 +37,7 @@ import { createGalleryMutationSerializer } from './gallery/mutation-serializatio
 import { createGalleryStyleOperations } from './gallery/style-operations.mjs';
 import { historicalAliasCoveredByReceipt } from './gallery/stable-output-paths.mjs';
 import { commitGalleryBindings, recoverBindingPublication } from './gallery/binding-publication.mjs';
+import { createGalleryBrowseOperations } from './gallery/browse-projection.mjs';
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
   GALLERY_TYPES,
@@ -64,6 +65,7 @@ export function createGalleryService({
   const currentVersionFault = dependencies.currentVersionFault ?? (async () => {});
   const lifecycleFault = dependencies.lifecycleFault ?? (async () => {});
   const registrationFault = dependencies.registrationFault ?? (async () => {});
+  const onBrowseTrace = dependencies.onBrowseTrace ?? (async () => {});
   if (typeof loadReceiptsImpl !== 'function'
     || typeof buildAndStoreIndexImpl !== 'function'
     || typeof scanHistoricalImagesImpl !== 'function'
@@ -72,7 +74,8 @@ export function createGalleryService({
     || (generateThumbnailImpl !== undefined && typeof generateThumbnailImpl !== 'function')
     || typeof currentVersionFault !== 'function'
     || typeof lifecycleFault !== 'function'
-    || typeof registrationFault !== 'function') {
+    || typeof registrationFault !== 'function'
+    || typeof onBrowseTrace !== 'function') {
     throw new TypeError('gallery dependencies must be functions');
   }
   const serialize = makeGallerySerializer();
@@ -427,9 +430,23 @@ export function createGalleryService({
       readStoredReceipt: readStoredReceiptImpl,
       lifecycleFault
     });
+  const styleOperations = createGalleryStyleOperations({
+    withReconciledIndex,
+    withCachedIndex,
+    assertRootIdentityUnchanged,
+    clock
+  });
+  const browseOperations = createGalleryBrowseOperations({
+    resolveProjectRoot,
+    withReconciledIndex,
+    assertRootIdentityUnchanged,
+    clock,
+    onTrace: onBrowseTrace
+  });
   return Object.freeze({
     ...galleryReads,
-    ...createGalleryStyleOperations({ withReconciledIndex, withCachedIndex, assertRootIdentityUnchanged, clock }),
+    ...styleOperations,
+    ...browseOperations,
     setCurrent,
     registerReceipt,
     importExternalImage,

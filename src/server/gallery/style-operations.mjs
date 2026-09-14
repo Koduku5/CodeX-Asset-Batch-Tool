@@ -21,45 +21,75 @@ const readCatalog = async (root) => {
   }
   return styles;
 };
+
+const readGalleryStyleState = async (snapshot) => {
+  const context = { ...snapshot };
+  const stored = await readCatalog(context.projectRoot);
+  const identity = await readFormalStyleIdentity(context, stored);
+  context.importedBindings = identity?.bindings ?? new Map();
+  context.entities = identity?.entities ?? new Map();
+  context.currentFormalIds = identity?.currentIds ?? null;
+  context.importedStyleIds = new Set(identity?.imported
+    ? identity.styles.map((style) => style.galleryStyleId)
+    : []);
+  if (stored.some((style) => context.importedStyleIds.has(style.galleryStyleId))) {
+    fail('GALLERY_STYLE_CONFLICT', '导入造型身份与已有图库登记冲突', { status: 409 });
+  }
+  const projected = (identity?.styles ?? []).map((style) => {
+    const binding = context.importedBindings.get(style.galleryStyleId);
+    return { ...style, ...(binding ? { legacyAssetKey: `${binding.assetType}:${binding.assetId}` } : {}) };
+  });
+  const projectedIds = new Set(projected.map((style) => style.galleryStyleId));
+  const projectedKeys = new Set(projected.map((style) => style.legacyAssetKey));
+  const retained = stored.filter((style) => (
+    !projectedIds.has(style.galleryStyleId) && !projectedKeys.has(style.legacyAssetKey)
+  ));
+  const adapted = adaptLegacyStyles(context, [...retained, ...projected]);
+  return {
+    context,
+    ...adapted,
+    compatibilityWriteRequired: !isDeepStrictEqual(
+      adapted.styles.filter((style) => !context.importedStyleIds.has(style.galleryStyleId)),
+      stored
+    )
+  };
+};
+
+export const buildGalleryStyleCatalog = async (snapshot) => {
+  const state = await readGalleryStyleState(snapshot);
+  const { context } = state;
+  const receiptIndex = indexStyleReceipts(context.index.receipts);
+  const managedKeys = new Set([...context.importedBindings.values()].map((binding) => (
+    `${binding.assetType}:${binding.assetId}`
+  )));
+  const styles = state.styles.filter((style) => (
+    context.importedBindings.has(style.galleryStyleId)
+      || !(state.receiptsByKey.get(style.legacyAssetKey) ?? []).some((receipt) => (
+        managedKeys.has(receipt.assetKey)
+      ))
+  )).filter((style) => (
+    !context.currentFormalIds
+      || context.importedBindings.has(style.galleryStyleId)
+      || !style.firstFormalBinding
+      || style.firstFormalBinding.projectId !== context.id
+      || context.currentFormalIds.has(context.lifecycle.assetAliases.assets[style.firstFormalBinding.assetId]
+        ?? style.firstFormalBinding.assetId)
+  )).map((style) => styleDto(
+    style,
+    context,
+    state.receiptsByKey,
+    receiptIndex
+  ));
+  return { context, styles };
+};
+
 export const createGalleryStyleOperations = ({ withReconciledIndex, withCachedIndex, assertRootIdentityUnchanged, clock }) => {
   const save = (context, styles) => writeJsonAtomic(context.projectRoot, catalogPath(context.projectRoot), {
     version: 1, styles: styles.filter((style) => !context.importedStyleIds?.has(style.galleryStyleId))
   }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
-  const read = async (context) => {
-    const stored = await readCatalog(context.projectRoot);
-    const identity = await readFormalStyleIdentity(context, stored);
-    context.importedBindings = identity?.bindings ?? new Map();
-    context.entities = identity?.entities ?? new Map();
-    context.currentFormalIds = identity?.currentIds ?? null;
-    context.importedStyleIds = new Set(identity?.imported ? identity.styles.map((style) => style.galleryStyleId) : []);
-    if (stored.some((style) => context.importedStyleIds.has(style.galleryStyleId))) {
-      fail('GALLERY_STYLE_CONFLICT', '导入造型身份与已有图库登记冲突', { status: 409 });
-    }
-    const projected = (identity?.styles ?? []).map((style) => {
-      const binding = context.importedBindings.get(style.galleryStyleId);
-      return { ...style, ...(binding ? { legacyAssetKey: `${binding.assetType}:${binding.assetId}` } : {}) };
-    });
-    const projectedIds = new Set(projected.map((style) => style.galleryStyleId));
-    const projectedKeys = new Set(projected.map((style) => style.legacyAssetKey));
-    const retained = stored.filter((style) => !projectedIds.has(style.galleryStyleId) && !projectedKeys.has(style.legacyAssetKey));
-    const adapted = adaptLegacyStyles(context, [...retained, ...projected]);
-    return { ...adapted, compatibilityWriteRequired: !isDeepStrictEqual(
-      adapted.styles.filter((style) => !context.importedStyleIds.has(style.galleryStyleId)), stored
-    ) };
-  };
   const listStyles = async ({ projectId } = {}) => withCachedIndex(projectId, async (snapshot) => {
-    const context = { ...snapshot };
-    const { styles, receiptsByKey } = await read(context);
-    const receiptIndex = indexStyleReceipts(context.index.receipts);
-    const managedKeys = new Set([...context.importedBindings.values()].map((binding) => `${binding.assetType}:${binding.assetId}`));
-    return { version: 1, projectId: context.id,
-      styles: styles.filter((style) => context.importedBindings.has(style.galleryStyleId)
-        || !(receiptsByKey.get(style.legacyAssetKey) ?? []).some((receipt) => managedKeys.has(receipt.assetKey)))
-        .filter((style) => !context.currentFormalIds
-        || context.importedBindings.has(style.galleryStyleId)
-        || !style.firstFormalBinding || style.firstFormalBinding.projectId !== context.id
-        || context.currentFormalIds.has(context.lifecycle.assetAliases.assets[style.firstFormalBinding.assetId]
-          ?? style.firstFormalBinding.assetId)).map((style) => styleDto(style, context, receiptsByKey, receiptIndex)) };
+    const catalog = await buildGalleryStyleCatalog(snapshot);
+    return { version: 1, projectId: catalog.context.id, styles: catalog.styles };
   });
   const getStyle = async ({ projectId, galleryStyleId } = {}) => {
     assertStyleId(galleryStyleId);
@@ -69,14 +99,13 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, withCachedIn
     return style;
   };
   const migrateStyleCatalog = async ({ projectId } = {}) => withReconciledIndex(projectId, async (snapshot) => {
-    const context = { ...snapshot };
-    const adapted = await read(context);
-    if (adapted.compatibilityWriteRequired) await save(context, adapted.styles);
-    return { version: 1, projectId: context.id, changed: adapted.compatibilityWriteRequired };
+    const state = await readGalleryStyleState(snapshot);
+    if (state.compatibilityWriteRequired) await save(state.context, state.styles);
+    return { version: 1, projectId: state.context.id, changed: state.compatibilityWriteRequired };
   });
   const register = async ({ projectId, style } = {}, shared = false) => withReconciledIndex(projectId, async (snapshot) => {
-    const context = { ...snapshot };
-    const { styles, receiptsByKey } = await read(context);
+    const state = await readGalleryStyleState(snapshot);
+    const { context, styles, receiptsByKey } = state;
     const receiptIndex = indexStyleReceipts(context.index.receipts);
     if (style?.legacyAssetKey !== undefined) {
       fail('INVALID_GALLERY_STYLE', '旧图库身份只能通过集中读取适配登记', { status: 422 });
@@ -118,8 +147,8 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, withCachedIn
     return styleDto(normalized, context, receiptsByKey, receiptIndex);
   });
   const attachSharedSource = ({ projectId, galleryStyleId, source }) => withReconciledIndex(projectId, async (snapshot) => {
-    const context = { ...snapshot };
-    const { styles } = await read(context);
+    const state = await readGalleryStyleState(snapshot);
+    const { context, styles } = state;
     const style = styles.find((item) => item.galleryStyleId === assertStyleId(galleryStyleId));
     if (!style || context.importedStyleIds.has(galleryStyleId)) fail('GALLERY_STYLE_CONFLICT', '本季造型不可更新来源', { status: 409 });
     const updated = normalizeStyle({ ...style, creationSource: source.creationSource,

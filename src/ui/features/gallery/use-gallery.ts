@@ -23,11 +23,13 @@ export function useGallery({
   notify,
   open,
   projectId,
+  autoLoad = true,
 }: {
   adapter: GalleryAdapterLike
   notify: GalleryNotify
   open: boolean
   projectId: string | null
+  autoLoad?: boolean
 }) {
   const [query, setQuery] = React.useState("")
   const [enabledTypes, setEnabledTypes] = React.useState<ReadonlySet<GalleryAssetType>>(
@@ -77,6 +79,7 @@ export function useGallery({
   } = useGalleryAssetPages({
     activeProjectId,
     adapter,
+    autoLoad,
     contextVersion,
     enabledTypes,
     knownAssets,

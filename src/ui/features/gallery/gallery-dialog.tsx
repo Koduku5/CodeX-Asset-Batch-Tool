@@ -24,6 +24,7 @@ import { GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
 import { GalleryStyleBrowser } from "@/features/gallery/gallery-style-browser"
 import { projectGalleryStyles } from "@/services/project-gallery-visibility.mjs"
 import { useGalleryStyles } from "@/features/gallery/use-gallery-styles"
+import { useGalleryBrowse } from "@/features/gallery/use-gallery-browse"
 import { GalleryDerivationDrawer } from "@/features/gallery/gallery-derivation-drawer"
 import { useGalleryDerivationBatches } from "@/features/gallery/gallery-derivation-batches"
 import { GalleryLightbox } from "@/features/gallery/gallery-lightbox"
@@ -91,9 +92,38 @@ export function GalleryDialog({
   projectBusy?: boolean
 }) {
   const workspace = presentation === "workspace"
-  const gallery = useGallery({ adapter, notify, open, projectId })
+  const [organized, setOrganized] = React.useState(false)
+  React.useEffect(() => {
+    try { setOrganized(localStorage.getItem(`gallery-organized:${projectId}`) === "true") }
+    catch { setOrganized(false) }
+  }, [projectId])
+  const chooseOrganized = (value: boolean) => {
+    setOrganized(value)
+    try { localStorage.setItem(`gallery-organized:${projectId}`, String(value)) } catch { /* In-memory preference remains available. */ }
+  }
+  const lightweightFlatBrowse = !seriesEnabled && !organized
+  const gallery = useGallery({
+    adapter,
+    notify,
+    open,
+    projectId,
+    autoLoad: !lightweightFlatBrowse,
+  })
   const [catalogRefresh, setCatalogRefresh] = React.useState(0)
-  const catalog = useGalleryStyles(adapter, projectId, open && Boolean(gallery.state), catalogRefresh)
+  const catalog = useGalleryStyles(
+    adapter,
+    projectId,
+    !lightweightFlatBrowse && open && Boolean(gallery.state),
+    catalogRefresh,
+  )
+  const browse = useGalleryBrowse({
+    adapter,
+    enabled: lightweightFlatBrowse,
+    enabledTypes: gallery.enabledTypes,
+    open,
+    projectId,
+    query: gallery.query,
+  })
   const pageStyles = React.useMemo<readonly GalleryStyle[]>(() => (gallery.state?.assets ?? []).map((asset) => ({
     galleryStyleId: `page-${asset.assetType}-${asset.assetId}`,
     entityId: `page-${asset.assetType}-${asset.assetId}`,
@@ -112,26 +142,24 @@ export function GalleryDialog({
       defaultReason: "",
     },
   })), [gallery.state])
-  const visibleStyles: readonly GalleryStyle[] = catalog.styles.length
-    ? projectGalleryStyles(catalog.styles, projectId, seriesEnabled)
-    : pageStyles
+  const visibleStyles: readonly GalleryStyle[] = !lightweightFlatBrowse
+    ? catalog.styles.length
+      ? projectGalleryStyles(catalog.styles, projectId, seriesEnabled)
+      : pageStyles
+    : browse.styles
   const refreshGallery = React.useCallback(async () => {
-    setCatalogRefresh((value) => value + 1)
-    await gallery.refresh()
-  }, [gallery.refresh])
+    if (!lightweightFlatBrowse) {
+      setCatalogRefresh((value) => value + 1)
+      await gallery.refresh()
+      return
+    }
+    await browse.refresh()
+    if (gallery.state) await gallery.refresh()
+  }, [browse.refresh, gallery.refresh, gallery.state, lightweightFlatBrowse])
   const seriesCatalog = useSeriesGallery({ projectId, enabled: seriesEnabled && open, onChanged: gallery.refresh })
-  const [organized, setOrganized] = React.useState(false)
   const [reviewMode, setReviewMode] = React.useState(false)
   const [derivationRefresh, setDerivationRefresh] = React.useState(0)
   const derivations = useGalleryDerivationBatches({ projectId, adapter, notify, open, refreshVersion: derivationRefresh, onImagesChanged: () => void refreshGallery() })
-  React.useEffect(() => {
-    try { setOrganized(localStorage.getItem(`gallery-organized:${projectId}`) === "true") }
-    catch { setOrganized(false) }
-  }, [projectId])
-  const chooseOrganized = (value: boolean) => {
-    setOrganized(value)
-    try { localStorage.setItem(`gallery-organized:${projectId}`, String(value)) } catch { /* In-memory preference remains available. */ }
-  }
   const activeProjectId = React.useRef(projectId)
   activeProjectId.current = projectId
   const [revisionOpen, setRevisionOpen] = React.useState(false)
@@ -259,6 +287,10 @@ export function GalleryDialog({
     (imageId: string) => projectId ? adapter.thumbnailUrl({ projectId, imageId }) : "",
     [adapter, projectId],
   )
+  const browserLoading = lightweightFlatBrowse ? browse.loading : gallery.loading
+  const browserRefreshing = lightweightFlatBrowse ? browse.refreshing : gallery.refreshing
+  const browserError = lightweightFlatBrowse ? browse.error : catalog.error
+  const browserReady = lightweightFlatBrowse ? browse.ready : Boolean(gallery.state)
   const previousTerminalFingerprint = React.useRef<string | null>(null)
   React.useEffect(() => {
     if (!open) {
@@ -342,13 +374,13 @@ export function GalleryDialog({
             query={gallery.query}
             setQuery={gallery.setQuery}
             refresh={() => void refreshGallery()}
-            refreshing={gallery.refreshing}
-            loading={gallery.loading}
+            refreshing={browserRefreshing}
+            loading={browserLoading}
             projectId={projectId}
             organized={organized}
             setOrganized={chooseOrganized}
           />
-          <main className={cn("min-h-0 overflow-y-auto p-4 transition-[margin] sm:p-5", derivationOpen && "md:mr-[28rem]")} aria-busy={gallery.loading || gallery.refreshing}>
+          <main className={cn("min-h-0 overflow-y-auto p-4 transition-[margin] sm:p-5", derivationOpen && "md:mr-[28rem]")} aria-busy={browserLoading || browserRefreshing}>
             {seriesEnabled && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted-foreground"><p>本季图库 · {projectName}</p>
               {seriesCatalog.error && <Button variant="ghost" size="sm" onClick={() => void seriesCatalog.load()}>来源信息读取失败，重试</Button>}</div>}
             <GalleryBatchProgress batches={revisions.batches} loading={revisions.loading} derivations={derivations}
@@ -357,6 +389,12 @@ export function GalleryDialog({
               <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
                 <span>{gallery.error}</span>
                 <Button variant="outline" size="sm" onClick={() => void gallery.refresh()}>重试</Button>
+              </div>
+            )}
+            {lightweightFlatBrowse && browse.error && browse.ready && (
+              <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/35 bg-destructive/8 px-4 py-3 text-xs">
+                <span>{browse.error}</span>
+                <Button variant="outline" size="sm" onClick={() => void browse.retry()}>重试</Button>
               </div>
             )}
             {reviewMode && projectId ? (
@@ -371,10 +409,10 @@ export function GalleryDialog({
                   setRevisionOpen(true)
                 }} />
               </>
-            ) : gallery.loading && !gallery.state ? (
+            ) : browserLoading && !browserReady ? (
               <GalleryGridSkeleton />
-            ) : catalog.error && !pageStyles.length ? (
-              <div role="alert"><p>{catalog.error}</p><Button variant="outline" onClick={catalog.retry}>重新读取造型</Button></div>
+            ) : browserError && !browserReady ? (
+              <div role="alert"><p>{browserError}</p><Button variant="outline" onClick={lightweightFlatBrowse ? browse.retry : catalog.retry}>重新读取造型</Button></div>
             ) : (
               <GalleryStyleBrowser
                 key={projectId}
@@ -397,6 +435,10 @@ export function GalleryDialog({
                   await gallery.ensureAsset(style.assetId ?? style.imageAssetId ?? style.galleryStyleId)
                   gallery.toggleSelection(style.currentImageId, checked)
                 }}
+                hasMore={lightweightFlatBrowse && browse.hasMore}
+                loadingMore={lightweightFlatBrowse && browse.loadingMore}
+                onLoadMore={lightweightFlatBrowse ? browse.loadMore : undefined}
+                total={lightweightFlatBrowse ? browse.total : undefined}
 
               />
             )}

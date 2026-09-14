@@ -18,6 +18,7 @@ type SharedRef<T> = { current: T }
 export function useGalleryAssetPages({
   activeProjectId,
   adapter,
+  autoLoad,
   contextVersion,
   enabledTypes,
   knownAssets,
@@ -30,6 +31,7 @@ export function useGalleryAssetPages({
 }: {
   activeProjectId: SharedRef<string | null>
   adapter: GalleryAdapterLike
+  autoLoad: boolean
   contextVersion: SharedRef<number>
   enabledTypes: ReadonlySet<GalleryAssetType>
   knownAssets: SharedRef<Map<string, GalleryAsset>>
@@ -187,7 +189,7 @@ export function useGalleryAssetPages({
   }, [open, projectId])
 
   React.useEffect(() => {
-    if (!open || !projectId) return
+    if (!autoLoad || !open || !projectId) return
     assetGenerationRef.current = null
     setAssetGeneration(null)
     setNextOffset(null)
@@ -198,7 +200,7 @@ export function useGalleryAssetPages({
       void loadPage()
     }, firstLoad ? 0 : SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [contextVersion, enabledTypes, loadPage, open, projectId, query])
+  }, [autoLoad, contextVersion, enabledTypes, loadPage, open, projectId, query])
 
   const refresh = React.useCallback(() => loadPage({
     background: Boolean(state),

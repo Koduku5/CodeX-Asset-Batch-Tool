@@ -25,6 +25,7 @@ const DERIVATION_REQUEST_ID = 'f'.repeat(32);
 const EXTERNAL_ASSET_ID = `external-${'c'.repeat(32)}`;
 const DELETION_ID = `gallery-delete-${'d'.repeat(32)}`;
 const GROUP_ID = `grp-${'f'.repeat(64)}`;
+const INTERACTION_ID = '1'.repeat(32);
 
 const createRequest = ({ method = 'GET', body = null, headers = {}, url = undefined } = {}) => {
   const encoded = body === null
@@ -67,6 +68,78 @@ const createHandler = () => createApiRouteHandler({
   sendJson,
   serviceHttpError,
   validateReferenceUploadLength
+});
+
+test('gallery browse routes keep reads generation-bound and echo structural trace headers', async () => {
+  const calls = [];
+  const page = {
+    version: 1,
+    projectId: PROJECT_ID,
+    projectMode: 'ordinary',
+    generation: 'a'.repeat(64),
+    sync: { status: 'ready', updatedAt: '2026-09-14T00:00:00.000Z' },
+    items: [],
+    page: { offset: 48, limit: 48, total: 48, nextOffset: null }
+  };
+  const services = {
+    projectExecutionCoordinator: {
+      withGalleryMutationAdmission: async (projectId, operation) => {
+        calls.push(['admit', projectId]);
+        return operation();
+      }
+    },
+    galleryService: {
+      listBrowseWithTrace: async (input) => {
+        calls.push(['read', input]);
+        return {
+          page,
+          headers: {
+            'x-ka-gallery-interaction-id': input.interactionId,
+            'x-ka-gallery-recursive-scans': '0',
+            'x-ka-gallery-original-image-reads': '0'
+          }
+        };
+      },
+      rebuildBrowseProjection: async (input) => {
+        calls.push(['rebuild', input]);
+        return { version: 1, projectId: PROJECT_ID, generation: page.generation, itemCount: 48 };
+      }
+    }
+  };
+  const browseUrl = `/api/projects/${PROJECT_ID}/gallery/browse?limit=48&offset=48&types=characters&query=hero&generation=${page.generation}`;
+  const response = createResponse();
+  await createHandler()(
+    createRequest({ url: browseUrl, headers: { 'x-ka-gallery-interaction-id': INTERACTION_ID } }),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery/browse`,
+    services
+  );
+  assert.equal(response.result.status, 200);
+  assert.equal(response.result.headers['x-ka-gallery-interaction-id'], INTERACTION_ID);
+  assert.equal(response.result.headers['x-ka-gallery-recursive-scans'], '0');
+  assert.equal(response.result.headers['x-ka-gallery-original-image-reads'], '0');
+  assert.deepEqual(calls[0], ['read', {
+    projectId: PROJECT_ID,
+    interactionId: INTERACTION_ID,
+    limit: '48',
+    offset: '48',
+    query: 'hero',
+    types: ['characters'],
+    expectedGeneration: page.generation
+  }]);
+
+  const rebuildResponse = createResponse();
+  await createHandler()(
+    createRequest({ method: 'POST', headers: { 'x-ka-gallery-interaction-id': INTERACTION_ID } }),
+    rebuildResponse,
+    `/api/projects/${PROJECT_ID}/gallery/browse/rebuild`,
+    services
+  );
+  assert.equal(rebuildResponse.result.status, 200);
+  assert.deepEqual(calls.slice(1), [
+    ['admit', PROJECT_ID],
+    ['rebuild', { projectId: PROJECT_ID, interactionId: INTERACTION_ID }]
+  ]);
 });
 
 test('gallery batch routes accept selections larger than the ordinary JSON body limit', async () => {

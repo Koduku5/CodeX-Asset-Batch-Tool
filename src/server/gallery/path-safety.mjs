@@ -11,8 +11,13 @@ const isInside = (root, target, { allowRoot = false } = {}) => {
   return offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset);
 };
 
-const lstatOptional = async (target) => {
+const recordFileOperation = (observer, operation) => {
+  if (observer) observer(operation);
+};
+
+const lstatOptional = async (target, observer = null) => {
   try {
+    recordFileOperation(observer, 'lstat');
     return await lstat(target);
   } catch (error) {
     if (error?.code === 'ENOENT') return null;
@@ -40,10 +45,13 @@ const stableDirectoryIdentity = (info) => {
   return `${inode}:${info.birthtimeNs}`;
 };
 
-export const identifyCanonicalProjectRoot = async (candidate) => {
+export const identifyCanonicalProjectRoot = async (candidate, { onFileOperation = null } = {}) => {
   try {
+    recordFileOperation(onFileOperation, 'lstat');
     const info = await lstat(candidate, { bigint: true });
+    recordFileOperation(onFileOperation, 'realpath');
     const canonical = await realpath(candidate);
+    recordFileOperation(onFileOperation, 'lstat');
     const verified = await lstat(canonical, { bigint: true });
     if (!info.isDirectory() || info.isSymbolicLink()
       || !verified.isDirectory() || verified.isSymbolicLink()) {
@@ -99,7 +107,7 @@ export const projectPath = (projectRoot, relativePath) => {
 export const assertSafePath = async (
   projectRoot,
   target,
-  { type = null, mayBeMissing = false, allowRoot = false } = {}
+  { type = null, mayBeMissing = false, allowRoot = false, onFileOperation = null } = {}
 ) => {
   const resolved = resolve(target);
   if (!isInside(projectRoot, resolved, { allowRoot })) {
@@ -109,7 +117,7 @@ export const assertSafePath = async (
   const parts = relative(projectRoot, resolved).split(sep).filter(Boolean);
   for (let index = 0; index < parts.length; index += 1) {
     cursor = join(cursor, parts[index]);
-    const info = await lstatOptional(cursor);
+    const info = await lstatOptional(cursor, onFileOperation);
     if (!info) {
       if (mayBeMissing) return resolved;
       fail('GALLERY_PATH_MISSING', '图库路径不存在', { status: 404 });
@@ -162,16 +170,21 @@ export const ensureSafeDirectory = async (
   return resolved;
 };
 
-export const readSafeJson = async (projectRoot, target, { optional = false } = {}) => {
-  const info = await lstatOptional(target);
+export const readSafeJson = async (
+  projectRoot,
+  target,
+  { optional = false, onFileOperation = null } = {}
+) => {
+  const info = await lstatOptional(target, onFileOperation);
   if (!info) {
     if (optional) return null;
     fail('GALLERY_DATA_MISSING', '图库数据不存在', { status: 404 });
   }
-  await assertSafePath(projectRoot, target, { type: 'file' });
+  await assertSafePath(projectRoot, target, { type: 'file', onFileOperation });
   if (info.size <= 0 || info.size > MAX_GALLERY_JSON_BYTES) {
     fail('GALLERY_DATA_UNSAFE', '图库 JSON 大小无效', { status: 409 });
   }
+  recordFileOperation(onFileOperation, 'readFile');
   const raw = await readFile(target, 'utf8');
   if (Buffer.byteLength(raw, 'utf8') !== info.size) {
     fail('GALLERY_DATA_CHANGED', '图库 JSON 在读取期间发生变化', { status: 409 });

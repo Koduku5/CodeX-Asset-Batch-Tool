@@ -8,7 +8,8 @@ import { GalleryStyleProvenance } from './gallery-style-provenance'
 
 export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, selectedImageIds,
   imageUrl, onOpen, onSelect, renderActions, renderContext, toolbar, openEmpty = false,
-  emptyMessage = "暂无造型，导入资产或完成剧本资产分析后会显示在这里。" }: {
+  emptyMessage = "暂无造型，导入资产或完成剧本资产分析后会显示在这里。",
+  hasMore = false, loadingMore = false, onLoadMore, total }: {
   styles: readonly GalleryStyle[]; organized: boolean; query: string; enabledTypes: ReadonlySet<GalleryAssetType>
   selectedImageIds: ReadonlySet<string>; imageUrl: (id: string) => string
   onOpen: (style: GalleryStyle) => Promise<void>; onSelect: (style: GalleryStyle, checked: boolean) => Promise<void>
@@ -18,6 +19,10 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
   toolbar?: React.ReactNode
   openEmpty?: boolean
   emptyMessage?: string
+  hasMore?: boolean
+  loadingMore?: boolean
+  onLoadMore?: () => Promise<void> | void
+  total?: number
 }) {
   const [entityId, setEntityId] = React.useState<string | null>(null)
   const [limit, setLimit] = React.useState(48)
@@ -44,6 +49,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
     for (const member of chosen) if (member.currentImageId) await onSelect(member, checked)
   }
   const cards = organized && !entityId ? [...groups.values()] : members.map((style) => [style])
+  const visibleCardLimit = onLoadMore ? cards.length : limit
   return <section aria-label="项目造型图库" className="space-y-3">
     {!renderActions && <div className="flex flex-wrap items-center gap-3" aria-label="图库常用操作">
       {toolbar}
@@ -57,7 +63,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!cards.length && <p className="py-12 text-center text-sm text-muted-foreground">{query ? "没有匹配的造型" : emptyMessage}</p>}
     <div className="gallery-style-grid grid items-start gap-4">
-      {cards.slice(0, limit).map((group) => {
+      {cards.slice(0, visibleCardLimit).map((group) => {
         const collected = organized && !entityId
         const style = group[0]!
         const entityStyles = collected ? styles.filter((item) => item.entityId === style.entityId) : [style]
@@ -93,7 +99,10 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
         </article>
       })}
     </div>
-    {cards.length > limit && <div className="flex justify-center"><Button variant="outline" onClick={() => setLimit((n) => n + 48)}>加载更多（已显示 {Math.min(limit, cards.length)} / {cards.length}）</Button></div>}
+    {((onLoadMore && hasMore) || (!onLoadMore && cards.length > limit)) && <div className="flex justify-center"><Button variant="outline" disabled={loadingMore} onClick={() => {
+      if (onLoadMore) void onLoadMore()
+      else setLimit((n) => n + 48)
+    }}>{loadingMore ? "正在加载…" : `加载更多（已显示 ${Math.min(visibleCardLimit, cards.length)} / ${total ?? cards.length}）`}</Button></div>}
     <Dialog open={Boolean(emptyStyle)} onOpenChange={(open) => { if (!open) setEmptyStyle(null) }}>
       <DialogContent className="studio-control-theme studio-workspace-theme dark"><DialogHeader><DialogTitle>{emptyStyle?.entity.name}·{emptyStyle?.name}</DialogTitle><DialogDescription>尚无主图</DialogDescription></DialogHeader>
         <p className="whitespace-pre-wrap break-words text-sm">{emptyStyle?.description || "尚无造型说明"}</p>
