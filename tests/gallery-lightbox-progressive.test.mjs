@@ -64,7 +64,7 @@ test('lightbox wiring defers group history and prompt detail until explicit post
   assert.doesNotMatch(gallery, /openLightbox:[\s\S]{0,180}loadAssetVersions/u);
   assert.doesNotMatch(groups, /Promise\.all\(list\.groups/u);
   assert.match(groups, /const list = await adapter\.listImageGroups/u);
-  assert.match(groups, /const detail = await adapter\.getImageGroup/u);
+  assert.match(groups, /const page = await adapter\.listImageGroupHistory/u);
   assert.match(lightbox, /onThumbnailReady=\{\(\) => void loadImageGroupDetail\(activeGroup\.id\)\}/u);
   assert.doesNotMatch(lightbox, /useEffect\([\s\S]{0,180}loadImageDetail/u);
   assert.match(progressive, /await image\.decode\(\)/u);

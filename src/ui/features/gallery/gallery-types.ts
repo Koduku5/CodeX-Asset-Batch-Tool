@@ -154,6 +154,16 @@ export type GalleryImageGroupCurrentVersion = {
   readonly currentVersion: GalleryImageGroupVersion
 }
 
+export type GalleryImageGroupHistoryPage = {
+  readonly version: 1
+  readonly projectId: string
+  readonly groupId: string
+  readonly purpose: string
+  readonly generation: string
+  readonly versions: readonly GalleryImageGroupVersion[]
+  readonly page: GalleryPage["page"]
+}
+
 export type GalleryImageDetail = {
   readonly version: 1 | 2
   readonly projectId: string
@@ -468,6 +478,13 @@ export type GalleryAdapterLike = {
     projectId: string
     groupId: string
   }): Promise<GalleryImageGroupCurrentVersion>
+  listImageGroupHistory(input: {
+    projectId: string
+    groupId: string
+    limit?: number
+    offset?: number
+    expectedGeneration?: string | null
+  }): Promise<GalleryImageGroupHistoryPage>
   getImageDetail(input: { projectId: string; imageId: string }): Promise<GalleryImageDetail>
   listImportTargets(input: {
     projectId: string

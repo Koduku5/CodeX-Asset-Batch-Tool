@@ -40,6 +40,7 @@ import type {
 } from "@/features/gallery/gallery-types"
 import { GalleryProductGrid, galleryVersionGroups } from "./gallery-product-grid"
 import { GalleryProgressiveImage } from "./gallery-progressive-image"
+import type { ImageGroupHistoryState } from "./use-gallery-image-groups"
 import { cn } from "@/lib/utils"
 
 const formatDateTime = (value: string) => new Intl.DateTimeFormat("zh-CN", {
@@ -91,11 +92,10 @@ export function GalleryLightbox({
   thumbnailUrl,
   groupDetailLoadingIds,
   groupDetailErrors,
+  groupHistories,
   loadImageGroupDetail,
-  hasMoreVersions,
-  versionsLoading,
-  versionError,
-  loadMoreVersions,
+  loadMoreImageGroupHistory,
+  refreshImageGroupHistory,
   detailsByImageId,
   detailLoadingIds,
   detailErrors,
@@ -128,11 +128,10 @@ export function GalleryLightbox({
   thumbnailUrl: (imageId: string) => string
   groupDetailLoadingIds: ReadonlySet<string>
   groupDetailErrors: ReadonlyMap<string, string>
+  groupHistories: ReadonlyMap<string, ImageGroupHistoryState>
   loadImageGroupDetail: (groupId: string) => void | Promise<unknown>
-  hasMoreVersions: boolean
-  versionsLoading: boolean
-  versionError: string
-  loadMoreVersions: () => void | Promise<unknown>
+  loadMoreImageGroupHistory: (groupId: string) => void | Promise<unknown>
+  refreshImageGroupHistory: (groupId: string) => void | Promise<unknown>
   detailsByImageId: ReadonlyMap<string, GalleryImageDetail>
   detailLoadingIds: ReadonlySet<string>
   detailErrors: ReadonlyMap<string, string>
@@ -167,9 +166,7 @@ export function GalleryLightbox({
   const [referenceImageId, setReferenceImageId] = React.useState<string | null>(null)
   const versions = React.useMemo(() => [...(asset?.versions ?? [])], [asset?.versions])
   const groups = React.useMemo(
-    () => primaryGroup ? galleryVersionGroups(versions, imageGroups).map((group) => ({ ...group,
-      versions: [...group.versions].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.imageId.localeCompare(right.imageId)),
-    })) : [],
+    () => primaryGroup ? galleryVersionGroups(versions, imageGroups) : [],
     [primaryGroup, imageGroups, versions],
   )
   const candidateVersion = versions.find((version) => version.imageId === selectedImageId)
@@ -279,6 +276,7 @@ export function GalleryLightbox({
   const sourceId = selectedVersion.sourceImageId ?? activeGroup.sourceImageId
   const sourceVersion = versions.find((version) => version.imageId === sourceId)
   const canUseImage = !hasIntegrityFailure
+  const activeHistory = groupHistories.get(activeGroup.id)
 
   if (view === "group") {
     return (
@@ -369,9 +367,10 @@ export function GalleryLightbox({
                     </button>
                   </li>
                 ))}
-                {(hasMoreVersions || versionsLoading || groupDetailLoadingIds.has(activeGroup.id)) && <li className="grid h-16 w-24 place-items-center"><Button variant="secondary" size="sm" disabled={versionsLoading || groupDetailLoadingIds.has(activeGroup.id)} onClick={() => void loadMoreVersions()}>{(versionsLoading || groupDetailLoadingIds.has(activeGroup.id)) && <LoaderCircle className="animate-spin" />}{groupDetailLoadingIds.has(activeGroup.id) ? "读取历史…" : "加载更早版本"}</Button></li>}
+                {(activeHistory?.nextOffset !== null && activeHistory?.nextOffset !== undefined || groupDetailLoadingIds.has(activeGroup.id)) && <li className="grid h-16 w-24 place-items-center"><Button variant="secondary" size="sm" disabled={activeHistory?.loading || groupDetailLoadingIds.has(activeGroup.id)} onClick={() => void loadMoreImageGroupHistory(activeGroup.id)}>{(activeHistory?.loading || groupDetailLoadingIds.has(activeGroup.id)) && <LoaderCircle className="animate-spin" />}{groupDetailLoadingIds.has(activeGroup.id) ? "读取历史…" : "加载更早版本"}</Button></li>}
               </ol>
-              {(versionError || groupDetailErrors.get(activeGroup.id)) && <p role="alert" className="mt-1 text-[10px] text-red-300">{versionError || groupDetailErrors.get(activeGroup.id)}</p>}
+              {activeHistory?.stale && <div role="status" className="mt-1 flex items-center gap-2 text-[10px] text-amber-200"><span>浏览期间出现了新版本，请刷新历史后继续。</span><Button variant="secondary" size="sm" onClick={() => void refreshImageGroupHistory(activeGroup.id)}>刷新历史</Button></div>}
+              {groupDetailErrors.get(activeGroup.id) && <p role="alert" className="mt-1 text-[10px] text-red-300">{groupDetailErrors.get(activeGroup.id)}</p>}
             </div>
           </section>
 

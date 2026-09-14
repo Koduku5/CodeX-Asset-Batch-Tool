@@ -745,6 +745,45 @@ test('gallery API reads one image group current-version pointer without history'
   assert.deepEqual(calls, [{ projectId: PROJECT_ID, groupId: GROUP_ID }]);
 });
 
+test('gallery API forwards a generation-bound image-group history page', async () => {
+  const calls = [];
+  const generation = 'a'.repeat(64);
+  const services = {
+    galleryService: {
+      listImageGroupHistory: async (input) => {
+        calls.push(input);
+        return {
+          version: 1,
+          projectId: PROJECT_ID,
+          groupId: GROUP_ID,
+          purpose: 'primary',
+          generation,
+          versions: [],
+          page: { offset: 24, limit: 24, total: 24, nextOffset: null }
+        };
+      }
+    }
+  };
+  const response = createResponse();
+
+  await createHandler()(
+    createRequest({ url: `/api/projects/${PROJECT_ID}/gallery/groups/${GROUP_ID}/history?limit=24&offset=24&generation=${generation}` }),
+    response,
+    `/api/projects/${PROJECT_ID}/gallery/groups/${GROUP_ID}/history`,
+    services
+  );
+
+  assert.equal(response.result.status, 200);
+  assert.equal(jsonBody(response).data.generation, generation);
+  assert.deepEqual(calls, [{
+    projectId: PROJECT_ID,
+    groupId: GROUP_ID,
+    limit: '24',
+    offset: '24',
+    expectedGeneration: generation
+  }]);
+});
+
 test('gallery revision API exposes persistent list, detail, and redispatch contracts', async () => {
   const calls = [];
   const batchStatus = {

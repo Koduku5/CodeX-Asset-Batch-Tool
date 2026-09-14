@@ -369,6 +369,27 @@ export const createGalleryApiRouteHandler = (context) => {
       return;
     }
 
+    const imageGroupHistoryMatch = resource.match(
+      new RegExp(`^groups\/(${IMAGE_GROUP_ID})\/history$`, 'u')
+    );
+    if (imageGroupHistoryMatch) {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryService.listImageGroupHistory({
+            projectId,
+            groupId: imageGroupHistoryMatch[1],
+            ...parseVersionPageQuery(request, pathname, HttpError)
+          })
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      return;
+    }
+
     const imageGroupMatch = resource.match(new RegExp(`^groups\/(${IMAGE_GROUP_ID})$`, 'u'));
     if (imageGroupMatch) {
       requireMethod(request, 'GET');

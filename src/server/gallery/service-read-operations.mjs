@@ -19,6 +19,7 @@ import { readOrCreateGalleryThumbnail } from './thumbnail-store.mjs';
 import { readOrCreateGalleryPreview } from './preview-store.mjs';
 
 const GENERATION_PATTERN = /^[a-f0-9]{64}$/u;
+const DEFAULT_IMAGE_GROUP_HISTORY_PAGE_SIZE = 24;
 
 const assertAssetId = (value) => {
   if (typeof value !== 'string' || !value.trim() || value.length > 128
@@ -112,6 +113,61 @@ const imageGroupById = (index, groupId) => {
     fail('GALLERY_GROUP_STATE_INVALID', '图片组用途状态无效', { status: 409 });
   }
   return { groupId, current, versions, purpose: current.outputPurpose };
+};
+
+const compareGroupHistory = (left, right) => (
+  Date.parse(right.createdAt) - Date.parse(left.createdAt)
+  || right.imageId.localeCompare(left.imageId)
+);
+
+const imageGroupHistoryGeneration = (group) => {
+  const hash = createHash('sha256')
+    .update(group.groupId).update('\0')
+    .update(group.current.imageId).update('\0');
+  for (const version of [...group.versions].sort(compareGroupHistory)) {
+    hash.update(version.imageId).update('\0');
+  }
+  return hash.digest('hex');
+};
+
+export const buildImageGroupHistoryPage = ({
+  projectId,
+  index,
+  groupId,
+  page,
+  expectedGeneration = null
+}) => {
+  const group = imageGroupById(index, groupId);
+  const generation = imageGroupHistoryGeneration(group);
+  if (expectedGeneration !== null && expectedGeneration !== generation) {
+    fail('GALLERY_IMAGE_GROUP_HISTORY_CHANGED', '图片组历史已变化，请刷新后继续浏览', {
+      status: 409
+    });
+  }
+  const history = group.versions
+    .filter((item) => item.imageId !== group.current.imageId)
+    .sort(compareGroupHistory);
+  if (page.offset > history.length) {
+    fail('INVALID_GALLERY_PAGE', '图片组历史分页偏移超出结果边界');
+  }
+  const versions = history
+    .slice(page.offset, page.offset + page.limit)
+    .map((item) => versionDto(item, index, group.groupId));
+  const consumed = page.offset + versions.length;
+  return {
+    version: 1,
+    projectId,
+    groupId: group.groupId,
+    purpose: group.purpose,
+    generation,
+    versions,
+    page: {
+      offset: page.offset,
+      limit: page.limit,
+      total: history.length,
+      nextOffset: consumed < history.length ? consumed : null
+    }
+  };
 };
 
 const revisionHistoryItem = (item, index) => ({
@@ -357,6 +413,30 @@ export function createGalleryReadOperations({
     }
   );
 
+  const listImageGroupHistory = async ({
+    projectId,
+    groupId,
+    limit = DEFAULT_IMAGE_GROUP_HISTORY_PAGE_SIZE,
+    offset = 0,
+    expectedGeneration = null
+  } = {}) => {
+    const page = normalizeGalleryPage({ limit, offset });
+    if (expectedGeneration !== null && (typeof expectedGeneration !== 'string'
+      || !GENERATION_PATTERN.test(expectedGeneration))) {
+      fail('INVALID_GALLERY_PAGE', '图片组历史 generation 无效');
+    }
+    if (page.offset > 0 && expectedGeneration === null) {
+      fail('INVALID_GALLERY_PAGE', '后续图片组历史分页必须绑定 generation');
+    }
+    return withCachedIndex(projectId, ({ id, index }) => buildImageGroupHistoryPage({
+      projectId: id,
+      index,
+      groupId,
+      page,
+      expectedGeneration
+    }));
+  };
+
   const readThumbnail = async ({ projectId, imageId } = {}) => {
     const idValue = assertImageId(imageId);
     const source = await withCachedIndex(projectId, async ({
@@ -454,6 +534,7 @@ export function createGalleryReadOperations({
     listImageGroups,
     getImageGroup,
     getImageGroupCurrentVersion,
+    listImageGroupHistory,
     getImage,
     readImage,
     readThumbnail,

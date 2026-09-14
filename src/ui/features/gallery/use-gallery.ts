@@ -102,7 +102,12 @@ export function useGallery({
     open,
     projectId,
   })
-  const { imageGroupStates, loadImageGroup, loadImageGroupDetail } = useGalleryImageGroups({
+  const {
+    imageGroupStates,
+    loadImageGroup,
+    loadImageGroupHistory,
+    markImageGroupHistoriesStale,
+  } = useGalleryImageGroups({
     activeProjectId,
     adapter,
     contextVersion,
@@ -285,10 +290,6 @@ export function useGallery({
     enabledTypes,
     error,
     hasMoreAssets,
-    hasMoreVersions: lightboxAssetId
-      ? versionPages.get(lightboxAssetId)?.nextOffset !== null
-        && versionPages.get(lightboxAssetId)?.nextOffset !== undefined
-      : false,
     lightboxAsset,
     lightboxAssetId,
     lightboxInitialImageId,
@@ -298,25 +299,26 @@ export function useGallery({
     lightboxGroups: lightboxImageGroup?.groups ?? [],
     lightboxGroupDetailErrors: lightboxImageGroup?.detailErrors ?? new Map(),
     lightboxGroupDetailLoadingIds: lightboxImageGroup?.detailLoadingIds ?? new Set(),
+    lightboxGroupHistories: lightboxImageGroup?.histories ?? new Map(),
     lightboxImageGroupError: lightboxImageGroup?.error ?? "",
     lightboxImageGroupLoading: lightboxImageGroup?.loading ?? false,
-    lightboxVersionError: lightboxAssetId ? versionPages.get(lightboxAssetId)?.error ?? "" : "",
-    lightboxVersionsLoading: lightboxAssetId
-      ? versionPages.get(lightboxAssetId)?.loading ?? false
-      : false,
     loading,
     loadingMore,
     loadMoreAssets,
     invalidateMutationState,
-    loadMoreVersions: () => {
-      if (!lightboxAssetId) return Promise.resolve()
-      const page = versionPages.get(lightboxAssetId)
-      return page?.nextOffset === null || page?.loading
-        ? Promise.resolve()
-        : loadAssetVersions(lightboxAssetId, page?.nextOffset ?? 0)
-    },
+    markImageGroupHistoriesStale,
     loadLightboxGroupDetail: (groupId: string) => lightboxAssetId
-      ? loadImageGroupDetail(lightboxAssetId, groupId)
+      ? loadImageGroupHistory(lightboxAssetId, groupId)
+      : Promise.resolve(),
+    loadMoreLightboxGroupHistory: (groupId: string) => {
+      if (!lightboxAssetId) return Promise.resolve()
+      const history = lightboxImageGroup?.histories.get(groupId)
+      return history?.nextOffset === null || history?.loading || history?.stale
+        ? Promise.resolve()
+        : loadImageGroupHistory(lightboxAssetId, groupId, history?.nextOffset ?? 0)
+    },
+    refreshLightboxGroupHistory: (groupId: string) => lightboxAssetId
+      ? loadImageGroupHistory(lightboxAssetId, groupId, 0, true)
       : Promise.resolve(),
     matchingAssetCount,
     openLightbox: (assetId: string, imageId: string | null) => {

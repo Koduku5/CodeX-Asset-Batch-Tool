@@ -60,7 +60,7 @@ export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets,
       <section aria-label="已选主图" className="space-y-2"><h3 className="text-sm font-medium">已选主图 · {assets.length} 张</h3>
         {!assets.length && <p className="text-xs text-muted-foreground">先在图库勾选要处理的主图。</p>}
         <div className="grid grid-cols-3 gap-2">{assets.map((asset) => <div key={asset.assetId} className="min-w-0">
-          <img src={projectId ? adapter.imageUrl({ projectId, imageId: asset.currentImageId }) : undefined} alt={asset.assetName} className="aspect-square w-full rounded-md bg-muted object-contain" />
+          <img src={projectId ? adapter.thumbnailUrl({ projectId, imageId: asset.currentImageId }) : undefined} alt={asset.assetName} loading="lazy" decoding="async" className="aspect-square w-full rounded-md bg-muted object-contain" />
           <p className="mt-1 break-words text-xs">{asset.assetName}</p>
         </div>)}</div>
         {assets.length > 0 && !valid && <p role="alert" className="text-xs text-destructive">请选择有效的当前主图；历史版本和补充图片不能在这里应用预设。</p>}

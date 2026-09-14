@@ -48,7 +48,8 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(versionPages, /loadAssetVersions\(assetId, 0\)/u);
   assert.match(versionPages, /activeProjectId\.current !== requestProjectId/u);
   assert.match(imageGroups, /adapter\.listImageGroups/u);
-  assert.match(imageGroups, /adapter\.getImageGroup/u);
+  assert.match(imageGroups, /adapter\.listImageGroupHistory/u);
+  assert.match(imageGroups, /GALLERY_IMAGE_GROUP_HISTORY_CHANGED/u);
   assert.match(imageGroups, /activeProjectId\.current !== requestProjectId/u);
   assert.match(hook, /useGalleryImageGroups/u);
   assert.match(imageDetails, /adapter\.getImageDetail/u);
@@ -84,7 +85,8 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(browser, /style\.entityStyleCount \?\? group\.length/u);
   assert.match(browser, /onEntityChange\(next\)/u);
   assert.match(dialog, /previousTerminalFingerprint = React\.useRef<string \| null>\(null\)/u);
-  assert.match(lightbox, /loadMoreVersions/u);
+  assert.match(lightbox, /loadMoreImageGroupHistory/u);
+  assert.match(lightbox, /刷新历史/u);
   assert.match(lightbox, /detail\?\.revisionInstruction/u);
   assert.doesNotMatch(lightbox, /selectedVersion\.revisionInstruction/u);
   assert.match(lightbox, /primaryGroup\.currentVersionId/u);

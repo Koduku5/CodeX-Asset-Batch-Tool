@@ -322,6 +322,48 @@ test('gallery adapter reads a validated group current-version pointer without hi
   assert.equal(Object.hasOwn(result, 'historyVersions'), false);
 });
 
+test('gallery adapter reads one stable 24-item image-group history page', async () => {
+  const calls = [];
+  const generation = '9'.repeat(64);
+  const historyVersion = {
+    ...groupVersion({
+      imageId: revisionImageId,
+      groupId: primaryGroupId,
+      parentImageId: originalImageId
+    }),
+    createdAt: '2026-08-09T13:00:00.000Z',
+    reviewStatus: 'history'
+  };
+  const adapter = new GalleryAdapter({
+    fetchImpl: async (url, init) => {
+      calls.push([url, init.method]);
+      return response({ ok: true, data: {
+        version: 1,
+        projectId: 'project-a',
+        groupId: primaryGroupId,
+        purpose: 'primary',
+        generation,
+        versions: [historyVersion],
+        page: { offset: 24, limit: 24, total: 25, nextOffset: null }
+      } });
+    }
+  });
+
+  const result = await adapter.listImageGroupHistory({
+    projectId: 'project-a',
+    groupId: primaryGroupId,
+    limit: 24,
+    offset: 24,
+    expectedGeneration: generation
+  });
+
+  assert.deepEqual(result.versions.map((version) => version.imageId), [revisionImageId]);
+  assert.deepEqual(calls, [[
+    `/api/projects/project-a/gallery/groups/${primaryGroupId}/history?limit=24&offset=24&generation=${generation}`,
+    'GET'
+  ]]);
+});
+
 test('gallery adapter uploads binary imports and exposes binding, deletion, and recycle-bin operations', async () => {
   const calls = [];
   const deletionId = `gallery-delete-${'e'.repeat(32)}`;

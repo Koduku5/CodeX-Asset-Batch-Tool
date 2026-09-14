@@ -125,9 +125,9 @@ export function GalleryDialog({
     await Promise.all([browse.invalidate(), onStateInvalidated?.()])
   }, [browse.invalidate, gallery.invalidateMutationState, onStateInvalidated])
   const refreshAfterProducedMutation = React.useCallback(async () => {
-    gallery.invalidateMutationState()
+    gallery.markImageGroupHistoriesStale()
     await Promise.all([browse.invalidate(), onStateInvalidated?.()])
-  }, [browse.invalidate, gallery.invalidateMutationState, onStateInvalidated])
+  }, [browse.invalidate, gallery.markImageGroupHistoriesStale, onStateInvalidated])
   const refreshAfterCurrentChange = React.useCallback(async () => {
     await Promise.all([browse.invalidate(), onStateInvalidated?.()])
   }, [browse.invalidate, onStateInvalidated])
@@ -378,7 +378,7 @@ export function GalleryDialog({
               <div className="mb-3">{reviewToggle}</div>
               <GalleryRevisionReview key={projectId} projectId={projectId} adapter={adapter} notify={notify}
                 query={gallery.query} types={[...gallery.enabledTypes]} refreshToken={gallery.state}
-                imageUrl={imageUrl} onChanged={() => refreshAfterMutation()}
+                thumbnailUrl={thumbnailUrl} onChanged={() => refreshAfterMutation()}
                 onRevise={async (item) => {
                   const asset = await gallery.ensureAsset(item.assetId)
                   setRevisionTarget({ asset, imageId: item.imageId, label: `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}` })
@@ -467,11 +467,10 @@ export function GalleryDialog({
         thumbnailUrl={thumbnailUrl}
         groupDetailLoadingIds={gallery.lightboxGroupDetailLoadingIds}
         groupDetailErrors={gallery.lightboxGroupDetailErrors}
+        groupHistories={gallery.lightboxGroupHistories}
         loadImageGroupDetail={gallery.loadLightboxGroupDetail}
-        hasMoreVersions={gallery.hasMoreVersions}
-        versionsLoading={gallery.lightboxVersionsLoading}
-        versionError={gallery.lightboxVersionError}
-        loadMoreVersions={gallery.loadMoreVersions}
+        loadMoreImageGroupHistory={gallery.loadMoreLightboxGroupHistory}
+        refreshImageGroupHistory={gallery.refreshLightboxGroupHistory}
         detailsByImageId={gallery.detailsByImageId}
         detailLoadingIds={gallery.detailLoadingIds}
         detailErrors={gallery.detailErrors}

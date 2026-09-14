@@ -20,6 +20,7 @@ import {
   validateImageDetail,
   validateImageGroupCurrentVersion,
   validateImageGroupDetail,
+  validateImageGroupHistoryPage,
   validateImageGroupList,
   validatePage,
   validateRevisionReceipt,
@@ -354,6 +355,42 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     );
     if (result.projectId !== id || result.groupId !== groupId) {
       fail('PROJECT_MISMATCH', '图片组当前版本与请求不一致');
+    }
+    return result;
+  }
+
+  async listImageGroupHistory({
+    projectId: requestedProjectId,
+    groupId: requestedGroupId,
+    limit = 24,
+    offset = 0,
+    expectedGeneration = null
+  }) {
+    const id = projectId(requestedProjectId);
+    const groupId = requestedId(
+      requestedGroupId, '图片组编号', 'INVALID_GALLERY_GROUP_ID', IMAGE_GROUP_ID
+    );
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000
+      || (expectedGeneration !== null && !/^[a-f0-9]{64}$/u.test(expectedGeneration))
+      || (offset > 0 && expectedGeneration === null)) {
+      fail('INVALID_GALLERY_PAGE', '图片组历史分页条件无效');
+    }
+    const search = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      ...(expectedGeneration ? { generation: expectedGeneration } : {})
+    });
+    const result = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/groups/${encodeURIComponent(groupId)}/history?${search}`,
+      { method: 'GET' },
+      validateImageGroupHistoryPage,
+      '读取图片组历史分页'
+    );
+    if (result.projectId !== id || result.groupId !== groupId
+      || result.page.limit !== limit || result.page.offset !== offset
+      || (expectedGeneration && result.generation !== expectedGeneration)) {
+      fail('PROJECT_MISMATCH', '图片组历史分页与请求不一致');
     }
     return result;
   }

@@ -187,9 +187,46 @@ export const createGalleryImageGroupValidators = ({
     });
   };
 
+  const validateImageGroupHistoryPage = (value) => {
+    const purpose = boundedText(value?.purpose, 'purpose', { max: 64 });
+    if (!exactKeys(value, [
+      'version', 'projectId', 'groupId', 'purpose', 'generation', 'versions', 'page'
+    ]) || value.version !== 1 || !Array.isArray(value.versions)
+      || !exactKeys(value.page, ['offset', 'limit', 'total', 'nextOffset'])) {
+      fail('INVALID_RESPONSE', '图片组历史分页响应无效');
+    }
+    const groupId = responseId(value.groupId, 'groupId', IMAGE_GROUP_ID);
+    const versions = value.versions.map((version, index) => (
+      validateGroupVersion(version, `versions[${index}]`, purpose, true)
+    ));
+    const offset = count(value.page.offset, 'page.offset');
+    const limit = count(value.page.limit, 'page.limit');
+    const total = count(value.page.total, 'page.total');
+    const nextOffset = value.page.nextOffset === null
+      ? null
+      : count(value.page.nextOffset, 'page.nextOffset');
+    const consumed = offset + versions.length;
+    if (limit < 1 || limit > 100 || versions.length > limit || consumed > total
+      || versions.some((version) => version.groupId !== groupId || version.reviewStatus === 'current')
+      || new Set(versions.map((version) => version.imageId)).size !== versions.length
+      || nextOffset !== (consumed < total ? consumed : null)) {
+      fail('INVALID_RESPONSE', '图片组历史分页边界或版本身份无效');
+    }
+    return Object.freeze({
+      version: 1,
+      projectId: projectId(value.projectId),
+      groupId,
+      purpose,
+      generation: responseId(value.generation, 'generation', /^[a-f0-9]{64}$/u),
+      versions: Object.freeze(versions),
+      page: Object.freeze({ offset, limit, total, nextOffset })
+    });
+  };
+
   return Object.freeze({
     validateImageGroupList,
     validateImageGroupDetail,
-    validateImageGroupCurrentVersion
+    validateImageGroupCurrentVersion,
+    validateImageGroupHistoryPage
   });
 };

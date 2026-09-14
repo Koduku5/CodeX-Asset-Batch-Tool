@@ -7,10 +7,10 @@ import type { GalleryAdapterLike, GalleryAssetType, GalleryNotify, GalleryRevisi
 
 const versionLabel = (item: GalleryRevisionHistoryItem) => `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}`
 
-export function GalleryRevisionReview({ projectId, adapter, notify, query, types, refreshToken, imageUrl, onChanged, onRevise }: {
+export function GalleryRevisionReview({ projectId, adapter, notify, query, types, refreshToken, thumbnailUrl, onChanged, onRevise }: {
   projectId: string; adapter: GalleryAdapterLike; notify: GalleryNotify
   query: string; types: readonly GalleryAssetType[]; refreshToken: unknown
-  imageUrl: (imageId: string) => string
+  thumbnailUrl: (imageId: string) => string
   onChanged: (operation: "adopt" | "delete") => Promise<void>
   onRevise: (item: GalleryRevisionHistoryItem) => Promise<void>
 }) {
@@ -98,7 +98,7 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
         const usable = item.integrityStatus === "available" && ["root", "ok"].includes(item.lineageStatus)
         const label = versionLabel(item)
         return <article key={item.imageId} aria-label={label} className="min-w-0 overflow-hidden rounded-xl border bg-card">
-          <img loading="lazy" src={imageUrl(item.imageId)} alt={label} className="h-80 w-full bg-muted object-contain sm:h-96" />
+          <img loading="lazy" decoding="async" src={thumbnailUrl(item.imageId)} alt={label} className="h-80 w-full bg-muted object-contain sm:h-96" />
           <div className="space-y-3 p-3">
             <div><h3 className="break-words text-sm font-semibold">{label}</h3><p className="text-xs text-muted-foreground">{item.assetId} · {new Date(item.createdAt).toLocaleString()}</p></div>
             {item.parentDeleted && <p className="text-xs text-muted-foreground">使用的前一版本已删除，此结果保留。</p>}

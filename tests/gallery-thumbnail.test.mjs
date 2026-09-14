@@ -23,6 +23,10 @@ const PNG_B = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
   'base64'
 );
+const TRANSPARENT_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP8zwAFYMZ/hgYAHIgDf/kpLG0AAAAASUVORK5CYII=',
+  'base64'
+);
 
 const installSource = async (root, bytes, label) => {
   const sourcePath = `输出/资产图/返修/thumbnail/${label}.png`;
@@ -39,6 +43,14 @@ test('default Pillow generator runs on the selected supported Python runtime', a
   const snapshot = inspectPng(bytes);
   assert.equal(snapshot.width, 1);
   assert.equal(snapshot.height, 1);
+});
+
+test('default Pillow generator preserves an alpha channel for transparent thumbnails', async () => {
+  assert.equal(TRANSPARENT_PNG[25], 6, 'fixture must be an RGBA PNG');
+  const bytes = await generateThumbnailWithPillow(TRANSPARENT_PNG);
+  const snapshot = inspectPng(bytes);
+  assert.deepEqual([snapshot.width, snapshot.height], [2, 2]);
+  assert.equal(bytes[25], 6, 'thumbnail must remain RGBA instead of flattening transparency');
 });
 
 test('SHA-derived thumbnail cache coalesces concurrent generation and repairs corrupt cache atomically', async (t) => {

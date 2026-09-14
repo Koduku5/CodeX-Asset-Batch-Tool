@@ -114,6 +114,7 @@ export const {
 export const {
   validateImageGroupCurrentVersion,
   validateImageGroupDetail,
+  validateImageGroupHistoryPage,
   validateImageGroupList
 } = createGalleryImageGroupValidators({
   exactKeys,

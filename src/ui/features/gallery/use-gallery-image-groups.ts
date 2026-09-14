@@ -5,16 +5,28 @@ import type {
   GalleryAsset,
   GalleryImageGroupDetail,
   GalleryImageGroupSummary,
+  GalleryImageGroupVersion,
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
 
 type SharedRef<T> = { current: T }
+
+export type ImageGroupHistoryState = {
+  versions: readonly GalleryImageGroupVersion[]
+  total: number
+  nextOffset: number | null
+  generation: string | null
+  loading: boolean
+  stale: boolean
+  error: string
+}
 
 export type ImageGroupState = {
   groups: readonly (GalleryImageGroupSummary | GalleryImageGroupDetail)[]
   asset: GalleryAsset | null
   loading: boolean
   error: string
+  histories: ReadonlyMap<string, ImageGroupHistoryState>
   detailLoadingIds: ReadonlySet<string>
   detailErrors: ReadonlyMap<string, string>
 }
@@ -48,6 +60,14 @@ const assetFromGroups = (
   }
 }
 
+const loadingIds = (histories: ReadonlyMap<string, ImageGroupHistoryState>) => new Set(
+  [...histories].filter(([, history]) => history.loading).map(([groupId]) => groupId),
+)
+
+const historyErrors = (histories: ReadonlyMap<string, ImageGroupHistoryState>) => new Map(
+  [...histories].flatMap(([groupId, history]) => history.error ? [[groupId, history.error] as const] : []),
+)
+
 export function useGalleryImageGroups({
   activeProjectId,
   adapter,
@@ -67,11 +87,11 @@ export function useGalleryImageGroups({
     () => new Map(),
   )
   const requests = React.useRef(new Map<string, number>())
-  const detailRequests = React.useRef(new Map<string, number>())
+  const historyRequests = React.useRef(new Map<string, number>())
 
   React.useEffect(() => {
     requests.current.clear()
-    detailRequests.current.clear()
+    historyRequests.current.clear()
     setStates(new Map())
   }, [invalidationVersion, open, projectId])
 
@@ -88,6 +108,7 @@ export function useGalleryImageGroups({
       asset: current.get(assetId)?.asset ?? null,
       loading: true,
       error: "",
+      histories: current.get(assetId)?.histories ?? new Map(),
       detailLoadingIds: current.get(assetId)?.detailLoadingIds ?? new Set(),
       detailErrors: current.get(assetId)?.detailErrors ?? new Map(),
     }))
@@ -103,6 +124,7 @@ export function useGalleryImageGroups({
         asset: assetFromGroups(list.groups),
         loading: false,
         error: "",
+        histories: new Map(),
         detailLoadingIds: new Set(),
         detailErrors: new Map(),
       }))
@@ -115,76 +137,159 @@ export function useGalleryImageGroups({
         asset: current.get(assetId)?.asset ?? null,
         loading: false,
         error: safeMessage(groupError, "主图组读取失败"),
+        histories: current.get(assetId)?.histories ?? new Map(),
         detailLoadingIds: current.get(assetId)?.detailLoadingIds ?? new Set(),
         detailErrors: current.get(assetId)?.detailErrors ?? new Map(),
       }))
     }
   }, [activeProjectId, adapter, contextVersion, projectId, states])
 
-  const loadImageGroupDetail = React.useCallback(async (
+  const loadImageGroupHistory = React.useCallback(async (
     assetId: string,
     groupId: string,
+    offset = 0,
     force = false,
   ) => {
     if (!projectId || activeProjectId.current !== projectId) return
     const existing = states.get(assetId)
-    if (!force && (existing?.groups.some((group) => (
-      group.groupId === groupId && "historyVersions" in group
-    )) || existing?.detailLoadingIds.has(groupId))) return
+    const history = existing?.histories.get(groupId)
+    if (!force && (history?.loading || (offset === 0 && history?.generation))) return
+    const summary = existing?.groups.find((group) => group.groupId === groupId)
+    if (!summary) return
+    const summaryHistoryTotal = "historyVersionCount" in summary
+      ? summary.historyVersionCount
+      : summary.historyVersions.length
+    const expectedGeneration = offset > 0 ? history?.generation ?? null : null
+    if (offset > 0 && !expectedGeneration) return
     const requestProjectId = projectId
     const requestContext = contextVersion.current
-    const request = (detailRequests.current.get(groupId) ?? 0) + 1
-    detailRequests.current.set(groupId, request)
+    const request = (historyRequests.current.get(groupId) ?? 0) + 1
+    historyRequests.current.set(groupId, request)
     setStates((current) => {
       const state = current.get(assetId)
       if (!state) return current
-      const loading = new Set(state.detailLoadingIds).add(groupId)
-      const errors = new Map(state.detailErrors)
-      errors.delete(groupId)
-      return new Map(current).set(assetId, { ...state, detailLoadingIds: loading, detailErrors: errors })
+      const histories = new Map(state.histories).set(groupId, {
+        versions: offset ? state.histories.get(groupId)?.versions ?? [] : [],
+        total: state.histories.get(groupId)?.total ?? summaryHistoryTotal,
+        nextOffset: state.histories.get(groupId)?.nextOffset ?? null,
+        generation: state.histories.get(groupId)?.generation ?? null,
+        loading: true,
+        stale: false,
+        error: "",
+      })
+      return new Map(current).set(assetId, {
+        ...state,
+        histories,
+        detailLoadingIds: loadingIds(histories),
+        detailErrors: historyErrors(histories),
+      })
     })
     try {
-      const detail = await adapter.getImageGroup({ projectId, groupId })
-      if (detail.assetId !== assetId) throw new Error("图片组详情与造型不一致")
+      const page = await adapter.listImageGroupHistory({
+        projectId,
+        groupId,
+        limit: 24,
+        offset,
+        expectedGeneration,
+      })
+      if (page.purpose !== summary.purpose) throw new Error("图片组历史用途与造型不一致")
+      if (offset > 0 && page.versions.some((version) => (
+        history?.versions.some((existingVersion) => existingVersion.imageId === version.imageId)
+      ))) throw new Error("图片组历史分页返回了重复版本")
       if (requestContext !== contextVersion.current
         || activeProjectId.current !== requestProjectId
-        || detailRequests.current.get(groupId) !== request) return
+        || historyRequests.current.get(groupId) !== request) return
       setStates((current) => {
         const state = current.get(assetId)
-        if (!state) return current
+        const currentSummary = state?.groups.find((group) => group.groupId === groupId)
+        if (!state || !currentSummary) return current
+        const prior = offset ? state.histories.get(groupId)?.versions ?? [] : []
+        const merged = new Map(prior.map((version) => [version.imageId, version]))
+        // Keep the current version pinned to the group summary. If another writer changed
+        // current while this dialog was open, the old pinned current may now occur in the
+        // server's history page; do not render that same image twice or switch automatically.
+        for (const version of page.versions) {
+          if (version.imageId !== currentSummary.currentVersionId) {
+            merged.set(version.imageId, version)
+          }
+        }
+        const histories = new Map(state.histories).set(groupId, {
+          versions: [...merged.values()],
+          total: page.page.total,
+          nextOffset: page.page.nextOffset,
+          generation: page.generation,
+          loading: false,
+          stale: false,
+          error: "",
+        })
+        const detail: GalleryImageGroupDetail = {
+          ...currentSummary,
+          version: 3,
+          projectId: requestProjectId,
+          historyVersions: [...merged.values()],
+        }
         const groups = state.groups.map((group) => group.groupId === groupId ? detail : group)
-        const loading = new Set(state.detailLoadingIds)
-        loading.delete(groupId)
-        const errors = new Map(state.detailErrors)
-        errors.delete(groupId)
         return new Map(current).set(assetId, {
           ...state,
           groups,
           asset: assetFromGroups(groups),
-          detailLoadingIds: loading,
-          detailErrors: errors,
+          histories,
+          detailLoadingIds: loadingIds(histories),
+          detailErrors: historyErrors(histories),
         })
       })
     } catch (groupError) {
       if (requestContext !== contextVersion.current
         || activeProjectId.current !== requestProjectId
-        || detailRequests.current.get(groupId) !== request) return
+        || historyRequests.current.get(groupId) !== request) return
       setStates((current) => {
         const state = current.get(assetId)
         if (!state) return current
-        const loading = new Set(state.detailLoadingIds)
-        loading.delete(groupId)
+        const changed = (groupError as { code?: string })?.code === "GALLERY_IMAGE_GROUP_HISTORY_CHANGED"
+        const prior = state.histories.get(groupId)
+        const histories = new Map(state.histories).set(groupId, {
+          versions: prior?.versions ?? [],
+          total: prior?.total ?? summaryHistoryTotal,
+          nextOffset: changed ? null : prior?.nextOffset ?? null,
+          generation: prior?.generation ?? null,
+          loading: false,
+          stale: changed,
+          error: changed ? "" : safeMessage(groupError, "图片组历史读取失败"),
+        })
         return new Map(current).set(assetId, {
           ...state,
-          detailLoadingIds: loading,
-          detailErrors: new Map(state.detailErrors).set(
-            groupId,
-            safeMessage(groupError, "图片组历史读取失败"),
-          ),
+          histories,
+          detailLoadingIds: loadingIds(histories),
+          detailErrors: historyErrors(histories),
         })
       })
     }
   }, [activeProjectId, adapter, contextVersion, projectId, states])
 
-  return { imageGroupStates: states, loadImageGroup, loadImageGroupDetail }
+  const markImageGroupHistoriesStale = React.useCallback(() => {
+    for (const groupId of historyRequests.current.keys()) {
+      historyRequests.current.set(groupId, (historyRequests.current.get(groupId) ?? 0) + 1)
+    }
+    setStates((current) => new Map([...current].map(([assetId, state]) => {
+      const histories = new Map([...state.histories].map(([groupId, history]) => [groupId, {
+        ...history,
+        nextOffset: history.generation ? null : history.nextOffset,
+        loading: false,
+        stale: Boolean(history.generation),
+      }] as const))
+      return [assetId, {
+        ...state,
+        histories,
+        detailLoadingIds: loadingIds(histories),
+        detailErrors: historyErrors(histories),
+      }] as const
+    })))
+  }, [])
+
+  return {
+    imageGroupStates: states,
+    loadImageGroup,
+    loadImageGroupHistory,
+    markImageGroupHistoriesStale,
+  }
 }
