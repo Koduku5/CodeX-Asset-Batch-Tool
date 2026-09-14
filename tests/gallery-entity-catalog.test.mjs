@@ -23,6 +23,8 @@ import { createImageRevisionQueueItems, validateImageRevisionQueueItem } from '.
 import { getImageDerivationPreset, makeImageDerivationPresetSnapshot } from '../engine/scripts/lib/image-revision/derivation-presets.mjs';
 import { createProductionWorkbenchOperations } from '../src/server/production-workbench-operations.mjs';
 import { readProductionWorkbench } from '../src/server/production-workbench-service.mjs';
+import { transactionalCommitJson } from '../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
+import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 const revisedPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
@@ -79,6 +81,42 @@ test('ordinary internal project exposes confirmed entities and independent style
   assert.equal(styles[0].description, '已采用制作说明 1');
   assert.deepEqual((await createGalleryService(f.options).listStyles({ projectId: 'p' })).styles, styles);
 });
+
+for (const faultPoint of ['formal-assets', 'series-usage', 'legacy-usage']) {
+  test(`internal gallery identity stays on one transaction generation after ${faultPoint}`, async (t) => {
+    const f = await fixture(t);
+    const context = { id: 'p', projectRoot: await realpath(f.root) };
+    let reached;
+    const atFault = new Promise((resolve) => { reached = resolve; });
+    let release;
+    const resume = new Promise((resolve) => { release = resolve; });
+    let held = false;
+    const snapshot = readFormalStyleIdentity(context, [], { afterRead: async (point) => {
+      if (point !== faultPoint || held) return;
+      held = true; reached(); await resume;
+    } });
+    await atFault;
+    const nextAssets = f.assets.map((asset, index) => ({
+      ...asset, assetName: `${index < 2 ? '小明' : '小红'}（新代次${index + 1}）`,
+      productionNotes: `新代次制作说明 ${index + 1}`
+    }));
+    const nextUsage = { ...f.usage, assets: f.usage.assets.map((asset, index) => ({
+      ...asset, assetName: nextAssets[index].assetName
+    })) };
+    const cacheRoot = await realpath(join(f.root, 'cache/screenplay'));
+    const storage = screenplayStoragePaths(cacheRoot);
+    const commit = transactionalCommitJson(cacheRoot, `gallery_identity_${faultPoint.replace('-', '_')}`,
+      new Map([[storage.formalAssets, createCurrentFormalAssetsDocument(nextAssets)], [f.usagePath, nextUsage]]));
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+    const old = await snapshot;
+    await commit;
+    assert.equal(old.styles[0].description, '已采用制作说明 1');
+    const next = await readFormalStyleIdentity(context, []);
+    assert.equal(next.styles[0].description, '新代次制作说明 1');
+    assert.equal(next.styles[0].name, '新代次1');
+  });
+}
 
 test('external publication does not recover an abandoned internal identity seal', async (t) => {
   const f = await fixture(t);

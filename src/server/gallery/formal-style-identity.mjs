@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { lstat } from 'node:fs/promises';
-import { readImportedIdentity, readIdentityJson } from '../asset-identity-storage.mjs';
+import { readImportedIdentitySnapshot, readIdentityJson } from '../asset-identity-storage.mjs';
 import { resolveProjectScreenplayRoot } from '../project-storage/layout.mjs';
 import { screenplayStoragePaths } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { withRecoveredPipelineTransactionSnapshot } from '../../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
@@ -9,6 +9,7 @@ import { validateCurrentFormalAssetsDocument } from '../../../engine/scripts/lib
 import { normalizeStyle } from './style-contracts.mjs';
 import { fail } from './errors.mjs';
 import { readModernFormalIdentity } from './modern-formal-identity.mjs';
+import { IdentitySealStore } from '../screenplay-pipeline/identity-seal-store.mjs';
 
 const stableId = (prefix, ...parts) => `${prefix}-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`;
 const label = (name, subject) => {
@@ -20,39 +21,45 @@ const label = (name, subject) => {
 const invalid = () => fail('GALLERY_IDENTITY_INVALID', '已确认身份与当前正式资产不一致', { status: 409 });
 const text = (value) => typeof value === 'string' && value.trim() && value.length <= 1024 && !value.includes('\0');
 
-export const readFormalStyleIdentity = async (context, stored) => {
-  const importedSnapshot = await readImportedIdentity({ projectRoot: context.projectRoot, projectId: context.id });
-  const imported = importedSnapshot?.value;
-  if (imported) {
-    const rows = imported.rows.filter((row) => row.status === 'confirmed');
-    const active = new Set(rows.map((row) => row.galleryStyleId));
-    return { imported: true, currentIds: new Set(imported.rows.map((row) => row.assetId)),
-      styles: imported.styles.filter((style) => active.has(style.galleryStyleId)).map((style) => ({ ...style,
-        description: importedSnapshot.formalAssets.find((asset) => asset.assetId === rows.find((row) => row.galleryStyleId === style.galleryStyleId)?.assetId)?.productionNotes ?? '' })),
-      bindings: new Map(rows.map((row) => [row.galleryStyleId, { assetId: row.assetId, assetType: row.assetType }])),
-      entities: new Map(imported.entities.map((entity) => [entity.entityId, {
-        entityId: entity.entityId, name: entity.subjectName, defaultStyleId: entity.defaultStyleId,
-        defaultReason: entity.defaultReason ?? '来源尚未确认基础形态'
-      }])) };
-  }
+export const readFormalStyleIdentity = async (context, stored, { afterRead = async () => {} } = {}) => {
   const cacheRoot = await resolveProjectScreenplayRoot(context.projectRoot);
   try { await lstat(cacheRoot); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-  // External publication supersedes abandoned internal analysis, including an
-  // unfinished seal. Check that authority before attempting internal recovery.
-  const external = await withRecoveredPipelineTransactionSnapshot(cacheRoot, async () =>
-    (await readIdentityJson(context.projectRoot, screenplayStoragePaths(cacheRoot).externalAssetRegistration)).exists);
-  if (external) return null;
-  const modern = await readModernFormalIdentity(context, cacheRoot);
-  return withRecoveredPipelineTransactionSnapshot(cacheRoot, async () => {
+  const sealStore = new IdentitySealStore(context.projectRoot);
+  return sealStore.withReadSnapshot(({ readCurrent: readSeal }) => withRecoveredPipelineTransactionSnapshot(cacheRoot, async () => {
     const storage = screenplayStoragePaths(cacheRoot);
+    const importedSnapshot = await readImportedIdentitySnapshot({
+      projectRoot: context.projectRoot, projectId: context.id, cacheRoot, storage, afterRead
+    });
+    const imported = importedSnapshot?.value;
+    if (imported) {
+      const rows = imported.rows.filter((row) => row.status === 'confirmed');
+      const active = new Set(rows.map((row) => row.galleryStyleId));
+      return { imported: true, currentIds: new Set(imported.rows.map((row) => row.assetId)),
+        styles: imported.styles.filter((style) => active.has(style.galleryStyleId)).map((style) => ({ ...style,
+          description: importedSnapshot.formalAssets.find((asset) => asset.assetId === rows.find((row) => row.galleryStyleId === style.galleryStyleId)?.assetId)?.productionNotes ?? '' })),
+        bindings: new Map(rows.map((row) => [row.galleryStyleId, { assetId: row.assetId, assetType: row.assetType }])),
+        entities: new Map(imported.entities.map((entity) => [entity.entityId, {
+          entityId: entity.entityId, name: entity.subjectName, defaultStyleId: entity.defaultStyleId,
+          defaultReason: entity.defaultReason ?? '来源尚未确认基础形态'
+        }])) };
+    }
+    const external = await readIdentityJson(context.projectRoot, storage.externalAssetRegistration);
+    await afterRead('external-registration');
+    // External publication supersedes abandoned internal analysis, including
+    // an unfinished seal.
+    if (external.exists) return null;
+    const modern = await readModernFormalIdentity(context, cacheRoot, { afterRead, readSeal });
     const formal = (await readIdentityJson(context.projectRoot, storage.formalAssets)).value;
+    await afterRead('formal-assets');
     if (!formal) return null;
     validateCurrentFormalAssetsDocument(formal);
-    // A successful external import owns its identity. Never replace it with
-    // evidence left by an earlier internal analysis.
-    if ((await readIdentityJson(context.projectRoot, storage.externalAssetRegistration)).exists) return null;
     const series = (await readIdentityJson(context.projectRoot, join(cacheRoot, 'series-usage.json'))).value;
-    const usage = modern ?? series ?? (await readIdentityJson(context.projectRoot, join(cacheRoot, 'asset-identity-usage.json'))).value;
+    await afterRead('series-usage');
+    let usage = modern ?? series;
+    if (!usage) {
+      usage = (await readIdentityJson(context.projectRoot, join(cacheRoot, 'asset-identity-usage.json'))).value;
+      await afterRead('legacy-usage');
+    }
     if (!usage) return null;
     if (usage.version !== 1 || !Array.isArray(usage.assets)) invalid();
     const current = new Map(formal.assets.map((asset) => [asset.assetId, asset]));
@@ -98,5 +105,5 @@ export const readFormalStyleIdentity = async (context, stored) => {
       else if (candidates.size > 1) entity.defaultReason = '来源标记了多个基础形态';
     }
     return { imported: false, styles: [...styles.values()], bindings, entities, currentIds: new Set(current.keys()) };
-  });
+  }));
 };

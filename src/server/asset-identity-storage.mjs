@@ -19,20 +19,26 @@ export const readIdentityJson = async (projectRoot, target) => {
   catch { throw identityError('ASSET_IDENTITY_INVALID', '身份相关文件无法读取'); }
 };
 
+export const readImportedIdentitySnapshot = async ({
+  projectRoot, projectId, cacheRoot, storage = screenplayStoragePaths(cacheRoot), afterRead = async () => {}
+}) => {
+  const identity = await readIdentityJson(projectRoot, storage.externalAssetIdentity);
+  await afterRead('external-identity');
+  if (!identity.exists) return null;
+  const formal = await readIdentityJson(projectRoot, storage.formalAssets);
+  await afterRead('formal-assets');
+  const registration = await readIdentityJson(projectRoot, storage.externalAssetRegistration);
+  await afterRead('external-registration');
+  validateIdentityLedger(identity.value, { projectId, formal: formal.value, registration: registration.value });
+  return { ...identity, formalAssets: formal.value.assets, cacheRoot, target: storage.externalAssetIdentity };
+};
+
 export const readImportedIdentity = async ({ projectRoot, projectId }) => {
   const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
   try { await lstat(cacheRoot); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-  return withRecoveredPipelineTransactionSnapshot(cacheRoot, async () => {
-    const storage = screenplayStoragePaths(cacheRoot);
-    const identity = await readIdentityJson(projectRoot, storage.externalAssetIdentity);
-    if (!identity.exists) return null;
-    const [formal, registration] = await Promise.all([
-      readIdentityJson(projectRoot, storage.formalAssets),
-      readIdentityJson(projectRoot, storage.externalAssetRegistration)
-    ]);
-    validateIdentityLedger(identity.value, { projectId, formal: formal.value, registration: registration.value });
-    return { ...identity, formalAssets: formal.value.assets, cacheRoot, target: storage.externalAssetIdentity };
-  });
+  return withRecoveredPipelineTransactionSnapshot(cacheRoot, () => readImportedIdentitySnapshot({
+    projectRoot, projectId, cacheRoot
+  }));
 };
 
 export const createAssetIdentityOperations = ({ resolveRoot }) => {

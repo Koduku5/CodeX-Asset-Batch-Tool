@@ -12,6 +12,7 @@ import { createExternalAssetRegistrationService } from '../src/server/external-a
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
 import { screenplayStoragePaths } from '../engine/scripts/lib/project-storage-layout.mjs';
 import { transactionalCommitJson } from '../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
+import { readFormalStyleIdentity } from '../src/server/gallery/formal-style-identity.mjs';
 import { createGalleryService } from '../src/server/gallery-service.mjs';
 import { handleAssetIdentityApiRoute } from '../src/server/routes/api/asset-identity-api-route.mjs';
 import { buildCurrentFormalWorkbook } from '../engine/scripts/lib/workbook/current-formal-workbook.mjs';
@@ -298,6 +299,34 @@ test('a process interrupted during replacement is recovered before reading the i
     assert.deepEqual(await Promise.all(paths.map((path) => readFile(path, 'utf8'))), bytes);
   }
 });
+
+for (const faultPoint of ['external-identity', 'formal-assets', 'external-registration']) {
+  test(`gallery imported identity stays on one transaction generation after ${faultPoint}`, async (t) => {
+    const f = await fixture(t); await f.upload();
+    const context = { id: 'p', projectRoot: await realpath(f.root) };
+    let reached;
+    const atFault = new Promise((resolve) => { reached = resolve; });
+    let release;
+    const resume = new Promise((resolve) => { release = resolve; });
+    let held = false;
+    const snapshot = readFormalStyleIdentity(context, [], { afterRead: async (point) => {
+      if (point !== faultPoint || held) return;
+      held = true; reached(); await resume;
+    } });
+    await atFault;
+    f.replace(); f.matrices.sheets[0].rows[1][3] = `new generation after ${faultPoint}`;
+    const replacement = createExternalAssetRegistrationService({ ...f.options,
+      transactionalCommit: (...args) => transactionalCommitJson(...args) });
+    const upload = f.upload(replacement);
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+    const old = await snapshot;
+    await upload;
+    assert.equal(old.styles[0].description, '青色长衫');
+    assert.equal((await readFormalStyleIdentity(context, [])).styles[0].description,
+      `new generation after ${faultPoint}`);
+  });
+}
 
 test('workbench identity routes expose actual groups, coordinate selection and reject stale or foreign choices', async (t) => {
   const f = await fixture(t); await f.upload();

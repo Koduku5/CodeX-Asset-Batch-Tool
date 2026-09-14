@@ -339,17 +339,31 @@ export class IdentitySealStore {
     await this.#ensureStorage();
     return withIdentitySealPublication(this.lockPath, async () => {
       await recoverPendingTransaction(this.cacheRoot);
-      const reference = await this.#readReference();
-      if (reference === null) {
-        if (await this.#readPrecommit() !== null) {
-          fail('IDENTITY_SEAL_RECOVERY_REQUIRED', '正式身份 seal 已 precommit，必须先恢复原 operation');
-        }
-        return null;
-      }
-      const revision = await this.#readRevision(reference.sealId, reference);
-      if (revision === null) fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 CURRENT revision 缺失');
-      await this.#assertCommittedState(revision);
-      return revision;
+      return this.#readCurrentSnapshot();
     });
+  }
+
+  async #readCurrentSnapshot() {
+    const reference = await this.#readReference();
+    if (reference === null) {
+      if (await this.#readPrecommit() !== null) {
+        fail('IDENTITY_SEAL_RECOVERY_REQUIRED', '正式身份 seal 已 precommit，必须先恢复原 operation');
+      }
+      return null;
+    }
+    const revision = await this.#readRevision(reference.sealId, reference);
+    if (revision === null) fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 CURRENT revision 缺失');
+    await this.#assertCommittedState(revision);
+    return revision;
+  }
+
+  // Keep the seal lock before the pipeline transaction guard, matching seal()
+  // and avoiding a lock-order inversion while a caller captures related files.
+  async withReadSnapshot(operation) {
+    if (typeof operation !== 'function') throw new TypeError('seal snapshot operation must be a function');
+    await this.#ensureStorage();
+    return withIdentitySealPublication(this.lockPath, () => operation({
+      readCurrent: () => this.#readCurrentSnapshot()
+    }));
   }
 }

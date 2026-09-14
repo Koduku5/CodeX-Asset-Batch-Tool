@@ -43,10 +43,9 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, withCachedIn
     const projectedKeys = new Set(projected.map((style) => style.legacyAssetKey));
     const retained = stored.filter((style) => !projectedIds.has(style.galleryStyleId) && !projectedKeys.has(style.legacyAssetKey));
     const adapted = adaptLegacyStyles(context, [...retained, ...projected]);
-    if (!isDeepStrictEqual(adapted.styles.filter((style) => !context.importedStyleIds.has(style.galleryStyleId)), stored)) {
-      await save(context, adapted.styles);
-    }
-    return adapted;
+    return { ...adapted, compatibilityWriteRequired: !isDeepStrictEqual(
+      adapted.styles.filter((style) => !context.importedStyleIds.has(style.galleryStyleId)), stored
+    ) };
   };
   const listStyles = async ({ projectId } = {}) => withCachedIndex(projectId, async (snapshot) => {
     const context = { ...snapshot };
@@ -69,6 +68,12 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, withCachedIn
     if (!style) fail('GALLERY_STYLE_NOT_FOUND', '图库造型不存在', { status: 404 });
     return style;
   };
+  const migrateStyleCatalog = async ({ projectId } = {}) => withReconciledIndex(projectId, async (snapshot) => {
+    const context = { ...snapshot };
+    const adapted = await read(context);
+    if (adapted.compatibilityWriteRequired) await save(context, adapted.styles);
+    return { version: 1, projectId: context.id, changed: adapted.compatibilityWriteRequired };
+  });
   const register = async ({ projectId, style } = {}, shared = false) => withReconciledIndex(projectId, async (snapshot) => {
     const context = { ...snapshot };
     const { styles, receiptsByKey } = await read(context);
@@ -121,6 +126,6 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, withCachedIn
       firstFormalBinding: source.firstFormalBinding, sourceReference: source.sourceReference });
     if (!isDeepStrictEqual(style, updated)) await save(context, styles.map((item) => item === style ? updated : item));
   });
-  return { listStyles, getStyle, attachSharedSource, registerStyle: (input) => register(input),
+  return { listStyles, getStyle, migrateStyleCatalog, attachSharedSource, registerStyle: (input) => register(input),
     registerSharedStyle: (input) => register(input, true) };
 };

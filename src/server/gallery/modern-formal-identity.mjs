@@ -5,7 +5,6 @@ import { IdentitySealStore } from '../screenplay-pipeline/identity-seal-store.mj
 import { IdentityReviewDraftStore } from '../screenplay-pipeline/identity-review-store.mjs';
 import { readScreenplayPipelineState } from '../screenplay-pipeline/state-store.mjs';
 import { readEpisodeCandidateResults } from '../screenplay-pipeline/episode-candidate-store.mjs';
-import { screenplayPipelinePaths } from '../screenplay-pipeline/contracts.mjs';
 import { fail } from './errors.mjs';
 
 const stableStyleId = (...parts) => `style-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`;
@@ -26,19 +25,25 @@ export const reviewedFormalReference = (identity, frozenSnapshot) => {
 
 // Modern reviewed seals are authoritative without the legacy engine's usage
 // export. Project their stable identities; public numbering is only a binding.
-export async function readModernFormalIdentity(context, cacheRoot) {
-  const paths = screenplayPipelinePaths(context.projectRoot);
-  if (!(await readIdentityJson(context.projectRoot, paths.identitySealCurrent)).exists) return null;
-  const seal = await new IdentitySealStore(context.projectRoot).readCurrent();
+export async function readModernFormalIdentity(context, cacheRoot, {
+  afterRead = async () => {}, readSeal = () => new IdentitySealStore(context.projectRoot).readCurrent()
+} = {}) {
+  const seal = await readSeal();
+  await afterRead('identity-seal');
   if (!seal) return null;
-  const draft = await new IdentityReviewDraftStore(context.projectRoot).readRevision(seal.sourceDraft);
+  const draft = await new IdentityReviewDraftStore(context.projectRoot).readRevisionSnapshot(seal.sourceDraft);
+  await afterRead('identity-review');
   const { document } = await readScreenplayPipelineState(context.projectRoot, context.id);
+  await afterRead('screenplay-state');
   const candidates = (await readEpisodeCandidateResults(context.projectRoot, document)).flatMap((result) => result.candidates);
+  await afterRead('episode-candidates');
   const byCandidate = new Map(candidates.map((candidate) => [candidate.candidateId, candidate]));
   const matchingRoot = join(cacheRoot, 'asset-matching');
   const read = async (name) => (await readIdentityJson(context.projectRoot, join(matchingRoot, name))).value;
   const frozen = await read('series-review-snapshot.json') ?? await read('series-snapshot.json');
+  await afterRead('series-review');
   const seasonUsage = await read('season-usage.json');
+  await afterRead('season-usage');
   return { version: 1, settings: frozen?.settings, assets: seal.assets.map((asset) => {
     const reviewed = draft.assets.find((item) => item.draftAssetId === asset.draftAssetId);
     const identity = reviewed?.identity;

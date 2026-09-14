@@ -142,6 +142,22 @@ test('legacy formal versions and external families expose stable identities thro
   assert.deepEqual(await readFile(join(f.root, `.ka/state/gallery/receipts/${revisionId}.json`)), bytes);
 });
 
+test('ordinary style reads adapt legacy receipts without writing the compatibility catalog', async (t) => {
+  const f = await fixture(t);
+  await registerImage(f, { seed: 'pure-read' });
+  const target = join(f.root, '.ka/state/gallery/styles.json');
+  await assert.rejects(readFile(target), { code: 'ENOENT' });
+  assert.equal((await f.gallery.listStyles({ projectId: 'p' })).styles.length, 1);
+  await assert.rejects(readFile(target), { code: 'ENOENT' });
+  assert.deepEqual(await f.gallery.migrateStyleCatalog({ projectId: 'p' }), {
+    version: 1, projectId: 'p', changed: true
+  });
+  assert.equal(JSON.parse(await readFile(target, 'utf8')).styles.length, 1);
+  assert.deepEqual(await f.gallery.migrateStyleCatalog({ projectId: 'p' }), {
+    version: 1, projectId: 'p', changed: false
+  });
+});
+
 test('cross-style reference snapshots stay separate from legacy turnaround and repair version parents', async (t) => {
   const f = await fixture(t);
   const primaryId = await registerImage(f, { seed: 'reference' });

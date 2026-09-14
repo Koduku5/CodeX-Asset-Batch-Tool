@@ -385,4 +385,16 @@ export class IdentityReviewDraftStore {
       return revision;
     });
   }
+
+  // Sealed identities reference immutable review revisions. Gallery snapshot
+  // reads need that exact revision and must not run review-journal recovery.
+  async readRevisionSnapshot(reference) {
+    const validated = validateReference(reference);
+    await this.#ensureStorage();
+    return withIdentityReviewPublication(this.lockPath, async () => {
+      const revision = await this.#readRevision(validated.revisionId, validated);
+      if (revision === null) fail('IDENTITY_REVIEW_REVISION_NOT_FOUND', '审核 draft revision 不存在');
+      return revision;
+    });
+  }
 }
