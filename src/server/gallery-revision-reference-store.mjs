@@ -1,4 +1,3 @@
-import { spawn as nodeSpawn } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import {
   copyFile,
@@ -21,18 +20,13 @@ import {
 } from '../../engine/scripts/lib/image-revision/paths.mjs';
 import { readProjectRootIdentity } from '../../engine/scripts/lib/image-revision/file-contracts.mjs';
 import {
-  canonicalSoftwareScriptsRoot,
-  resolveSoftwareScriptFile
+  canonicalSoftwareScriptsRoot
 } from './software-runtime-layout.mjs';
 import { MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_IMAGE_PIXELS } from './reference-image-store.mjs';
+import { runGalleryImageNormalizer } from './gallery-image-normalizer.mjs';
 
 const IMAGE_ID = /^img-([a-f0-9]{64})$/u;
 const EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.bmp', '.webp']);
-const SAFE_ENV_KEYS = new Set([
-  'ALLUSERSPROFILE', 'APPDATA', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
-  'OS', 'PATH', 'PATHEXT', 'PROGRAMDATA', 'SYSTEMDRIVE', 'SYSTEMROOT', 'TEMP', 'TMP',
-  'USERPROFILE', 'WINDIR'
-]);
 
 export class GalleryRevisionReferenceStoreError extends Error {
   constructor(code, message, { status = 400, cause = null } = {}) {
@@ -71,42 +65,13 @@ const rootFromResolution = async (resolution) => {
   }
 };
 
-const safeEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key, value]) => (
-  SAFE_ENV_KEYS.has(key.toUpperCase()) && typeof value === 'string'
-)));
-
-const runNormalizer = async ({ source, destination, projectRoot, scriptsRoot, spawnImpl }) => {
-  const powershellRunner = await resolveSoftwareScriptFile(scriptsRoot, ['commands', 'python.ps1']);
-  const normalizer = await resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'normalize_reference_image.py']);
-  await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawnImpl('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', powershellRunner,
-      normalizer, source, destination, String(MAX_REFERENCE_IMAGE_BYTES), String(MAX_REFERENCE_IMAGE_PIXELS)
-    ], {
-      cwd: projectRoot,
-      env: safeEnvironment(),
-      shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'ignore', 'pipe']
-    });
-    let stderr = '';
-    child.stderr?.setEncoding?.('utf8');
-    child.stderr?.on('data', (chunk) => { stderr = `${stderr}${String(chunk)}`.slice(-2048); });
-    child.once('error', (error) => rejectPromise(new GalleryRevisionReferenceStoreError(
-      'REVISION_REFERENCE_TOOL_FAILED',
-      '图库返修参考图处理工具无法启动',
-      { status: 503, cause: error }
-    )));
-    child.once('close', (code) => {
-      if (code === 0) resolvePromise();
-      else rejectPromise(new GalleryRevisionReferenceStoreError(
-        'INVALID_REVISION_REFERENCE_IMAGE',
-        stderr.trim() ? '图库返修参考图格式、尺寸或像素无效' : '图库返修参考图无法规范化',
-        { status: 422 }
-      ));
-    });
-  });
-};
+const normalizerError = (kind, detail, cause) => kind === 'invalid'
+  ? new GalleryRevisionReferenceStoreError('INVALID_REVISION_REFERENCE_IMAGE', detail ? '图库返修参考图格式、尺寸或像素无效' : '图库返修参考图无法规范化', { status: 422 })
+  : new GalleryRevisionReferenceStoreError(
+    kind === 'start' ? 'REVISION_REFERENCE_TOOL_FAILED' : 'REVISION_REFERENCE_TOOL_TIMEOUT',
+    kind === 'start' ? '图库返修参考图处理工具无法启动' : '图库返修参考图处理超时',
+    { status: 503, cause }
+  );
 
 const writeUpload = async (stream, target) => {
   if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
@@ -164,7 +129,8 @@ export function createGalleryRevisionReferenceStore({
   materializeProjectRuntime,
   migrateProjectLayout = null,
   normalizeImage = null,
-  spawnImpl = nodeSpawn,
+  runImageNormalizer = runGalleryImageNormalizer,
+  normalizerOptions = {},
   now = () => new Date()
 } = {}) {
   if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
@@ -223,12 +189,14 @@ export function createGalleryRevisionReferenceStore({
       if (normalizeImage) {
         await normalizeImage({ source: uploadPath, destination: normalizedPath, projectRoot: context.projectRoot });
       } else {
-        await runNormalizer({
+        await runImageNormalizer({
           source: uploadPath,
           destination: normalizedPath,
-          projectRoot: context.projectRoot,
           scriptsRoot: context.scriptsRoot,
-          spawnImpl
+          maxBytes: MAX_REFERENCE_IMAGE_BYTES,
+          maxPixels: MAX_REFERENCE_IMAGE_PIXELS,
+          createError: normalizerError,
+          ...normalizerOptions
         });
       }
       const snapshot = await readValidatedPngInfo(normalizedPath);

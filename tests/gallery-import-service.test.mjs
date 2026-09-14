@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -55,9 +55,9 @@ const sealApprovedAssets = async (root) => {
       revisionId: '00000000-0000-4000-8000-000000000001',
       draftHash: 'a'.repeat(64)
     },
-    sourcePartition: {
-      revisionId: '00000000-0000-4000-8000-000000000002',
-      partitionHash: 'b'.repeat(64)
+    sourceDirectory: {
+      sourceFingerprint: 'b'.repeat(64),
+      directoryHash: 'd'.repeat(64)
     },
     operationId: 'gallery-approved-assets',
     planHash: 'c'.repeat(64),
@@ -119,6 +119,67 @@ const fixture = async (context, { withFormalAssets = false, galleryAssets = [] }
   });
   return { root, service, calls, admissions };
 };
+
+test('gallery import delegates normalization to the shared hardened runner', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-gallery-import-runner-'));
+  const scriptsRoot = await mkdtemp(join(tmpdir(), 'ka-gallery-import-scripts-'));
+  context.after(() => Promise.all([
+    rm(root, { recursive: true, force: true }),
+    rm(scriptsRoot, { recursive: true, force: true })
+  ]));
+  await mkdir(join(root, 'cache', 'screenplay'), { recursive: true });
+  const invocations = [];
+  const service = createGalleryImportService({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => ({ scriptsRoot }),
+    galleryService: {
+      list: async () => ({ version: 1, projectId: 'project-a', assets: [] }),
+      importExternalImage: async () => ({ version: 1 }),
+      bindExternalAsset: async () => ({ version: 1 }),
+      unbindExternalAsset: async () => ({ version: 1 })
+    },
+    runImageNormalizer: async (input) => {
+      invocations.push(input);
+      await copyFile(input.source, input.destination);
+    }
+  });
+
+  await service.importImage({
+    projectId: 'project-a', filename: 'external.png', importId: IMPORT_ID,
+    mode: 'external', stream: Readable.from([PNG])
+  });
+  assert.equal(invocations.length, 1);
+  assert.equal(invocations[0].scriptsRoot, await realpath(scriptsRoot));
+  assert.equal(typeof invocations[0].createError, 'function');
+  assert.equal(invocations[0].maxBytes > PNG.length, true);
+});
+
+test('gallery import removes staging files after a normalization timeout', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-gallery-import-timeout-'));
+  const scriptsRoot = await mkdtemp(join(tmpdir(), 'ka-gallery-import-timeout-scripts-'));
+  context.after(() => Promise.all([
+    rm(root, { recursive: true, force: true }),
+    rm(scriptsRoot, { recursive: true, force: true })
+  ]));
+  await mkdir(join(root, 'cache', 'screenplay'), { recursive: true });
+  const service = createGalleryImportService({
+    resolveProjectRoot: async () => root,
+    materializeProjectRuntime: async () => ({ scriptsRoot }),
+    galleryService: {
+      list: async () => ({ version: 1, projectId: 'project-a', assets: [] }),
+      importExternalImage: async () => assert.fail('timed-out normalization must not publish'),
+      bindExternalAsset: async () => ({}),
+      unbindExternalAsset: async () => ({})
+    },
+    runImageNormalizer: async ({ createError }) => { throw createError('timeout'); }
+  });
+
+  await assert.rejects(service.importImage({
+    projectId: 'project-a', filename: 'external.png', importId: IMPORT_ID,
+    mode: 'external', stream: Readable.from([PNG])
+  }), (error) => error.code === 'GALLERY_IMPORT_TOOL_TIMEOUT');
+  assert.deepEqual(await readdir(join(root, '.ka', 'state', 'gallery', 'import-staging')), []);
+});
 
 test('a project without an asset table imports an isolated external asset through one short mutation admission', async (context) => {
   const { service, calls, admissions } = await fixture(context);

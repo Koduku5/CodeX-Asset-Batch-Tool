@@ -31,6 +31,22 @@ class NormalizeReferenceImageTests(unittest.TestCase):
             with Image.open(destination) as normalized:
                 self.assertEqual(max(normalized.size), NORMALIZER.VIEWER_MAX_EDGE)
 
+    def test_invalid_image_is_rejected_without_publishing_a_destination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "broken.png"
+            destination = Path(directory) / "normalized.png"
+            source.write_bytes(b"not an image")
+
+            with self.assertRaises(NORMALIZER.NormalizationError):
+                NORMALIZER.normalize_reference_image(
+                    source,
+                    destination,
+                    NORMALIZER.HARD_MAX_BYTES,
+                    NORMALIZER.HARD_MAX_PIXELS,
+                )
+
+            self.assertFalse(destination.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

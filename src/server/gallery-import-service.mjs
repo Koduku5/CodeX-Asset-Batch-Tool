@@ -1,4 +1,3 @@
-import { spawn as nodeSpawn } from 'node:child_process';
 import { mkdir, open, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -7,9 +6,9 @@ import {
   readValidatedPngInfo
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_IMAGE_PIXELS } from './reference-image-store.mjs';
+import { runGalleryImageNormalizer } from './gallery-image-normalizer.mjs';
 import {
-  canonicalSoftwareScriptsRoot,
-  resolveSoftwareScriptFile
+  canonicalSoftwareScriptsRoot
 } from './software-runtime-layout.mjs';
 import { GALLERY_RELATIVE_ROOT, PROJECT_ID_PATTERN } from './gallery/constants.mjs';
 import { fail, GalleryServiceError } from './gallery/errors.mjs';
@@ -21,16 +20,6 @@ import {
 } from './gallery-import-target-service.mjs';
 
 const IMPORT_ID = /^[a-f0-9]{32}$/u;
-const SAFE_ENV_KEYS = new Set([
-  'ALLUSERSPROFILE', 'APPDATA', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
-  'OS', 'PATH', 'PATHEXT', 'PROGRAMDATA', 'SYSTEMDRIVE', 'SYSTEMROOT', 'TEMP', 'TMP',
-  'USERPROFILE', 'WINDIR'
-]);
-
-const safeEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key, value]) => (
-  SAFE_ENV_KEYS.has(key.toUpperCase()) && typeof value === 'string'
-)));
-
 const assertProjectId = (value) => {
   if (typeof value !== 'string' || !PROJECT_ID_PATTERN.test(value)) {
     fail('INVALID_PROJECT_ID', '项目编号格式无效');
@@ -72,38 +61,13 @@ const writeUpload = async (stream, target) => {
   }
 };
 
-const runNormalizer = async ({ source, destination, projectRoot, scriptsRoot, spawnImpl }) => {
-  const powershellRunner = await resolveSoftwareScriptFile(scriptsRoot, ['commands', 'python.ps1']);
-  const normalizer = await resolveSoftwareScriptFile(scriptsRoot, ['pipeline', 'normalize_reference_image.py']);
-  await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawnImpl('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', powershellRunner,
-      normalizer, source, destination, String(MAX_REFERENCE_IMAGE_BYTES), String(MAX_REFERENCE_IMAGE_PIXELS)
-    ], {
-      cwd: projectRoot,
-      env: safeEnvironment(),
-      shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'ignore', 'pipe']
-    });
-    let stderr = '';
-    child.stderr?.setEncoding?.('utf8');
-    child.stderr?.on('data', (chunk) => { stderr = `${stderr}${String(chunk)}`.slice(-2048); });
-    child.once('error', (error) => rejectPromise(new GalleryServiceError(
-      'GALLERY_IMPORT_TOOL_FAILED',
-      '图库导入图片处理工具无法启动',
-      { status: 503, cause: error }
-    )));
-    child.once('close', (code) => {
-      if (code === 0) resolvePromise();
-      else rejectPromise(new GalleryServiceError(
-        'INVALID_GALLERY_IMPORT_IMAGE',
-        stderr.trim() ? '导入图片格式、尺寸或像素无效' : '导入图片无法规范化',
-        { status: 422 }
-      ));
-    });
-  });
-};
+const normalizerError = (kind, detail, cause) => kind === 'invalid'
+  ? new GalleryServiceError('INVALID_GALLERY_IMPORT_IMAGE', detail ? '导入图片格式、尺寸或像素无效' : '导入图片无法规范化', { status: 422 })
+  : new GalleryServiceError(
+    kind === 'start' ? 'GALLERY_IMPORT_TOOL_FAILED' : 'GALLERY_IMPORT_TOOL_TIMEOUT',
+    kind === 'start' ? '图库导入图片处理工具无法启动' : '图库导入图片处理超时',
+    { status: 503, cause }
+  );
 
 export function createGalleryImportService({
   resolveProjectRoot,
@@ -111,7 +75,8 @@ export function createGalleryImportService({
   galleryService,
   withGalleryMutationAdmission = async (_projectId, operation) => operation(),
   normalizeImage = null,
-  spawnImpl = nodeSpawn
+  runImageNormalizer = runGalleryImageNormalizer,
+  normalizerOptions = {}
 } = {}) {
   if (typeof resolveProjectRoot !== 'function'
     || typeof materializeProjectRuntime !== 'function'
@@ -208,12 +173,14 @@ export function createGalleryImportService({
           projectRoot: context.projectRoot
         });
       } else {
-        await runNormalizer({
+        await runImageNormalizer({
           source: uploadPath,
           destination: normalizedPath,
-          projectRoot: context.projectRoot,
           scriptsRoot,
-          spawnImpl
+          maxBytes: MAX_REFERENCE_IMAGE_BYTES,
+          maxPixels: MAX_REFERENCE_IMAGE_PIXELS,
+          createError: normalizerError,
+          ...normalizerOptions
         });
       }
       const snapshot = await readValidatedPngInfo(normalizedPath);
