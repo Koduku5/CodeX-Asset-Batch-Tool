@@ -83,11 +83,14 @@ export const buildGalleryStyleCatalog = async (snapshot) => {
   return { context, styles };
 };
 
-export const createGalleryStyleOperations = ({ withReconciledIndex, withCachedIndex, assertRootIdentityUnchanged, clock }) => {
+export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootIdentityUnchanged, clock }) => {
   const save = (context, styles) => writeJsonAtomic(context.projectRoot, catalogPath(context.projectRoot), {
     version: 1, styles: styles.filter((style) => !context.importedStyleIds?.has(style.galleryStyleId))
   }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
-  const listStyles = async ({ projectId } = {}) => withCachedIndex(projectId, async (snapshot) => {
+  // Style reads also depend on the legacy series reference ledger. Revalidate
+  // the stored index snapshot so an externally-written transition cannot leave
+  // a discontinued temporary image exposed as the current deliverable.
+  const listStyles = async ({ projectId } = {}) => withReconciledIndex(projectId, async (snapshot) => {
     const catalog = await buildGalleryStyleCatalog(snapshot);
     return { version: 1, projectId: catalog.context.id, styles: catalog.styles };
   });
