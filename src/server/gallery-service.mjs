@@ -69,6 +69,7 @@ export function createGalleryService({
   const onBrowseTrace = dependencies.onBrowseTrace ?? (async () => {});
   const onProjectionInvalidationFailure = dependencies.onProjectionInvalidationFailure
     ?? (async () => {});
+  const projectionMaintenanceFault = dependencies.projectionMaintenanceFault ?? (async () => {});
   if (typeof loadReceiptsImpl !== 'function'
     || typeof buildAndStoreIndexImpl !== 'function'
     || typeof scanHistoricalImagesImpl !== 'function'
@@ -79,7 +80,8 @@ export function createGalleryService({
     || typeof lifecycleFault !== 'function'
     || typeof registrationFault !== 'function'
     || typeof onBrowseTrace !== 'function'
-    || typeof onProjectionInvalidationFailure !== 'function') {
+    || typeof onProjectionInvalidationFailure !== 'function'
+    || typeof projectionMaintenanceFault !== 'function') {
     throw new TypeError('gallery dependencies must be functions');
   }
   const serialize = makeGallerySerializer();
@@ -453,25 +455,33 @@ export function createGalleryService({
     assertRootIdentityUnchanged,
     clock
   });
+  let projectionInvalidation = null;
   const browseOperations = createGalleryBrowseOperations({
     resolveProjectRoot,
     withReconciledIndex,
     withProjectionIndex,
     assertRootIdentityUnchanged,
     clock,
-    onTrace: onBrowseTrace
+    onTrace: onBrowseTrace,
+    getMaintenanceStatus: (projectId) => projectionInvalidation?.peekStatus(projectId) ?? null
   });
-  const projectionInvalidation = createGalleryProjectionInvalidationOwner({
-    refreshBrowseProjection: browseOperations.refreshBrowseProjection,
-    onFailure: onProjectionInvalidationFailure
+  projectionInvalidation = createGalleryProjectionInvalidationOwner({
+    resolveContext: prepare,
+    calibrateAndPublish: browseOperations.calibrateAndPublishBrowseProjection,
+    refreshProjection: browseOperations.refreshBrowseProjection,
+    clock,
+    onFailure: onProjectionInvalidationFailure,
+    fault: projectionMaintenanceFault
   });
-  const committedMutation = (operation, projectionInput) => (input = {}) => projectionInvalidation.commit({
+  const committedMutation = (operation, projectionInput, intentInput) => (input = {}) => projectionInvalidation.commit({
     projectId: input.projectId,
     operation: () => operation(input),
-    ...(projectionInput ? { projectionInput: (result) => projectionInput(result, input) } : {})
+    ...(projectionInput ? { projectionInput: (result) => projectionInput(result, input) } : {}),
+    ...(intentInput ? { intentInput: () => intentInput(input) } : {})
   });
   const {
     refreshBrowseProjection: _refreshBrowseProjection,
+    calibrateAndPublishBrowseProjection: _calibrateAndPublishBrowseProjection,
     ...publicBrowseOperations
   } = browseOperations;
   const {
@@ -481,21 +491,50 @@ export function createGalleryService({
     ...publicStyleOperations
   } = styleOperations;
   const styleProjectionInput = (style) => ({ styleUpdates: style ? [style] : [] });
+  const styleIntentInput = (input) => {
+    const galleryStyleId = input.style?.galleryStyleId ?? input.galleryStyleId ?? null;
+    return {
+      full: galleryStyleId === null,
+      affectedStyleIds: [galleryStyleId].filter(Boolean)
+    };
+  };
   return Object.freeze({
     ...galleryReads,
     ...publicStyleOperations,
-    registerStyle: committedMutation(registerStyle, styleProjectionInput),
-    registerSharedStyle: committedMutation(registerSharedStyle, styleProjectionInput),
-    attachSharedSource: committedMutation(attachSharedSource, styleProjectionInput),
+    registerStyle: committedMutation(registerStyle, styleProjectionInput, styleIntentInput),
+    registerSharedStyle: committedMutation(registerSharedStyle, styleProjectionInput, styleIntentInput),
+    attachSharedSource: committedMutation(attachSharedSource, styleProjectionInput, styleIntentInput),
     ...publicBrowseOperations,
+    rebuildBrowseProjection: ({ projectId, interactionId } = {}) => projectionInvalidation.runMaintenance({
+      projectId, interactionId, reason: 'refresh'
+    }),
+    getBrowseMaintenanceStatus: (input) => projectionInvalidation.getStatus(input),
+    recoverPendingProjectionIntents: (input) => projectionInvalidation.recoverPending(input),
     setCurrent: committedMutation(setCurrent),
     registerReceipt: committedMutation(registerReceipt, (_result, input) => ({
       affectedAssetKeys: [input.receipt?.assetKey].filter(Boolean),
       affectedStyleIds: [input.receipt?.imageOwner?.galleryStyleId].filter(Boolean)
+    }), (input) => ({
+      full: false,
+      affectedAssetKeys: [input.receipt?.assetKey].filter(Boolean),
+      affectedStyleIds: [input.receipt?.imageOwner?.galleryStyleId].filter(Boolean)
     })),
-    importExternalImage: committedMutation(importExternalImage),
-    bindExternalAsset: committedMutation(bindExternalAsset),
-    unbindExternalAsset: committedMutation(unbindExternalAsset),
+    importExternalImage: committedMutation(importExternalImage, null, (input) => ({
+      full: false,
+      affectedAssetKeys: input.importId ? [`external:external-${input.importId}`] : []
+    })),
+    bindExternalAsset: committedMutation(bindExternalAsset, null, (input) => ({
+      full: true,
+      affectedAssetKeys: [
+        input.externalAssetId ? `external:${input.externalAssetId}` : null,
+        input.targetAssetType && input.targetAssetId
+          ? `${input.targetAssetType}:${input.targetAssetId}` : null
+      ].filter(Boolean)
+    })),
+    unbindExternalAsset: committedMutation(unbindExternalAsset, null, (input) => ({
+      full: true,
+      affectedAssetKeys: input.externalAssetId ? [`external:${input.externalAssetId}`] : []
+    })),
     deleteImages: committedMutation(deleteImages),
     listTrash,
     restoreTrash: committedMutation(restoreTrash),

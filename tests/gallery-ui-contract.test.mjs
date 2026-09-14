@@ -239,3 +239,19 @@ test('gallery floating navigation keeps dialog semantics without redundant heade
   assert.match(trash, /flex flex-wrap gap-2 sm:justify-end/u);
   assert.doesNotMatch(trash, /role="dialog"/u);
 });
+
+test('gallery keeps a healthy snapshot visible while polling real maintenance phases', async () => {
+  const [browse, toolbar, dialog] = await Promise.all([
+    source('src/ui/features/gallery/use-gallery-browse.ts'),
+    source('src/ui/features/gallery/gallery-toolbar.tsx'),
+    source('src/ui/features/gallery/gallery-dialog.tsx')
+  ]);
+  assert.match(browse, /getBrowseMaintenanceStatus/u);
+  assert.match(browse, /sync\?\.status !== "syncing"/u);
+  assert.match(browse, /setInterval\(\(\) => void poll\(\), 150\)/u);
+  assert.match(toolbar, /校准图库数据/u);
+  assert.match(toolbar, /发布浏览索引/u);
+  assert.match(toolbar, /仍显示上次结果/u);
+  assert.match(dialog, /sync=\{browse\.sync\}/u);
+  assert.match(dialog, /maintenance=\{browse\.maintenance\}/u);
+});

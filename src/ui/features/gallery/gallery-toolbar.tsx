@@ -5,7 +5,11 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { SegmentedFilter } from "@/components/ui/segmented-filter"
 import { GALLERY_ASSET_TYPES } from "@/features/gallery/gallery-constants"
-import type { GalleryAssetType } from "@/features/gallery/gallery-types"
+import type {
+  GalleryAssetType,
+  GalleryBrowseMaintenanceStatus,
+  GalleryBrowseSync,
+} from "@/features/gallery/gallery-types"
 import { cn } from "@/lib/utils"
 import { Switch } from "@/components/ui/switch"
 
@@ -17,6 +21,7 @@ const GALLERY_TYPE_OPTIONS: readonly { value: "all" | GalleryAssetType; label: s
 export function GalleryToolbar({
   navigation, actions, derivationOpen, enabledTypes, showAllTypes, showOnlyType,
   query, setQuery, refresh, refreshing, loading, projectId, organized, setOrganized,
+  sync, maintenance,
 }: {
   navigation?: ReactNode
   actions?: ReactNode
@@ -32,10 +37,20 @@ export function GalleryToolbar({
   projectId: string | null
   organized: boolean
   setOrganized: (value: boolean) => void
+  sync: GalleryBrowseSync | null
+  maintenance: GalleryBrowseMaintenanceStatus | null
 }) {
   const activeType: "all" | GalleryAssetType = enabledTypes.size === 1
     ? [...enabledTypes][0] ?? "all"
     : "all"
+  const synchronizing = refreshing || sync?.status === "syncing"
+  const progress = maintenance && maintenance.total > 0
+    ? Math.round(maintenance.processed / maintenance.total * 100)
+    : null
+  const phaseLabel = maintenance?.phase === "calibrating" ? "校准图库数据"
+    : maintenance?.phase === "publishing" ? "发布浏览索引"
+      : maintenance?.phase === "recovering" ? "恢复未完成同步"
+        : "同步图库"
 
   return (
     <div className={cn("studio-glass-panel @container/gallery-toolbar flex shrink-0 flex-col gap-3 border-b px-4 py-4 transition-[margin] sm:px-5", derivationOpen && "md:mr-[28rem]")}>
@@ -58,9 +73,19 @@ export function GalleryToolbar({
           {query && <button type="button" className="absolute top-1/2 right-1.5 grid size-7 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground" onClick={() => setQuery("")} aria-label="清空搜索"><X className="size-3.5" /></button>}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {synchronizing && (
+            <span className="text-xs text-muted-foreground" role="status">
+              {phaseLabel}{progress === null ? "…" : ` ${progress}%`}
+            </span>
+          )}
+          {sync?.status === "failed" && (
+            <span className="text-xs text-destructive" role="alert">
+              {sync.error?.message ?? "图库同步失败，仍显示上次结果"}
+            </span>
+          )}
           <label className="flex cursor-pointer items-center gap-2 whitespace-nowrap text-sm"><Switch checked={organized} onCheckedChange={setOrganized} aria-label="收纳" />收纳</label>
           <Button variant="ghost" size="icon-sm" onClick={refresh} disabled={loading || refreshing || !projectId} aria-label="刷新图库">
-            <RefreshCw className={cn((loading || refreshing) && "animate-spin")} />
+            <RefreshCw className={cn((loading || synchronizing) && "animate-spin")} />
           </Button>
         </div>
       </div>

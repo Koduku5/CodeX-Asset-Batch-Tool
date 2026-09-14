@@ -17,6 +17,53 @@ const nullableProject = (value) => value === null || (() => {
   try { projectId(value); return true; } catch { return false; }
 })();
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
+const MAINTENANCE_STATES = new Set(['idle', 'pending', 'running', 'ready', 'failed']);
+const MAINTENANCE_PHASES = new Set([
+  'idle', 'queued', 'recovering', 'calibrating', 'publishing', 'ready', 'failed'
+]);
+
+export const validateBrowseMaintenanceStatus = (value) => {
+  if (!exactKeys(value, [
+    'version', 'projectId', 'state', 'phase', 'processed', 'total',
+    'startedAt', 'updatedAt', 'completedAt', 'error'
+  ]) || value.version !== 1 || !MAINTENANCE_STATES.has(value.state)
+    || !MAINTENANCE_PHASES.has(value.phase)
+    || !count(value.processed) || !count(value.total) || value.processed > value.total
+    || !(value.startedAt === null || Number.isFinite(Date.parse(value.startedAt)))
+    || !Number.isFinite(Date.parse(value.updatedAt))
+    || !(value.completedAt === null || Number.isFinite(Date.parse(value.completedAt)))
+    || !(value.error === null || exactKeys(value.error, ['code', 'message'])
+      && text(value.error.code, 128) && text(value.error.message, 512))) {
+    fail('INVALID_RESPONSE', '图库维护状态响应无效');
+  }
+  return Object.freeze({
+    ...value,
+    projectId: projectId(value.projectId),
+    error: value.error === null ? null : Object.freeze({ ...value.error })
+  });
+};
+
+const validateSync = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+    || !Number.isFinite(Date.parse(value.updatedAt))) {
+    fail('INVALID_RESPONSE', '图库同步状态无效');
+  }
+  if (value.status === 'ready' && exactKeys(value, ['status', 'updatedAt'])) {
+    return Object.freeze({ ...value });
+  }
+  if (!['syncing', 'failed'].includes(value.status)
+    || !exactKeys(value, ['status', 'updatedAt', 'phase', 'processed', 'total', 'error'])
+    || !MAINTENANCE_PHASES.has(value.phase)
+    || !count(value.processed) || !count(value.total) || value.processed > value.total
+    || !(value.error === null || exactKeys(value.error, ['code', 'message'])
+      && text(value.error.code, 128) && text(value.error.message, 512))) {
+    fail('INVALID_RESPONSE', '图库同步状态无效');
+  }
+  return Object.freeze({
+    ...value,
+    error: value.error === null ? null : Object.freeze({ ...value.error })
+  });
+};
 
 const validateItem = (item) => {
   if (!exactKeys(item, [
@@ -75,13 +122,12 @@ export const validateBrowsePage = (value) => {
     'version', 'projectId', 'projectMode', 'generation', 'sync', 'items', 'page'
   ]) || value.version !== 1 || !PROJECT_MODES.has(value.projectMode)
     || !GENERATION.test(value.generation)
-    || !exactKeys(value.sync, ['status', 'updatedAt']) || value.sync.status !== 'ready'
-    || !Number.isFinite(Date.parse(value.sync.updatedAt))
     || !Array.isArray(value.items)
     || !exactKeys(value.page, ['offset', 'limit', 'total', 'nextOffset'])) {
     fail('INVALID_RESPONSE', '图库浏览分页响应无效');
   }
   const id = projectId(value.projectId);
+  const sync = validateSync(value.sync);
   const items = value.items.map(validateItem);
   const { offset, limit, total, nextOffset } = value.page;
   if (!count(offset) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
@@ -97,7 +143,7 @@ export const validateBrowsePage = (value) => {
     projectId: id,
     projectMode: value.projectMode,
     generation: value.generation,
-    sync: Object.freeze({ ...value.sync }),
+    sync,
     items: Object.freeze(items),
     page: Object.freeze({ offset, limit, total, nextOffset })
   });

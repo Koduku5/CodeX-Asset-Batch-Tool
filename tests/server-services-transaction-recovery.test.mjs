@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,6 +8,9 @@ import {
   createServerServices,
   recoverIsolatedProjectTransactions
 } from '../src/server/server-services.mjs';
+import { createApplicationServer } from '../src/server/server.mjs';
+import { galleryBrowseProjectionPath } from '../src/server/gallery/browse-projection.mjs';
+import { galleryBrowseDirtyIntentPath } from '../src/server/gallery/projection-maintenance.mjs';
 
 const makeServices = async (context, recoverPendingTransaction) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'ka-server-recovery-'));
@@ -44,6 +47,51 @@ test('software service bundle exposes gallery import operations to API routes', 
   assert.equal(typeof services.galleryImportService?.importImage, 'function');
   assert.equal(typeof services.galleryImportService?.bindExternalAsset, 'function');
   assert.equal(typeof services.galleryImportService?.unbindExternalAsset, 'function');
+});
+
+test('application prewarm recovers a persisted gallery dirty intent at startup', async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ka-gallery-startup-recovery-'));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const engineRoot = path.join(root, 'engine');
+  const softwareRoot = path.join(root, 'software');
+  await mkdir(path.join(engineRoot, 'assets'), { recursive: true });
+  const setup = createServerServices({ engineRoot, softwareRoot });
+  await setup.softwareWorkspace.initialize();
+  const project = await setup.softwareWorkspace.createProject('Gallery Recovery Test');
+  const intentPath = galleryBrowseDirtyIntentPath(project.projectRoot);
+  await mkdir(path.dirname(intentPath), { recursive: true });
+  await writeFile(intentPath, JSON.stringify({
+    version: 1,
+    projectId: project.projectId,
+    intentId: '7'.repeat(32),
+    full: true,
+    affectedAssetKeys: [],
+    affectedStyleIds: [],
+    updatedAt: '2026-09-14T00:00:00.000Z'
+  }));
+  const parser = {
+    prewarm: async () => undefined,
+    close: async () => undefined,
+    parseWorkbook: async () => { throw new Error('not called'); }
+  };
+  const server = createApplicationServer({
+    engineRoot,
+    softwareRoot,
+    externalAssetWorkbookParser: parser
+  });
+  try {
+    const results = await server.prewarmServices();
+    assert.equal(results.at(-1).status, 'fulfilled');
+    await assert.rejects(readFile(intentPath, 'utf8'), { code: 'ENOENT' });
+    const projection = JSON.parse(await readFile(
+      galleryBrowseProjectionPath(project.projectRoot),
+      'utf8'
+    ));
+    assert.equal(projection.projectId, project.projectId);
+    assert.equal(projection.sync.status, 'ready');
+  } finally {
+    await server.shutdownTasks();
+  }
 });
 
 test('ensureReady treats a missing screenplay cache as having no transaction to recover', async (context) => {

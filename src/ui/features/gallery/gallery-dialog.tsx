@@ -355,6 +355,8 @@ export function GalleryDialog({
             projectId={projectId}
             organized={organized}
             setOrganized={chooseOrganized}
+            sync={browse.sync}
+            maintenance={browse.maintenance}
           />
           <main className={cn("min-h-0 overflow-y-auto p-4 transition-[margin] sm:p-5", derivationOpen && "md:mr-[28rem]")} aria-busy={browserLoading || browserRefreshing}>
             {seriesEnabled && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted-foreground"><p>本季图库 · {projectName}</p>

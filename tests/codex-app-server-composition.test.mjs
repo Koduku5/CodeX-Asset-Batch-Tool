@@ -235,7 +235,7 @@ test('desktop software composition enables one production coordinator and fails 
     );
 
     const prewarm = await server.prewarmServices();
-    assert.equal(prewarm.length, 4);
+    assert.equal(prewarm.length, 5);
     assert.equal(calls.indexOf('start-coordinator') > calls.indexOf('start-manager'), true);
     assert.equal(calls.indexOf('start-coordinator') > calls.indexOf('prepare-workspace'), true);
   } finally {
@@ -301,7 +301,7 @@ test('production coordinator starts its retry loop after failed foundation prewa
   try {
     const prewarm = await server.prewarmServices();
     assert.deepEqual(prewarm.map(({ status }) => status), [
-      'rejected', 'rejected', 'rejected', 'fulfilled'
+      'rejected', 'rejected', 'rejected', 'rejected', 'fulfilled'
     ]);
     assert.equal(calls.indexOf('start-coordinator') > calls.indexOf('prewarm-parser'), true);
     assert.equal(calls.indexOf('start-coordinator') > calls.indexOf('prepare-workspace'), true);

@@ -516,6 +516,12 @@ test('gallery adapter carries one interaction id through browse reads and projec
         ? response({ ok: true, data: {
           version: 1, projectId: 'project-a', generation, itemCount: 1
         } })
+        : url.endsWith('/browse/maintenance')
+          ? response({ ok: true, data: {
+            version: 1, projectId: 'project-a', state: 'running', phase: 'publishing',
+            processed: 1, total: 2, startedAt: '2026-09-14T00:00:00.000Z',
+            updatedAt: '2026-09-14T00:00:01.000Z', completedAt: null, error: null
+          } })
         : response({ ok: true, data: {
           version: 1,
           projectId: 'project-a',
@@ -548,6 +554,9 @@ test('gallery adapter carries one interaction id through browse reads and projec
   assert.equal(rebuilt.generation, generation);
   assert.equal(calls[1].init.method, 'POST');
   assert.equal(calls[1].init.headers['x-ka-gallery-interaction-id'], interactionId);
+  const maintenance = await adapter.getBrowseMaintenanceStatus({ projectId: 'project-a' });
+  assert.equal(maintenance.phase, 'publishing');
+  assert.equal(calls[2].init.method, 'GET');
 });
 
 test('gallery adapter binds later version pages to a stable generation', async () => {

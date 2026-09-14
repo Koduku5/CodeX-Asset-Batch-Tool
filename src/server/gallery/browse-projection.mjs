@@ -410,8 +410,12 @@ export const createGalleryBrowseOperations = ({
   withProjectionIndex,
   assertRootIdentityUnchanged,
   clock,
-  onTrace = () => {}
+  onTrace = () => {},
+  getMaintenanceStatus = () => null
 }) => {
+  if (typeof getMaintenanceStatus !== 'function') {
+    throw new TypeError('gallery maintenance status reader must be a function');
+  }
   const resolveReadRoot = async (projectId, observe) => {
     const resolution = await resolveProjectRoot(projectId);
     return identifyCanonicalProjectRoot(rootFromResolution(resolution), {
@@ -419,8 +423,9 @@ export const createGalleryBrowseOperations = ({
     });
   };
 
-  const publishProjection = async (context) => {
+  const publishProjection = async (context, onProgress = () => {}) => {
     const catalog = await buildGalleryStyleCatalog(context);
+    onProgress({ phase: 'publishing', processed: 0, total: catalog.styles.length });
     const metadata = await readSafeJson(
       context.projectRoot,
       join(context.projectRoot, '.ka/project.json'),
@@ -439,6 +444,11 @@ export const createGalleryBrowseOperations = ({
       projection,
       { beforeWrite: () => assertRootIdentityUnchanged(context) }
     );
+    onProgress({
+      phase: 'publishing',
+      processed: catalog.styles.length,
+      total: catalog.styles.length
+    });
     return Object.freeze({
       version: GALLERY_BROWSE_PROJECTION_VERSION,
       projectId: context.id,
@@ -553,12 +563,23 @@ export const createGalleryBrowseOperations = ({
     const nextOffset = page.offset + items.length < matches.length
       ? page.offset + items.length
       : null;
+    const maintenance = getMaintenanceStatus(id);
+    const sync = maintenance && ['pending', 'running', 'failed'].includes(maintenance.state)
+      ? Object.freeze({
+        status: maintenance.state === 'failed' ? 'failed' : 'syncing',
+        updatedAt: projection.sync.updatedAt,
+        phase: maintenance.phase,
+        processed: maintenance.processed,
+        total: maintenance.total,
+        error: maintenance.error
+      })
+      : projection.sync;
     const result = Object.freeze({
       version: GALLERY_BROWSE_PROJECTION_VERSION,
       projectId: id,
       projectMode: projection.projectMode,
       generation: projection.generation,
-      sync: projection.sync,
+      sync,
       items: Object.freeze(items),
       page: Object.freeze({
         offset: page.offset,
@@ -587,10 +608,18 @@ export const createGalleryBrowseOperations = ({
     return Object.freeze({ page: result, trace, headers: traceHeaders(trace) });
   };
 
-  const rebuildBrowseProjection = ({ projectId, interactionId } = {}) => {
+  const calibrateAndPublishBrowseProjection = ({ projectId, interactionId = null, onProgress = () => {} } = {}) => {
     const id = assertProjectId(projectId);
-    assertInteractionId(interactionId);
-    return withReconciledIndex(id, publishProjection, { allowStored: true });
+    if (interactionId !== null) assertInteractionId(interactionId);
+    if (typeof onProgress !== 'function') throw new TypeError('gallery progress callback is required');
+    return withReconciledIndex(id, async (context) => {
+      onProgress({
+        phase: 'calibrating',
+        processed: context.index.receipts.length,
+        total: context.index.receipts.length
+      });
+      return publishProjection(context, onProgress);
+    }, { allowStored: true });
   };
 
   // Mutations have already rebuilt and cached their authoritative index. This
@@ -635,7 +664,7 @@ export const createGalleryBrowseOperations = ({
   return Object.freeze({
     listBrowse: async (input) => (await listBrowseWithTrace(input)).page,
     listBrowseWithTrace,
-    rebuildBrowseProjection,
+    calibrateAndPublishBrowseProjection,
     refreshBrowseProjection
   });
 };

@@ -364,7 +364,7 @@ export type GalleryBrowsePage = {
   readonly projectId: string
   readonly projectMode: "ordinary" | "season"
   readonly generation: string
-  readonly sync: { readonly status: "ready"; readonly updatedAt: string }
+  readonly sync: GalleryBrowseSync
   readonly items: readonly GalleryBrowseItem[]
   readonly page: {
     readonly offset: number
@@ -373,6 +373,30 @@ export type GalleryBrowsePage = {
     readonly nextOffset: number | null
   }
 }
+
+export type GalleryBrowseMaintenanceStatus = {
+  readonly version: 1
+  readonly projectId: string
+  readonly state: "idle" | "pending" | "running" | "ready" | "failed"
+  readonly phase: "idle" | "queued" | "recovering" | "calibrating" | "publishing" | "ready" | "failed"
+  readonly processed: number
+  readonly total: number
+  readonly startedAt: string | null
+  readonly updatedAt: string
+  readonly completedAt: string | null
+  readonly error: { readonly code: string; readonly message: string } | null
+}
+
+export type GalleryBrowseSync =
+  | { readonly status: "ready"; readonly updatedAt: string }
+  | {
+      readonly status: "syncing" | "failed"
+      readonly updatedAt: string
+      readonly phase: GalleryBrowseMaintenanceStatus["phase"]
+      readonly processed: number
+      readonly total: number
+      readonly error: GalleryBrowseMaintenanceStatus["error"]
+    }
 
 export type GalleryOperationPolicy = {
   readonly version: 1
@@ -413,6 +437,9 @@ export type GalleryAdapterLike = {
     projectId: string
     interactionId?: string
   }): Promise<{ version: 1; projectId: string; generation: string; itemCount: number }>
+  getBrowseMaintenanceStatus?(input: {
+    projectId: string
+  }): Promise<GalleryBrowseMaintenanceStatus>
   imageUrl(input: { projectId: string; imageId: string }): string
   thumbnailUrl(input: { projectId: string; imageId: string }): string
   trashImageUrl(input: { projectId: string; deletionId: string; imageId: string }): string

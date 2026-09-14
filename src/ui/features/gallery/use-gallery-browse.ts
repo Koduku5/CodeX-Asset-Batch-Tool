@@ -5,6 +5,8 @@ import type {
   GalleryAdapterLike,
   GalleryAssetType,
   GalleryBrowseItem,
+  GalleryBrowseMaintenanceStatus,
+  GalleryBrowseSync,
   GalleryStyle,
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
@@ -74,8 +76,12 @@ export function useGalleryBrowse({
   const [loading, setLoading] = React.useState(false)
   const [loadingMore, setLoadingMore] = React.useState(false)
   const [refreshing, setRefreshing] = React.useState(false)
+  const [maintaining, setMaintaining] = React.useState(false)
+  const [sync, setSync] = React.useState<GalleryBrowseSync | null>(null)
+  const [maintenance, setMaintenance] = React.useState<GalleryBrowseMaintenanceStatus | null>(null)
   const [error, setError] = React.useState("")
   const requestVersion = React.useRef(0)
+  const maintenanceReloadRequested = React.useRef(false)
   const itemsRef = React.useRef<readonly GalleryBrowseItem[]>([])
   itemsRef.current = items
   const initialLoadKey = React.useRef("")
@@ -106,8 +112,16 @@ export function useGalleryBrowse({
     else if (itemsRef.current.length) setRefreshing(true)
     else setLoading(true)
     try {
+      const rebuildProjection = async () => {
+        setMaintaining(true)
+        try {
+          await adapter.rebuildBrowseProjection({ projectId, interactionId })
+        } finally {
+          setMaintaining(false)
+        }
+      }
       if (rebuild) {
-        await adapter.rebuildBrowseProjection({ projectId, interactionId })
+        await rebuildProjection()
       }
       const readPage = () => adapter.listBrowsePage({
         projectId,
@@ -126,7 +140,7 @@ export function useGalleryBrowse({
       } catch (readError) {
         const code = (readError as { code?: string })?.code
         if (append || !REBUILDABLE_PROJECTION_ERRORS.has(code ?? "")) throw readError
-        await adapter.rebuildBrowseProjection({ projectId, interactionId })
+        await rebuildProjection()
         page = await readPage()
       }
       if (request !== requestVersion.current
@@ -147,6 +161,8 @@ export function useGalleryBrowse({
       nextOffsetRef.current = page.page.nextOffset
       setNextOffset(page.page.nextOffset)
       setTotal(page.page.total)
+      setSync(page.sync)
+      if (page.sync.status === "ready") maintenanceReloadRequested.current = false
     } catch (loadError) {
       if (request !== requestVersion.current
         || activeContext.current.projectId !== requestProjectId
@@ -182,6 +198,10 @@ export function useGalleryBrowse({
     setLoading(false)
     setLoadingMore(false)
     setRefreshing(false)
+    setMaintaining(false)
+    setSync(null)
+    setMaintenance(null)
+    maintenanceReloadRequested.current = false
   }, [enabled, entityId, open, projectId, view])
 
   React.useEffect(() => {
@@ -193,6 +213,44 @@ export function useGalleryBrowse({
     return () => window.clearTimeout(timer)
   }, [enabled, filterKey, load, open, projectId])
 
+  React.useEffect(() => {
+    if (!enabled || !open || !projectId || !adapter.getBrowseMaintenanceStatus
+      || (!refreshing && !maintaining && sync?.status !== "syncing")) return
+    let cancelled = false
+    let reloaded = false
+    const poll = async () => {
+      try {
+        const status = await adapter.getBrowseMaintenanceStatus!({ projectId })
+        if (cancelled || activeContext.current.projectId !== projectId) return
+        setMaintenance(status)
+        if (status.state === "failed") {
+          setSync((current) => current ? {
+            status: "failed",
+            updatedAt: current.updatedAt,
+            phase: status.phase,
+            processed: status.processed,
+            total: status.total,
+            error: status.error,
+          } : current)
+        }
+        if (status.state === "ready" && sync?.status === "syncing"
+          && !reloaded && !maintenanceReloadRequested.current) {
+          reloaded = true
+          maintenanceReloadRequested.current = true
+          void load()
+        }
+      } catch {
+        // The foreground rebuild/read remains the source of user-facing errors.
+      }
+    }
+    void poll()
+    const timer = window.setInterval(() => void poll(), 150)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [adapter, enabled, load, maintaining, open, projectId, refreshing, sync?.status])
+
   const loadMore = React.useCallback(() => load({ append: true }), [load])
   const invalidate = React.useCallback(() => load(), [load])
   const refresh = React.useCallback(() => load({ rebuild: true }), [load])
@@ -200,15 +258,17 @@ export function useGalleryBrowse({
 
   return {
     error,
-    hasMore: nextOffset !== null && !loading && !loadingMore && !refreshing,
+    hasMore: nextOffset !== null && !loading && !loadingMore && !refreshing && !maintaining,
     loading,
     loadingMore,
     loadMore,
     invalidate,
     ready: generation !== null,
     refresh,
-    refreshing,
+    refreshing: refreshing || maintaining,
     retry,
+    sync,
+    maintenance,
     styles: React.useMemo(() => items.map(itemStyle), [items]),
     total,
   }

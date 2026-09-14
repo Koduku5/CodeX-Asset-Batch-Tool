@@ -270,11 +270,18 @@ export function createApplicationServer(options = {}) {
   });
   Object.defineProperty(server, 'prewarmServices', {
     value: async () => {
-      const foundation = await Promise.allSettled([
+      const foundationTasks = [
         services.externalAssetWorkbookParser?.prewarm(),
         services.managedCodexWorkspace?.prepare(),
         services.codexAppServerManager?.start()
-      ]);
+      ];
+      if (services.galleryService?.recoverPendingProjectionIntents) {
+        foundationTasks.push((async () => {
+          const projects = await services.projectIndex.scanResolvedProjects();
+          return services.galleryService.recoverPendingProjectionIntents({ projects });
+        })());
+      }
+      const foundation = await Promise.allSettled(foundationTasks);
       if (!services.imagegenProductionCoordinator) return foundation;
       const coordinator = await Promise.allSettled([
         services.imagegenProductionCoordinator.start()

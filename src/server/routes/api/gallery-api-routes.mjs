@@ -47,6 +47,18 @@ export const createGalleryApiRouteHandler = (context) => {
       return;
     }
 
+    if (resource === 'browse/maintenance') {
+      requireMethod(request, 'GET');
+      await requireEmptyBody(request);
+      try {
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryService.getBrowseMaintenanceStatus({ projectId })
+        });
+      } catch (error) { throw serviceHttpError(error); }
+      return;
+    }
+
     if (resource === 'browse/rebuild') {
       requireMethod(request, 'POST');
       await requireEmptyBody(request);

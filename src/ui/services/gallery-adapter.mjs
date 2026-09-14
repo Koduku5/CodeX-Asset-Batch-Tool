@@ -30,7 +30,11 @@ import {
 import { GalleryLifecycleAdapterBase } from './gallery-lifecycle-adapter.mjs';
 import { validateStyleCatalog } from './gallery-style-contract.mjs';
 import { validateRevisionHistory } from './gallery-revision-history-contract.mjs';
-import { validateBrowsePage, validateBrowseRebuild } from './gallery-browse-contract.mjs';
+import {
+  validateBrowseMaintenanceStatus,
+  validateBrowsePage,
+  validateBrowseRebuild
+} from './gallery-browse-contract.mjs';
 import { createGalleryRequestId } from './gallery-request-id.mjs';
 export { GalleryAdapterError } from './gallery-adapter-contracts.mjs';
 export class GalleryAdapter extends GalleryLifecycleAdapterBase {
@@ -180,6 +184,18 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     );
     if (result.projectId !== id) fail('PROJECT_MISMATCH', '图库浏览投影不属于当前项目');
     return result;
+  }
+
+  async getBrowseMaintenanceStatus({ projectId: requestedProjectId }) {
+    const id = projectId(requestedProjectId);
+    const status = await this.request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/browse/maintenance`,
+      { method: 'GET' },
+      validateBrowseMaintenanceStatus,
+      '读取图库同步状态'
+    );
+    if (status.projectId !== id) fail('PROJECT_MISMATCH', '图库同步状态不属于当前项目');
+    return status;
   }
 
   async listStyles({ projectId: requestedProjectId }) {

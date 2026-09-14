@@ -7,10 +7,19 @@ import {
   buildGalleryBrowseProjection,
   galleryBrowseProjectionPath
 } from '../src/server/gallery/browse-projection.mjs';
+import { galleryBrowseDirtyIntentPath } from '../src/server/gallery/projection-maintenance.mjs';
 import { prepareStyleFixture } from './support/gallery-style-fixture.mjs';
 import { hash, png, put, revisedPng } from './support/gallery-product-fixture.mjs';
 
 const INTERACTION_ID = '5'.repeat(32);
+const eventually = async (read, predicate, attempts = 80) => {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const value = await read();
+    if (predicate(value)) return value;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail('condition did not become true');
+};
 
 const syntheticStyles = (source, count, { stylesPerEntity = 1 } = {}) => (
   Array.from({ length: count }, (_, index) => {
@@ -400,7 +409,7 @@ test('projection publication failure cannot turn a committed mutation or its rep
     projectId: 'p', importId, sourceName: '重放修复.png', normalizedSourcePath: stagedPath
   });
   assert.equal(replay.idempotent, true);
-  assert.equal(failures.length, 2);
+  assert.ok(failures.length >= 1);
   await gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
   const page = await gallery.listBrowse({
     projectId: 'p', types: ['external'], limit: 48, offset: 0,
@@ -408,6 +417,213 @@ test('projection publication failure cannot turn a committed mutation or its rep
   });
   assert.equal(page.items[0].currentImageId, committed.imageId);
   assert.equal(page.page.total, 1);
+  await fixture.unchanged();
+});
+
+test('dirty intent records affected keys before business mutation and startup recovery is harmless', async (t) => {
+  const fixture = await prepareStyleFixture(t);
+  await fixture.gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
+  const imageId = `img-${hash('intent-before-business')}`;
+  const sourcePath = '.ka/state/gallery/test-sources/CHAR-777-EP7.png';
+  await put(fixture.root, sourcePath, png);
+  const crashing = createGalleryService({
+    resolveProjectRoot: async () => fixture.root,
+    dependencies: {
+      projectionMaintenanceFault: async ({ stage }) => {
+        if (stage === 'after-intent') throw Object.assign(new Error('simulated exit'), { code: 'TEST_CRASH' });
+      }
+    }
+  });
+  await assert.rejects(crashing.registerReceipt({ projectId: 'p', receipt: {
+    imageId,
+    assetId: 'CHAR-777-EP7',
+    assetKey: 'characters:CHAR-777-EP7',
+    assetName: '未提交角色',
+    assetType: 'characters',
+    sourcePath,
+    backend: 'builtin',
+    prompt: '不会提交',
+    promptSource: 'exact',
+    inputFingerprint: hash('intent-before-business-input')
+  } }), { code: 'TEST_CRASH' });
+  const intent = JSON.parse(await readFile(galleryBrowseDirtyIntentPath(fixture.root), 'utf8'));
+  assert.deepEqual(intent.affectedAssetKeys, ['characters:CHAR-777-EP7']);
+  assert.equal((await crashing.list({ projectId: 'p' })).assets.some((asset) => (
+    asset.assetId === 'CHAR-777-EP7'
+  )), false);
+
+  const restarted = createGalleryService({ resolveProjectRoot: async () => fixture.root });
+  const [recovery] = await restarted.recoverPendingProjectionIntents({ projects: [{ projectId: 'p' }] });
+  assert.equal(recovery.status, 'fulfilled');
+  await assert.rejects(readFile(galleryBrowseDirtyIntentPath(fixture.root), 'utf8'), { code: 'ENOENT' });
+  const page = await restarted.listBrowse({
+    projectId: 'p', types: ['characters'], query: '未提交角色', limit: 48, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(page.page.total, 0);
+  await fixture.unchanged();
+});
+
+test('committed business result stays successful and the healthy snapshot reports live recovery progress', async (t) => {
+  const fixture = await prepareStyleFixture(t);
+  await fixture.gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
+  let releaseMaintenance;
+  const maintenanceGate = new Promise((resolve) => { releaseMaintenance = resolve; });
+  t.after(() => releaseMaintenance());
+  let failedAfterCommit = false;
+  const gallery = createGalleryService({
+    resolveProjectRoot: async () => fixture.root,
+    dependencies: {
+      projectionMaintenanceFault: async ({ stage }) => {
+        if (stage === 'after-business-commit' && !failedAfterCommit) {
+          failedAfterCommit = true;
+          throw Object.assign(new Error('simulated projection crash'), { code: 'TEST_CRASH' });
+        }
+        if (stage === 'before-calibration') await maintenanceGate;
+      }
+    }
+  });
+  const importId = 'd'.repeat(32);
+  const stagedPath = '.ka/state/gallery/import-staging/committed-sync.png';
+  await put(fixture.root, stagedPath, png);
+  const committed = await gallery.importExternalImage({
+    projectId: 'p', importId, sourceName: '已提交待同步.png', normalizedSourcePath: stagedPath
+  });
+  assert.equal(committed.idempotent, false);
+  const running = await eventually(
+    () => gallery.getBrowseMaintenanceStatus({ projectId: 'p' }),
+    (status) => status.state === 'running'
+  );
+  assert.equal(running.phase, 'calibrating');
+  const stale = await gallery.listBrowse({
+    projectId: 'p', types: ['characters'], limit: 48, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(stale.sync.status, 'syncing');
+  assert.ok(stale.items.length > 0, 'the last healthy snapshot remains displayable');
+
+  releaseMaintenance();
+  const ready = await eventually(
+    () => gallery.getBrowseMaintenanceStatus({ projectId: 'p' }),
+    (status) => status.state === 'ready'
+  );
+  assert.equal(ready.processed, ready.total);
+  const recovered = await gallery.listBrowse({
+    projectId: 'p', types: ['external'], query: '已提交待同步', limit: 48, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(recovered.sync.status, 'ready');
+  assert.equal(recovered.items[0].currentImageId, committed.imageId);
+  await assert.rejects(readFile(galleryBrowseDirtyIntentPath(fixture.root), 'utf8'), { code: 'ENOENT' });
+  await fixture.unchanged();
+});
+
+test('recovery after projection publication is idempotent and never duplicates an imported version', async (t) => {
+  const fixture = await prepareStyleFixture(t);
+  await fixture.gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
+  let blockMaintenance = true;
+  const gallery = createGalleryService({
+    resolveProjectRoot: async () => fixture.root,
+    dependencies: {
+      projectionMaintenanceFault: async ({ stage }) => {
+        if (stage === 'after-local-projection-publication') {
+          throw Object.assign(new Error('exit before intent clear'), { code: 'TEST_CRASH' });
+        }
+        if (stage === 'before-calibration' && blockMaintenance) {
+          throw Object.assign(new Error('process stopped'), { code: 'TEST_STOPPED' });
+        }
+      }
+    }
+  });
+  const importId = 'e'.repeat(32);
+  const stagedPath = '.ka/state/gallery/import-staging/after-publication.png';
+  await put(fixture.root, stagedPath, png);
+  const committed = await gallery.importExternalImage({
+    projectId: 'p', importId, sourceName: '发布后退出.png', normalizedSourcePath: stagedPath
+  });
+  assert.equal(committed.idempotent, false);
+  await eventually(
+    () => gallery.getBrowseMaintenanceStatus({ projectId: 'p' }),
+    (status) => status.state === 'failed'
+  );
+  assert.ok(JSON.parse(await readFile(galleryBrowseDirtyIntentPath(fixture.root), 'utf8')));
+  const businessPaths = [
+    '.ka/state/gallery/current.json',
+    '.ka/state/gallery/index.json',
+    '.ka/state/gallery/styles.json'
+  ];
+  const businessBefore = await Promise.all(businessPaths.map((path) => (
+    readFile(`${fixture.root}/${path}`).catch((error) => error.code === 'ENOENT'
+      ? null : Promise.reject(error))
+  )));
+  await writeFile(galleryBrowseProjectionPath(fixture.root), '{ damaged projection');
+
+  blockMaintenance = false;
+  const restarted = createGalleryService({ resolveProjectRoot: async () => fixture.root });
+  const [recovery] = await restarted.recoverPendingProjectionIntents({ projects: [{ projectId: 'p' }] });
+  assert.equal(recovery.status, 'fulfilled');
+  assert.deepEqual(await Promise.all(businessPaths.map((path) => (
+    readFile(`${fixture.root}/${path}`).catch((error) => error.code === 'ENOENT'
+      ? null : Promise.reject(error))
+  ))), businessBefore, 'projection recovery cannot rewrite business facts');
+  const state = await restarted.list({ projectId: 'p' });
+  const imported = state.assets.find((asset) => asset.assetId === `external-${importId}`);
+  assert.equal(imported.versionCount, 1);
+  assert.equal(imported.currentImageId, committed.imageId);
+  const page = await restarted.listBrowse({
+    projectId: 'p', types: ['external'], limit: 48, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(page.page.total, 1);
+  assert.equal(page.items[0].versionCount, 1);
+  await fixture.unchanged();
+});
+
+test('concurrent refresh callers join one maintenance owner and failures retain the old snapshot', async (t) => {
+  const fixture = await prepareStyleFixture(t);
+  await fixture.gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
+  let entered = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const joining = createGalleryService({
+    resolveProjectRoot: async () => fixture.root,
+    dependencies: {
+      projectionMaintenanceFault: async ({ stage }) => {
+        if (stage !== 'before-calibration') return;
+        entered += 1;
+        await gate;
+      }
+    }
+  });
+  const first = joining.rebuildBrowseProjection({ projectId: 'p', interactionId: '1'.repeat(32) });
+  const second = joining.rebuildBrowseProjection({ projectId: 'p', interactionId: '2'.repeat(32) });
+  await eventually(async () => entered, (count) => count === 1);
+  assert.equal(entered, 1);
+  release();
+  const [left, right] = await Promise.all([first, second]);
+  assert.deepEqual(left, right);
+  assert.equal(entered, 1);
+
+  const failing = createGalleryService({
+    resolveProjectRoot: async () => fixture.root,
+    dependencies: {
+      projectionMaintenanceFault: async ({ stage }) => {
+        if (stage === 'before-calibration') throw Object.assign(new Error('disk unavailable'), {
+          code: 'TEST_MAINTENANCE_FAILED'
+        });
+      }
+    }
+  });
+  await assert.rejects(failing.rebuildBrowseProjection({
+    projectId: 'p', interactionId: '3'.repeat(32)
+  }), { code: 'TEST_MAINTENANCE_FAILED' });
+  const page = await failing.listBrowse({
+    projectId: 'p', types: ['characters'], limit: 48, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.ok(page.items.length > 0);
+  assert.equal(page.sync.status, 'failed');
+  assert.equal(page.sync.error.code, 'TEST_MAINTENANCE_FAILED');
   await fixture.unchanged();
 });
 

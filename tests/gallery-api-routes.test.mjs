@@ -103,6 +103,14 @@ test('gallery browse routes keep reads generation-bound and echo structural trac
       rebuildBrowseProjection: async (input) => {
         calls.push(['rebuild', input]);
         return { version: 1, projectId: PROJECT_ID, generation: page.generation, itemCount: 48 };
+      },
+      getBrowseMaintenanceStatus: async (input) => {
+        calls.push(['maintenance', input]);
+        return {
+          version: 1, projectId: PROJECT_ID, state: 'running', phase: 'publishing',
+          processed: 1, total: 2, startedAt: '2026-09-14T00:00:00.000Z',
+          updatedAt: '2026-09-14T00:00:01.000Z', completedAt: null, error: null
+        };
       }
     }
   };
@@ -130,6 +138,17 @@ test('gallery browse routes keep reads generation-bound and echo structural trac
     expectedGeneration: page.generation
   }]);
 
+  const maintenanceResponse = createResponse();
+  await createHandler()(
+    createRequest(),
+    maintenanceResponse,
+    `/api/projects/${PROJECT_ID}/gallery/browse/maintenance`,
+    services
+  );
+  assert.equal(maintenanceResponse.result.status, 200);
+  assert.equal(jsonBody(maintenanceResponse).data.phase, 'publishing');
+  assert.deepEqual(calls[1], ['maintenance', { projectId: PROJECT_ID }]);
+
   const rebuildResponse = createResponse();
   await createHandler()(
     createRequest({ method: 'POST', headers: { 'x-ka-gallery-interaction-id': INTERACTION_ID } }),
@@ -138,7 +157,7 @@ test('gallery browse routes keep reads generation-bound and echo structural trac
     services
   );
   assert.equal(rebuildResponse.result.status, 200);
-  assert.deepEqual(calls.slice(1), [
+  assert.deepEqual(calls.slice(2), [
     ['admit', PROJECT_ID],
     ['rebuild', { projectId: PROJECT_ID, interactionId: INTERACTION_ID }]
   ]);
