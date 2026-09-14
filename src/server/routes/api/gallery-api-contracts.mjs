@@ -98,7 +98,7 @@ export const parseListQuery = (request, pathname, HttpError) => {
   };
 };
 
-export const sendImmutablePng = (request, response, image) => {
+export const sendImmutableImage = (request, response, image, contentType) => {
   if (request.headers['if-none-match'] === image.etag) {
     response.writeHead(304, {
       etag: image.etag,
@@ -108,7 +108,7 @@ export const sendImmutablePng = (request, response, image) => {
     return;
   }
   response.writeHead(200, {
-    'content-type': 'image/png',
+    'content-type': contentType,
     'content-length': image.bytes.length,
     'cache-control': 'private, max-age=31536000, immutable',
     etag: image.etag,
@@ -118,6 +118,10 @@ export const sendImmutablePng = (request, response, image) => {
   });
   response.end(request.method === 'HEAD' ? undefined : image.bytes);
 };
+
+export const sendImmutablePng = (request, response, image) => (
+  sendImmutableImage(request, response, image, 'image/png')
+);
 
 export const parseVersionPageQuery = (request, pathname, HttpError) => {
   const url = new URL(String(request.url || pathname), 'http://127.0.0.1');

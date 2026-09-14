@@ -117,6 +117,12 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     return browserApiResourceUrl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/thumbnail`);
   }
 
+  previewUrl({ projectId: requestedProjectId, imageId: requestedImageId }) {
+    const id = projectId(requestedProjectId);
+    const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
+    return browserApiResourceUrl(`${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/preview`);
+  }
+
   async listBrowsePage({
     projectId: requestedProjectId,
     types,

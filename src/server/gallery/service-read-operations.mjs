@@ -16,6 +16,7 @@ import {
 import { mapWithConcurrency } from './async-pool.mjs';
 import { fail } from './errors.mjs';
 import { readOrCreateGalleryThumbnail } from './thumbnail-store.mjs';
+import { readOrCreateGalleryPreview } from './preview-store.mjs';
 
 const GENERATION_PATTERN = /^[a-f0-9]{64}$/u;
 
@@ -176,6 +177,7 @@ export function createGalleryReadOperations({
   readStoredReceipt,
   readVerifiedPng,
   generateThumbnail,
+  generatePreview,
   assertRootIdentityUnchanged
 }) {
   const listContext = async (context, {
@@ -355,6 +357,26 @@ export function createGalleryReadOperations({
     };
   };
 
+  const readPreview = async ({ projectId, imageId } = {}) => {
+    const idValue = assertImageId(imageId);
+    const source = await withCachedIndex(projectId, async ({
+      id, projectRoot, rootIdentity, paths, index
+    }) => {
+      const indexed = findReceipt(index, idValue);
+      const receipt = await readStoredReceipt(projectRoot, paths, idValue, { expected: indexed });
+      return Object.freeze({ id, projectRoot, rootIdentity, source: receipt.source });
+    });
+    const verified = await readOrCreateGalleryPreview(source.projectRoot, source.source, {
+      ...(generatePreview ? { generate: generatePreview } : {})
+    });
+    await assertRootIdentityUnchanged(source);
+    return {
+      bytes: verified.bytes,
+      etag: `"${verified.snapshot.sha256}"`,
+      lastModified: new Date(verified.mtimeMs).toUTCString()
+    };
+  };
+
   const getRevisionSources = async ({ projectId, imageIds } = {}) => {
     const idValues = normalizeImageIds(imageIds);
     return withCachedIndex(projectId, async ({
@@ -415,6 +437,7 @@ export function createGalleryReadOperations({
     getImage,
     readImage,
     readThumbnail,
+    readPreview,
     getRevisionSource,
     getRevisionSources,
     reconcile

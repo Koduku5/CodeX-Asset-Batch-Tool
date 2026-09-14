@@ -1,7 +1,7 @@
 import {
   GALLERY_PATH, IMAGE_GROUP_ID, IMAGE_ID, REVISION_BATCH_ID,
   galleryInteractionId, parseBrowseQuery, parseListQuery, parseVersionPageQuery,
-  requireGalleryRequestId, sendImmutablePng
+  requireGalleryRequestId, sendImmutableImage, sendImmutablePng
 } from './gallery-api-contracts.mjs';
 import { createGalleryLifecycleApiRouteHandler } from './gallery-lifecycle-api-routes.mjs';
 export { isGalleryApiPath } from './gallery-api-contracts.mjs';
@@ -491,6 +491,23 @@ export const createGalleryApiRouteHandler = (context) => {
         throw serviceHttpError(error);
       }
       sendImmutablePng(request, response, image);
+      return;
+    }
+
+    const previewMatch = resource.match(new RegExp(`^(${IMAGE_ID})/preview$`, 'u'));
+    if (previewMatch) {
+      requireMethod(request, 'GET', 'HEAD');
+      await requireEmptyBody(request);
+      let image;
+      try {
+        image = await services.galleryService.readPreview({
+          projectId,
+          imageId: previewMatch[1]
+        });
+      } catch (error) {
+        throw serviceHttpError(error);
+      }
+      sendImmutableImage(request, response, image, 'image/webp');
       return;
     }
 

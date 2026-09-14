@@ -119,6 +119,9 @@ test('browser resource capabilities are limited to exact read-only media paths',
     browserAllowedOrigin: 'http://127.0.0.1:4173'
   });
   const resources = [
+    `/api/projects/project-1/gallery/img-${'e'.repeat(64)}/thumbnail`,
+    `/api/projects/project-1/gallery/img-${'f'.repeat(64)}/preview`,
+    `/api/projects/project-1/gallery/img-${'1'.repeat(64)}/content`,
     `/api/projects/project-1/series-assets/images/image-${'a'.repeat(64)}/content`,
     `/api/projects/project-1/gallery/trash/gallery-delete-${'b'.repeat(32)}/img-${'c'.repeat(64)}/content`,
     `/api/projects/project-1/gallery/revision-references/img-${'d'.repeat(64)}/content`
@@ -138,16 +141,16 @@ test('browser resource capabilities are limited to exact read-only media paths',
     assert.throws(() => validateBrowserSessionRequest(
       securedRequest(resource, 'POST'), resource, security
     ), (error) => error.code === 'BROWSER_TOKEN_REQUIRED');
+    assert.throws(() => validateBrowserSessionRequest(
+      securedRequest(resource, 'GET', 'x'.repeat(64)), resource, security
+    ), (error) => error.code === 'BROWSER_TOKEN_REQUIRED');
+    assert.throws(() => validateBrowserSessionRequest({
+      ...securedRequest(resource), url: resource
+    }, resource, security), (error) => error.code === 'BROWSER_TOKEN_REQUIRED');
+    assert.throws(() => validateBrowserSessionRequest(
+      securedRequest(resource, 'GET', TOKEN, 'http://127.0.0.1:4999/gallery'), resource, security
+    ), (error) => error.code === 'INVALID_BROWSER_ORIGIN');
   }
-  assert.throws(() => validateBrowserSessionRequest(
-    securedRequest(resources[0], 'GET', 'x'.repeat(64)), resources[0], security
-  ), (error) => error.code === 'BROWSER_TOKEN_REQUIRED');
-  assert.throws(() => validateBrowserSessionRequest({
-    ...securedRequest(resources[1]), url: resources[1]
-  }, resources[1], security), (error) => error.code === 'BROWSER_TOKEN_REQUIRED');
-  assert.throws(() => validateBrowserSessionRequest(
-    securedRequest(resources[2], 'GET', TOKEN, 'http://127.0.0.1:4999/gallery'), resources[2], security
-  ), (error) => error.code === 'INVALID_BROWSER_ORIGIN');
   const crossedProjectPath = resources[0].replace('/project-1/', '/project-1%2Fproject-2/');
   assert.throws(() => validateBrowserSessionRequest(
     securedRequest(crossedProjectPath), crossedProjectPath, security

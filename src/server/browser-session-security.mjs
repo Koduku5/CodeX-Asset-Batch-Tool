@@ -6,7 +6,7 @@ export const BROWSER_CAPABILITY_HEADER = 'x-ka-browser-token';
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/u;
 const CAPABILITY_QUERY = '_ka_browser_token';
-const API_RESOURCE_PATH = /^\/api\/projects\/[A-Za-z0-9_-]{1,64}\/(?:references\/ref-[a-f0-9]{64}\/content|gallery\/img-[a-f0-9]{64}\/(?:content|thumbnail)|series-assets\/images\/image-[a-f0-9]{64}\/content|gallery\/trash\/gallery-delete-[a-f0-9]{32}\/img-[a-f0-9]{64}\/content|gallery\/revision-references\/img-[a-f0-9]{64}\/content)$/u;
+const API_RESOURCE_PATH = /^\/api\/projects\/[A-Za-z0-9_-]{1,64}\/(?:references\/ref-[a-f0-9]{64}\/content|gallery\/img-[a-f0-9]{64}\/(?:content|thumbnail|preview)|series-assets\/images\/image-[a-f0-9]{64}\/content|gallery\/trash\/gallery-delete-[a-f0-9]{32}\/img-[a-f0-9]{64}\/content|gallery\/revision-references\/img-[a-f0-9]{64}\/content)$/u;
 
 const normalizeAllowedOrigin = (value) => {
   if (value === undefined || value === null || value === '') return null;

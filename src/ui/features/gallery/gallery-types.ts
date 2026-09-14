@@ -442,6 +442,7 @@ export type GalleryAdapterLike = {
   }): Promise<GalleryBrowseMaintenanceStatus>
   imageUrl(input: { projectId: string; imageId: string }): string
   thumbnailUrl(input: { projectId: string; imageId: string }): string
+  previewUrl(input: { projectId: string; imageId: string }): string
   trashImageUrl(input: { projectId: string; deletionId: string; imageId: string }): string
   getState(input: { projectId: string }): Promise<GalleryState>
   listPage(input: {

@@ -127,6 +127,10 @@ test('gallery adapter loads safe summaries and fetches one full prompt only on d
     adapter.thumbnailUrl({ projectId: 'project-a', imageId: originalImageId }),
     `/api/projects/project-a/gallery/${originalImageId}/thumbnail`
   );
+  assert.equal(
+    adapter.previewUrl({ projectId: 'project-a', imageId: originalImageId }),
+    `/api/projects/project-a/gallery/${originalImageId}/preview`
+  );
 });
 
 test('gallery adapter lists one primary group and independent derived-purpose groups', async () => {

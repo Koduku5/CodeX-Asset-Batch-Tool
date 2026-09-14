@@ -66,6 +66,7 @@ test('the product owns its engine, Markdown assets, UI, server and desktop bound
     'src/server/gallery/service-contracts.mjs',
     'src/server/gallery/service-read-operations.mjs',
     'src/server/gallery/thumbnail-store.mjs',
+    'src/server/gallery/preview-store.mjs',
     'src/server/codex-local-runtime.mjs',
     'src/server/storage/atomic-json-file.mjs',
     'src/server/project-storage/layout.mjs',

@@ -63,6 +63,7 @@ export function createGalleryService({
   const readVerifiedPngImpl = dependencies.readVerifiedPng ?? readVerifiedPng;
   const readStoredReceiptImpl = dependencies.readStoredReceipt ?? readStoredReceipt;
   const generateThumbnailImpl = dependencies.generateThumbnail;
+  const generatePreviewImpl = dependencies.generatePreview;
   const currentVersionFault = dependencies.currentVersionFault ?? (async () => {});
   const lifecycleFault = dependencies.lifecycleFault ?? (async () => {});
   const registrationFault = dependencies.registrationFault ?? (async () => {});
@@ -76,6 +77,7 @@ export function createGalleryService({
     || typeof readVerifiedPngImpl !== 'function'
     || typeof readStoredReceiptImpl !== 'function'
     || (generateThumbnailImpl !== undefined && typeof generateThumbnailImpl !== 'function')
+    || (generatePreviewImpl !== undefined && typeof generatePreviewImpl !== 'function')
     || typeof currentVersionFault !== 'function'
     || typeof lifecycleFault !== 'function'
     || typeof registrationFault !== 'function'
@@ -389,6 +391,7 @@ export function createGalleryService({
     readStoredReceipt: readStoredReceiptImpl,
     readVerifiedPng: readVerifiedPngImpl,
     generateThumbnail: generateThumbnailImpl,
+    generatePreview: generatePreviewImpl,
     assertRootIdentityUnchanged
   });
 

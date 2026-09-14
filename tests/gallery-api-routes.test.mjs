@@ -1042,6 +1042,49 @@ test('thumbnail route serves immutable PNGs and preserves typed generator failur
   );
 });
 
+test('preview route serves immutable lossless WebP with exact GET and HEAD semantics', async () => {
+  const bytes = Buffer.from('RIFFpreview-WEBP');
+  const calls = [];
+  const handler = createHandler();
+  const services = {
+    galleryService: {
+      readPreview: async (input) => {
+        calls.push(input);
+        return {
+          bytes,
+          etag: '"preview-etag"',
+          lastModified: 'Tue, 11 Aug 2026 00:00:00 GMT'
+        };
+      }
+    }
+  };
+  const resource = `/api/projects/${PROJECT_ID}/gallery/${IMAGE_ID}/preview`;
+  const getResponse = createResponse();
+  await handler(createRequest(), getResponse, resource, services);
+  assert.equal(getResponse.result.status, 200);
+  assert.equal(getResponse.result.headers['content-type'], 'image/webp');
+  assert.equal(getResponse.result.headers.etag, '"preview-etag"');
+  assert.deepEqual(getResponse.result.bytes, bytes);
+
+  const headResponse = createResponse();
+  await handler(createRequest({ method: 'HEAD' }), headResponse, resource, services);
+  assert.equal(headResponse.result.status, 200);
+  assert.equal(headResponse.result.headers['content-length'], bytes.length);
+  assert.equal(headResponse.result.bytes.length, 0);
+
+  const conditional = createResponse();
+  await handler(createRequest({ headers: { 'if-none-match': '"preview-etag"' } }), conditional, resource, services);
+  assert.equal(conditional.result.status, 304);
+  assert.equal(conditional.result.bytes.length, 0);
+  assert.equal(calls.length, 3);
+
+  await assert.rejects(
+    handler(createRequest({ method: 'POST' }), createResponse(), resource, services),
+    (error) => error instanceof HttpError && error.status === 405
+  );
+  assert.equal(calls.length, 3);
+});
+
 test('asset version route forwards a generation-bound bounded page', async () => {
   const generation = 'f'.repeat(64);
   const calls = [];

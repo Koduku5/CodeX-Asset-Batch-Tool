@@ -35,6 +35,7 @@ import {
   buildGalleryVersionPage
 } from '../src/server/gallery/list-contracts.mjs';
 import { MAX_GALLERY_IMAGE_BATCH_ITEMS } from '../src/shared/gallery-batch-contract.mjs';
+import { generatePreviewWithPillow } from '../src/server/gallery/preview-store.mjs';
 
 const PNG_A = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -5167,6 +5168,34 @@ test('thumbnail generation rejects completion after the project root identity ch
   )).currentImageId;
   await expectCode(
     service.readThumbnail({ projectId: 'project-a', imageId: selected }),
+    'PROJECT_ROOT_CHANGED'
+  );
+});
+
+test('preview generation rejects completion after the project root identity changes', async (t) => {
+  const fixture = await makeProject();
+  const replacementRoot = await mkdtemp(join(tmpdir(), 'ka-gallery-preview-root-change-'));
+  t.after(() => Promise.all([
+    rm(fixture.root, { recursive: true, force: true }),
+    rm(replacementRoot, { recursive: true, force: true })
+  ]));
+  let activeRoot = fixture.root;
+  const preview = await generatePreviewWithPillow(PNG_A);
+  const service = createGalleryService({
+    resolveProjectRoot: async () => activeRoot,
+    dependencies: {
+      generatePreview: async () => {
+        activeRoot = replacementRoot;
+        return preview;
+      }
+    }
+  });
+  const listed = await service.list({ projectId: 'project-a' });
+  const selected = listed.assets.find((asset) => (
+    asset.versions.some((version) => version.width === 1 && version.height === 1)
+  )).currentImageId;
+  await expectCode(
+    service.readPreview({ projectId: 'project-a', imageId: selected }),
     'PROJECT_ROOT_CHANGED'
   );
 });
