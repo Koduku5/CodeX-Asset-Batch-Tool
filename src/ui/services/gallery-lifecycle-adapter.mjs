@@ -31,27 +31,36 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
     query = '',
     assetType = null,
     limit = 50,
-    offset = 0
+    offset = 0,
+    expectedGeneration = /** @type {string | null} */ (null)
   }) {
     const id = projectId(requestedProjectId);
     if (typeof query !== 'string' || query.length > 256
       || (assetType !== null && !FORMAL_ASSET_TYPES.has(assetType))
       || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
-      || !Number.isSafeInteger(offset) || offset < 0) {
+      || !Number.isSafeInteger(offset) || offset < 0
+      || (expectedGeneration !== null && !/^[a-f0-9]{64}$/u.test(expectedGeneration))
+      || (offset > 0 && expectedGeneration === null)) {
       fail('INVALID_GALLERY_IMPORT_TARGET_QUERY', '图库绑定目标查询无效');
     }
     const search = new URLSearchParams({
       query,
       limit: String(limit),
       offset: String(offset),
+      ...(expectedGeneration ? { generation: expectedGeneration } : {}),
       ...(assetType ? { assetType } : {})
     });
-    return this.request(
+    const result = await this.request(
       `/api/projects/${encodeURIComponent(id)}/gallery/import-targets?${search}`,
       { method: 'GET' },
       validateImportTargets,
       '读取图库导入目标'
     );
+    if (result.projectId !== id || result.page.offset !== offset || result.page.limit !== limit
+      || (expectedGeneration && result.generation !== expectedGeneration)) {
+      fail('PROJECT_MISMATCH', '图库导入目标与请求不一致');
+    }
+    return result;
   }
 
   async importGalleryImage({

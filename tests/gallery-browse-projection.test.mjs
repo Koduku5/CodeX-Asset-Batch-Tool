@@ -253,3 +253,41 @@ test('season browse keeps cross-season empty styles while ordinary browse stays 
   assert.equal(season.items[0].source.creationProjectId, 'source-season');
   await fixture.unchanged();
 });
+
+test('external binding candidates search and page beyond the first 100 styles', async (t) => {
+  const fixture = await prepareStyleFixture(t);
+  const catalog = await fixture.gallery.listStyles({ projectId: 'p' });
+  const source = catalog.styles.find((style) => style.currentImageId);
+  assert.ok(source);
+  const styles = syntheticStyles(source, 101).map((style, index) => {
+    const externalAssetId = `external-${index.toString(16).padStart(32, '0')}`;
+    return {
+      ...style,
+      assetType: 'external',
+      assetId: externalAssetId,
+      imageAssetId: externalAssetId,
+      name: `外部候选 ${String(index + 1).padStart(3, '0')}`
+    };
+  });
+  await storeProjection(fixture, styles);
+  const first = await fixture.gallery.listBrowse({
+    projectId: 'p', types: ['external'], view: 'styles',
+    limit: 100, offset: 0, interactionId: INTERACTION_ID
+  });
+  assert.equal(first.items.length, 100);
+  assert.equal(first.page.nextOffset, 100);
+  const last = await fixture.gallery.listBrowse({
+    projectId: 'p', types: ['external'], view: 'styles',
+    limit: 100, offset: 100, expectedGeneration: first.generation,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(last.items[0].assetId, `external-${(100).toString(16).padStart(32, '0')}`);
+  const searched = await fixture.gallery.listBrowse({
+    projectId: 'p', types: ['external'], view: 'styles',
+    query: '外部候选 101', limit: 100, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(searched.page.total, 1);
+  assert.equal(searched.items[0].assetId, last.items[0].assetId);
+  await fixture.unchanged();
+});

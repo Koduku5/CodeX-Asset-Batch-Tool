@@ -74,11 +74,11 @@ export type GalleryRevisionHistoryItem = {
 }
 
 export type GalleryRevisionHistory = {
-  readonly version: 1
+  readonly version: 2
   readonly projectId: string
-  readonly total: number
-  readonly nextOffset: number | null
+  readonly generation: string
   readonly items: readonly GalleryRevisionHistoryItem[]
+  readonly page: GalleryPage["page"]
 }
 
 export type GalleryAsset = {
@@ -245,7 +245,10 @@ export type GalleryImportTarget = {
 }
 
 export type GalleryImportTargets = {
-  readonly version: 1
+  readonly version: 2
+  readonly projectId: string
+  readonly generation: string
+  readonly sourceFingerprint: string | null
   readonly catalogStatus: "none" | "available" | "invalid"
   readonly catalogSource: "current-formal-assets" | null
   readonly message: string | null
@@ -393,7 +396,7 @@ export type GalleryOperationPolicy = {
 
 
 export type GalleryAdapterLike = {
-  listRevisionHistory(input: { projectId: string; types?: readonly GalleryAssetType[]; query?: string; offset?: number; limit?: number }): Promise<GalleryRevisionHistory>
+  listRevisionHistory(input: { projectId: string; types?: readonly GalleryAssetType[]; query?: string; offset?: number; limit?: number; expectedGeneration?: string | null }): Promise<GalleryRevisionHistory>
   listStyles(input: { projectId: string }): Promise<{ version: 1; projectId: string; styles: readonly GalleryStyle[] }>
   listBrowsePage(input: {
     projectId: string
@@ -449,6 +452,7 @@ export type GalleryAdapterLike = {
     assetType?: Exclude<GalleryAssetType, "external"> | null
     limit?: number
     offset?: number
+    expectedGeneration?: string | null
   }): Promise<GalleryImportTargets>
   importGalleryImage(input: {
     projectId: string

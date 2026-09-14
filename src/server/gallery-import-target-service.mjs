@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { basename, extname } from 'node:path';
 
 import {
@@ -72,6 +73,7 @@ const normalizeCatalogRecords = (ordered) => {
 const unavailableCatalog = (status, message) => Object.freeze({
   version: 1,
   status,
+  sourceFingerprint: null,
   message,
   assets: Object.freeze([])
 });
@@ -108,6 +110,7 @@ export const loadGalleryImportCatalog = async ({ projectRoot }) => {
       version: 1,
       status: 'available',
       source: 'current-formal-assets',
+      sourceFingerprint: current.sha256,
       message: null,
       assets: normalizeCatalogRecords(formalAssetsDocumentBySheet(current.document))
     });
@@ -132,10 +135,48 @@ export const findGalleryImportTarget = (catalog, { assetType, assetId }) => {
   return matched;
 };
 
-export const pageGalleryImportTargets = ({ catalog, query, assetType, limit, offset, imageAssetKeys }) => {
+export const galleryImportTargetGeneration = ({ catalog, galleryAssets }) => createHash('sha256')
+  .update(JSON.stringify({
+    status: catalog.status,
+    sourceFingerprint: catalog.sourceFingerprint,
+    assets: [...galleryAssets].map((asset) => ({
+      assetType: asset.assetType,
+      assetId: asset.assetId,
+      currentImageId: asset.currentImageId ?? null
+    })).sort((left, right) => (
+      left.assetType.localeCompare(right.assetType)
+      || left.assetId.localeCompare(right.assetId)
+    ))
+  }))
+  .digest('hex');
+
+export const pageGalleryImportTargets = ({
+  projectId,
+  catalog,
+  query,
+  assetType,
+  limit,
+  offset,
+  imageAssetKeys,
+  generation,
+  expectedGeneration = null
+}) => {
   const pageLimit = boundedInteger(limit, 50, MAX_PAGE_SIZE, '绑定目标分页数量');
   if (pageLimit < 1) fail('INVALID_GALLERY_IMPORT_TARGET_QUERY', '绑定目标分页数量无效');
   const pageOffset = boundedInteger(offset, 0, MAX_OFFSET, '绑定目标分页偏移');
+  if (!/^[a-f0-9]{64}$/u.test(generation)
+    || (expectedGeneration !== null && (typeof expectedGeneration !== 'string'
+      || !/^[a-f0-9]{64}$/u.test(expectedGeneration)))) {
+    fail('INVALID_GALLERY_IMPORT_TARGET_QUERY', '绑定目标 generation 无效');
+  }
+  if (pageOffset > 0 && expectedGeneration === null) {
+    fail('INVALID_GALLERY_IMPORT_TARGET_QUERY', '绑定目标后续页必须绑定 generation');
+  }
+  if (expectedGeneration !== null && expectedGeneration !== generation) {
+    fail('GALLERY_IMPORT_TARGETS_CHANGED', '当前正式资产目录已变化，请从第一页重载', {
+      status: 409
+    });
+  }
   const search = typeof query === 'string' ? query.trim().toLocaleLowerCase() : '';
   if (search.length > 256 || search.includes('\0')) {
     fail('INVALID_GALLERY_IMPORT_TARGET_QUERY', '绑定目标搜索条件无效');
@@ -155,7 +196,10 @@ export const pageGalleryImportTargets = ({ catalog, query, assetType, limit, off
     hasGalleryImage: imageAssetKeys.has(asset.assetKey)
   }));
   return Object.freeze({
-    version: 1,
+    version: 2,
+    projectId,
+    generation,
+    sourceFingerprint: catalog.sourceFingerprint,
     catalogStatus: catalog.status,
     catalogSource: catalog.source ?? null,
     message: catalog.message ?? null,

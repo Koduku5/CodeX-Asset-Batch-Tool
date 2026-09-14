@@ -61,8 +61,11 @@ export async function loadWorkbenchFormalAssetTargets(adapter, projectId) {
   const targets = [];
   const seen = new Set();
   let offset = 0;
+  let expectedGeneration = null;
   for (let pageNumber = 0; pageNumber < 100_001; pageNumber += 1) {
-    const page = await adapter.listImportTargets({ projectId, limit: 100, offset });
+    const page = await adapter.listImportTargets({
+      projectId, limit: 100, offset, expectedGeneration
+    });
     if (page?.catalogStatus === 'none') return Object.freeze([]);
     if (page?.catalogStatus !== 'available' || page?.catalogSource !== 'current-formal-assets'
       || !Array.isArray(page.targets)) {
@@ -83,6 +86,7 @@ export async function loadWorkbenchFormalAssetTargets(adapter, projectId) {
       targets.push(Object.freeze({ assetType: type, assetId: id }));
     }
     const nextOffset = page?.page?.nextOffset;
+    expectedGeneration = page.generation;
     if (nextOffset === null) return Object.freeze(targets);
     if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) {
       const error = new Error('当前正式资产分页响应无效');

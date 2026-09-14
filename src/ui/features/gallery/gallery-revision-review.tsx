@@ -15,6 +15,7 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
   onRevise: (item: GalleryRevisionHistoryItem) => Promise<void>
 }) {
   const [items, setItems] = React.useState<readonly GalleryRevisionHistoryItem[]>([])
+  const [generation, setGeneration] = React.useState<string | null>(null)
   const [nextOffset, setNextOffset] = React.useState<number | null>(null)
   const [total, setTotal] = React.useState(0)
   const [loading, setLoading] = React.useState(false)
@@ -22,21 +23,48 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
   const [busy, setBusy] = React.useState<string | null>(null)
   const [deleting, setDeleting] = React.useState<GalleryRevisionHistoryItem | null>(null)
   const request = React.useRef(0)
+  const itemsRef = React.useRef<readonly GalleryRevisionHistoryItem[]>([])
+  itemsRef.current = items
+  const generationRef = React.useRef<string | null>(null)
+  generationRef.current = generation
   const typesKey = types.join(",")
   const load = React.useCallback(async (offset = 0) => {
     const id = ++request.current
+    const expectedGeneration = offset > 0 ? generationRef.current : null
+    if (offset > 0 && !expectedGeneration) return
     setLoading(true); setError("")
     try {
-      const page = await adapter.listRevisionHistory({ projectId, query, types: typesKey ? typesKey.split(",") as GalleryAssetType[] : [], offset })
+      const page = await adapter.listRevisionHistory({
+        projectId,
+        query,
+        types: typesKey ? typesKey.split(",") as GalleryAssetType[] : [],
+        offset,
+        expectedGeneration,
+      })
       if (id !== request.current) return
-      setItems((old) => offset ? [...new Map([...old, ...page.items].map((item) => [item.imageId, item])).values()] : page.items)
-      setNextOffset(page.nextOffset); setTotal(page.total)
+      if (offset > 0 && page.items.some((item) => (
+        itemsRef.current.some((existing) => existing.imageId === item.imageId)
+      ))) throw new Error("返修历史分页返回了重复版本")
+      setItems((old) => offset ? [...old, ...page.items] : page.items)
+      generationRef.current = page.generation
+      setGeneration(page.generation)
+      setNextOffset(page.page.nextOffset); setTotal(page.page.total)
     } catch (cause) {
-      if (id === request.current) setError(cause instanceof Error ? cause.message : "读取返修历史失败")
+      if (id !== request.current) return
+      if (offset > 0 && (cause as { code?: string })?.code === "GALLERY_REVISION_HISTORY_CHANGED") {
+        generationRef.current = null
+        setGeneration(null)
+        setNextOffset(null)
+        void load()
+        return
+      }
+      setError(cause instanceof Error ? cause.message : "读取返修历史失败")
     } finally { if (id === request.current) setLoading(false) }
   }, [adapter, projectId, query, typesKey])
   React.useEffect(() => {
     setItems([])
+    setGeneration(null)
+    setNextOffset(null)
     void load()
     return () => { request.current += 1 }
   }, [load, refreshToken])

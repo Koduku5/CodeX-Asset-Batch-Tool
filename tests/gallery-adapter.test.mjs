@@ -135,7 +135,7 @@ test('gallery adapter lists one primary group and independent derived-purpose gr
     fetchImpl: async (url, init) => {
       calls.push([url, init.method]);
       return response({ ok: true, data: {
-        version: 1,
+        version: 2,
         projectId: 'project-a',
         assetId: 'CHAR-001-EP1',
         groups: [{
@@ -324,7 +324,10 @@ test('gallery adapter uploads binary imports and exposes binding, deletion, and 
     fetchImpl: async (url, init) => {
       calls.push({ url, init });
       if (url.includes('/import-targets?')) return response({ ok: true, data: {
-        version: 1,
+        version: 2,
+        projectId: 'project-a',
+        generation: '6'.repeat(64),
+        sourceFingerprint: '7'.repeat(64),
         catalogStatus: 'available',
         catalogSource: 'current-formal-assets',
         message: null,

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import {
   buildGalleryList,
   buildGalleryVersionPage,
@@ -14,6 +16,8 @@ import {
 import { mapWithConcurrency } from './async-pool.mjs';
 import { fail } from './errors.mjs';
 import { readOrCreateGalleryThumbnail } from './thumbnail-store.mjs';
+
+const GENERATION_PATTERN = /^[a-f0-9]{64}$/u;
 
 const assertAssetId = (value) => {
   if (typeof value !== 'string' || !value.trim() || value.length > 128
@@ -87,6 +91,70 @@ const imageGroupById = (index, groupId) => {
     fail('GALLERY_GROUP_STATE_INVALID', '图片组用途状态无效', { status: 409 });
   }
   return { groupId, current, versions, purpose: current.outputPurpose };
+};
+
+const revisionHistoryItem = (item, index) => ({
+  imageId: item.imageId,
+  assetId: item.assetId,
+  assetName: item.assetName,
+  assetType: item.assetType,
+  groupId: item.groupId,
+  currentImageId: index.currentByGroup[item.groupId] ?? null,
+  purpose: item.outputPurpose ?? 'primary',
+  purposeTitle: item.derivation?.presetTitle ?? null,
+  revisionNumber: item.revisionNumber ?? 0,
+  createdAt: item.createdAt,
+  parentImageId: item.parentImageId,
+  parentDeleted: item.parentDeleted === true,
+  integrityStatus: item.integrityStatus,
+  lineageStatus: item.lineageStatus
+});
+
+export const buildGalleryRevisionHistoryPage = ({
+  projectId,
+  index,
+  selectedTypes,
+  search,
+  page,
+  expectedGeneration = null
+}) => {
+  if (expectedGeneration !== null && (typeof expectedGeneration !== 'string'
+    || !GENERATION_PATTERN.test(expectedGeneration))) {
+    fail('INVALID_GALLERY_PAGE', '返修历史 generation 无效');
+  }
+  if (page.offset > 0 && expectedGeneration === null) {
+    fail('INVALID_GALLERY_PAGE', '返修历史后续页必须绑定 generation');
+  }
+  const items = index.receipts.filter((item) => (
+    index.currentByGroup[item.groupId] !== item.imageId
+    && (!selectedTypes || selectedTypes.has(item.assetType))
+    && (!search || `${item.assetId} ${item.assetName}`.toLocaleLowerCase().includes(search))
+  )).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+    || b.imageId.localeCompare(a.imageId))
+    .map((item) => revisionHistoryItem(item, index));
+  const generation = createHash('sha256').update(JSON.stringify(items)).digest('hex');
+  if (expectedGeneration !== null && expectedGeneration !== generation) {
+    fail('GALLERY_REVISION_HISTORY_CHANGED', '返修历史已变化，请从第一页重载', {
+      status: 409
+    });
+  }
+  if (page.offset > items.length) {
+    fail('INVALID_GALLERY_PAGE', '返修历史分页偏移超出结果边界');
+  }
+  const selected = items.slice(page.offset, page.offset + page.limit);
+  const consumed = page.offset + selected.length;
+  return Object.freeze({
+    version: 2,
+    projectId,
+    generation,
+    items: Object.freeze(selected),
+    page: Object.freeze({
+      offset: page.offset,
+      limit: page.limit,
+      total: items.length,
+      nextOffset: consumed < items.length ? consumed : null
+    })
+  });
 };
 
 const groupSummary = (group, index) => ({
@@ -199,30 +267,20 @@ export function createGalleryReadOperations({
     }));
   };
 
-  const listRevisionHistory = async ({ projectId, types, query, limit = 48, offset = 0 } = {}) => {
+  const listRevisionHistory = async ({
+    projectId, types, query, limit = 48, offset = 0, expectedGeneration = null
+  } = {}) => {
     const selectedTypes = normalizeGalleryTypes(types);
     const search = normalizeGalleryQuery(query);
     const page = normalizeGalleryPage({ limit, offset });
-    return withCachedIndex(projectId, ({ id, index }) => {
-      const history = index.receipts.filter((item) => (
-        index.currentByGroup[item.groupId] !== item.imageId
-        && (!selectedTypes || selectedTypes.has(item.assetType))
-        && (!search || `${item.assetId} ${item.assetName}`.toLocaleLowerCase().includes(search))
-      )).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.imageId.localeCompare(a.imageId));
-      return {
-        version: 1, projectId: id, total: history.length,
-        nextOffset: page.offset + page.limit < history.length ? page.offset + page.limit : null,
-        items: history.slice(page.offset, page.offset + page.limit).map((item) => ({
-          imageId: item.imageId, assetId: item.assetId, assetName: item.assetName,
-          assetType: item.assetType, groupId: item.groupId,
-          currentImageId: index.currentByGroup[item.groupId] ?? null,
-          purpose: item.outputPurpose ?? 'primary', purposeTitle: item.derivation?.presetTitle ?? null,
-          revisionNumber: item.revisionNumber ?? 0, createdAt: item.createdAt,
-          parentImageId: item.parentImageId, parentDeleted: item.parentDeleted === true,
-          integrityStatus: item.integrityStatus, lineageStatus: item.lineageStatus
-        }))
-      };
-    });
+    return withCachedIndex(projectId, ({ id, index }) => buildGalleryRevisionHistoryPage({
+      projectId: id,
+      index,
+      selectedTypes,
+      search,
+      page,
+      expectedGeneration
+    }));
   };
 
   const listImageGroups = async ({ projectId, assetId } = {}) => {

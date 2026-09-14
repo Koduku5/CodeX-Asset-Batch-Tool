@@ -14,6 +14,7 @@ import { GALLERY_RELATIVE_ROOT, PROJECT_ID_PATTERN } from './gallery/constants.m
 import { fail, GalleryServiceError } from './gallery/errors.mjs';
 import {
   findGalleryImportTarget,
+  galleryImportTargetGeneration,
   loadGalleryImportCatalog,
   pageGalleryImportTargets,
   safeGalleryImportFilename
@@ -99,20 +100,29 @@ export function createGalleryImportService({
     projectRoot: context.projectRoot
   });
 
-  const listImportTargets = async ({ projectId, query, assetType, limit, offset } = {}) => {
+  const listImportTargets = async ({
+    projectId, query, assetType, limit, offset, expectedGeneration = null
+  } = {}) => {
     const context = await contextFor(projectId);
     const [catalog, gallery] = await Promise.all([
       catalogFor(context),
       galleryService.list({ projectId: context.id })
     ]);
     const imageAssetKeys = new Set(gallery.assets.map((asset) => `${asset.assetType}:${asset.assetId}`));
+    const generation = galleryImportTargetGeneration({
+      catalog,
+      galleryAssets: gallery.assets
+    });
     const page = pageGalleryImportTargets({
+      projectId: context.id,
       catalog,
       query,
       assetType,
       limit,
       offset,
-      imageAssetKeys
+      imageAssetKeys,
+      generation,
+      expectedGeneration
     });
     const galleryEmpty = gallery.assets.length === 0;
     return Object.freeze({

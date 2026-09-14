@@ -139,17 +139,22 @@ export const parseVersionPageQuery = (request, pathname, HttpError) => {
 
 export const parseImportTargetsQuery = (request, pathname, HttpError) => {
   const url = new URL(String(request.url || pathname), 'http://127.0.0.1');
-  const allowed = new Set(['limit', 'offset', 'query', 'assetType']);
+  const allowed = new Set(['limit', 'offset', 'query', 'assetType', 'generation']);
   for (const key of url.searchParams.keys()) {
     if (!allowed.has(key) || url.searchParams.getAll(key).length > 1) {
       throw new HttpError(400, 'INVALID_GALLERY_IMPORT_TARGET_QUERY', '图库绑定目标查询参数无效');
     }
   }
+  const generation = url.searchParams.get('generation');
+  if (generation !== null && !/^[a-f0-9]{64}$/u.test(generation)) {
+    throw new HttpError(400, 'INVALID_GALLERY_IMPORT_TARGET_QUERY', '图库绑定目标 generation 无效');
+  }
   return {
     ...(url.searchParams.has('limit') ? { limit: url.searchParams.get('limit') } : {}),
     ...(url.searchParams.has('offset') ? { offset: url.searchParams.get('offset') } : {}),
     ...(url.searchParams.has('query') ? { query: url.searchParams.get('query') } : {}),
-    ...(url.searchParams.has('assetType') ? { assetType: url.searchParams.get('assetType') } : {})
+    ...(url.searchParams.has('assetType') ? { assetType: url.searchParams.get('assetType') } : {}),
+    ...(generation !== null ? { expectedGeneration: generation } : {})
   };
 };
 

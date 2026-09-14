@@ -265,17 +265,22 @@ test('completion follows the full formal binding of an external image style', as
 
 test('formal asset targets page the entire current-formal catalog', async () => {
   const offsets = [];
+  const expectedGenerations = [];
+  const generation = 'a'.repeat(64);
   const targets = await loadWorkbenchFormalAssetTargets({
-    async listImportTargets({ offset }) {
+    async listImportTargets({ offset, expectedGeneration }) {
       offsets.push(offset);
+      expectedGenerations.push(expectedGeneration);
       return offset === 0
         ? {
+            generation,
             catalogStatus: 'available',
             catalogSource: 'current-formal-assets',
             targets: [{ assetType: 'characters', assetId: 'CHAR-001' }],
             page: { nextOffset: 1 }
           }
         : {
+            generation,
             catalogStatus: 'available',
             catalogSource: 'current-formal-assets',
             targets: [{ assetType: 'props', assetId: 'PROP-001' }],
@@ -285,6 +290,7 @@ test('formal asset targets page the entire current-formal catalog', async () => 
   }, 'project-a');
 
   assert.deepEqual(offsets, [0, 1]);
+  assert.deepEqual(expectedGenerations, [null, generation]);
   assert.deepEqual(targets.map(({ assetType, assetId }) => ({ assetType, assetId })), [
     { assetType: 'characters', assetId: 'CHAR-001' },
     { assetType: 'props', assetId: 'PROP-001' }

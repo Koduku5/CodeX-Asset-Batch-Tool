@@ -95,11 +95,14 @@ export function GalleryImportDialog({
   const [query, setQuery] = React.useState("")
   const [targetType, setTargetType] = React.useState<TargetTypeFilter>("all")
   const [nextTargetOffset, setNextTargetOffset] = React.useState<number | null>(null)
+  const [targetGeneration, setTargetGeneration] = React.useState<string | null>(null)
+  const [targetReloadVersion, setTargetReloadVersion] = React.useState(0)
   const [loadingTargets, setLoadingTargets] = React.useState(false)
   const [running, setRunning] = React.useState(false)
   const [externalDerivationImageIds, setExternalDerivationImageIds] = React.useState<readonly string[]>([])
   const inputRef = React.useRef<HTMLInputElement>(null)
   const handledFileSelectionRequestRef = React.useRef(0)
+  const targetRequest = React.useRef(0)
 
   const fixedTarget = React.useMemo<GalleryImportTarget | null>(() => {
     if (!boundAsset || boundAsset.assetType === "external") return null
@@ -119,6 +122,7 @@ export function GalleryImportDialog({
     setQuery("")
     setTargetType("all")
     setNextTargetOffset(null)
+    setTargetGeneration(null)
     setExternalDerivationImageIds([])
     if (fixedTarget) {
       setTargets([fixedTarget])
@@ -129,12 +133,13 @@ export function GalleryImportDialog({
       return
     }
     if (!projectId) return
-    let cancelled = false
+    const requestId = ++targetRequest.current
     setLoadingTargets(true)
     void adapter.listImportTargets({ projectId, limit: 100, offset: 0 }).then((result) => {
-      if (cancelled) return
+      if (requestId !== targetRequest.current) return
       setTargets(result.targets)
       setNextTargetOffset(result.page.nextOffset)
+      setTargetGeneration(result.generation)
       setPolicy({
         allowExternal: result.importPolicy.allowExternal,
         allowBound: result.importPolicy.allowBound,
@@ -142,16 +147,18 @@ export function GalleryImportDialog({
       setMode(result.importPolicy.defaultMode)
       setCatalogMessage(result.message ?? "")
     }).catch((error) => {
-      if (!cancelled) notify(safeMessage(error, "读取可绑定资产失败"), "error")
+      if (requestId === targetRequest.current) notify(safeMessage(error, "读取可绑定资产失败"), "error")
     }).finally(() => {
-      if (!cancelled) setLoadingTargets(false)
+      if (requestId === targetRequest.current) setLoadingTargets(false)
     })
-    return () => { cancelled = true }
+    return () => { targetRequest.current += 1 }
   }, [adapter, fixedTarget, notify, open, projectId])
 
   React.useEffect(() => {
     if (!open || fixedTarget || !projectId || !policy.allowBound) return
-    let cancelled = false
+    const requestId = ++targetRequest.current
+    setNextTargetOffset(null)
+    setTargetGeneration(null)
     const timeout = window.setTimeout(() => {
       setLoadingTargets(true)
       void adapter.listImportTargets({
@@ -161,23 +168,31 @@ export function GalleryImportDialog({
         limit: 100,
         offset: 0,
       }).then((result) => {
-        if (cancelled) return
+        if (requestId !== targetRequest.current) return
         setTargets(result.targets)
         setNextTargetOffset(result.page.nextOffset)
+        setTargetGeneration(result.generation)
+        setPolicy({
+          allowExternal: result.importPolicy.allowExternal,
+          allowBound: result.importPolicy.allowBound,
+        })
+        setCatalogMessage(result.message ?? "")
+        if (!result.importPolicy.allowBound) setMode("external")
       }).catch((error) => {
-        if (!cancelled) notify(safeMessage(error, "搜索绑定资产失败"), "error")
+        if (requestId === targetRequest.current) notify(safeMessage(error, "搜索绑定资产失败"), "error")
       }).finally(() => {
-        if (!cancelled) setLoadingTargets(false)
+        if (requestId === targetRequest.current) setLoadingTargets(false)
       })
     }, 250)
     return () => {
-      cancelled = true
+      targetRequest.current += 1
       window.clearTimeout(timeout)
     }
-  }, [adapter, fixedTarget, notify, open, policy.allowBound, projectId, query, targetType])
+  }, [adapter, fixedTarget, notify, open, policy.allowBound, projectId, query, targetReloadVersion, targetType])
 
   const loadMoreTargets = async () => {
-    if (!projectId || nextTargetOffset === null || loadingTargets) return
+    if (!projectId || nextTargetOffset === null || !targetGeneration || loadingTargets) return
+    const requestId = ++targetRequest.current
     setLoadingTargets(true)
     try {
       const result = await adapter.listImportTargets({
@@ -186,16 +201,25 @@ export function GalleryImportDialog({
         assetType: targetType === "all" ? null : targetType,
         limit: 100,
         offset: nextTargetOffset,
+        expectedGeneration: targetGeneration,
       })
-      setTargets((current) => {
-        const existing = new Set(current.map(targetKey))
-        return [...current, ...result.targets.filter((target) => !existing.has(targetKey(target)))]
-      })
+      if (requestId !== targetRequest.current) return
+      const existing = new Set(targets.map(targetKey))
+      if (result.targets.some((target) => existing.has(targetKey(target)))) {
+        throw new Error("绑定目标分页返回了重复条目")
+      }
+      setTargets((current) => [...current, ...result.targets])
       setNextTargetOffset(result.page.nextOffset)
     } catch (error) {
+      if (requestId !== targetRequest.current) return
+      if ((error as { code?: string })?.code === "GALLERY_IMPORT_TARGETS_CHANGED") {
+        notify("当前正式资产目录已变化，正在重新加载", "error")
+        setTargetReloadVersion((value) => value + 1)
+        return
+      }
       notify(safeMessage(error, "继续读取绑定资产失败"), "error")
     } finally {
-      setLoadingTargets(false)
+      if (requestId === targetRequest.current) setLoadingTargets(false)
     }
   }
 

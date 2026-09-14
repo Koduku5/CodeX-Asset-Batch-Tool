@@ -570,7 +570,6 @@ export function GalleryDialog({
         adapter={adapter}
         notify={notify}
         request={bindingRequest}
-        externalAssets={(gallery.state?.assets ?? []).filter((asset) => asset.assetType === "external")}
         onChanged={refreshAfterMutation}
       />
 

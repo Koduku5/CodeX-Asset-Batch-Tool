@@ -22,17 +22,20 @@ const writeJson = async (target, value) => {
   await writeFile(target, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 };
 
-const registration = () => ({
+const registration = (characterCount = 1) => ({
   version: 1,
   source: 'external-workbook',
   filename: '资产表.xlsx',
   sha256: 'f'.repeat(64),
   registeredAt: '2026-08-25T00:00:00.000Z',
-  assetCount: 5,
+  assetCount: characterCount + 4,
   assets: {
-    '角色': [{
-      assetId: 'CHR-001-S07', assetName: '刘备（朝服）', productionNotes: '制作说明', rowNumber: 3
-    }],
+    '角色': Array.from({ length: characterCount }, (_, index) => ({
+      assetId: `CHR-${String(index + 1).padStart(3, '0')}-S07`,
+      assetName: index === 0 ? '刘备（朝服）' : `角色 ${String(index + 1).padStart(3, '0')}`,
+      productionNotes: '制作说明',
+      rowNumber: index + 3
+    })),
     '生物': [{
       assetId: 'CRE-001-S07', assetName: '赤兔马', productionNotes: '制作说明', rowNumber: 3
     }],
@@ -234,6 +237,60 @@ test('an empty gallery binds against the one current formal asset document', asy
     const page = await service.listImportTargets({ projectId: 'project-a', assetType });
     assert.deepEqual(page.targets.map((target) => target.assetType), [assetType]);
   }
+});
+
+test('formal import targets bind later pages to the exact formal source fingerprint', async (context) => {
+  const galleryAssets = [{
+    assetType: 'characters',
+    assetId: 'CHR-001-S07',
+    currentImageId: `img-${'1'.repeat(64)}`
+  }];
+  const { root, service } = await fixture(context, { withFormalAssets: true, galleryAssets });
+  await writeJson(
+    join(root, 'cache', 'screenplay', '正式资产.json'),
+    normalizeExternalRegistrationToFormalAssets(registration(101))
+  );
+  const first = await service.listImportTargets({
+    projectId: 'project-a', limit: 100, offset: 0
+  });
+  assert.equal(first.version, 2);
+  assert.match(first.sourceFingerprint, /^[a-f0-9]{64}$/u);
+  assert.match(first.generation, /^[a-f0-9]{64}$/u);
+  assert.equal(first.page.total, 105);
+  assert.equal(first.page.nextOffset, 100);
+
+  const second = await service.listImportTargets({
+    projectId: 'project-a', limit: 100, offset: 100,
+    expectedGeneration: first.generation
+  });
+  assert.equal(second.targets.length, 5);
+  assert.equal(second.generation, first.generation);
+  await assert.rejects(service.listImportTargets({
+    projectId: 'project-a', limit: 100, offset: 100
+  }), { code: 'INVALID_GALLERY_IMPORT_TARGET_QUERY' });
+
+  galleryAssets[0] = {
+    ...galleryAssets[0],
+    currentImageId: `img-${'2'.repeat(64)}`
+  };
+  await assert.rejects(service.listImportTargets({
+    projectId: 'project-a', limit: 100, offset: 100,
+    expectedGeneration: first.generation
+  }), { code: 'GALLERY_IMPORT_TARGETS_CHANGED' });
+  const afterCurrentChange = await service.listImportTargets({
+    projectId: 'project-a', limit: 100, offset: 0
+  });
+  assert.equal(afterCurrentChange.sourceFingerprint, first.sourceFingerprint);
+  assert.notEqual(afterCurrentChange.generation, first.generation);
+
+  await writeJson(
+    join(root, 'cache', 'screenplay', '正式资产.json'),
+    normalizeExternalRegistrationToFormalAssets(registration(102))
+  );
+  await assert.rejects(service.listImportTargets({
+    projectId: 'project-a', limit: 100, offset: 100,
+    expectedGeneration: afterCurrentChange.generation
+  }), { code: 'GALLERY_IMPORT_TARGETS_CHANGED' });
 });
 
 test('an internal screenplay cannot expose a leftover external formal catalog before review is approved', async (context) => {

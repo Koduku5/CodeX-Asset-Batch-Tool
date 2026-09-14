@@ -357,6 +357,7 @@ test('trash and revision-reference media support bodyless HEAD without widening 
 test('gallery import, binding, deletion and project trash routes preserve their binary and mutation contracts', async () => {
   const calls = [];
   const admissions = [];
+  const targetGeneration = '9'.repeat(64);
   const services = {
     projectExecutionCoordinator: {
       withGalleryMutationAdmission: async (projectId, operation) => {
@@ -367,7 +368,20 @@ test('gallery import, binding, deletion and project trash routes preserve their 
     galleryImportService: {
       listImportTargets: async (input) => {
         calls.push(['targets', input]);
-        return { version: 1, catalogStatus: 'none', targets: [], page: { offset: 0, limit: 50, total: 0, nextOffset: null } };
+        return {
+          version: 2,
+          projectId: PROJECT_ID,
+          generation: targetGeneration,
+          sourceFingerprint: null,
+          catalogStatus: 'none',
+          catalogSource: null,
+          message: null,
+          targets: [],
+          page: { offset: 0, limit: 50, total: 0, nextOffset: null },
+          importPolicy: {
+            galleryEmpty: true, allowExternal: true, allowBound: false, defaultMode: 'external'
+          }
+        };
       },
       importImage: async (input) => {
         calls.push(['import', { ...input, stream: 'request-stream' }]);
@@ -387,7 +401,7 @@ test('gallery import, binding, deletion and project trash routes preserve their 
   const handler = createHandler();
 
   const targets = createResponse();
-  await handler(createRequest({ url: `/api/projects/${PROJECT_ID}/gallery/import-targets?query=abc&limit=20` }),
+  await handler(createRequest({ url: `/api/projects/${PROJECT_ID}/gallery/import-targets?query=abc&limit=20&generation=${targetGeneration}` }),
     targets, `/api/projects/${PROJECT_ID}/gallery/import-targets`, services);
   assert.equal(targets.result.status, 200);
 
@@ -429,7 +443,12 @@ test('gallery import, binding, deletion and project trash routes preserve their 
   assert.deepEqual(calls.map(([kind]) => kind), [
     'targets', 'import', 'bind', 'unbind', 'delete', 'trash', 'restore', 'purge'
   ]);
-  assert.deepEqual(calls[0][1], { projectId: PROJECT_ID, limit: '20', query: 'abc' });
+  assert.deepEqual(calls[0][1], {
+    projectId: PROJECT_ID,
+    limit: '20',
+    query: 'abc',
+    expectedGeneration: targetGeneration
+  });
   assert.equal(calls[1][1].filename, '外部图.png');
   assert.equal(calls[1][1].targetAssetId, 'CHR-001-S07');
   assert.deepEqual(admissions, [PROJECT_ID, PROJECT_ID, PROJECT_ID, PROJECT_ID]);

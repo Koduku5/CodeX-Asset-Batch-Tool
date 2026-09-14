@@ -185,19 +185,29 @@ test('gallery adapter keeps transport separate from response DTO validation', as
 });
 
 test('gallery import UI always exposes external imports and pages all formal asset categories', async () => {
-  const dialog = await source('src/ui/features/gallery/gallery-import-dialog.tsx');
-  const galleryDialog = await source('src/ui/features/gallery/gallery-dialog.tsx');
+  const [dialog, binding, galleryDialog] = await Promise.all([
+    source('src/ui/features/gallery/gallery-import-dialog.tsx'),
+    source('src/ui/features/gallery/gallery-binding-dialog.tsx'),
+    source('src/ui/features/gallery/gallery-dialog.tsx')
+  ]);
   assert.match(dialog, /导入为外部资产/u);
   assert.match(dialog, /绑定项目资产/u);
   assert.match(dialog, /GALLERY_ASSET_TYPES\.filter/u);
   assert.match(dialog, /assetType: targetType === "all" \? null : targetType/u);
   assert.match(dialog, /setNextTargetOffset\(result\.page\.nextOffset\)/u);
   assert.match(dialog, /加载更多绑定资产/u);
+  assert.match(dialog, /expectedGeneration: targetGeneration/u);
+  assert.match(dialog, /GALLERY_IMPORT_TARGETS_CHANGED/u);
   assert.match(dialog, /GALLERY_ASSET_LABELS\[target\.assetType\]/u);
   assert.match(dialog, /继续衍生生成/u);
   assert.match(galleryDialog, /pendingDerivationImageIds/u);
   assert.match(galleryDialog, /onContinueDerivation/u);
   assert.match(galleryDialog, /setDerivationVisibility\(true\)/u);
+  assert.match(binding, /adapter\.listBrowsePage/u);
+  assert.match(binding, /types: \["external"\]/u);
+  assert.match(binding, /expectedGeneration: generation/u);
+  assert.match(binding, /加载更多候选/u);
+  assert.doesNotMatch(binding, /adapter\.listPage/u);
 });
 
 test('gallery floating navigation keeps dialog semantics without redundant header actions', async () => {

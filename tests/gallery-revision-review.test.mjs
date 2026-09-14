@@ -52,7 +52,7 @@ test('single deletion retains active-source guard and restoring a deleted parent
   const deletion = await f.gallery.deleteImages({ projectId: 'p', imageId: first, scope: 'single' });
   await f.gallery.restoreTrash({ projectId: 'p', deletionId: deletion.deletionId });
   const history = await f.gallery.listRevisionHistory({ projectId: 'p', limit: 1 });
-  assert.ok(history.nextOffset);
+  assert.ok(history.page.nextOffset);
   const all = await f.gallery.listRevisionHistory({ projectId: 'p' });
   assert.equal(all.items.find((item) => item.imageId === first).revisionNumber, 1);
   assert.equal(all.items.find((item) => item.imageId === batch.imageIds[0]).parentDeleted, false);

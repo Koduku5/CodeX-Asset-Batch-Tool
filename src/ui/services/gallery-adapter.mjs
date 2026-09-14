@@ -34,11 +34,33 @@ import { validateBrowsePage, validateBrowseRebuild } from './gallery-browse-cont
 import { createGalleryRequestId } from './gallery-request-id.mjs';
 export { GalleryAdapterError } from './gallery-adapter-contracts.mjs';
 export class GalleryAdapter extends GalleryLifecycleAdapterBase {
-  async listRevisionHistory({ projectId: requestedProjectId, types, query = '', offset = 0, limit = 48 }) {
+  async listRevisionHistory({
+    projectId: requestedProjectId,
+    types,
+    query = '',
+    offset = 0,
+    limit = 48,
+    expectedGeneration = /** @type {string | null} */ (null)
+  }) {
     const id = projectId(requestedProjectId);
-    const search = new URLSearchParams({ query, offset: String(offset), limit: String(limit), ...(types ? { types: types.join(',') } : {}) });
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit)
+      || limit < 1 || limit > 100
+      || (expectedGeneration !== null && !/^[a-f0-9]{64}$/u.test(expectedGeneration))
+      || (offset > 0 && expectedGeneration === null)) {
+      fail('INVALID_GALLERY_PAGE', '返修历史分页条件无效');
+    }
+    const search = new URLSearchParams({
+      query,
+      offset: String(offset),
+      limit: String(limit),
+      ...(types ? { types: types.join(',') } : {}),
+      ...(expectedGeneration ? { generation: expectedGeneration } : {})
+    });
     const result = await this.request(`/api/projects/${encodeURIComponent(id)}/gallery/revision-history?${search}`, { method: 'GET' }, validateRevisionHistory, '读取返修历史');
-    if (result.projectId !== id) fail('PROJECT_MISMATCH', '返修历史不属于当前项目');
+    if (result.projectId !== id || result.page.offset !== offset || result.page.limit !== limit
+      || (expectedGeneration && result.generation !== expectedGeneration)) {
+      fail('PROJECT_MISMATCH', '返修历史与请求不一致');
+    }
     return result;
   }
   constructor({

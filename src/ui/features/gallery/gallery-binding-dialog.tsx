@@ -21,6 +21,7 @@ import {
 import type {
   GalleryAdapterLike,
   GalleryAsset,
+  GalleryBrowseItem,
   GalleryImportTarget,
   GalleryNotify,
 } from "@/features/gallery/gallery-types"
@@ -37,7 +38,6 @@ export function GalleryBindingDialog({
   adapter,
   notify,
   request,
-  externalAssets,
   onChanged,
 }: {
   open: boolean
@@ -46,49 +46,127 @@ export function GalleryBindingDialog({
   adapter: GalleryAdapterLike
   notify: GalleryNotify
   request: BindingRequest | null
-  externalAssets: readonly GalleryAsset[]
   onChanged: () => void | Promise<unknown>
 }) {
   const [targets, setTargets] = React.useState<readonly GalleryImportTarget[]>([])
+  const [externalCandidates, setExternalCandidates] = React.useState<readonly GalleryBrowseItem[]>([])
   const [query, setQuery] = React.useState("")
   const [selected, setSelected] = React.useState("")
   const [loading, setLoading] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
-  const [availableExternalAssets, setAvailableExternalAssets] = React.useState<readonly GalleryAsset[]>(externalAssets)
+  const [generation, setGeneration] = React.useState<string | null>(null)
+  const [nextOffset, setNextOffset] = React.useState<number | null>(null)
+  const [reloadVersion, setReloadVersion] = React.useState(0)
+  const requestVersion = React.useRef(0)
 
   React.useEffect(() => {
     if (!open) return
     setSelected("")
     setQuery("")
-    setAvailableExternalAssets(externalAssets)
+    setTargets([])
+    setExternalCandidates([])
+    setGeneration(null)
+    setNextOffset(null)
   }, [open, request])
 
   React.useEffect(() => {
-    if (!open || !projectId || !request?.targetAsset) return
-    setLoading(true)
-    void adapter.listPage({
-      projectId,
-      types: ["external"],
-      query: "",
-      limit: 100,
-      offset: 0,
-      refresh: true,
-    }).then((page) => setAvailableExternalAssets(page.assets))
-      .catch((error) => notify(safeMessage(error, "读取外部资产失败"), "error"))
-      .finally(() => setLoading(false))
-  }, [adapter, notify, open, projectId, request])
-
-  React.useEffect(() => {
-    if (!open || !projectId || !request || request.targetAsset) return
+    if (!open || !projectId || !request) return
+    const requestId = ++requestVersion.current
+    setSelected("")
+    setGeneration(null)
+    setNextOffset(null)
     const timeout = window.setTimeout(() => {
       setLoading(true)
-      void adapter.listImportTargets({ projectId, query, limit: 100, offset: 0 })
-        .then((result) => setTargets(result.targets))
-        .catch((error) => notify(safeMessage(error, "读取绑定目标失败"), "error"))
-        .finally(() => setLoading(false))
+      const reading = request.targetAsset
+        ? adapter.listBrowsePage({
+            projectId,
+            types: ["external"],
+            query,
+            view: "styles",
+            limit: 100,
+            offset: 0,
+          }).then((result) => ({
+            generation: result.generation,
+            nextOffset: result.page.nextOffset,
+            externalCandidates: result.items,
+          }))
+        : adapter.listImportTargets({ projectId, query, limit: 100, offset: 0 })
+          .then((result) => ({
+            generation: result.generation,
+            nextOffset: result.page.nextOffset,
+            targets: result.targets,
+          }))
+      void reading.then((result) => {
+        if (requestId !== requestVersion.current) return
+        setGeneration(result.generation)
+        setNextOffset(result.nextOffset)
+        if ("targets" in result) setTargets(result.targets)
+        else setExternalCandidates(result.externalCandidates)
+      }).catch((error) => {
+        if (requestId === requestVersion.current) {
+          notify(safeMessage(error, request.targetAsset ? "读取外部资产失败" : "读取绑定目标失败"), "error")
+        }
+      }).finally(() => {
+        if (requestId === requestVersion.current) setLoading(false)
+      })
     }, 200)
-    return () => window.clearTimeout(timeout)
-  }, [adapter, notify, open, projectId, query, request])
+    return () => {
+      requestVersion.current += 1
+      window.clearTimeout(timeout)
+    }
+  }, [adapter, notify, open, projectId, query, reloadVersion, request])
+
+  const loadMore = async () => {
+    if (!projectId || !request || nextOffset === null || !generation || loading) return
+    const requestId = ++requestVersion.current
+    setLoading(true)
+    try {
+      if (request.targetAsset) {
+        const result = await adapter.listBrowsePage({
+          projectId,
+          types: ["external"],
+          query,
+          view: "styles",
+          limit: 100,
+          offset: nextOffset,
+          expectedGeneration: generation,
+        })
+        if (requestId !== requestVersion.current) return
+        const existing = new Set(externalCandidates.map((item) => item.galleryStyleId))
+        if (result.items.some((item) => existing.has(item.galleryStyleId))) {
+          throw new Error("外部资产分页返回了重复条目")
+        }
+        setExternalCandidates((current) => [...current, ...result.items])
+        setNextOffset(result.page.nextOffset)
+      } else {
+        const result = await adapter.listImportTargets({
+          projectId,
+          query,
+          limit: 100,
+          offset: nextOffset,
+          expectedGeneration: generation,
+        })
+        if (requestId !== requestVersion.current) return
+        const existing = new Set(targets.map((item) => item.assetKey))
+        if (result.targets.some((item) => existing.has(item.assetKey))) {
+          throw new Error("绑定目标分页返回了重复条目")
+        }
+        setTargets((current) => [...current, ...result.targets])
+        setNextOffset(result.page.nextOffset)
+      }
+    } catch (error) {
+      if (requestId !== requestVersion.current) return
+      if (["GALLERY_BROWSE_GENERATION_CHANGED", "GALLERY_IMPORT_TARGETS_CHANGED"]
+        .includes((error as { code?: string })?.code ?? "")) {
+        notify("候选目录已变化，正在重新加载", "error")
+        setReloadVersion((value) => value + 1)
+        return
+      }
+      notify(safeMessage(error, "继续读取绑定候选失败"), "error")
+    } finally {
+      if (requestId === requestVersion.current) setLoading(false)
+    }
+  }
 
   const submit = async () => {
     if (!projectId || !request || !selected) return
@@ -96,9 +174,11 @@ export function GalleryBindingDialog({
     let targetAssetType: Exclude<GalleryAsset["assetType"], "external">
     let targetAssetId: string
     if (request.targetAsset) {
-      const external = availableExternalAssets.find((asset) => asset.assetId === selected)
+      const external = externalCandidates.find((asset) => (
+        (asset.assetId ?? asset.imageAssetId) === selected
+      ))
       if (!external || request.targetAsset.assetType === "external") return
-      externalAssetId = external.assetId
+      externalAssetId = external.assetId ?? external.imageAssetId
       targetAssetType = request.targetAsset.assetType
       targetAssetId = request.targetAsset.assetId
     } else {
@@ -140,13 +220,15 @@ export function GalleryBindingDialog({
               : "绑定后原外部资产卡片会隐藏，图片来源仍永久标记为外部导入。"}
           </DialogDescription>
         </DialogHeader>
-        {!selectExternal && <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索资产 ID 或名称" />}
+        <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={selectExternal ? "搜索全部外部资产" : "搜索资产 ID 或名称"} />
         <Select value={selected} onValueChange={setSelected} disabled={saving || loading}>
           <SelectTrigger><SelectValue placeholder={loading ? "正在读取…" : selectExternal ? "选择外部资产" : "选择项目资产"} /></SelectTrigger>
           <SelectContent className="studio-workspace-theme dark">
             {selectExternal
-              ? availableExternalAssets.map((asset) => (
-                <SelectItem key={asset.assetId} value={asset.assetId}>{asset.assetName} · {asset.assetId}</SelectItem>
+              ? externalCandidates.map((asset) => (
+                <SelectItem key={asset.galleryStyleId} value={asset.assetId ?? asset.imageAssetId}>
+                  {asset.entity.name === asset.name ? asset.name : `${asset.entity.name} · ${asset.name}`} · {asset.assetId ?? asset.imageAssetId}
+                </SelectItem>
               ))
               : targets.map((target) => (
                 <SelectItem key={target.assetKey} value={target.assetKey}>
@@ -155,6 +237,11 @@ export function GalleryBindingDialog({
               ))}
           </SelectContent>
         </Select>
+        {nextOffset !== null && (
+          <Button type="button" variant="outline" disabled={loading || saving} onClick={() => void loadMore()}>
+            {loading && <LoaderCircle className="animate-spin" />}加载更多候选
+          </Button>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>取消</Button>
           <Button onClick={() => void submit()} disabled={!selected || saving}>

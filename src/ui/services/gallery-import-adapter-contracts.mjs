@@ -15,8 +15,11 @@ const validDate = (value) => typeof value === 'string' && Number.isFinite(Date.p
 
 export const validateImportTargets = (value) => {
   if (!exactKeys(value, [
-    'version', 'catalogStatus', 'catalogSource', 'message', 'targets', 'page', 'importPolicy'
-  ]) || value.version !== 1 || !['none', 'available', 'invalid'].includes(value.catalogStatus)
+    'version', 'projectId', 'generation', 'sourceFingerprint', 'catalogStatus',
+    'catalogSource', 'message', 'targets', 'page', 'importPolicy'
+  ]) || value.version !== 2 || !/^[a-f0-9]{64}$/u.test(value.generation)
+    || !(value.sourceFingerprint === null || /^[a-f0-9]{64}$/u.test(value.sourceFingerprint))
+    || !['none', 'available', 'invalid'].includes(value.catalogStatus)
     || !Array.isArray(value.targets)
     || !exactKeys(value.page, ['offset', 'limit', 'total', 'nextOffset'])
     || !exactKeys(value.importPolicy, ['galleryEmpty', 'allowExternal', 'allowBound', 'defaultMode'])) {
@@ -36,7 +39,10 @@ export const validateImportTargets = (value) => {
     .every((item) => Number.isSafeInteger(item) && item >= 0)
     || value.page.limit < 1 || value.page.limit > 100
     || (value.page.nextOffset !== null
-      && (!Number.isSafeInteger(value.page.nextOffset) || value.page.nextOffset <= value.page.offset))) {
+      && (!Number.isSafeInteger(value.page.nextOffset) || value.page.nextOffset <= value.page.offset))
+    || (value.page.nextOffset === null
+      ? value.page.offset + targets.length !== value.page.total
+      : value.page.nextOffset !== value.page.offset + targets.length)) {
     fail('INVALID_RESPONSE', '图库导入目标分页无效');
   }
   if ((value.catalogSource !== null
@@ -45,11 +51,13 @@ export const validateImportTargets = (value) => {
     || !['galleryEmpty', 'allowExternal', 'allowBound'].every(
       (key) => typeof value.importPolicy[key] === 'boolean'
     )
-    || !['external', 'bound'].includes(value.importPolicy.defaultMode)) {
+    || !['external', 'bound'].includes(value.importPolicy.defaultMode)
+    || (value.catalogStatus === 'available') !== (value.sourceFingerprint !== null)) {
     fail('INVALID_RESPONSE', '图库导入策略无效');
   }
   return Object.freeze({
     ...value,
+    projectId: projectId(value.projectId),
     targets: Object.freeze(targets),
     page: Object.freeze({ ...value.page }),
     importPolicy: Object.freeze({ ...value.importPolicy })
