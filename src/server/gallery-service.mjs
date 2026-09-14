@@ -38,6 +38,7 @@ import { createGalleryStyleOperations } from './gallery/style-operations.mjs';
 import { historicalAliasCoveredByReceipt } from './gallery/stable-output-paths.mjs';
 import { commitGalleryBindings, recoverBindingPublication } from './gallery/binding-publication.mjs';
 import { createGalleryBrowseOperations } from './gallery/browse-projection.mjs';
+import { createGalleryProjectionInvalidationOwner } from './gallery/projection-invalidation.mjs';
 export { GalleryServiceError } from './gallery/errors.mjs';
 export {
   GALLERY_TYPES,
@@ -66,6 +67,8 @@ export function createGalleryService({
   const lifecycleFault = dependencies.lifecycleFault ?? (async () => {});
   const registrationFault = dependencies.registrationFault ?? (async () => {});
   const onBrowseTrace = dependencies.onBrowseTrace ?? (async () => {});
+  const onProjectionInvalidationFailure = dependencies.onProjectionInvalidationFailure
+    ?? (async () => {});
   if (typeof loadReceiptsImpl !== 'function'
     || typeof buildAndStoreIndexImpl !== 'function'
     || typeof scanHistoricalImagesImpl !== 'function'
@@ -75,7 +78,8 @@ export function createGalleryService({
     || typeof currentVersionFault !== 'function'
     || typeof lifecycleFault !== 'function'
     || typeof registrationFault !== 'function'
-    || typeof onBrowseTrace !== 'function') {
+    || typeof onBrowseTrace !== 'function'
+    || typeof onProjectionInvalidationFailure !== 'function') {
     throw new TypeError('gallery dependencies must be functions');
   }
   const serialize = makeGallerySerializer();
@@ -364,6 +368,19 @@ export function createGalleryService({
     });
   };
 
+  const withProjectionIndex = async (projectId, operation) => {
+    const id = assertProjectId(projectId);
+    return serializeWithCacheSafety(id, async (prepared) => {
+      const context = invalidateChangedRoot(id, prepared);
+      if (!context) {
+        fail('GALLERY_BROWSE_PROJECTION_DEFERRED', '图库权威索引尚待恢复，浏览投影稍后同步', {
+          status: 409
+        });
+      }
+      return runWithRootCheckpoint(context, operation);
+    });
+  };
+
   const galleryReads = createGalleryReadOperations({
     withReconciledIndex,
     withCachedIndex,
@@ -439,23 +456,36 @@ export function createGalleryService({
   const browseOperations = createGalleryBrowseOperations({
     resolveProjectRoot,
     withReconciledIndex,
+    withProjectionIndex,
     assertRootIdentityUnchanged,
     clock,
     onTrace: onBrowseTrace
   });
+  const projectionInvalidation = createGalleryProjectionInvalidationOwner({
+    refreshBrowseProjection: browseOperations.refreshBrowseProjection,
+    onFailure: onProjectionInvalidationFailure
+  });
+  const committedMutation = (operation) => (input = {}) => projectionInvalidation.commit({
+    projectId: input.projectId,
+    operation: () => operation(input)
+  });
+  const {
+    refreshBrowseProjection: _refreshBrowseProjection,
+    ...publicBrowseOperations
+  } = browseOperations;
   return Object.freeze({
     ...galleryReads,
     ...styleOperations,
-    ...browseOperations,
-    setCurrent,
+    ...publicBrowseOperations,
+    setCurrent: committedMutation(setCurrent),
     registerReceipt,
-    importExternalImage,
-    bindExternalAsset,
-    unbindExternalAsset,
-    deleteImages,
+    importExternalImage: committedMutation(importExternalImage),
+    bindExternalAsset: committedMutation(bindExternalAsset),
+    unbindExternalAsset: committedMutation(unbindExternalAsset),
+    deleteImages: committedMutation(deleteImages),
     listTrash,
-    restoreTrash,
+    restoreTrash: committedMutation(restoreTrash),
     readTrashImage,
-    permanentlyDeleteTrash
+    permanentlyDeleteTrash: committedMutation(permanentlyDeleteTrash)
   });
 }

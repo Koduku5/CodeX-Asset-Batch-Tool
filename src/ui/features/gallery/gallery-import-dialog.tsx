@@ -83,6 +83,7 @@ export function GalleryImportDialog({
   onChanged: (result: {
     mode: ImportMode
     imageIds: readonly string[]
+    assetIds: readonly string[]
   }) => void | Promise<unknown>
   onContinueDerivation: (imageIds: readonly string[]) => void
 }) {
@@ -262,6 +263,7 @@ export function GalleryImportDialog({
     let cursor = 0
     let success = 0
     const importedImageIds: string[] = []
+    const importedAssetIds: string[] = []
     const worker = async () => {
       while (cursor < pending.length) {
         const row = pending[cursor++]!
@@ -279,9 +281,10 @@ export function GalleryImportDialog({
               targetAssetType: target.assetType,
               targetAssetId: target.assetId,
             } : {}),
-          }) as { imageId?: unknown }
+          }) as { imageId?: unknown; assetId?: unknown }
           success += 1
           if (typeof result.imageId === "string") importedImageIds.push(result.imageId)
+          if (typeof result.assetId === "string") importedAssetIds.push(result.assetId)
           updateRow(row.importId, { status: "success", error: "" })
         } catch (error) {
           updateRow(row.importId, {
@@ -300,7 +303,11 @@ export function GalleryImportDialog({
           [...new Set([...current, ...importedImageIds])]
         ))
       }
-      await onChanged({ mode, imageIds: importedImageIds })
+      await onChanged({
+        mode,
+        imageIds: importedImageIds,
+        assetIds: [...new Set(importedAssetIds)],
+      })
     }
   }
 

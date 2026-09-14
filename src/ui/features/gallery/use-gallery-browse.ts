@@ -194,6 +194,7 @@ export function useGalleryBrowse({
   }, [enabled, filterKey, load, open, projectId])
 
   const loadMore = React.useCallback(() => load({ append: true }), [load])
+  const invalidate = React.useCallback(() => load(), [load])
   const refresh = React.useCallback(() => load({ rebuild: true }), [load])
   const retry = React.useCallback(() => load(), [load])
 
@@ -203,6 +204,7 @@ export function useGalleryBrowse({
     loading,
     loadingMore,
     loadMore,
+    invalidate,
     ready: generation !== null,
     refresh,
     refreshing,

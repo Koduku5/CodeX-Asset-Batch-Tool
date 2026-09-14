@@ -73,6 +73,13 @@ const normalizedSearchText = (style) => [
   style.galleryStyleId
 ].filter(Boolean).join('\n').toLocaleLowerCase();
 
+const sortKeyFor = ({ assetType, entity, name, galleryStyleId }) => [
+  String(TYPE_ORDER.get(assetType)).padStart(2, '0'),
+  entity.name.toLocaleLowerCase(),
+  name.toLocaleLowerCase(),
+  galleryStyleId
+].join('\n');
+
 const browseItem = (style, receiptByImageId, approvedImageIds) => {
   const imageIds = new Set((style.images ?? []).map((image) => image.imageId));
   const pendingReviewCount = [...imageIds].filter((id) => {
@@ -82,13 +89,6 @@ const browseItem = (style, receiptByImageId, approvedImageIds) => {
     && receipt.storedStatus === 'pending'
     && !approvedImageIds.has(id);
   }).length;
-  const typeOrder = TYPE_ORDER.get(style.assetType);
-  const sortKey = [
-    String(typeOrder).padStart(2, '0'),
-    style.entity.name.toLocaleLowerCase(),
-    style.name.toLocaleLowerCase(),
-    style.galleryStyleId
-  ].join('\n');
   return {
     galleryStyleId: style.galleryStyleId,
     entityId: style.entityId,
@@ -107,9 +107,133 @@ const browseItem = (style, receiptByImageId, approvedImageIds) => {
     versionCount: imageIds.size,
     pendingReviewCount,
     source: sourceSummary(style),
-    sortKey,
+    sortKey: sortKeyFor(style),
     searchText: normalizedSearchText(style)
   };
+};
+
+const legacyStyleId = (projectId, assetKey) => `style-${createHash('sha256')
+  .update(JSON.stringify([projectId, assetKey])).digest('hex').slice(0, 32)}`;
+
+const newLegacyBrowseItem = (projectId, receipt) => {
+  const galleryStyleId = legacyStyleId(projectId, receipt.assetKey);
+  const entityId = `legacy-${galleryStyleId}`;
+  const name = receipt.assetName;
+  const assetType = receipt.assetType;
+  const entity = {
+    entityId,
+    name,
+    defaultStyleId: null,
+    defaultReason: '来源尚未确认基础形态'
+  };
+  const item = {
+    galleryStyleId,
+    entityId,
+    entity,
+    name,
+    assetType,
+    assetId: assetType === 'external' ? null : receipt.assetId,
+    imageAssetId: receipt.assetId,
+    currentImageId: null,
+    coverImageId: null,
+    versionCount: 0,
+    pendingReviewCount: 0,
+    source: {
+      creationProjectId: projectId,
+      creationSeasonNumber: null,
+      firstFormalProjectId: assetType === 'external' ? null : projectId,
+      firstFormalSeasonNumber: null,
+      firstFormalAssetId: assetType === 'external' ? null : receipt.assetId,
+      firstFormalAssetType: assetType === 'external' ? null : assetType,
+      currentProjectId: null,
+      currentSeasonNumber: null
+    },
+    sortKey: '',
+    searchText: ''
+  };
+  item.sortKey = sortKeyFor(item);
+  item.searchText = normalizedSearchText(item);
+  return item;
+};
+
+const effectiveItemKey = (item) => `${item.assetType}:${item.assetId ?? item.imageAssetId}`;
+const receiptStorageKey = (receipt) => `${receipt.storageAssetType ?? receipt.assetType}:${receipt.storageAssetId ?? receipt.assetId}`;
+
+export const projectCommittedGalleryBrowseMutation = ({
+  projectId,
+  projection,
+  index,
+  updatedAt
+}) => {
+  const current = validateGalleryBrowseProjection(projection, assertProjectId(projectId));
+  if (!Array.isArray(index?.receipts) || !Array.isArray(index?.approvedImageIds)
+    || !Number.isFinite(Date.parse(updatedAt))) {
+    fail('GALLERY_BROWSE_PROJECTION_INVALID', '图库浏览局部投影输入无效', { status: 409 });
+  }
+  const approvedImageIds = new Set(index.approvedImageIds);
+  const itemByStyleId = new Map(current.items.map((item) => [item.galleryStyleId, item]));
+  const itemByKey = new Map(current.items.map((item) => [effectiveItemKey(item), item]));
+  const affectedStyleIds = new Set();
+  const receiptsByStyleId = new Map();
+  for (const receipt of index.receipts) {
+    let item = receipt.imageOwner
+      ? itemByStyleId.get(receipt.imageOwner.galleryStyleId)
+      : itemByKey.get(receipt.assetKey);
+    if (!item) {
+      item = newLegacyBrowseItem(current.projectId, receipt);
+      itemByStyleId.set(item.galleryStyleId, item);
+      itemByKey.set(effectiveItemKey(item), item);
+    }
+    affectedStyleIds.add(item.galleryStyleId);
+    const storageItem = itemByKey.get(receiptStorageKey(receipt));
+    if (storageItem) affectedStyleIds.add(storageItem.galleryStyleId);
+    const bucket = receiptsByStyleId.get(item.galleryStyleId) ?? [];
+    bucket.push(receipt);
+    receiptsByStyleId.set(item.galleryStyleId, bucket);
+  }
+  for (const item of current.items) {
+    if (item.versionCount > 0) affectedStyleIds.add(item.galleryStyleId);
+  }
+  const items = [...itemByStyleId.values()].map((item) => {
+    if (!affectedStyleIds.has(item.galleryStyleId)) return item;
+    const receipts = receiptsByStyleId.get(item.galleryStyleId) ?? [];
+    const currentReceipt = receipts.find((receipt) => receipt.outputPurpose === 'primary'
+      && index.currentByAsset?.[receipt.assetKey] === receipt.imageId) ?? null;
+    const groupCurrent = receipts.find((receipt) => (
+      index.currentByGroup?.[receipt.groupId] === receipt.imageId
+    )) ?? null;
+    const formalOrOwned = item.assetId !== null || receipts.some((receipt) => receipt.imageOwner);
+    const fallbackCover = formalOrOwned ? [...receipts]
+      .filter((receipt) => receipt.integrityStatus === 'available'
+        && ['root', 'ok'].includes(receipt.lineageStatus))
+      .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)
+        || right.imageId.localeCompare(left.imageId))[0] ?? null : null;
+    const displayReceipt = currentReceipt ?? groupCurrent ?? fallbackCover;
+    return Object.freeze({
+      ...item,
+      currentImageId: currentReceipt?.imageId ?? null,
+      coverImageId: formalOrOwned ? displayReceipt?.imageId ?? null : null,
+      versionCount: new Set(receipts.map((receipt) => receipt.imageId)).size,
+      pendingReviewCount: receipts.filter((receipt) => (
+        (receipt.imageOwner || receipt.outputPurpose === 'primary')
+        && receipt.storedStatus === 'pending'
+        && !approvedImageIds.has(receipt.imageId)
+      )).length,
+      source: Object.freeze({
+        ...item.source,
+        currentProjectId: currentReceipt?.crossSeasonSource?.projectId ?? null,
+        currentSeasonNumber: currentReceipt?.crossSeasonSource?.seasonNumber ?? null
+      })
+    });
+  }).sort(compareSortKeys);
+  return Object.freeze({
+    version: GALLERY_BROWSE_PROJECTION_VERSION,
+    projectId: current.projectId,
+    projectMode: current.projectMode,
+    generation: generationOf(current.projectMode, items),
+    sync: Object.freeze({ status: 'ready', updatedAt }),
+    items: Object.freeze(items)
+  });
 };
 
 const generationOf = (projectMode, items) => createHash('sha256')
@@ -253,6 +377,7 @@ const traceHeaders = (trace) => Object.freeze({
 export const createGalleryBrowseOperations = ({
   resolveProjectRoot,
   withReconciledIndex,
+  withProjectionIndex,
   assertRootIdentityUnchanged,
   clock,
   onTrace = () => {}
@@ -261,6 +386,34 @@ export const createGalleryBrowseOperations = ({
     const resolution = await resolveProjectRoot(projectId);
     return identifyCanonicalProjectRoot(rootFromResolution(resolution), {
       onFileOperation: observe
+    });
+  };
+
+  const publishProjection = async (context) => {
+    const catalog = await buildGalleryStyleCatalog(context);
+    const metadata = await readSafeJson(
+      context.projectRoot,
+      join(context.projectRoot, '.ka/project.json'),
+      { optional: true }
+    );
+    const projection = buildGalleryBrowseProjection({
+      projectId: context.id,
+      projectMode: metadata?.seriesAssets?.enabled === true ? 'season' : 'ordinary',
+      styles: catalog.styles,
+      index: context.index,
+      updatedAt: normalizeClock(clock)
+    });
+    await writeJsonAtomic(
+      context.projectRoot,
+      galleryBrowseProjectionPath(context.projectRoot),
+      projection,
+      { beforeWrite: () => assertRootIdentityUnchanged(context) }
+    );
+    return Object.freeze({
+      version: GALLERY_BROWSE_PROJECTION_VERSION,
+      projectId: context.id,
+      generation: projection.generation,
+      itemCount: projection.items.length
     });
   };
 
@@ -407,17 +560,22 @@ export const createGalleryBrowseOperations = ({
   const rebuildBrowseProjection = ({ projectId, interactionId } = {}) => {
     const id = assertProjectId(projectId);
     assertInteractionId(interactionId);
-    return withReconciledIndex(id, async (context) => {
-      const catalog = await buildGalleryStyleCatalog(context);
-      const metadata = await readSafeJson(
+    return withReconciledIndex(id, publishProjection, { allowStored: true });
+  };
+
+  // Mutations have already rebuilt and cached their authoritative index. This
+  // path publishes from that exact committed state without another reconcile
+  // scan; only explicit maintenance uses rebuildBrowseProjection.
+  const refreshBrowseProjection = ({ projectId } = {}) => withProjectionIndex(
+    assertProjectId(projectId),
+    async (context) => {
+      const raw = await readSafeJson(
         context.projectRoot,
-        join(context.projectRoot, '.ka/project.json'),
-        { optional: true }
+        galleryBrowseProjectionPath(context.projectRoot)
       );
-      const projection = buildGalleryBrowseProjection({
-        projectId: id,
-        projectMode: metadata?.seriesAssets?.enabled === true ? 'season' : 'ordinary',
-        styles: catalog.styles,
+      const projection = projectCommittedGalleryBrowseMutation({
+        projectId: context.id,
+        projection: raw,
         index: context.index,
         updatedAt: normalizeClock(clock)
       });
@@ -429,16 +587,17 @@ export const createGalleryBrowseOperations = ({
       );
       return Object.freeze({
         version: GALLERY_BROWSE_PROJECTION_VERSION,
-        projectId: id,
+        projectId: context.id,
         generation: projection.generation,
         itemCount: projection.items.length
       });
-    }, { allowStored: true });
-  };
+    }
+  );
 
   return Object.freeze({
     listBrowse: async (input) => (await listBrowseWithTrace(input)).page,
     listBrowseWithTrace,
-    rebuildBrowseProjection
+    rebuildBrowseProjection,
+    refreshBrowseProjection
   });
 };

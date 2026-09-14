@@ -40,6 +40,7 @@ export function useGallery({
   )
   const [lightboxAssetId, setLightboxAssetId] = React.useState<string | null>(null)
   const [updatingImageId, setUpdatingImageId] = React.useState<string | null>(null)
+  const [invalidationVersion, setInvalidationVersion] = React.useState(0)
   const [versionPages, setVersionPages] = React.useState<ReadonlyMap<string, VersionPageState>>(
     () => new Map(),
   )
@@ -83,6 +84,7 @@ export function useGallery({
     contextVersion,
     enabledTypes,
     knownAssets,
+    invalidationVersion,
     open,
     projectId,
     query,
@@ -94,6 +96,7 @@ export function useGallery({
     activeProjectId,
     adapter,
     contextVersion,
+    invalidationVersion,
     open,
     projectId,
   })
@@ -101,6 +104,7 @@ export function useGallery({
     activeProjectId,
     adapter,
     contextVersion,
+    invalidationVersion,
     open,
     projectId,
   })
@@ -177,6 +181,21 @@ export function useGallery({
     setSelectedImageIds(new Set())
   }, [])
 
+  const invalidateMutationState = React.useCallback(() => {
+    // Advance the shared context synchronously so every response that started
+    // before the committed mutation is rejected, even before React effects run.
+    contextVersion.current += 1
+    knownAssets.current.clear()
+    versionRequests.current.clear()
+    selectionAnchorImageId.current = null
+    setSelectedImageIds(new Set())
+    setLightboxAssetId(null)
+    setUpdatingImageId(null)
+    setVersionPages(new Map())
+    setState(null)
+    setInvalidationVersion((value) => value + 1)
+  }, [setState])
+
   const showOnlyType = React.useCallback((assetType: GalleryAssetType) => {
     setQuery("")
     setEnabledTypes(new Set([assetType]))
@@ -206,6 +225,16 @@ export function useGallery({
         || activeProjectId.current !== requestProjectId) return false
       // Reload authoritative group selections: a product adoption does not change the style main image.
       if (receipt.imageId !== imageId) throw new Error("采用回执与选定版本不一致")
+      setSelectedImageIds((current) => {
+        if (!current.has(asset.currentImageId)) return current
+        const next = new Set(current)
+        next.delete(asset.currentImageId)
+        next.add(receipt.currentImageId)
+        if (selectionAnchorImageId.current === asset.currentImageId) {
+          selectionAnchorImageId.current = receipt.currentImageId
+        }
+        return next
+      })
       versionRequests.current.set(
         asset.assetId,
         (versionRequests.current.get(asset.assetId) ?? 0) + 1,
@@ -268,6 +297,7 @@ export function useGallery({
     loading,
     loadingMore,
     loadMoreAssets,
+    invalidateMutationState,
     loadMoreVersions: () => {
       if (!lightboxAssetId) return Promise.resolve()
       const page = versionPages.get(lightboxAssetId)

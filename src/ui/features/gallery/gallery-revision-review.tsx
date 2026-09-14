@@ -11,7 +11,7 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
   projectId: string; adapter: GalleryAdapterLike; notify: GalleryNotify
   query: string; types: readonly GalleryAssetType[]; refreshToken: unknown
   imageUrl: (imageId: string) => string
-  onChanged: () => Promise<void>
+  onChanged: (operation: "adopt" | "delete") => Promise<void>
   onRevise: (item: GalleryRevisionHistoryItem) => Promise<void>
 }) {
   const [items, setItems] = React.useState<readonly GalleryRevisionHistoryItem[]>([])
@@ -80,7 +80,7 @@ export function GalleryRevisionReview({ projectId, adapter, notify, query, types
         await adapter.deleteGalleryImages({ projectId, imageId: item.imageId, scope: "single" })
         notify("已将这一个版本移入回收站，后续返修仍保留")
       }
-      await onChanged()
+      await onChanged(operation)
       await load()
     } catch (cause) { notify(cause instanceof Error ? cause.message : "版本操作失败", "error") }
     finally { setBusy(null) }

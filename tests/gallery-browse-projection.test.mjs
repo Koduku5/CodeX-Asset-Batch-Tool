@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { createGalleryService } from '../src/server/gallery-service.mjs';
@@ -8,6 +8,7 @@ import {
   galleryBrowseProjectionPath
 } from '../src/server/gallery/browse-projection.mjs';
 import { prepareStyleFixture } from './support/gallery-style-fixture.mjs';
+import { png, put } from './support/gallery-product-fixture.mjs';
 
 const INTERACTION_ID = '5'.repeat(32);
 
@@ -289,5 +290,123 @@ test('external binding candidates search and page beyond the first 100 styles', 
   });
   assert.equal(searched.page.total, 1);
   assert.equal(searched.items[0].assetId, last.items[0].assetId);
+  await fixture.unchanged();
+});
+
+test('committed core mutations publish a fresh browse projection without an explicit rebuild', async (t) => {
+  const fixture = await prepareStyleFixture(t);
+  const browse = (types) => fixture.gallery.listBrowse({
+    projectId: 'p', types, limit: 48, offset: 0, interactionId: INTERACTION_ID
+  });
+  const first = await fixture.gallery.rebuildBrowseProjection({
+    projectId: 'p', interactionId: INTERACTION_ID
+  });
+  const stalePage = await browse(['characters']);
+  const target = (await fixture.gallery.listStyles({ projectId: 'p' })).styles
+    .find((style) => style.assetId === 'CHAR-001-EP1');
+  assert.ok(target);
+  const importId = '8'.repeat(32);
+  const stagedPath = '.ka/state/gallery/import-staging/immediate.png';
+  await put(fixture.root, stagedPath, png);
+
+  const imported = await fixture.gallery.importExternalImage({
+    projectId: 'p', importId, sourceName: '即时外部图.png', normalizedSourcePath: stagedPath
+  });
+  let external = await browse(['external']);
+  assert.equal(external.page.total, 1);
+  assert.equal(external.items[0].currentImageId, imported.imageId);
+  assert.notEqual(external.generation, first.generation);
+  await assert.rejects(fixture.gallery.listBrowse({
+    projectId: 'p', types: ['characters'], limit: 48, offset: 0,
+    expectedGeneration: stalePage.generation, interactionId: INTERACTION_ID
+  }), { code: 'GALLERY_BROWSE_GENERATION_CHANGED' });
+
+  await fixture.gallery.bindExternalAsset({
+    projectId: 'p', externalAssetId: `external-${importId}`,
+    target: {
+      assetKey: 'characters:CHAR-001-EP1', assetType: 'characters',
+      assetId: 'CHAR-001-EP1', assetName: target.name
+    }
+  });
+  assert.equal((await browse(['external'])).page.total, 0);
+  let characters = await browse(['characters']);
+  const bound = characters.items.find((item) => item.assetId === 'CHAR-001-EP1');
+  assert.equal(bound.versionCount, 2);
+  assert.equal(bound.currentImageId, fixture.imageId);
+
+  await fixture.gallery.setCurrent({
+    projectId: 'p', imageId: imported.imageId, operationId: '9'.repeat(32)
+  });
+  characters = await browse(['characters']);
+  assert.equal(characters.items.find((item) => item.assetId === 'CHAR-001-EP1')
+    .currentImageId, imported.imageId);
+
+  const deleted = await fixture.gallery.deleteImages({
+    projectId: 'p', imageId: imported.imageId, scope: 'single'
+  });
+  characters = await browse(['characters']);
+  assert.equal(characters.items.find((item) => item.assetId === 'CHAR-001-EP1')
+    .currentImageId, fixture.imageId);
+  assert.equal(characters.items.find((item) => item.assetId === 'CHAR-001-EP1')
+    .versionCount, 1);
+
+  await fixture.gallery.restoreTrash({ projectId: 'p', deletionId: deleted.deletionId });
+  characters = await browse(['characters']);
+  assert.equal(characters.items.find((item) => item.assetId === 'CHAR-001-EP1')
+    .versionCount, 2);
+
+  await fixture.gallery.unbindExternalAsset({
+    projectId: 'p', externalAssetId: `external-${importId}`
+  });
+  external = await browse(['external']);
+  assert.equal(external.page.total, 1);
+  assert.equal(external.items[0].assetId ?? external.items[0].imageAssetId, `external-${importId}`);
+  const rebuilt = await fixture.gallery.rebuildBrowseProjection({
+    projectId: 'p', interactionId: INTERACTION_ID
+  });
+  assert.equal(rebuilt.generation, external.generation);
+
+  const restarted = createGalleryService({ resolveProjectRoot: async () => fixture.root });
+  assert.equal((await restarted.listBrowse({
+    projectId: 'p', types: ['external'], limit: 48, offset: 0,
+    interactionId: INTERACTION_ID
+  })).items[0].currentImageId, imported.imageId);
+  await fixture.unchanged();
+});
+
+test('projection publication failure cannot turn a committed mutation or its replay into failure', async (t) => {
+  const failures = [];
+  const fixture = await prepareStyleFixture(t);
+  const gallery = createGalleryService({
+    resolveProjectRoot: async () => fixture.root,
+    dependencies: { onProjectionInvalidationFailure: async (failure) => failures.push(failure) }
+  });
+  await gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
+  const projectionPath = galleryBrowseProjectionPath(fixture.root);
+  await rm(projectionPath, { force: true });
+  await mkdir(projectionPath);
+  const importId = 'a'.repeat(32);
+  const stagedPath = '.ka/state/gallery/import-staging/replay.png';
+  await put(fixture.root, stagedPath, png);
+
+  const committed = await gallery.importExternalImage({
+    projectId: 'p', importId, sourceName: '重放修复.png', normalizedSourcePath: stagedPath
+  });
+  assert.equal(committed.idempotent, false);
+  assert.equal(failures.length, 1);
+
+  await rm(projectionPath, { recursive: true, force: true });
+  const replay = await gallery.importExternalImage({
+    projectId: 'p', importId, sourceName: '重放修复.png', normalizedSourcePath: stagedPath
+  });
+  assert.equal(replay.idempotent, true);
+  assert.equal(failures.length, 2);
+  await gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
+  const page = await gallery.listBrowse({
+    projectId: 'p', types: ['external'], limit: 48, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(page.items[0].currentImageId, committed.imageId);
+  assert.equal(page.page.total, 1);
   await fixture.unchanged();
 });

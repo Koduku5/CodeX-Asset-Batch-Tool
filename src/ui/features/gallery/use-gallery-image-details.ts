@@ -12,12 +12,14 @@ export function useGalleryImageDetails({
   activeProjectId,
   adapter,
   contextVersion,
+  invalidationVersion,
   open,
   projectId,
 }: {
   activeProjectId: SharedRef<string | null>
   adapter: GalleryAdapterLike
   contextVersion: SharedRef<number>
+  invalidationVersion: number
   open: boolean
   projectId: string | null
 }) {
@@ -39,7 +41,7 @@ export function useGalleryImageDetails({
     setDetailsByImageId(new Map())
     setDetailLoadingIds(new Set())
     setDetailErrors(new Map())
-  }, [open, projectId])
+  }, [invalidationVersion, open, projectId])
 
   const loadImageDetail = React.useCallback((imageId: string) => {
     if (!projectId || activeProjectId.current !== projectId) return Promise.resolve(null)

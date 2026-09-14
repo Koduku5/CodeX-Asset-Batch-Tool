@@ -19,12 +19,14 @@ export function useGalleryImageGroups({
   activeProjectId,
   adapter,
   contextVersion,
+  invalidationVersion,
   open,
   projectId,
 }: {
   activeProjectId: SharedRef<string | null>
   adapter: GalleryAdapterLike
   contextVersion: SharedRef<number>
+  invalidationVersion: number
   open: boolean
   projectId: string | null
 }) {
@@ -36,7 +38,7 @@ export function useGalleryImageGroups({
   React.useEffect(() => {
     requests.current.clear()
     setStates(new Map())
-  }, [open, projectId])
+  }, [invalidationVersion, open, projectId])
 
   const loadImageGroup = React.useCallback(async (assetId: string, force = false) => {
     if (!projectId || activeProjectId.current !== projectId) return

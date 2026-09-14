@@ -121,12 +121,20 @@ export function GalleryDialog({
     await browse.refresh()
   }, [browse.refresh])
   const refreshAfterMutation = React.useCallback(async () => {
+    gallery.invalidateMutationState()
+    await Promise.all([browse.invalidate(), onStateInvalidated?.()])
+  }, [browse.invalidate, gallery.invalidateMutationState, onStateInvalidated])
+  const refreshAfterProducedMutation = React.useCallback(async () => {
+    gallery.invalidateMutationState()
     await Promise.all([refreshGallery(), onStateInvalidated?.()])
-  }, [onStateInvalidated, refreshGallery])
-  const seriesCatalog = useSeriesGallery({ projectId, enabled: seriesEnabled && open, onChanged: refreshAfterMutation })
+  }, [gallery.invalidateMutationState, onStateInvalidated, refreshGallery])
+  const refreshAfterCurrentChange = React.useCallback(async () => {
+    await Promise.all([browse.invalidate(), onStateInvalidated?.()])
+  }, [browse.invalidate, onStateInvalidated])
+  const seriesCatalog = useSeriesGallery({ projectId, enabled: seriesEnabled && open, onChanged: refreshAfterProducedMutation })
   const [reviewMode, setReviewMode] = React.useState(false)
   const [derivationRefresh, setDerivationRefresh] = React.useState(0)
-  const derivations = useGalleryDerivationBatches({ projectId, adapter, notify, open, refreshVersion: derivationRefresh, onImagesChanged: () => void refreshAfterMutation() })
+  const derivations = useGalleryDerivationBatches({ projectId, adapter, notify, open, refreshVersion: derivationRefresh, onImagesChanged: () => void refreshAfterProducedMutation() })
   const activeProjectId = React.useRef(projectId)
   activeProjectId.current = projectId
   const [revisionOpen, setRevisionOpen] = React.useState(false)
@@ -270,8 +278,8 @@ export function GalleryDialog({
     if (shouldRefreshGalleryForRevisionSnapshot({
       previousFingerprint: previous,
       nextFingerprint: terminalRevisionFingerprint,
-    })) void refreshAfterMutation()
-  }, [open, refreshAfterMutation, terminalRevisionFingerprint])
+    })) void refreshAfterProducedMutation()
+  }, [open, refreshAfterProducedMutation, terminalRevisionFingerprint])
 
   const reviewToggle = (
     <label className="gallery-review-toggle inline-flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium">
@@ -364,7 +372,7 @@ export function GalleryDialog({
               <div className="mb-3">{reviewToggle}</div>
               <GalleryRevisionReview key={projectId} projectId={projectId} adapter={adapter} notify={notify}
                 query={gallery.query} types={[...gallery.enabledTypes]} refreshToken={gallery.state}
-                imageUrl={imageUrl} onChanged={refreshAfterMutation}
+                imageUrl={imageUrl} onChanged={() => refreshAfterMutation()}
                 onRevise={async (item) => {
                   const asset = await gallery.ensureAsset(item.assetId)
                   setRevisionTarget({ asset, imageId: item.imageId, label: `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}` })
@@ -430,7 +438,7 @@ export function GalleryDialog({
             onCreated={async () => {
               setDerivationRefresh((value) => value + 1)
               gallery.clearSelection()
-              await Promise.all([refreshAfterMutation(), revisions.refresh()])
+              await Promise.all([refreshAfterProducedMutation(), revisions.refresh()])
             }}
           />
         </DialogContent>
@@ -459,7 +467,7 @@ export function GalleryDialog({
         loadImageDetail={gallery.loadImageDetail}
         onSetCurrent={async (asset, imageId) => {
           const changed = await gallery.setCurrentVersion(asset, imageId)
-          if (changed) await refreshAfterMutation()
+          if (changed) await refreshAfterCurrentChange()
           return changed
         }}
         updatingImageId={gallery.updatingImageId}
@@ -516,7 +524,7 @@ export function GalleryDialog({
         notify={notify}
         onCreated={async () => {
           gallery.clearSelection()
-          await Promise.all([refreshAfterMutation(), revisions.refresh()])
+          await Promise.all([refreshAfterProducedMutation(), revisions.refresh()])
         }}
       />
 
@@ -532,12 +540,13 @@ export function GalleryDialog({
         boundAsset={importBoundAsset}
         fileSelectionRequest={imageImportRequest?.projectId === projectId ? imageImportRequest : null}
         onFileSelectionRequestHandled={onImageImportRequestHandled}
-        onChanged={async ({ mode, imageIds }) => {
+        onChanged={async ({ mode, imageIds, assetIds }) => {
+          await refreshAfterMutation()
           if (mode === "external") {
             gallery.showOnlyType("external")
+            await Promise.all(assetIds.map((assetId) => gallery.ensureAsset(assetId)))
             gallery.selectImages(imageIds)
           }
-          await refreshAfterMutation()
         }}
         onContinueDerivation={(imageIds) => {
           gallery.showOnlyType("external")

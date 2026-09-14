@@ -22,6 +22,7 @@ export function useGalleryAssetPages({
   contextVersion,
   enabledTypes,
   knownAssets,
+  invalidationVersion,
   open,
   projectId,
   query,
@@ -35,6 +36,7 @@ export function useGalleryAssetPages({
   contextVersion: SharedRef<number>
   enabledTypes: ReadonlySet<GalleryAssetType>
   knownAssets: SharedRef<Map<string, GalleryAsset>>
+  invalidationVersion: number
   open: boolean
   projectId: string | null
   query: string
@@ -186,7 +188,7 @@ export function useGalleryAssetPages({
     setLoading(false)
     setLoadingMore(false)
     setRefreshing(false)
-  }, [open, projectId])
+  }, [invalidationVersion, open, projectId])
 
   React.useEffect(() => {
     if (!autoLoad || !open || !projectId) return
