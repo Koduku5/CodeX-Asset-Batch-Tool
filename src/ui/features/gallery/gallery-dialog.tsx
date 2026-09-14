@@ -126,8 +126,8 @@ export function GalleryDialog({
   }, [browse.invalidate, gallery.invalidateMutationState, onStateInvalidated])
   const refreshAfterProducedMutation = React.useCallback(async () => {
     gallery.invalidateMutationState()
-    await Promise.all([refreshGallery(), onStateInvalidated?.()])
-  }, [gallery.invalidateMutationState, onStateInvalidated, refreshGallery])
+    await Promise.all([browse.invalidate(), onStateInvalidated?.()])
+  }, [browse.invalidate, gallery.invalidateMutationState, onStateInvalidated])
   const refreshAfterCurrentChange = React.useCallback(async () => {
     await Promise.all([browse.invalidate(), onStateInvalidated?.()])
   }, [browse.invalidate, onStateInvalidated])

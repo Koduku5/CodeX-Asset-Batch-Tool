@@ -163,39 +163,69 @@ export const projectCommittedGalleryBrowseMutation = ({
   projectId,
   projection,
   index,
-  updatedAt
+  updatedAt,
+  affectedAssetKeys = null,
+  affectedStyleIds = null,
+  styleUpdates = []
 }) => {
   const current = validateGalleryBrowseProjection(projection, assertProjectId(projectId));
   if (!Array.isArray(index?.receipts) || !Array.isArray(index?.approvedImageIds)
-    || !Number.isFinite(Date.parse(updatedAt))) {
+    || !Number.isFinite(Date.parse(updatedAt)) || !Array.isArray(styleUpdates)
+    || !(affectedAssetKeys === null || Array.isArray(affectedAssetKeys))
+    || !(affectedStyleIds === null || Array.isArray(affectedStyleIds))) {
     fail('GALLERY_BROWSE_PROJECTION_INVALID', '图库浏览局部投影输入无效', { status: 409 });
   }
   const approvedImageIds = new Set(index.approvedImageIds);
+  const receiptByImageId = new Map(index.receipts.map((receipt) => [receipt.imageId, receipt]));
   const itemByStyleId = new Map(current.items.map((item) => [item.galleryStyleId, item]));
   const itemByKey = new Map(current.items.map((item) => [effectiveItemKey(item), item]));
-  const affectedStyleIds = new Set();
+  const requestedAssetKeys = affectedAssetKeys === null ? null : new Set(affectedAssetKeys);
+  const requestedStyleIds = affectedStyleIds === null ? null : new Set(affectedStyleIds);
+  const scoped = requestedAssetKeys !== null || requestedStyleIds !== null || styleUpdates.length > 0;
+  const affected = new Set(requestedStyleIds ?? []);
+  for (const style of styleUpdates) {
+    const item = Object.freeze(browseItem(style, receiptByImageId, approvedImageIds));
+    const previous = itemByStyleId.get(item.galleryStyleId);
+    if (previous) itemByKey.delete(effectiveItemKey(previous));
+    itemByStyleId.set(item.galleryStyleId, item);
+    itemByKey.set(effectiveItemKey(item), item);
+    affected.add(item.galleryStyleId);
+  }
   const receiptsByStyleId = new Map();
   for (const receipt of index.receipts) {
+    const storageKey = receiptStorageKey(receipt);
+    const receiptAffected = !scoped
+      || requestedAssetKeys?.has(receipt.assetKey)
+      || requestedAssetKeys?.has(storageKey)
+      || requestedStyleIds?.has(receipt.imageOwner?.galleryStyleId);
     let item = receipt.imageOwner
       ? itemByStyleId.get(receipt.imageOwner.galleryStyleId)
       : itemByKey.get(receipt.assetKey);
-    if (!item) {
+    if (!item && receiptAffected) {
       item = newLegacyBrowseItem(current.projectId, receipt);
       itemByStyleId.set(item.galleryStyleId, item);
       itemByKey.set(effectiveItemKey(item), item);
     }
-    affectedStyleIds.add(item.galleryStyleId);
-    const storageItem = itemByKey.get(receiptStorageKey(receipt));
-    if (storageItem) affectedStyleIds.add(storageItem.galleryStyleId);
+    if (!item) continue;
+    if (receiptAffected) affected.add(item.galleryStyleId);
+    const storageItem = itemByKey.get(storageKey);
+    if (receiptAffected && storageItem) affected.add(storageItem.galleryStyleId);
     const bucket = receiptsByStyleId.get(item.galleryStyleId) ?? [];
     bucket.push(receipt);
     receiptsByStyleId.set(item.galleryStyleId, bucket);
   }
-  for (const item of current.items) {
-    if (item.versionCount > 0) affectedStyleIds.add(item.galleryStyleId);
+  if (!scoped) {
+    for (const item of current.items) {
+      if (item.versionCount > 0) affected.add(item.galleryStyleId);
+    }
+  } else if (requestedAssetKeys) {
+    for (const key of requestedAssetKeys) {
+      const item = itemByKey.get(key);
+      if (item) affected.add(item.galleryStyleId);
+    }
   }
   const items = [...itemByStyleId.values()].map((item) => {
-    if (!affectedStyleIds.has(item.galleryStyleId)) return item;
+    if (!affected.has(item.galleryStyleId)) return item;
     const receipts = receiptsByStyleId.get(item.galleryStyleId) ?? [];
     const currentReceipt = receipts.find((receipt) => receipt.outputPurpose === 'primary'
       && index.currentByAsset?.[receipt.assetKey] === receipt.imageId) ?? null;
@@ -566,7 +596,12 @@ export const createGalleryBrowseOperations = ({
   // Mutations have already rebuilt and cached their authoritative index. This
   // path publishes from that exact committed state without another reconcile
   // scan; only explicit maintenance uses rebuildBrowseProjection.
-  const refreshBrowseProjection = ({ projectId } = {}) => withProjectionIndex(
+  const refreshBrowseProjection = ({
+    projectId,
+    affectedAssetKeys = null,
+    affectedStyleIds = null,
+    styleUpdates = []
+  } = {}) => withProjectionIndex(
     assertProjectId(projectId),
     async (context) => {
       const raw = await readSafeJson(
@@ -577,7 +612,10 @@ export const createGalleryBrowseOperations = ({
         projectId: context.id,
         projection: raw,
         index: context.index,
-        updatedAt: normalizeClock(clock)
+        updatedAt: normalizeClock(clock),
+        affectedAssetKeys,
+        affectedStyleIds,
+        styleUpdates
       });
       await writeJsonAtomic(
         context.projectRoot,

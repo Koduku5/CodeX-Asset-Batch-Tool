@@ -8,12 +8,14 @@ export const createGalleryProjectionInvalidationOwner = ({
     throw new TypeError('gallery projection invalidation dependencies must be functions');
   }
 
-  const commit = async ({ projectId, operation }) => {
+  const commit = async ({ projectId, operation, projectionInput = () => ({}) }) => {
     const id = assertProjectId(projectId);
-    if (typeof operation !== 'function') throw new TypeError('gallery mutation operation is required');
+    if (typeof operation !== 'function' || typeof projectionInput !== 'function') {
+      throw new TypeError('gallery mutation operation and projection input are required');
+    }
     const result = await operation();
     try {
-      await refreshBrowseProjection({ projectId: id });
+      await refreshBrowseProjection({ projectId: id, ...projectionInput(result) });
     } catch (error) {
       // The business mutation has already committed. Projection publication is
       // derived work and must never turn that durable success into a false

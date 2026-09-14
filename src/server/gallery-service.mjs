@@ -465,20 +465,34 @@ export function createGalleryService({
     refreshBrowseProjection: browseOperations.refreshBrowseProjection,
     onFailure: onProjectionInvalidationFailure
   });
-  const committedMutation = (operation) => (input = {}) => projectionInvalidation.commit({
+  const committedMutation = (operation, projectionInput) => (input = {}) => projectionInvalidation.commit({
     projectId: input.projectId,
-    operation: () => operation(input)
+    operation: () => operation(input),
+    ...(projectionInput ? { projectionInput: (result) => projectionInput(result, input) } : {})
   });
   const {
     refreshBrowseProjection: _refreshBrowseProjection,
     ...publicBrowseOperations
   } = browseOperations;
+  const {
+    registerStyle,
+    registerSharedStyle,
+    attachSharedSource,
+    ...publicStyleOperations
+  } = styleOperations;
+  const styleProjectionInput = (style) => ({ styleUpdates: style ? [style] : [] });
   return Object.freeze({
     ...galleryReads,
-    ...styleOperations,
+    ...publicStyleOperations,
+    registerStyle: committedMutation(registerStyle, styleProjectionInput),
+    registerSharedStyle: committedMutation(registerSharedStyle, styleProjectionInput),
+    attachSharedSource: committedMutation(attachSharedSource, styleProjectionInput),
     ...publicBrowseOperations,
     setCurrent: committedMutation(setCurrent),
-    registerReceipt,
+    registerReceipt: committedMutation(registerReceipt, (_result, input) => ({
+      affectedAssetKeys: [input.receipt?.assetKey].filter(Boolean),
+      affectedStyleIds: [input.receipt?.imageOwner?.galleryStyleId].filter(Boolean)
+    })),
     importExternalImage: committedMutation(importExternalImage),
     bindExternalAsset: committedMutation(bindExternalAsset),
     unbindExternalAsset: committedMutation(unbindExternalAsset),

@@ -148,12 +148,13 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, withCachedIn
   });
   const attachSharedSource = ({ projectId, galleryStyleId, source }) => withReconciledIndex(projectId, async (snapshot) => {
     const state = await readGalleryStyleState(snapshot);
-    const { context, styles } = state;
+    const { context, styles, receiptsByKey } = state;
     const style = styles.find((item) => item.galleryStyleId === assertStyleId(galleryStyleId));
     if (!style || context.importedStyleIds.has(galleryStyleId)) fail('GALLERY_STYLE_CONFLICT', '本季造型不可更新来源', { status: 409 });
     const updated = normalizeStyle({ ...style, creationSource: source.creationSource,
       firstFormalBinding: source.firstFormalBinding, sourceReference: source.sourceReference });
     if (!isDeepStrictEqual(style, updated)) await save(context, styles.map((item) => item === style ? updated : item));
+    return styleDto(updated, context, receiptsByKey, indexStyleReceipts(context.index.receipts));
   });
   return { listStyles, getStyle, migrateStyleCatalog, attachSharedSource, registerStyle: (input) => register(input),
     registerSharedStyle: (input) => register(input, true) };

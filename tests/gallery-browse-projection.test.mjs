@@ -8,7 +8,7 @@ import {
   galleryBrowseProjectionPath
 } from '../src/server/gallery/browse-projection.mjs';
 import { prepareStyleFixture } from './support/gallery-style-fixture.mjs';
-import { png, put } from './support/gallery-product-fixture.mjs';
+import { hash, png, put, revisedPng } from './support/gallery-product-fixture.mjs';
 
 const INTERACTION_ID = '5'.repeat(32);
 
@@ -408,5 +408,151 @@ test('projection publication failure cannot turn a committed mutation or its rep
   });
   assert.equal(page.items[0].currentImageId, committed.imageId);
   assert.equal(page.page.total, 1);
+  await fixture.unchanged();
+});
+
+test('produced images update only their style while new generations appear immediately', async (t) => {
+  const fixture = await prepareStyleFixture(t);
+  await fixture.gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
+  const projectionPath = galleryBrowseProjectionPath(fixture.root);
+  const before = JSON.parse(await readFile(projectionPath, 'utf8'));
+  const active = before.items.find((item) => item.assetId === 'CHAR-001-EP1');
+  const unaffected = before.items.find((item) => item.galleryStyleId !== active.galleryStyleId);
+  assert.ok(active && unaffected);
+
+  const revisionId = `img-${hash('immediate-produced-revision')}`;
+  const revisionPath = `输出/资产图/返修/characters/CHAR-001-EP1/${revisionId}.png`;
+  await put(fixture.root, revisionPath, revisedPng);
+  await fixture.gallery.registerReceipt({ projectId: 'p', receipt: {
+    version: 1,
+    imageId: revisionId,
+    assetId: 'CHAR-001-EP1',
+    assetKey: 'characters:CHAR-001-EP1',
+    assetName: '小明（校服）',
+    assetType: 'characters',
+    parentImageId: fixture.imageId,
+    backend: 'builtin',
+    status: 'pending_review',
+    outputPath: revisionPath,
+    usedPrompt: '返修完成',
+    promptSource: 'exact',
+    revisionInstruction: '修正服装细节',
+    file: { sha256: hash(revisedPng), size: revisedPng.length, width: 1, height: 1 },
+    createdAt: '2026-09-14T01:00:00.000Z'
+  } });
+  let projected = JSON.parse(await readFile(projectionPath, 'utf8'));
+  let changed = projected.items.find((item) => item.galleryStyleId === active.galleryStyleId);
+  assert.equal(changed.versionCount, 2);
+  assert.equal(changed.pendingReviewCount, 1);
+  assert.equal(changed.currentImageId, fixture.imageId);
+  assert.deepEqual(
+    projected.items.find((item) => item.galleryStyleId === unaffected.galleryStyleId),
+    unaffected
+  );
+
+  const derivedId = `img-${hash('immediate-produced-derived')}`;
+  const derivedPath = `输出/资产图/返修/characters/CHAR-001-EP1/${derivedId}.png`;
+  await put(fixture.root, derivedPath, revisedPng);
+  await fixture.gallery.registerReceipt({ projectId: 'p', receipt: {
+    version: 3,
+    kind: 'gallery-image-receipt',
+    imageId: derivedId,
+    assetKey: 'characters:CHAR-001-EP1',
+    assetId: 'CHAR-001-EP1',
+    assetName: '小明（校服）',
+    assetType: 'characters',
+    parentImageId: fixture.imageId,
+    derivation: {
+      presetId: 'character-turnaround',
+      presetVersion: 2,
+      presetTitle: '角色三视图',
+      outputPurpose: 'turnaround'
+    },
+    backend: 'builtin',
+    originKind: 'derivation',
+    prompt: '三视图衍生完成',
+    promptSource: 'exact',
+    revisionInstruction: '生成角色三视图',
+    storedStatus: 'pending',
+    inputFingerprint: hash('immediate-produced-derived-input'),
+    source: {
+      path: derivedPath,
+      size: revisedPng.length,
+      sha256: hash(revisedPng),
+      width: 1,
+      height: 1
+    },
+    createdAt: '2026-09-14T01:01:00.000Z'
+  } });
+  projected = JSON.parse(await readFile(projectionPath, 'utf8'));
+  changed = projected.items.find((item) => item.galleryStyleId === active.galleryStyleId);
+  assert.equal(changed.versionCount, 3);
+  assert.equal(changed.pendingReviewCount, 1);
+  const groups = await fixture.gallery.listImageGroups({
+    projectId: 'p', assetId: 'CHAR-001-EP1'
+  });
+  assert.equal(groups.groups.find((group) => group.purpose === 'turnaround')
+    .currentVersionId, derivedId);
+
+  const newImageId = `img-${hash('immediate-produced-new-asset')}`;
+  const newPath = '输出/资产图/角色/CHAR-999-EP9_新角色.png';
+  await put(fixture.root, newPath, png);
+  await fixture.gallery.registerReceipt({ projectId: 'p', receipt: {
+    imageId: newImageId,
+    assetId: 'CHAR-999-EP9',
+    assetKey: 'characters:CHAR-999-EP9',
+    assetName: '新角色',
+    assetType: 'characters',
+    sourcePath: newPath,
+    backend: 'builtin',
+    prompt: '新角色首次出图',
+    promptSource: 'exact',
+    inputFingerprint: hash('immediate-produced-new-input')
+  } });
+  const newCard = await fixture.gallery.listBrowse({
+    projectId: 'p', types: ['characters'], query: '新角色', limit: 48, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(newCard.page.total, 1);
+  assert.equal(newCard.items[0].currentImageId, newImageId);
+  assert.deepEqual(
+    JSON.parse(await readFile(projectionPath, 'utf8')).items
+      .find((item) => item.galleryStyleId === unaffected.galleryStyleId),
+    unaffected
+  );
+  await fixture.unchanged();
+});
+
+test('series style intake publishes its foreign-source card before an image is available', async (t) => {
+  const fixture = await prepareStyleFixture(t, true);
+  await mkdir(`${fixture.root}/.ka`, { recursive: true });
+  await writeFile(`${fixture.root}/.ka/project.json`, JSON.stringify({
+    projectId: 'p', seriesAssets: { enabled: true, seriesId: 'series-a', seasonNumber: 2 }
+  }));
+  await fixture.gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
+  const foreignStyleId = `style-${'b'.repeat(32)}`;
+  await fixture.gallery.registerSharedStyle({ projectId: 'p', style: {
+    galleryStyleId: foreignStyleId,
+    entityId: 'foreign-role',
+    entityName: '远季角色',
+    assetType: 'characters',
+    name: '冬装',
+    description: '第一季沿用造型',
+    creationSource: {
+      projectId: 'season-one',
+      seasonNumber: 1,
+      galleryStyleId: `style-${'c'.repeat(32)}`
+    },
+    firstFormalBinding: null
+  } });
+  const page = await fixture.gallery.listBrowse({
+    projectId: 'p', types: ['characters'], query: '远季角色', limit: 48, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(page.projectMode, 'season');
+  assert.equal(page.page.total, 1);
+  assert.equal(page.items[0].galleryStyleId, foreignStyleId);
+  assert.equal(page.items[0].currentImageId, null);
+  assert.equal(page.items[0].source.creationProjectId, 'season-one');
   await fixture.unchanged();
 });
