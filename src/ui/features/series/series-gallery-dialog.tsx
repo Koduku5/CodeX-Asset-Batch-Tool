@@ -19,8 +19,9 @@ export function SeriesGalleryDialog({ catalog, busy, localImageUrl }: {
   const [organized, setOrganized] = React.useState(false)
   const [detailId, setDetailId] = React.useState<string | null>(null)
   const detail = catalog.styles.find((style) => style.galleryStyleId === detailId)
+  React.useEffect(() => () => catalog.setConsumerActive(false), [catalog.setConsumerActive])
   React.useEffect(() => { setDetailId(null); setQuery('') }, [catalog.projectId])
-  return <Dialog open={open} onOpenChange={(value) => { setOpen(value); if (value) void catalog.load() }}>
+  return <Dialog open={open} onOpenChange={(value) => { setOpen(value); catalog.setConsumerActive(value) }}>
     <DialogTrigger asChild><Button variant="outline" size="sm">系列图库</Button></DialogTrigger>
     <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-6xl"><DialogHeader><DialogTitle>系列图库 · 全部季</DialogTitle>
       <DialogDescription>浏览整个系列的资产。查看、筛选不会改变本季清单；需要使用时，在具体造型中接入本季。</DialogDescription></DialogHeader>

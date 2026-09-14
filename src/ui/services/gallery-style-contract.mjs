@@ -34,7 +34,8 @@ export const validateStyleCatalog = (value) => {
 };
 
 export const validateSeriesStyleCatalog = (value) => {
-  if (value?.version !== 1 || !Array.isArray(value.styles)) fail('INVALID_RESPONSE', '系列造型目录无效');
+  if (value?.version !== 1 || !/^[a-f0-9]{64}$/u.test(value.generation ?? '')
+    || !Array.isArray(value.styles)) fail('INVALID_RESPONSE', '系列造型目录无效');
   const adapted = value.styles.map((style) => {
     if (!style.creationSource || typeof style.owned !== 'boolean' || typeof style.waiting !== 'boolean'
       || typeof style.sourceUpdated !== 'boolean' || !(style.localStyleId === null || styleId(style.localStyleId))
@@ -45,5 +46,13 @@ export const validateSeriesStyleCatalog = (value) => {
     return { ...style, assetId: style.firstFormalBinding?.assetId ?? null,
       entity: { entityId: style.entityId, name: style.entityName, defaultStyleId: null, defaultReason: '查看历季造型' } };
   });
-  return validateStyleCatalog({ ...value, styles: adapted });
+  return { ...validateStyleCatalog({ ...value, styles: adapted }), generation: value.generation };
+};
+
+export const validateSeriesGalleryHead = (value) => {
+  if (value?.version !== 1 || !/^[a-f0-9]{64}$/u.test(value.generation ?? '')) {
+    fail('INVALID_RESPONSE', '系列图库版本无效');
+  }
+  projectId(value.projectId);
+  return Object.freeze({ version: 1, projectId: value.projectId, generation: value.generation });
 };

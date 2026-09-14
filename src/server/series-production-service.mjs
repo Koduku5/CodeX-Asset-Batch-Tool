@@ -22,6 +22,13 @@ const names = { characters: '角色', creatures: '生物', extras: '群演', sce
 // already belongs to the reviewed usage; cumulative drafts are not production.
 const readSeriesFormal = async (root) => (await readCurrentFormalAssets(root))?.document?.assets ?? [];
 const safeName = (name) => name.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').replace(/[. ]+$/u, '').slice(0, 180);
+export const readProjectScopedSeriesGallery = async ({ projectId, project, syncProject, syncGallery, listGallery }) => {
+  if (project.seriesAssets?.enabled) {
+    await syncProject(projectId);
+    await syncGallery(projectId);
+  }
+  return listGallery(projectId);
+};
 export const seriesProductionPath = (root) => join(root, '.ka', 'state', 'series', 'production.json');
 export const readSeriesJson = async (root, path) => {
   await assertSafeTargetChain(root, path, '跨季资料');
@@ -436,11 +443,15 @@ export function createSeriesProductionService({ workspace, galleryService,
     }
     return { ...usage, revision: jsonSha256(usage.bootstrap ? usage.assets : usage.decisions) };
   };
-  return { sync, syncAll, prepareGeneration, assertApiGenerationReady, review, read, gallery: gallery && {
-    list: async (projectId) => {
-      if (!(await workspace.getProject(projectId)).seriesAssets?.enabled) return gallery.list(projectId);
-      await syncAll(); return gallery.list(projectId);
-    },
+  return { sync, syncAll, maintainAll: syncAll, prepareGeneration, assertApiGenerationReady, review, read, gallery: gallery && {
+    head: (projectId) => gallery.head(projectId),
+    list: async (projectId) => readProjectScopedSeriesGallery({
+      projectId,
+      project: await workspace.getProject(projectId),
+      syncProject: sync,
+      syncGallery: (id) => withSeriesOperation(id, () => gallery.sync(id)),
+      listGallery: gallery.list,
+    }),
     take: (projectId, input) => withSeriesOperation(projectId, () => gallery.take(projectId, input))
   } };
 }

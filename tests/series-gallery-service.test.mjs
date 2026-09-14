@@ -4,7 +4,10 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createSeriesGalleryService } from '../src/server/series-gallery-service.mjs';
-import { createSeriesProductionService } from '../src/server/series-production-service.mjs';
+import {
+  createSeriesProductionService,
+  readProjectScopedSeriesGallery,
+} from '../src/server/series-production-service.mjs';
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { validateSeriesStyleCatalog } from '../src/ui/services/gallery-style-contract.mjs';
 import { publishSeriesImage } from '../src/server/storage/series-image-publication.mjs';
@@ -15,6 +18,54 @@ const png2 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQV
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const put = async (path, bytes) => { await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, bytes); };
 import { fixture } from './support/series-gallery-fixture.mjs';
+
+test('project-scoped series gallery read synchronizes only its requested season', async () => {
+  const calls = [];
+  const result = await readProjectScopedSeriesGallery({
+    projectId: 'season-a',
+    project: { seriesAssets: { enabled: true } },
+    syncProject: async (projectId) => { calls.push(`production:${projectId}`); },
+    syncGallery: async (projectId) => { calls.push(`gallery:${projectId}`); },
+    listGallery: async (projectId) => { calls.push(`list:${projectId}`); return { projectId }; },
+  });
+  assert.deepEqual(calls, ['production:season-a', 'gallery:season-a', 'list:season-a']);
+  assert.deepEqual(result, { projectId: 'season-a' });
+  assert.equal(calls.some((call) => /season-[bc]/u.test(call)), false);
+});
+
+test('project-scoped series gallery read propagates target failure without stale success', async () => {
+  let listed = false;
+  await assert.rejects(readProjectScopedSeriesGallery({
+    projectId: 'season-a',
+    project: { seriesAssets: { enabled: true } },
+    syncProject: async () => { throw Object.assign(new Error('season-a sync failed'), { code: 'SYNC_FAILED' }); },
+    syncGallery: async () => { throw new Error('must not run'); },
+    listGallery: async () => { listed = true; return { projectId: 'season-a' }; },
+  }), { code: 'SYNC_FAILED' });
+  assert.equal(listed, false);
+});
+
+test('series gallery head is project-bound and changes after a related season intake changes', async (t) => {
+  const f = await fixture(t);
+  const before = await f.service.head('s1');
+  await put(join(f.projects[1].projectRoot, '.ka/state/series/gallery.json'), JSON.stringify({
+    version: 1,
+    seriesId: f.series.seriesId,
+    entries: {},
+  }));
+  const after = await f.service.head('s1');
+  assert.equal(before.projectId, 's1');
+  assert.match(before.generation, /^[a-f0-9]{64}$/u);
+  assert.notEqual(after.generation, before.generation);
+});
+
+test('series gallery UI polls only the lightweight head while a dialog consumer is active', async () => {
+  const source = await readFile(new URL('../src/ui/features/series/use-series-gallery.ts', import.meta.url), 'utf8');
+  assert.match(source, /!enabled \|\| !consumerActive \|\| !projectId/u);
+  assert.match(source, /request\(projectId, '\/gallery\/head'\)/u);
+  assert.match(source, /head\.generation !== catalogGeneration\.current/u);
+  assert.doesNotMatch(source, /setInterval\([^\n]*load\(\{ quiet: true \}\)/u);
+});
 
 test('free styles publish without formal usage; missing sources wait and ingest once after restart', async (t) => {
   const f = await fixture(t);

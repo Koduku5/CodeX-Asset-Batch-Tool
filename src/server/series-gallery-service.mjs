@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SeriesAssetLibrary } from './series-assets.mjs';
 import { readSafeJson } from './gallery/path-safety.mjs';
@@ -15,6 +16,15 @@ const pathFor = (project) => join(project.projectRoot, '.ka/state/series/gallery
 const localId = (projectId, style) => `style-${hash(JSON.stringify([projectId, style.creationSource])).slice(0, 32)}`;
 const keyFor = (style) => `${style.creationSource.projectId}:${style.galleryStyleId}`;
 const categories = { characters: '角色', creatures: '生物', extras: '群演', scenes: '场景', props: '道具', external: '外部资产' };
+const fileStamp = async (path) => {
+  try {
+    const value = await stat(path, { bigint: true });
+    return `${value.dev}:${value.ino}:${value.size}:${value.mtimeNs}:${value.ctimeNs}`;
+  } catch (error) {
+    if (error.code === 'ENOENT') return 'missing';
+    throw error;
+  }
+};
 
 // This service consumes the same visual catalog as identity matching. Local
 // intake is a durable intent, independent of screenplay use and formal IDs.
@@ -34,6 +44,23 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
     return state;
   };
   const save = (project, state) => writeJsonAtomic(project.projectRoot, pathFor(project), state);
+  const head = async (projectId) => {
+    const project = await projectFor(projectId);
+    const seriesRoot = await library.path(project.seriesAssets.seriesId);
+    const members = (await workspace.listProjects()).filter((member) => member.seriesAssets?.enabled
+      && member.seriesAssets.seriesId === project.seriesAssets.seriesId)
+      .sort((left, right) => left.projectId.localeCompare(right.projectId));
+    const paths = [
+      join(seriesRoot, 'library.json'),
+      join(project.projectRoot, '.ka/state/gallery/index.json'),
+      join(project.projectRoot, '.ka/state/gallery/current.json'),
+      join(project.projectRoot, '.ka/state/gallery/styles.json'),
+      join(project.projectRoot, '.ka/state/series/production.json'),
+      ...members.map((member) => pathFor(member)),
+    ];
+    const stamps = await Promise.all(paths.map(fileStamp));
+    return { version: 1, projectId, generation: hash(JSON.stringify(stamps)) };
+  };
   const publish = async (project) => {
     const catalog = await galleryService.listStyles({ projectId: project.projectId });
     const shared = await library.read(project.seriesAssets.seriesId);
@@ -138,7 +165,7 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
     const seriesProjects = (await workspace.listProjects()).filter((member) => member.seriesAssets?.enabled
       && member.seriesAssets.seriesId === project.seriesAssets.seriesId);
     const intakes = await Promise.all(seriesProjects.map(async (member) => ({ project: member, state: await read(member) })));
-    return { version: 1, projectId, styles: data.visuals.filter((visual) => visual.galleryStyle).map((visual) => {
+    const styles = data.visuals.filter((visual) => visual.galleryStyle).map((visual) => {
       const style = visual.galleryStyle;
       const entry = state.entries[keyFor(style)];
       const own = style.creationSource.projectId === projectId;
@@ -162,7 +189,8 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
         sourceUpdated: Boolean(formalState?.sourceUpdated || entry && visual.currentImage && entry.adoptedSourceImageId !== visual.currentImage.galleryImageId
           && (entry.adoptedSourceImageId || localStyle?.currentImageId)),
         waiting: Boolean(formalState?.status === 'waiting_source' || entry && !entry.adoptedSourceImageId && !localStyle?.currentImageId), owned: own };
-    }) };
+    });
+    return { version: 1, projectId, generation: (await head(projectId)).generation, styles };
   };
   const take = async (projectId, input) => {
     assertStyleId(input?.galleryStyleId);
@@ -201,5 +229,5 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
     if (entry.pending || input.action === 'accept' || !entry.adoptedSourceImageId && !local.currentImageId) await ingest(project, state, entry, visual);
     return list(projectId);
   };
-  return { sync, list, take };
+  return { sync, head, list, take };
 }

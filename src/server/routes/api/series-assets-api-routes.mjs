@@ -3,6 +3,16 @@ import { prepareSeasonMigration } from '../../season-migration.mjs';
 
 export const handleSeriesAssetsApiRoute = async ({ request, response, pathname, services, context, withProjectIdle }) => {
   const { HttpError, requireMethod, readJsonBody, exactRequestKeys, serviceHttpError, sendJson } = context;
+  const galleryHeadMatch = pathname.match(/^\/api\/projects\/([^/]+)\/series-assets\/gallery\/head$/u);
+  if (galleryHeadMatch) {
+    requireMethod(request, 'GET');
+    await services.ensureReady();
+    const gallery = services.seriesProductionService?.gallery;
+    if (!gallery) throw new HttpError(503, 'SERIES_UNAVAILABLE', '系列图库服务未启用');
+    try { sendJson(response, 200, { ok: true, data: await gallery.head(galleryHeadMatch[1]) }); }
+    catch (error) { throw serviceHttpError(error); }
+    return true;
+  }
   const galleryMatch = pathname.match(/^\/api\/projects\/([^/]+)\/series-assets\/gallery$/u);
   if (galleryMatch) {
     requireMethod(request, 'GET', 'PUT');
