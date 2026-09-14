@@ -28,6 +28,7 @@ export const closedJsonCodexOptions = (base = createCodexSdkOptions()) => ({
     suppress_unstable_features_warning: true,
     ...base.config,
     project_doc_max_bytes: 0,
+    skills: { include_instructions: false, bundled: { enabled: false } },
     features: {
       respect_system_proxy: true,
       ...base.config?.features,

@@ -189,7 +189,10 @@ export async function runNativeEpisodeSession({ client, cwd, runtime, invocation
     previousChildren: session.children.map(({ agentPath }) => agentPath),
     retainedResults: (invocation.retainedResults ?? []).map(result => ({ ...result,
       output: transports.get(result.category).project(result.output) })),
-    semanticReworkRound: invocation.semanticReworkRound ?? 0
+    semanticReworkRound: invocation.semanticReworkRound ?? 0,
+    semanticReworkLimit: invocation.semanticReworkLimit ?? 2,
+    ...(invocation.manualRetry ? { retryAuthorization:
+      '用户已明确点击继续，只授权重试一次。保留成功答卷，只执行 tasks 中标记 execute 的部分；本轮仍有错误就报告原因并停止，等待用户决定。' } : {})
   };
   let wake = null;
   const unsubscribe = client.subscribeNotifications({}, () => wake?.());

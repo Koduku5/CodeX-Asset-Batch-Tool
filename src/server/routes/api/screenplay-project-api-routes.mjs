@@ -1,4 +1,4 @@
-const PIPELINE_PATH = /^\/api\/projects\/([^/]+)\/screenplay-pipeline(?:\/(start|schedule|pause|continue|retry-extraction|retry-merge|recover|review|review\/command|review\/undo|review\/seal|world-overview|production-notes|excel|finish))?$/u;
+const PIPELINE_PATH = /^\/api\/projects\/([^/]+)\/screenplay-pipeline(?:\/(start|schedule|pause|continue|retry-extraction|recover|restart|review|review\/command|review\/undo|review\/seal|world-overview|production-notes|excel|finish))?$/u;
 
 const deliveryUnavailable = (HttpError) => {
   throw new HttpError(503, 'SCREENPLAY_DELIVERY_UNAVAILABLE', '剧本资产 Excel 交付服务尚未启用');
@@ -8,14 +8,14 @@ const executePipelineCommand = async ({
   command, input, projectId, services, HttpError
 }) => command === 'retry-extraction'
   ? services.screenplayPipelineSupervisor.retryExtraction({ projectId, ...input })
-  : command === 'retry-merge'
-  ? services.screenplayPipelineSupervisor.retryBlockedMerge({ projectId, ...input })
   : command === 'schedule'
   ? services.screenplayPipelineSupervisor.runScheduler({ projectId, operationId: input.operationId })
   : command === 'pause'
     ? services.screenplayPipelineSupervisor.pause({ projectId, operationId: input.operationId })
-    : command === 'continue'
-      ? services.screenplayPipelineSupervisor.continue({ projectId, operationId: input.operationId })
+      : command === 'continue'
+        ? services.screenplayPipelineSupervisor.continue({ projectId, operationId: input.operationId })
+      : command === 'restart'
+        ? services.screenplayPipelineSupervisor.restart({ projectId, operationId: input.operationId })
       : command === 'review/command'
         ? services.screenplayPipelineSupervisor.applyReviewCommand({ projectId, ...input })
         : command === 'review/undo'
@@ -128,8 +128,7 @@ export const handleScreenplayProjectApiRoute = async ({
       requireMethod(request, 'POST');
       const keySets = {
         'retry-extraction': ['operationId'],
-        'retry-merge': ['operationId', 'blockId', 'expectedAttemptHash'],
-        schedule: ['operationId'], pause: ['operationId'], continue: ['operationId'],
+        schedule: ['operationId'], pause: ['operationId'], continue: ['operationId'], restart: ['operationId'],
         'review/command': ['sourceRevision', 'operationId', 'command'],
         'review/undo': ['sourceRevision', 'operationId'],
         'review/seal': ['sourceRevision', 'operationId'],

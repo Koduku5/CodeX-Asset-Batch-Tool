@@ -29,17 +29,17 @@ import {
 
 const REFERENCE_KEYS = ['sealHash', 'sealId'];
 const DRAFT_REFERENCE_KEYS = ['draftHash', 'revisionId'];
-const PARTITION_REFERENCE_KEYS = ['partitionHash', 'revisionId'];
+const DIRECTORY_REFERENCE_KEYS = ['directoryHash', 'sourceFingerprint'];
 const ASSET_KEYS = [
   'appearanceCount', 'assetId', 'assetName', 'candidateIds', 'category', 'scriptSetting',
   'draftAssetId', 'sourceOrder'
 ];
 const REVISION_KEYS = [
   'assets', 'kind', 'occurrenceFacts', 'operationId', 'planHash', 'sealHash', 'sealId',
-  'sourceDraft', 'sourcePartition', 'version'
+  'sourceDraft', 'sourceDirectory', 'version'
 ];
 const PRECOMMIT_KEYS = [
-  'kind', 'operationId', 'phase', 'planHash', 'sourceDraft', 'sourcePartition', 'version'
+  'kind', 'operationId', 'phase', 'planHash', 'sourceDraft', 'sourceDirectory', 'version'
 ];
 
 const revisionPayload = (value) => ({
@@ -49,7 +49,7 @@ const revisionPayload = (value) => ({
   operationId: value.operationId,
   planHash: value.planHash,
   sourceDraft: value.sourceDraft,
-  sourcePartition: value.sourcePartition,
+  sourceDirectory: value.sourceDirectory,
   assets: value.assets,
   occurrenceFacts: value.occurrenceFacts
 });
@@ -86,7 +86,7 @@ const validateRevision = (value, expectedReference = null) => {
     || typeof value.operationId !== 'string' || !value.operationId
     || !SHA256_PATTERN.test(value.planHash ?? '')
     || !exactKeys(value.sourceDraft, DRAFT_REFERENCE_KEYS)
-    || !exactKeys(value.sourcePartition, PARTITION_REFERENCE_KEYS)
+    || !exactKeys(value.sourceDirectory, DIRECTORY_REFERENCE_KEYS)
     || !Array.isArray(value.assets) || !Array.isArray(value.occurrenceFacts)) {
     fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 seal revision 信封无效');
   }
@@ -107,7 +107,7 @@ const validateRevision = (value, expectedReference = null) => {
     }
     seenIds.add(asset.assetId);
     for (const candidateId of asset.candidateIds) {
-      if (typeof candidateId !== 'string' || !candidateId || seenCandidates.has(candidateId)) {
+      if (typeof candidateId !== 'string' || !candidateId) {
         fail('IDENTITY_SEAL_STATE_INVALID', '正式身份 seal 来源候选归属无效');
       }
       seenCandidates.add(candidateId);
@@ -179,7 +179,7 @@ export class IdentitySealStore {
         || value.version !== 2 || value.kind !== 'screenplay-formal-identity-seal'
         || value.phase !== 'precommitted' || !SHA256_PATTERN.test(value.planHash ?? '')
         || !exactKeys(value.sourceDraft, DRAFT_REFERENCE_KEYS)
-        || !exactKeys(value.sourcePartition, PARTITION_REFERENCE_KEYS)) {
+        || !exactKeys(value.sourceDirectory, DIRECTORY_REFERENCE_KEYS)) {
         fail('IDENTITY_SEAL_RECOVERY_REQUIRED', '正式身份 seal precommit 无效');
       }
       return value;
@@ -192,7 +192,7 @@ export class IdentitySealStore {
   #assertRequestMatches(value, request) {
     if (value.operationId !== request.operationId || value.planHash !== request.planHash
       || !sameJson(value.sourceDraft, request.sourceDraft)
-      || !sameJson(value.sourcePartition, request.sourcePartition)) {
+      || !sameJson(value.sourceDirectory, request.sourceDirectory)) {
       fail('IDENTITY_SEAL_OPERATION_CONFLICT', 'seal operationId 或 precommit 已绑定其他审核 revision');
     }
   }
@@ -302,7 +302,7 @@ export class IdentitySealStore {
           operationId: request.operationId,
           planHash: request.planHash,
           sourceDraft: request.sourceDraft,
-          sourcePartition: request.sourcePartition
+          sourceDirectory: request.sourceDirectory
         });
         await syncDirectoryBestEffort(dirname(this.precommitPath));
         await this.maybeFault('after_seal_precommit');
@@ -323,7 +323,7 @@ export class IdentitySealStore {
         operationId: request.operationId,
         planHash: request.planHash,
         sourceDraft: request.sourceDraft,
-        sourcePartition: request.sourcePartition,
+        sourceDirectory: request.sourceDirectory,
         assets: publication.assets,
         occurrenceFacts: publication.occurrenceFacts
       };

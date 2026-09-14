@@ -1,3 +1,7 @@
+import { assertReviewOccurrenceOwnership, separateReviewState, selectReviewCandidates, assetOccurrenceSelection } from './review-occurrence-selection.mjs';
+import { projectDirectoryReviewSource } from './directory-review-source.mjs';
+import { rebaseDirectoryReview } from './directory-review-rebase.mjs';
+import { readDirectoryImportance } from './directory-importance-service.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { validAssetIdentity } from './asset-identity-contract.mjs';
 import { canAssignCandidateCategory, compatibleActorSubjects } from './actor-classification.mjs';
@@ -11,11 +15,7 @@ import {
   sourceSeasonForIdentity,
   occurrenceFactsForCandidates
 } from './asset-seal-projection.mjs';
-import { readMergeAttemptStates } from './merge-block-attempt-state.mjs';
-import { readMergeBlocks } from './first-merge-block-state.mjs';
-import { MergePartitionStore } from './first-merge-partition-store.mjs';
 import { exactKeys, MERGE_REVIEW_REASONS, sameJson } from './first-merge-contracts.mjs';
-import { assertPartitionChainForPlan } from './merge-block-runner.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
 import { assertDistinctReviewNames, assertReviewIsMutable } from './identity-review-guards.mjs';
@@ -26,25 +26,25 @@ import { readReviewSeriesSource, assertReviewSeriesIdentity } from './identity-r
 
 const ALL_REVIEW_CONFLICT_TYPES = MERGE_REVIEW_REASONS;
 
-const sourceReference = (partition) => ({
-  revisionId: partition.revisionId,
-  partitionHash: partition.partitionHash
+const sourceReference = (directorySource) => ({
+  sourceFingerprint: directorySource.sourceFingerprint,
+  directoryHash: directorySource.directoryHash
 });
 
-const validatedPartitionInputs = (partition, candidateResults) => {
+const validatedDirectoryInputs = (directorySource, candidateResults) => {
   const candidates = candidateResults.flatMap(({ candidates: values }) => values);
   const candidateById = new Map(candidates.map((candidate) => [candidate.candidateId, candidate]));
   const assigned = new Set();
-  for (const group of partition.groups) {
+  for (const group of directorySource.groups) {
     if (!Array.isArray(group.candidateIds) || group.candidateIds.length === 0
       || !group.candidateIds.includes(group.referenceCandidateId)) {
-      fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核来源 partition group 或代表候选无效');
+      fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核来源 directorySource group 或代表候选无效');
     }
     for (const candidateId of group.candidateIds) {
       const candidate = candidateById.get(candidateId);
       if (!candidate || !(group.identity ? canAssignCandidateCategory(candidate, group.category)
         : candidate.category === group.category) || assigned.has(candidateId)) {
-        fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核来源候选与最终 partition 归属不一致');
+        fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核来源候选与最终 directorySource 归属不一致');
       }
       assigned.add(candidateId);
     }
@@ -55,7 +55,7 @@ const validatedPartitionInputs = (partition, candidateResults) => {
     }
   }
   if (assigned.size !== candidates.length) {
-    fail('IDENTITY_REVIEW_SOURCE_INVALID', '最终 partition 必须守恒归属全部已验证候选');
+    fail('IDENTITY_REVIEW_SOURCE_INVALID', '最终 directorySource 必须守恒归属全部已验证候选');
   }
   return { candidates, candidateById, candidateIds: assigned };
 };
@@ -67,20 +67,20 @@ const combinedScriptSetting = (candidates) => [...new Set(candidates
   .filter(Boolean))]
   .join('\n\n');
 
-const initialAssets = (partition, candidateById) => partition.groups.map((group) => {
+const initialAssets = (directorySource, candidateById) => directorySource.groups.map((group) => {
   const candidates = group.candidateIds.map((candidateId) => candidateById.get(candidateId));
-  return {
-    draftAssetId: `draft-${group.groupId}`,
-    category: group.category,
-    assetName: candidateById.get(group.referenceCandidateId).proposedName,
-    scriptSetting: combinedScriptSetting(candidates),
-    ...(group.identity ? { identity: structuredClone(group.identity) } : {}),
+    return {
+      draftAssetId: `draft-${group.groupId}`,
+      category: group.category,
+      assetName: group.assetName,
+      scriptSetting: combinedScriptSetting(candidates),
+      ...(group.identity ? { identity: structuredClone(group.identity) } : {}),
     candidateIds: [...group.candidateIds]
   };
 });
 
-const unresolvedCases = (partition, candidateById) => {
-  return partition.groups.map((group) => {
+const unresolvedCases = (directorySource, candidateById) => {
+  return [...directorySource.groups.map((group) => {
     const candidates = group.candidateIds.map((candidateId) => candidateById.get(candidateId));
     const conflictTypes = [...(Array.isArray(group.reviewReasons) ? group.reviewReasons : [])];
     if (!group.identity && new Set(candidates.map(({ proposedName }) => proposedName)).size > 1
@@ -101,20 +101,24 @@ const unresolvedCases = (partition, candidateById) => {
       )),
       candidates: structuredClone(candidates)
     };
-  });
+  }), ...directorySource.directory.reviewCases.filter(item => item.category === 'narrative').map(item => ({
+    caseId: `narrative-${item.episodeIndex}-${item.id}`, category: 'narrative', candidateIds: [], candidates: [],
+    conflictTypes: ['narrative'], reviewRationale: item.instruction, evidence: item.evidence
+  }))];
 };
 
 const conflictId = (caseId, conflictType) => `${caseId}::${conflictType}`;
 export { unresolvedCases as projectIdentityReviewCases };
 
-const pendingBindings = (revision, partition, candidateById) => partition.groups.some((group) => group.identity)
+const pendingBindings = (revision, directorySource, candidateById) => directorySource.groups.some((group) => group.identity)
   ? revision.assets.filter((asset) => !asset.identity || asset.identity.decision === 'pending').map((asset) => ({
       caseId: `binding-${asset.draftAssetId}`, category: asset.category, candidateIds: asset.candidateIds,
       conflictTypes: ['identity', 'visual_form'], candidates: asset.candidateIds.map((id) => candidateById.get(id))
     })) : [];
 
-const publicReview = (revision, partition, candidateById) => Object.freeze({
-  sourceRevision: Object.freeze(sourceReference(partition)),
+const publicReview = (revision, directorySource, candidateById) => Object.freeze({
+  sourceRevision: Object.freeze(sourceReference(directorySource)),
+  candidates: structuredClone([...candidateById.values()]),
   draft: Object.freeze({
     reference: Object.freeze({ revisionId: revision.revisionId, draftHash: revision.draftHash }),
     parentReference: structuredClone(revision.parentReference),
@@ -122,7 +126,7 @@ const publicReview = (revision, partition, candidateById) => Object.freeze({
     deletedCandidateIds: [...revision.deletedCandidateIds],
     resolvedConflictIds: [...revision.resolvedConflictIds]
   }),
-  unresolvedCases: Object.freeze([...pendingBindings(revision, partition, candidateById), ...unresolvedCases(partition, candidateById).flatMap((reviewCase) => {
+  unresolvedCases: Object.freeze([...pendingBindings(revision, directorySource, candidateById), ...[...unresolvedCases(directorySource, candidateById), ...revision.localConflicts].flatMap((reviewCase) => {
     const conflictTypes = reviewCase.conflictTypes.filter((conflictType) => (
       !revision.resolvedConflictIds.includes(conflictId(reviewCase.caseId, conflictType))
     ));
@@ -131,37 +135,16 @@ const publicReview = (revision, partition, candidateById) => Object.freeze({
 });
 
 const loadReviewAuthority = async ({ projectRoot, document, maybeFault }) => {
-  const blocks = await readMergeBlocks(projectRoot, document);
-  if (blocks === null) fail('IDENTITY_REVIEW_MERGE_INCOMPLETE', '归并块计划尚未完整冻结');
-  const [chain, attempts] = await Promise.all([
-    new MergePartitionStore(projectRoot).readCommittedChain(),
-    readMergeAttemptStates(projectRoot, blocks)
-  ]);
-  assertPartitionChainForPlan(chain, blocks, document);
-  if (chain.length !== blocks.length || attempts.some((attempt) => attempt?.status === 'blocked')) {
-    fail('IDENTITY_REVIEW_MERGE_INCOMPLETE', '全部归并块提交且无 blocked 后才能进入正式审核');
-  }
-  const partition = chain.at(-1);
   const candidateResults = await readEpisodeCandidateResults(projectRoot, document);
-  const inputs = validatedPartitionInputs(partition, candidateResults);
-  return {
-    partition,
-    ...inputs,
-    store: new IdentityReviewDraftStore(projectRoot, { maybeFault })
-  };
+  const directory = candidateResults.at(-1)?.directory;
+  const directorySource = projectDirectoryReviewSource(directory);
+  const inputs = validatedDirectoryInputs(directorySource, candidateResults);
+  return { directorySource, ...inputs, candidateResults,
+    store: new IdentityReviewDraftStore(projectRoot, { maybeFault }) };
+
 };
 
-const assertCompleteOwnership = (revision, candidateIds) => {
-  const owned = [
-    ...revision.assets.flatMap((asset) => asset.candidateIds),
-    ...revision.deletedCandidateIds
-  ];
-  if (owned.length !== candidateIds.size
-    || new Set(owned).size !== owned.length
-    || owned.some((candidateId) => !candidateIds.has(candidateId))) {
-    fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核 draft 必须守恒归属全部来源候选');
-  }
-};
+const assertCompleteOwnership = assertReviewOccurrenceOwnership;
 
 const requireAsset = (assets, draftAssetId) => {
   const asset = assets.find((item) => item.draftAssetId === draftAssetId);
@@ -174,10 +157,12 @@ const generatedDraftAssetId = (operationId, offset, candidateIds) => (
 );
 
 const applyCommand = (revision, command, operationId, candidateById, choices) => {
+  if (command?.type === 'separate_state' && exactKeys(command, ['type', 'draftAssetId', 'candidateId', 'stateIndex', 'assetName'])) return separateReviewState(revision, command, operationId, candidateById);
   const relationship = applyReviewRelationshipCommand(revision, command, candidateById, choices);
   if (relationship) return relationship;
   const assets = structuredClone(revision.assets);
   const deletedCandidateIds = [...revision.deletedCandidateIds];
+  const deletedOccurrenceKeys = [...(revision.deletedOccurrenceKeys ?? [])];
   let touchedCandidateIds;
   let resolvedConflictTypes;
   if (exactKeys(command, ['draftAssetId', 'identity', 'type']) && command.type === 'set_identity') {
@@ -269,7 +254,9 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
       scriptSetting: combinedScriptSetting(
         touchedCandidateIds.map((candidateId) => candidateById.get(candidateId))
       ),
-      candidateIds: selected.flatMap(({ candidateIds }) => candidateIds)
+      candidateIds: [...new Set(selected.flatMap(({ candidateIds }) => candidateIds))],
+      ...(selected.some(asset => asset.stateVisualSources) ? { stateVisualSources: selected.flatMap(asset => asset.stateVisualSources ?? []) } : {}),
+      occurrenceSelection: selected.flatMap(asset => assetOccurrenceSelection(asset, candidateById))
     });
   } else if (exactKeys(command, ['assets', 'draftAssetId', 'type']) && command.type === 'split') {
     const source = requireAsset(assets, command.draftAssetId);
@@ -298,7 +285,9 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
         scriptSetting: combinedScriptSetting(
           asset.candidateIds.map((candidateId) => candidateById.get(candidateId))
         ),
-        candidateIds: [...asset.candidateIds]
+        candidateIds: [...asset.candidateIds],
+        ...(source.stateVisualSources ? { stateVisualSources: source.stateVisualSources.filter(item => asset.candidateIds.includes(item.candidateId)) } : {}),
+        occurrenceSelection: assetOccurrenceSelection(source, candidateById).filter(key => asset.candidateIds.some(id => key.startsWith(id + ':')))
       };
     });
     if (proposedIds.length !== source.candidateIds.length
@@ -314,7 +303,8 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
     touchedCandidateIds = [...asset.candidateIds];
     resolvedConflictTypes = ALL_REVIEW_CONFLICT_TYPES;
     assets.splice(assets.indexOf(asset), 1);
-    deletedCandidateIds.push(...asset.candidateIds);
+    if (asset.occurrenceSelection) deletedOccurrenceKeys.push(...assetOccurrenceSelection(asset, candidateById));
+    else deletedCandidateIds.push(...asset.candidateIds);
     deletedCandidateIds.sort();
   } else if (exactKeys(command, ['draftAssetId', 'type']) && command.type === 'confirm') {
     const asset = requireAsset(assets, command.draftAssetId);
@@ -323,26 +313,40 @@ const applyCommand = (revision, command, operationId, candidateById, choices) =>
   } else {
     fail('IDENTITY_REVIEW_COMMAND_INVALID', '审核公共命令结构或类型无效');
   }
-  return { assets, deletedCandidateIds, touchedCandidateIds, resolvedConflictTypes };
+  return { assets, deletedCandidateIds, deletedOccurrenceKeys, touchedCandidateIds, resolvedConflictTypes };
 };
 
 export const startIdentityReview = async ({ projectRoot, document, maybeFault }) => {
   return withIdentityReviewOwner(projectRoot, 'start-review', async () => {
-    const { partition, candidateById, store } = await loadReviewAuthority({
+    const { directorySource, candidateById, candidateResults, store } = await loadReviewAuthority({
       projectRoot, document, maybeFault
     });
     const current = await store.readCurrent();
     if (current !== null) {
-      if (!sameJson(current.sourcePartition, sourceReference(partition))) {
-        fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核 draft 不属于当前最终 partition');
+      if (!sameJson(current.sourceDirectory, sourceReference(directorySource))) {
+        await assertReviewIsMutable(projectRoot, document);
+        const priorDirectory = candidateResults.find(item => item.directory.revision === current.sourceDirectory.directoryHash)?.directory;
+        if (!priorDirectory || current.sourceDirectory.sourceFingerprint !== document.sourceFingerprint) {
+          fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核草稿来源目录不属于当前剧本提交链');
+        }
+        const changed = rebaseDirectoryReview({ current,
+          baseline: initialAssets(projectDirectoryReviewSource(priorDirectory), candidateById),
+          incoming: initialAssets(directorySource, candidateById), directoryHash: directorySource.directoryHash });
+        assertCompleteOwnership(changed, candidateById);
+        const reference = { revisionId: current.revisionId, draftHash: current.draftHash };
+        const rebased = await store.publish({ ...changed, sourceDirectory: sourceReference(directorySource),
+          expectedCurrentRef: reference, operationId: `rebase-${directorySource.directoryHash}-${current.revisionId}`,
+          operationHash: jsonSha256({ reference, directoryHash: directorySource.directoryHash }),
+          resolvedConflictIds: current.resolvedConflictIds });
+        return publicReview(rebased, directorySource, candidateById);
       }
-      return publicReview(current, partition, candidateById);
+      return publicReview(current, directorySource, candidateById);
     }
-    const assets = initialAssets(partition, candidateById);
-    const operationId = `initialize-review-${partition.revisionId}`;
-    const operationHash = jsonSha256({ type: 'initialize', sourcePartition: sourceReference(partition), assets });
+    const assets = initialAssets(directorySource, candidateById);
+    const operationId = `initialize-review-${directorySource.directoryHash}`;
+    const operationHash = jsonSha256({ type: 'initialize', sourceDirectory: sourceReference(directorySource), assets });
     const revision = await store.publish({
-      sourcePartition: sourceReference(partition),
+      sourceDirectory: sourceReference(directorySource),
       expectedCurrentRef: null,
       operationId,
       operationHash,
@@ -350,7 +354,7 @@ export const startIdentityReview = async ({ projectRoot, document, maybeFault })
       deletedCandidateIds: [],
       resolvedConflictIds: []
     });
-    return publicReview(revision, partition, candidateById);
+    return publicReview(revision, directorySource, candidateById);
   });
 };
 
@@ -364,21 +368,32 @@ export const applyIdentityReviewCommand = async ({
     await assertReviewIsMutable(projectRoot, document);
     const authority = await loadReviewAuthority({ projectRoot, document, maybeFault });
     const source = await authority.store.readRevision(sourceRevision);
-    if (!sameJson(source.sourcePartition, sourceReference(authority.partition))) {
-      fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核命令来源 draft 不属于当前最终 partition');
+    const needsRebase = !sameJson(source.sourceDirectory, sourceReference(authority.directorySource));
+    const sourceIndex = authority.candidateResults.findIndex(item => item.directory.revision === source.sourceDirectory.directoryHash);
+    if (sourceIndex < 0 || source.sourceDirectory.sourceFingerprint !== document.sourceFingerprint) {
+      fail('IDENTITY_REVIEW_SOURCE_INVALID', '审核命令来源目录不属于当前剧本提交链');
     }
-    assertCompleteOwnership(source, authority.candidateIds);
+    const commandDirectory = projectDirectoryReviewSource(authority.candidateResults[sourceIndex].directory);
+    const { candidateById: commandCandidates } = validatedDirectoryInputs(commandDirectory, authority.candidateResults.slice(0, sourceIndex + 1));
+    assertCompleteOwnership(source, commandCandidates);
     const choices = await readReviewSeriesSource(projectRoot, document);
-    const changed = applyCommand(source, command, operationId, authority.candidateById, choices);
+    const allCases = [...unresolvedCases(commandDirectory, commandCandidates), ...source.localConflicts];
+    const explicitCase = command?.type === 'resolve_case' && exactKeys(command, ['type', 'caseId', 'reason'])
+      && typeof command.reason === 'string' && command.reason.trim() ? allCases.find(item => item.caseId === command.caseId) : null;
+    if (command?.type === 'resolve_case' && !explicitCase) fail('IDENTITY_REVIEW_COMMAND_INVALID', '须选择当前具体疑点并填写核对依据');
+    const changed = explicitCase ? { assets: structuredClone(source.assets), deletedCandidateIds: source.deletedCandidateIds,
+      deletedOccurrenceKeys: source.deletedOccurrenceKeys,
+      touchedCandidateIds: [], resolvedConflictTypes: [] } : applyCommand(source, command, operationId, commandCandidates, choices);
     if (changed.resolvedConflictTypes.some((type) => ['identity', 'visual_form'].includes(type))) {
       for (const asset of changed.assets) {
         if ([...asset.candidateIds, ...(asset.comparisonCandidateIds ?? [])]
           .some((id) => changed.touchedCandidateIds.includes(id))) delete asset.comparisonCandidateIds;
       }
     }
-    assertCompleteOwnership(changed, authority.candidateIds);
+    assertCompleteOwnership(changed, commandCandidates);
     const resolvedConflictIds = new Set(source.resolvedConflictIds);
-    for (const reviewCase of unresolvedCases(authority.partition, authority.candidateById)) {
+    if (explicitCase) for (const type of explicitCase.conflictTypes) resolvedConflictIds.add(conflictId(explicitCase.caseId, type));
+    for (const reviewCase of allCases) {
       if (!reviewCase.candidateIds.some((candidateId) => changed.touchedCandidateIds.includes(candidateId))) {
         continue;
       }
@@ -388,17 +403,27 @@ export const applyIdentityReviewCommand = async ({
         }
       }
     }
+    const localConflicts = explicitCase ? [...source.localConflicts.filter(item => item.caseId !== explicitCase.caseId),
+      { ...explicitCase, resolution: { operationId, reason: command.reason.trim() } }] : source.localConflicts;
+    const updated = { ...source, ...changed, localConflicts };
+    const saved = needsRebase ? rebaseDirectoryReview({ current: updated,
+      baseline: initialAssets(commandDirectory, authority.candidateById),
+      incoming: initialAssets(authority.directorySource, authority.candidateById),
+      directoryHash: authority.directorySource.directoryHash }) : updated;
+    assertCompleteOwnership(saved, authority.candidateById);
     const operationHash = jsonSha256({ type: 'command', sourceRevision, command });
     const revision = await authority.store.publish({
-      sourcePartition: sourceReference(authority.partition),
+      sourceDirectory: sourceReference(authority.directorySource),
       expectedCurrentRef: sourceRevision,
       operationId,
       operationHash,
-      assets: changed.assets,
-      deletedCandidateIds: changed.deletedCandidateIds,
+      assets: saved.assets,
+      deletedCandidateIds: saved.deletedCandidateIds,
+      deletedOccurrenceKeys: saved.deletedOccurrenceKeys,
+      localConflicts: saved.localConflicts,
       resolvedConflictIds: [...resolvedConflictIds].sort()
     });
-    return publicReview(revision, authority.partition, authority.candidateById);
+    return publicReview(revision, authority.directorySource, authority.candidateById);
   });
 };
 
@@ -416,20 +441,29 @@ export const undoIdentityReview = async ({
     if (undoReference === null) {
       fail('IDENTITY_REVIEW_UNDO_UNAVAILABLE', '首个审核 draft revision 不能撤销');
     }
-    const parent = await authority.store.readRevision(undoReference);
-    assertCompleteOwnership(parent, authority.candidateIds);
+    let parent = await authority.store.readRevision(undoReference);
+    if (!sameJson(parent.sourceDirectory, sourceReference(authority.directorySource))) {
+      const prior = authority.candidateResults.find(item => item.directory.revision === parent.sourceDirectory.directoryHash)?.directory;
+      if (!prior) fail('IDENTITY_REVIEW_SOURCE_INVALID', '撤销来源目录已失效');
+      parent = { ...parent, ...rebaseDirectoryReview({ current: parent,
+        baseline: initialAssets(projectDirectoryReviewSource(prior), authority.candidateById),
+        incoming: initialAssets(authority.directorySource, authority.candidateById), directoryHash: authority.directorySource.directoryHash }) };
+    }
+    assertCompleteOwnership(parent, authority.candidateById);
     const operationHash = jsonSha256({ type: 'undo', sourceRevision });
     const revision = await authority.store.publish({
-      sourcePartition: sourceReference(authority.partition),
+      sourceDirectory: sourceReference(authority.directorySource),
       expectedCurrentRef: sourceRevision,
       operationId,
       operationHash,
       undoReference: Object.hasOwn(parent, 'undoReference') ? parent.undoReference : parent.parentReference,
       assets: parent.assets,
       deletedCandidateIds: parent.deletedCandidateIds,
+      deletedOccurrenceKeys: parent.deletedOccurrenceKeys,
       resolvedConflictIds: parent.resolvedConflictIds
+      , localConflicts: parent.localConflicts
     });
-    return publicReview(revision, authority.partition, authority.candidateById);
+    return publicReview(revision, authority.directorySource, authority.candidateById);
   });
 };
 
@@ -446,6 +480,11 @@ export const sealIdentityReviewUnderOwner = async ({
   const authority = await loadReviewAuthority({
     projectRoot, document, maybeFault: reviewMaybeFault
   });
+  if (authority.directorySource.committedEpisodes !== document.episodes.length) fail('IDENTITY_REVIEW_DIRECTORY_INCOMPLETE', '全部剧集提交后才能锁定');
+  const importance = await readDirectoryImportance(projectRoot);
+  if (!importance?.selection || importance.directoryRevision !== authority.directorySource.directoryHash || importance.pendingLinks?.length) {
+    fail('DIRECTORY_IMPORTANCE_NOT_READY', '主角识别与当前目录重要性尚未就绪');
+  }
   const source = await authority.store.readRevision(sourceRevision);
   const current = await authority.store.readCurrent();
   if (!sameJson(
@@ -454,10 +493,10 @@ export const sealIdentityReviewUnderOwner = async ({
   )) {
     fail('IDENTITY_REVIEW_STALE_REVISION', 'seal source revision 已陈旧');
   }
-  if (!sameJson(source.sourcePartition, sourceReference(authority.partition))) {
-    fail('IDENTITY_REVIEW_SOURCE_INVALID', 'seal 来源 draft 不属于当前最终 partition');
+  if (!sameJson(source.sourceDirectory, sourceReference(authority.directorySource))) {
+    fail('IDENTITY_REVIEW_SOURCE_INVALID', 'seal 来源 draft 不属于当前最终 directorySource');
   }
-  assertCompleteOwnership(source, authority.candidateIds);
+  assertCompleteOwnership(source, authority.candidateById);
   const sealStore = new IdentitySealStore(projectRoot, {
     maybeFault: sealMaybeFault
   });
@@ -469,24 +508,24 @@ export const sealIdentityReviewUnderOwner = async ({
   }
   if (existingSeal !== null) {
     if (!sameJson(existingSeal.sourceDraft, sourceRevision)
-      || !sameJson(existingSeal.sourcePartition, sourceReference(authority.partition))) {
+      || !sameJson(existingSeal.sourceDirectory, sourceReference(authority.directorySource))) {
       fail('IDENTITY_SEAL_ALREADY_COMMITTED', '审核通过队列已经由其他审核 revision 封存');
     }
     return publicApprovedAssetQueue(existingSeal);
   }
   await reviewMaybeFault?.('after_seal_source_validated');
-  const remainingCases = unresolvedCases(authority.partition, authority.candidateById).flatMap((reviewCase) => (
+  const remainingCases = [...unresolvedCases(authority.directorySource, authority.candidateById), ...source.localConflicts].flatMap((reviewCase) => (
     reviewCase.conflictTypes.filter((conflictType) => (
       !source.resolvedConflictIds.includes(conflictId(reviewCase.caseId, conflictType))
     )).map((conflictType) => ({ caseId: reviewCase.caseId, conflictType }))
   ));
-  if (remainingCases.length > 0 || pendingBindings(source, authority.partition, authority.candidateById).length > 0) {
+  if (remainingCases.length > 0 || pendingBindings(source, authority.directorySource, authority.candidateById).length > 0) {
     fail('IDENTITY_REVIEW_UNRESOLVED', '仍有未解决的身份、视觉形态、制作资格、类别或名称冲突');
   }
   assertDistinctReviewNames(source.assets);
   const numbering = project ? await readSeriesNumberingContext(project) : {};
   const sourcePlan = source.assets.map((asset, offset) => {
-    const candidates = asset.candidateIds.map((candidateId) => authority.candidateById.get(candidateId));
+    const candidates = selectReviewCandidates(asset, authority.candidateById);
     const episodeIndexes = candidates.map(({ episodeIndex }) => episodeIndex);
     const firstEpisodeIndex = Math.min(...episodeIndexes);
     return {
@@ -511,16 +550,16 @@ export const sealIdentityReviewUnderOwner = async ({
   }
   const planHash = jsonSha256({
     sourceRevision,
-    sourcePartition: sourceReference(authority.partition),
+    sourceDirectory: sourceReference(authority.directorySource),
     plan
   });
   const revision = await sealStore.seal({
     sourceDraft: sourceRevision,
-    sourcePartition: sourceReference(authority.partition),
+    sourceDirectory: sourceReference(authority.directorySource),
     operationId,
     planHash,
     legacyPlan: {
-      planHash: jsonSha256({ sourceRevision, sourcePartition: sourceReference(authority.partition), plan: legacyPlan }),
+      planHash: jsonSha256({ sourceRevision, sourceDirectory: sourceReference(authority.directorySource), plan: legacyPlan }),
       allocatePublication: () => allocateFormalAssetPublication(legacyPlan)
     },
     allocatePublication: () => allocateFormalAssetPublication(plan)

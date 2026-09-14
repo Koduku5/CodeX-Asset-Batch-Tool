@@ -88,7 +88,7 @@ export const getBuiltinCatalogFingerprint = () => BUILTIN_CATALOG_FINGERPRINT;
 export const getConditionModuleRegistryFingerprint = () =>
   makeConditionModuleRegistryFingerprint(PROMPT_CATALOG);
 
-export const assertConditionMatchingQueueCurrent = (queue) => {
+export const assertConditionMatchingQueueCurrent = (queue, { frozenSnapshot = false } = {}) => {
   const items = Array.isArray(queue?.items) ? queue.items : [];
   const carriesAssignments = items.some(
     (item) => isObject(item) && Object.hasOwn(item, "selectedConditionModuleIds"),
@@ -115,8 +115,9 @@ export const assertConditionMatchingQueueCurrent = (queue) => {
   if (
     (!legacyMatching && !scopedFailureMatching) ||
     matching.owner !== "screenplay-pipeline" ||
-    matching.catalogFingerprint !== getBuiltinCatalogFingerprint() ||
-    matching.conditionRegistryFingerprint !== getConditionModuleRegistryFingerprint()
+    (!frozenSnapshot && matching.catalogFingerprint !== getBuiltinCatalogFingerprint()) ||
+    (!frozenSnapshot
+      && matching.conditionRegistryFingerprint !== getConditionModuleRegistryFingerprint())
   ) {
     throw new Error("提示词分支匹配与当前 Prompt Catalog 或分支注册表不一致，请重新执行智能匹配并建立队列");
   }

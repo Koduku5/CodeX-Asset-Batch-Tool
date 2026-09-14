@@ -14,6 +14,37 @@ const assetKey = (asset) => `${String(asset?.assetType ?? '')}:${String(asset?.a
 // Legacy asset cards may show a readable reference as their cover. Completion
 // uses the style's adopted primary, never that presentation fallback.
 export async function loadWorkbenchGallerySelection(adapter, projectId) {
+  if (typeof adapter?.listPage === 'function') {
+    const assets = [];
+    let offset = 0;
+    let expectedGeneration = null;
+    for (let pageNumber = 0; pageNumber < 100_001; pageNumber += 1) {
+      const page = await adapter.listPage({
+        projectId,
+        types: [...validTypes],
+        query: '',
+        limit: 100,
+        offset,
+        expectedGeneration
+      });
+      if (page?.projectId !== projectId || !Array.isArray(page.assets)) {
+        throw new Error('图库资产分页响应无效');
+      }
+      assets.push(...page.assets.map((asset) => ({
+        assetType: asset.assetType,
+        assetId: asset.assetId,
+        currentImageId: asset.currentImageId
+      })));
+      expectedGeneration = page.generation;
+      const nextOffset = page?.page?.nextOffset;
+      if (nextOffset === null) return { projectId, assets };
+      if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) {
+        throw new Error('图库资产分页响应无效');
+      }
+      offset = nextOffset;
+    }
+    throw new Error('图库资产数量超过界面安全上限');
+  }
   const catalog = await adapter.listStyles({ projectId });
   return { projectId: catalog.projectId, assets: catalog.styles.map((style) => ({
     assetType: style.currentFormalBinding?.assetType ?? style.assetType,

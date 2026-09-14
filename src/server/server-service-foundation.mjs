@@ -75,12 +75,11 @@ export const createScreenplayServerServices = ({
       runEpisodeSession: screenplayCodexTurnPorts.runEpisodeSession,
       reconcileExcelCompletion: reconcileCurrentFormalWorkbookCompletion,
       interruptProjectTurns: screenplayCodexTurnPorts.interruptProjectTurns,
-      runMergeTurn: screenplayCodexTurnPorts.runMergeTurn,
-      reconcileMergeTurn: screenplayCodexTurnPorts.reconcileMergeTurn,
       worldTargetModel: async () => options.screenplayWorldModel ?? (await codexRuntimeConfigStore.get()).model,
       resolveWorldModelCapability: screenplayCodexTurnPorts.resolveWorldModelCapability,
       measureWorldInvocation: screenplayCodexTurnPorts.measureWorldInvocation,
-      runWorldTurn: screenplayCodexTurnPorts.runWorldTurn
+      runWorldTurn: screenplayCodexTurnPorts.runWorldTurn,
+      reconcileWorldTurn: screenplayCodexTurnPorts.reconcileWorldTurn
     });
   const screenplayPipelineDeliveryService = options.screenplayPipelineDeliveryService
     ?? createScreenplayPipelineDeliveryService({

@@ -11,10 +11,12 @@ import {
   isObject,
   readJsonFile,
   sha256,
+  syncDirectoryBestEffort,
   writeJsonAtomic,
 } from "./runtime-core.mjs";
 import { currentProjectExecutionContext } from "./execution-context.mjs";
 import { screenplayStoragePaths } from "../project-storage-layout.mjs";
+import { createMutationGuardCoordinator } from "./mutation-guard-coordinator.mjs";
 
 export const PIPELINE_LOCK_PROTOCOL_VERSION = 2;
 
@@ -225,18 +227,7 @@ export const publishJsonExclusive = async (
       await link(candidatePath, targetPath);
     }
     published = true;
-    let directoryHandle = null;
-    try {
-      directoryHandle = await fs.open(directory, "r");
-      await directoryHandle.sync();
-    } catch (error) {
-      if (process.platform !== "win32"
-        && !["EINVAL", "EISDIR", "ENOTSUP", "EPERM"].includes(error?.code)) {
-        throw error;
-      }
-    } finally {
-      await directoryHandle?.close().catch(() => {});
-    }
+    await syncDirectoryBestEffort(directory);
   } finally {
     if (created) {
       try {
@@ -335,11 +326,15 @@ const releasePipelineLockUncoordinated = async (lockPath, expected, options = {}
   await fs.unlink(lockPath);
 };
 
-const acquireMutationGuard = async (lockPath) => {
+const mutationGuardPath = (lockPath) => {
   const layout = lockLayout(lockPath);
-  const guardPath = layout.known
+  return layout.known
     ? layout.storage.mutationLock
     : path.join(path.dirname(lockPath), ".pipeline.mutation.lock");
+};
+
+const acquireMutationGuard = async (lockPath) => {
+  const guardPath = mutationGuardPath(lockPath);
   const deadline = Date.now() + MUTATION_GUARD_TIMEOUT_MS;
   let lastError;
   while (Date.now() <= deadline) {
@@ -364,14 +359,17 @@ const acquireMutationGuard = async (lockPath) => {
   throw lastError ?? new Error("流水线锁变更守卫获取超时");
 };
 
-const withLockMutation = async (lockPath, operation) => {
-  const guard = await acquireMutationGuard(lockPath);
-  try {
-    return await operation();
-  } finally {
+const withLockMutation = createMutationGuardCoordinator({
+  keyFor: lockPath => {
+    const target = path.resolve(mutationGuardPath(lockPath));
+    return process.platform === 'win32' ? target.toLowerCase() : target;
+  },
+  acquire: acquireMutationGuard,
+  release: async guard => {
+    if (await readPipelineLock(guard.guardPath) === null) return;
     await releasePipelineLockUncoordinated(guard.guardPath, { token: guard.lock.token });
   }
-};
+});
 
 const sameObservedOwner = (current, observed) => current && observed
   && ['token', 'protocolVersion', 'leaseMode', 'host', 'processId', 'processStartTime']
@@ -391,7 +389,7 @@ export const acquirePipelineLock = async (lockPath, payload, options) => {
   };
   return withLockMutation(lockPath, () => acquirePipelineLockUncoordinated(
     lockPath, payload, { ...options, ownerObservation },
-  ));
+  ), { returnAcquiredOwner: true });
 };
 
 export const rotatePipelineLock = async (lockPath, expected, payload = {}) => {

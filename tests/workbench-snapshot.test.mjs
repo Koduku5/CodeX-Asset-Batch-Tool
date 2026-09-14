@@ -1402,3 +1402,18 @@ test('reader never writes fixture files and reuses stable source state', async (
   assert.equal(typeof reader.setQueue, 'undefined');
   assert.equal(typeof reader.write, 'undefined');
 });
+
+test('overlapping project-card and workbench polls share a capture and the next poll reads fresh state', async context => {
+  const root = await makeRoot(); context.after(() => rm(root, { recursive: true, force: true }));
+  await populateRecords(root);
+  let captures = 0;
+  const reader = createWorkbenchSnapshotReader(root, { now: () => {
+    captures++;
+    return new Date('2026-09-10T00:00:00.000Z');
+  } });
+  const results = await Promise.all(Array.from({ length: 8 }, () => reader.getSnapshot()));
+  assert.equal(captures, 1, 'concurrent polls must not each acquire the transaction lock and recapture the project');
+  for (const snapshot of results) assert.deepEqual(snapshot, results[0]);
+  await reader.getSnapshot();
+  assert.equal(captures, 2, 'completed captures must not become an indefinitely cached status');
+});

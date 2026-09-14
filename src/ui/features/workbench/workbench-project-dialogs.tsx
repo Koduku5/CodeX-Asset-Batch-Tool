@@ -101,6 +101,7 @@ export function WorkbenchProjectDialogs({ studio }: { studio: WorkbenchProjectDi
           <AlertDialogHeader>
             <AlertDialogTitle>删除项目“{remove.projectName}”？</AlertDialogTitle>
             <AlertDialogDescription>
+              {remove.projectHasRunningTask && "软件会先停止剧本分析并等待任务收尾。"}
               这会永久删除该项目的独立目录，以及其中的剧本、Cache、输出和队列。此操作无法撤销。
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -108,11 +109,11 @@ export function WorkbenchProjectDialogs({ studio }: { studio: WorkbenchProjectDi
             <AlertDialogCancel disabled={busyAction === "delete-project"}>取消</AlertDialogCancel>
             <AlertDialogAction
               onClick={(event) => { event.preventDefault(); remove.submit() }}
-              disabled={!remove.projectIsIsolated || remove.projectHasRunningTask || busyAction === "delete-project"}
+              disabled={!remove.projectIsIsolated || busyAction === "delete-project"}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {busyAction === "delete-project" && <LoaderCircle className="animate-spin" />}
-              永久删除
+              {busyAction === "delete-project" ? "正在停止任务并删除…" : "永久删除"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

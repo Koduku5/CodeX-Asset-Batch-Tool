@@ -26,19 +26,27 @@ export const deriveScreenplayTaskControl = ({
 } = {}) => {
   const lifecycle = String(run?.lifecycle ?? 'prepared');
   const cancellationPending = lifecycle === 'cancelled' && run?.cancellationPending === true;
-  const terminal = deliveryFinished || lifecycle === 'completed' || lifecycle === 'cancelled' && !cancellationPending;
+  const cancelledRestartable = lifecycle === 'cancelled' && !cancellationPending;
+  const terminal = deliveryFinished || lifecycle === 'completed';
   const recoveryRequired = !terminal && completionRecoveryRequired === true;
   const running = !terminal && !recoveryRequired && (
-    cancellationPending || scheduling || deliveryBusy || records(run?.activeCalls).length > 0
+    !cancelledRestartable && (cancellationPending || scheduling || deliveryBusy || records(run?.activeCalls).length > 0)
   );
   const busy = Boolean(loading || reviewBusy || (recoveryRequired && deliveryBusy));
   return Object.freeze({
     running,
     busy,
-    canCancel: Boolean(run) && !terminal && !recoveryRequired,
-    canPause: Boolean(run) && lifecycle === 'running' && running && !recoveryRequired,
-    canStart: recoveryRequired ? !deliveryBusy : !terminal && !running,
-    intent: recoveryRequired
+    canCancel: Boolean(run) && !terminal && !cancelledRestartable && !recoveryRequired,
+    // Pausing is a durable run-control transition. It must stay available
+    // while the run is open even when the scheduler has no observable active
+    // call (for example between lane dispatches or during finalization).
+    // Gating it on `running` made the only control that could stop that run
+    // disappear exactly in those windows.
+    canPause: Boolean(run) && lifecycle === 'running' && !recoveryRequired,
+    canStart: cancelledRestartable ? true : recoveryRequired ? !deliveryBusy : !terminal && !running,
+    intent: cancelledRestartable
+      ? 'restart'
+      : recoveryRequired
       ? 'recover'
       : Boolean(run) || lifecycle === 'paused' || hasReview || completedEpisodes > 0
         ? 'resume'

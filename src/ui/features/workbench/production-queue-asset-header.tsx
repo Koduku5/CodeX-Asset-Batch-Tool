@@ -1,4 +1,5 @@
 import * as React from "react"
+import { roleIdentitySummary, relationshipsSummary } from "../../../../engine/scripts/lib/person-fact-display.mjs"
 import { Check, Pencil, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -50,8 +51,8 @@ export function ProductionQueueAssetHeader({ asset, canEdit, busy, mutate, onRea
       <span className="flex flex-wrap items-center gap-2 text-muted-foreground">别称：{aliases.length ? aliases.map((alias) => <button key={alias.name} type="button" className="production-evidence-link rounded-md px-2 py-1" disabled={!onRead} aria-label={`查看别称 ${alias.name} 的原文依据`} onClick={() => onRead?.("identity", { aliasName: alias.name })}>{alias.name}</button>) : "未提供"}</span>
     </div>
     {['characters', 'extras'].includes(asset.category) && <div className="flex flex-wrap items-start gap-3 text-xs">
-      <button type="button" className="production-evidence-link rounded-md px-2 py-1 text-left" disabled={!onRead} onClick={() => onRead?.("identity")} aria-label="查看人物身份事实及原文依据">身份：{asset.identityFacts?.length ? asset.identityFacts.map(fact => `${fact.statement}${fact.qualification ? `（${fact.qualification}）` : ""}`).join("；") : "未提供"}</button>
-      <button type="button" className="production-evidence-link rounded-md px-2 py-1 text-left" disabled={!onRead} onClick={() => onRead?.("identity")} aria-label="查看人物关系事实及原文依据">关系：{asset.relationships?.length ? asset.relationships.map(fact => `是${fact.targetName}的${fact.relation}${fact.qualification ? `（${fact.qualification}）` : ""}`).join("；") : "未提供"}</button>
+      <button type="button" className="production-evidence-link rounded-md px-2 py-1 text-left" disabled={!onRead} onClick={() => onRead?.("identity")} aria-label="查看人物身份事实及原文依据">身份：{roleIdentitySummary(asset.identityFacts) || asset.roleIdentity || "剧本未明示"}</button>
+      <button type="button" className="production-evidence-link rounded-md px-2 py-1 text-left" disabled={!onRead} onClick={() => onRead?.("identity")} aria-label="查看人物关系事实及原文依据">关系：{relationshipsSummary(asset.relationships) || "剧本未明示"}</button>
     </div>}
     {asset.isReuse && <Badge variant="outline">复用 · 生产资料只读</Badge>}
     {localError && <p role="alert" className="text-sm text-destructive">{localError}</p>}

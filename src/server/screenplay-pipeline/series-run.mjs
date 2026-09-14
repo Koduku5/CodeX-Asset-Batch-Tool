@@ -6,11 +6,7 @@ import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runti
 import { screenplayPipelinePaths, fail } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { packCandidateEvidence } from './key-evidence.mjs';
-import { runParallelAssetMatching } from './parallel-asset-matching.mjs';
-import { readScreenplayAgentPrompt } from './agent-prompt-resource.mjs';
-import { runProjectNarrative } from './narrative-project.mjs';
 import { readScreenplayPipelineState } from './state-store.mjs';
-import { MergePartitionStore } from './first-merge-partition-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
 import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
@@ -21,17 +17,6 @@ const rootFor = (project) => join(dirname(screenplayPipelinePaths(project.projec
 const readOptional = async (path) => {
   try { return await readBoundedImmutableJson(path, { errorCode: 'ASSET_MATCHING_STATE_INVALID', label: '资产匹配记录' }); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-};
-
-export const readMergeAnalysisProgress = async (project, document, run) => {
-  const progress = await readOptional(join(rootFor(project), 'progress.json'));
-  if (!progress || progress.sourceFingerprint !== document.sourceFingerprint
-    || jsonSha256(progress.runFence) !== jsonSha256(run?.runFence)
-    || !['matching', 'importance'].includes(progress.phase)
-    || !['running', 'completed', 'failed'].includes(progress.state)
-    || !['completedForms', 'totalForms', 'requests'].every(key => Number.isSafeInteger(progress[key]) && progress[key] >= 0)
-    || progress.completedForms > progress.totalForms) return null;
-  return { ...progress, state: ['cancelled', 'paused', 'pausing'].includes(run.lifecycle) ? run.lifecycle : progress.state };
 };
 
 export const readSeriesChoices = async (project) => {
@@ -96,7 +81,7 @@ export const validateSeriesIdentity = async (project, identity, category) => {
   if (!choices?.entities.some((entity) => entity.entityId === identity.entityId)) fail('SERIES_ENTITY_INVALID', '实体不属于本次运行的系列库');
   if (category && !choices.entities.some((entity) => entity.entityId === identity.entityId && entity.category === category)) fail('SERIES_ENTITY_INVALID', '历史实体类别与本季资产不一致');
   if (identity.decision === 'reuse' && !choices.visuals.some((visual) => visual.visualId === identity.visualId
-    && visual.entityId === identity.entityId && visual.version === identity.visualVersion)) fail('SERIES_VISUAL_INVALID', '视觉或版本不属于所选实体');
+    && visual.entityId === identity.entityId && visual.version === identity.visualVersion && !visual.retired)) fail('SERIES_VISUAL_INVALID', '视觉或版本不属于所选实体');
   if (identity.referenceVisualId && !choices.visuals.some((visual) => visual.visualId === identity.referenceVisualId
     && visual.entityId === identity.entityId && visual.version === identity.referenceVisualVersion && !visual.retired)) {
     fail('SERIES_REFERENCE_INVALID', '参考造型或版本不属于所选实体的已确认来源');
@@ -120,43 +105,6 @@ export const freezeSeriesRun = async (workspace, project, sourceFingerprint) => 
   return readOptional(path);
 };
 
-export const executeParallelMerge = async ({ workspace, project, invocation, control, runTurn, maximumConcurrentTasks = 12, runtimeConfig = null }) => {
-  const { document } = await readScreenplayPipelineState(project.projectRoot, project.projectId);
-  const frozen = await freezeSeriesRun(workspace, project, document.sourceFingerprint);
-  const root = rootFor(project);
-  const checkpointRoot = join(root, 'decisions');
-  await mkdir(checkpointRoot, { recursive: true });
-  const commit = control?.commit ?? (async operation => { await control?.assertCanStart?.(); return operation(); });
-  let progress = { phase: 'matching', state: 'running', completedForms: 0, totalForms: 0, requests: 0,
-    sourceFingerprint: document.sourceFingerprint, runFence: invocation.runFence, startedAt: new Date().toISOString() };
-  const report = async update => {
-    progress = { ...progress, ...update, updatedAt: new Date().toISOString() };
-    await commit(() => writeJsonFileAtomic(join(root, 'progress.json'), progress));
-  };
-  await report({});
-  const result = await runParallelAssetMatching({ invocation, control, runTurn, maximumConcurrentTasks,
-    prompt: invocation.prompt,
-    runtimeConfig,
-    coveragePrompt: await readScreenplayAgentPrompt({ sharedAssetsRoot: workspace.sharedAssetsRoot, task: 'association_coverage' }),
-    snapshot: frozen.snapshot, document,
-    readCheckpoint: (key) => readOptional(join(checkpointRoot, `${key}.json`)),
-    writeCheckpoint: (key, result) => commit(() => writeJsonFileAtomic(join(checkpointRoot, `${key}.json`), result))
-  });
-  await writeJsonFileAtomic(join(root, 'metrics.json'), result.metrics);
-  await report({ phase: 'importance', totalForms: result.operations.length, startedAt: new Date().toISOString() });
-  try {
-    await runProjectNarrative({ projectRoot: project.projectRoot, document, sharedAssetsRoot: workspace.sharedAssetsRoot,
-      candidateResults: invocation.episodeCandidateResults, operations: result.operations, onProgress: report, commit,
-      control: { ...control, inputFingerprint: invocation.inputFingerprint, runFence: invocation.runFence }, runtimeConfig, maximumConcurrentTasks,
-      runTurn: (input, taskControl = control) => runTurn({ ...input, runtimeConfig }, taskControl), assertActive: () => control?.assertCanStart?.() });
-    await report({ state: 'completed', completedForms: result.operations.length });
-  } catch (error) {
-    await report({ state: 'failed' }).catch(() => {});
-    throw error;
-  }
-  return { operations: result.operations };
-};
-
 export const publishSeriesSeal = async ({ workspace, project, document, productionAssets = null }) => {
   // A disabled project must not touch the series library, even if it has an older binding.
   if (!normalizeSeriesSettings(project.seriesAssets).enabled) return null;
@@ -166,8 +114,9 @@ export const publishSeriesSeal = async ({ workspace, project, document, producti
   if (jsonSha256(normalizeSeriesSettings(project.seriesAssets)) !== jsonSha256(frozen.settings)) return null;
   const seal = await new IdentitySealStore(project.projectRoot).readCurrent();
   if (!seal) return null;
-  const partition = (await new MergePartitionStore(project.projectRoot).readCommittedChain()).at(-1);
   const results = await readEpisodeCandidateResults(project.projectRoot, document);
+  const directory = results.at(-1)?.directory;
+  if (!directory || directory.revision !== seal.sourceDirectory.directoryHash) fail('SERIES_PUBLICATION_MISMATCH', '封存来源目录缺失或已改变');
   const candidates = results.flatMap((result) => result.candidates);
   const byId = new Map(candidates.map((candidate) => [candidate.candidateId, candidate]));
   const packed = packCandidateEvidence(candidates);
@@ -177,8 +126,7 @@ export const publishSeriesSeal = async ({ workspace, project, document, producti
     return [id, { ...source, text: packed.texts[textId] }];
   }));
   const assets = seal.assets.map((asset) => {
-    const group = partition.groups.find((group) => jsonSha256([...group.candidateIds].sort()) === jsonSha256([...asset.candidateIds].sort()));
-    const approvedIdentity = draft.assets.find((item) => item.draftAssetId === asset.draftAssetId)?.identity ?? group?.identity;
+    const approvedIdentity = draft.assets.find((item) => item.draftAssetId === asset.draftAssetId)?.identity;
     // Human split/merge changes invalidate the machine reuse suggestion; never guess a new mapping.
     if (!approvedIdentity || approvedIdentity.decision === 'pending') {
       return { ...asset, decision: 'pending' };
@@ -203,7 +151,8 @@ export const publishSeriesSeal = async ({ workspace, project, document, producti
     return { ...asset, ...(production ? { assetName: production.assetName,
       scriptSetting: production.scriptSetting, productionNotes: production.productionNotes } : {}),
       ...identity, entityKey: identity.identityCandidateId,
-      entityName: candidate.entity?.name ?? candidate.proposedName,
+      entityName: directory.entities.find(entity => entity.entityId === directory.bindings.find(binding => binding.candidateId === identity.identityCandidateId)?.entityId)?.name
+        ?? candidate.entity?.name ?? candidate.proposedName,
       aliases: [...aliases.values()],
       evidenceIds: packed.candidates.filter((item) => asset.candidateIds.includes(item.candidateId)).flatMap((item) => item.evidenceIds) };
   });

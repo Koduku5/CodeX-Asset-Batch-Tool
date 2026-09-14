@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
+import { parseStructuredSceneHeading } from './screenplay-structure-cues.mjs';
 
 import { PROJECT_STORAGE_LAYOUT_VERSION } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import {
@@ -8,11 +9,11 @@ import {
   fail
 } from './contracts.mjs';
 
-const LABEL_NUMBER = '[0-9零〇一二两三四五六七八九十百]+';
+const LABEL_NUMBER = '[0-9０-９零〇一二两三四五六七八九十百]+';
 const MARKDOWN_HEADING = '(?:#{1,6}[ \\t]+)?';
-const LABEL_SUFFIX = '(?:$|[ \\t]+.*|[：:、.\\-—].*)';
+const LABEL_SUFFIX = '(?:$|[ \\t：:、.\\-—（(].*)';
 const EPISODE_HEADING = new RegExp(
-  `^${MARKDOWN_HEADING}第\\s*${LABEL_NUMBER}\\s*集${LABEL_SUFFIX}`,
+  `^${MARKDOWN_HEADING}第\\s*${LABEL_NUMBER}\\s*集(.*)$`,
   'u'
 );
 const EPISODE_END = new RegExp(
@@ -22,7 +23,7 @@ const EPISODE_END = new RegExp(
 const SCENE_CARD_NUMBER = new RegExp(`^${MARKDOWN_HEADING}${LABEL_NUMBER}\\s*[：:]$`, 'u');
 const SCENE_CARD_HEADING = new RegExp(`^${MARKDOWN_HEADING}场景\\s*[：:]\\s*\\S.*$`, 'u');
 const SCENE_HEADING = new RegExp(
-  `^${MARKDOWN_HEADING}(?:(?:第\\s*${LABEL_NUMBER}\\s*场|场景\\s*${LABEL_NUMBER})${LABEL_SUFFIX}|${LABEL_NUMBER}\\s*[-－]\\s*${LABEL_NUMBER}(?:$|[ \\t]+.*))`,
+  `^${MARKDOWN_HEADING}(?:(?:第\\s*${LABEL_NUMBER}\\s*场|场景\\s*${LABEL_NUMBER})${LABEL_SUFFIX}|${LABEL_NUMBER}\\s*[-－—]\\s*${LABEL_NUMBER}(?:$|[ \\t：:、.]+.*|(?=(?:日|夜|昼|晚|早|晨|内|外|黄昏|清晨|傍晚)(?:[/／·、 \\t]|景|$)).*))`,
   'u'
 );
 
@@ -80,7 +81,7 @@ const sceneHeadings = (lines, sourceBytes) => {
         startByte,
         text: sourceBytes.subarray(startByte, line.endByte).toString('utf8').trim()
       });
-    } else if (SCENE_HEADING.test(line.text)) {
+    } else if (SCENE_HEADING.test(line.text) || /^[【\[].+[】\]]$/u.test(line.text) && parseStructuredSceneHeading(line.text)) {
       headings.push(line);
     }
     previous = line;
@@ -92,12 +93,27 @@ const parseEpisodes = (normalizedText) => {
   const sourceBytes = Buffer.from(normalizedText, 'utf8');
   const byteLength = sourceBytes.byteLength;
   const lines = normalizedLines(normalizedText);
-  const episodeHeadings = lines.filter((line) => EPISODE_HEADING.test(line.text) && !EPISODE_END.test(line.text));
+  const episodeHeadings = lines.filter((line, index) => {
+    const match = EPISODE_HEADING.exec(line.text);
+    if (!match || EPISODE_END.test(line.text)) return false;
+    if (new RegExp(`^${LABEL_SUFFIX}$`, 'u').test(match[1])) return true;
+    // Compact titles need structural support; an ordinary sentence mentioning
+    // "第1集的录像" must stay in the current scene.
+    const next = lines.slice(index + 1).find(value => value.text);
+    return !/[，,。；;：:]/u.test(match[1]) && Boolean(next && (SCENE_HEADING.test(next.text)
+      || SCENE_CARD_HEADING.test(next.text) || SCENE_CARD_NUMBER.test(next.text)
+      || /^[【\[].+[】\]]$/u.test(next.text) && parseStructuredSceneHeading(next.text)));
+  });
   return episodeHeadings.map((heading, episodeOffset) => {
     const endByte = episodeHeadings[episodeOffset + 1]?.startByte ?? byteLength;
     const scenes = sceneHeadings(lines.filter(
       (line) => line.startByte >= heading.startByte && line.startByte < endByte
     ), sourceBytes);
+    // A scene number is an evidence locator, not a mandatory authoring field.
+    // Preserve unlabelled prose as a range; never invent a location or rewrite it.
+    const bodyBeforeFirstScene = lines.some(line => line.startByte > heading.startByte
+      && line.startByte < (scenes[0]?.startByte ?? endByte) && line.text && !EPISODE_END.test(line.text));
+    if (!scenes.length || bodyBeforeFirstScene) scenes.unshift(heading);
     return Object.freeze({
       episodeIndex: episodeOffset + 1,
       originalLabel: heading.text,
@@ -210,7 +226,7 @@ export const prepareScreenplaySource = async ({
   if (episodes.length === 0 || episodes.every((episode) => episode.scenes.length === 0)) {
     fail(
       'SCREENPLAY_BOUNDARIES_UNRECOGNIZED',
-      '无法同时识别剧本的集边界和场景边界；不会创建可运行项目'
+      '无法识别剧本的集边界；请至少保留“第1集”这样的集标题，场次标题可以省略'
     );
   }
   const sourceManifest = Object.freeze(preparedSources.map((source) => Object.freeze({

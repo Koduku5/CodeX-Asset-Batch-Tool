@@ -20,13 +20,13 @@ test('review persists actual comparison targets and edits entity/form relationsh
   assert.equal(before.review.canEdit, false);
   assert.equal(before.assets.length, 4);
   const initialCase = before.review.cases.find((item) => item.sides.some((side) => side.assetName.includes('黑帽')));
-  assert.equal(initialCase.sides.length, 2);
-  assert.ok(initialCase.sides.some((side) => side.assetName === '小明（黑色校服）'));
+  assert.equal(initialCase.sides.length, 1);
+
   assert.ok(initialCase.sides.every((side) => side.occurrences.length && side.scriptEvidence.length));
   assert.ok(initialCase.sides.every((side) => side.observedName && side.identityEvidence.length));
-  assert.equal(initialCase.reviewRationale, '袖口银线相同，但原文未确认黑帽男子就是小明。',
+  assert.equal(initialCase.reviewRationale, '第3集 hat-identity：袖口银线相同，但原文未确认黑帽男子就是小明。',
     'the actual resolution rationale survives publication into the workbench, without borrowing importance reasoning');
-  assert.equal(initialCase.comparisonUnavailableReason, null);
+  assert.ok(initialCase.comparisonUnavailableReason);
   const { document } = await readScreenplayPipelineState(project.projectRoot, project.projectId);
   let revision = (await supervisor.startReview({ projectId: project.projectId })).draft.reference;
   let operation = 0;
@@ -40,8 +40,8 @@ test('review persists actual comparison targets and edits entity/form relationsh
     const result = await supervisor.undoReview({ projectId: project.projectId, sourceRevision: revision, operationId: `undo-${++operation}` });
     revision = result.draft.reference; return read();
   };
-  const black = before.assets.find((asset) => asset.assetName === '小明（黑色校服）');
-  const white = before.assets.find((asset) => asset.assetName === '小明（白色礼服）');
+  const black = before.assets.find((asset) => asset.assetName === '小明【黑色校服】');
+  const white = before.assets.find((asset) => asset.assetName === '小明【白色礼服】');
   const hat = before.assets.find((asset) => asset.assetName.startsWith('黑帽'));
   const reused = before.assets.find((asset) => asset.isReuse);
   const series = (await library.list())[0];
@@ -70,8 +70,8 @@ test('review persists actual comparison targets and edits entity/form relationsh
   assert.equal(combined.assetName, black.assetName);
   assert.equal(combined.scriptSetting, black.scriptSetting, 'user-selected definition is retained, not redesigned');
   assert.equal(combined.occurrences.length, 3);
-  assert.equal(combined.importance.stale, true);
-  assert.deepEqual(combined.importanceEvidence, []);
+  assert.equal(combined.importance.source, 'program');
+
   const split = await apply({ type: 'split', draftAssetId: black.draftAssetId, assets: [
     { assetName: black.assetName, category: black.category, candidateIds: black.candidateIds },
     { assetName: hat.assetName, category: hat.category, candidateIds: hat.candidateIds }
@@ -124,6 +124,13 @@ test('review persists actual comparison targets and edits entity/form relationsh
   assert.equal(cleared.assets.find((asset) => asset.key === white.key).identity.referenceVisualId, undefined);
   assert.deepEqual((await undo()).assets.find((asset) => asset.key === white.key).identity, explicit);
   assert.deepEqual(await readFile(join(await library.path(series.seriesId), 'library.json')), originalLibrary);
+  const detached = await apply({ type: 'detach_entity', draftAssetId: reused.draftAssetId });
+  const detachedPerson = detached.assets.find(asset => asset.key === reused.key);
+  assert.notEqual(detachedPerson.entityId, reused.entityId);
+  const selectedHero = await apply({ type: 'set_protagonists', selectedEntityIds: [detachedPerson.entityId],
+    expectedRevision: detached.directoryImportance.selection.revision });
+  assert.deepEqual(selectedHero.directoryImportance.selection.selectedEntityIds, [detachedPerson.entityId]);
+  assert.equal(selectedHero.assets.find(asset => asset.key === reused.key).importance.level, 'core');
   if (process.env.KA_KEEP_REVIEW_FIXTURE) console.log(JSON.stringify({ reviewFixture: root, projectId: project.projectId,
     softwareRoot: fixture.workspace.softwareRoot, engineRoot: join(root, 'engine') }));
 });

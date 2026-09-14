@@ -75,10 +75,10 @@ test('an exhausted episode stops later dispatch while another admitted episode s
   assert.equal(status.episodeExtractions.find(item => item.episodeIndex === 1).status, 'waiting_user_disposition');
   assert.equal(status.extractions[0].episodeIndex, 2);
   assert.ok(status.mergeBlocks.every(block => block.status !== 'committed'));
-  await supervisor.retryExtraction({ projectId, operationId: 'retry-five' });
+  await supervisor.retryExtraction({ projectId, operationId: 'retry-once' });
   await supervisor.runScheduler({ projectId, operationId: 'failure-wave-continued' });
-  assert.equal(failedRounds, 11);
+  assert.equal(failedRounds, 7);
   assert.deepEqual(entered.sort(), [1, 2]);
-  await supervisor.retryExtraction({ projectId, operationId: 'retry-five' });
+  await supervisor.retryExtraction({ projectId, operationId: 'retry-once' });
   assert.equal((await supervisor.getStatus({ projectId })).episodeExtractions[0].status, 'waiting_user_disposition');
 });

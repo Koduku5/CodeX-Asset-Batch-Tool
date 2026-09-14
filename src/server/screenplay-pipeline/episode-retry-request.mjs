@@ -5,7 +5,6 @@ import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 import { readEpisodeExtractionState, readEpisodeExtractionStates, transitionEpisodeDisposition,
   withEpisodeExtractionClaim, writeEpisodeExtractionState } from './episode-extraction-state.mjs';
-import { readMergeBlocks } from './first-merge-block-state.mjs';
 import { readBoundedImmutableJson } from './immutable-json-store-support.mjs';
 import { readScreenplayRun } from './run-control.mjs';
 import { withControlLock } from './run-control-state.mjs';
@@ -23,7 +22,7 @@ export const requestEpisodeRetry = async ({ projectId, projectRoot, document, op
   const path = join(screenplayPipelinePaths(projectRoot).coreferenceCandidates, '.episode-extractions',
     '.retry-requests', `${createHash('sha256').update(operationId).digest('hex')}.json`);
   return withControlLock(projectRoot, async () => {
-    const blocks = await readMergeBlocks(projectRoot, document);
+    const blocks = [];
     const run = await readScreenplayRun(projectRoot, document, blocks);
     if (!['running', 'paused'].includes(run.lifecycle) || run.activeCalls.length || run.completionIntent) {
       fail('EPISODE_RETRY_BUSY', '当前调用尚未结束或任务已结束，不能增加提取重试');

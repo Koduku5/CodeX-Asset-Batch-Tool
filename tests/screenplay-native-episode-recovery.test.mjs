@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { prepareScreenplaySource } from '../src/server/screenplay-pipeline/source-document.mjs';
 import { extractEpisodeCandidates } from '../src/server/screenplay-pipeline/episode-candidate-extraction.mjs';
 import { readEpisodeCandidateResult } from '../src/server/screenplay-pipeline/episode-candidate-store.mjs';
-import { readEpisodeExtractionState, writeEpisodeExtractionState, transitionEpisodeDisposition } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
+import { createEpisodeExtractionState, readEpisodeExtractionState, writeEpisodeExtractionState, transitionEpisodeDisposition } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
+import { CURRENT_EPISODE_SCHEMA_VERSION } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
 
 // Execution/persistence contract only. Actual extraction quality is checked in the APP.
 const fixture = async t => {
@@ -18,7 +19,7 @@ const fixture = async t => {
 };
 const taskOutput = (input, category) => ({ episodeIndex: input.episodeIndex, category,
   sourceFingerprint: input.sourceFingerprint, ...(category === 'narrative' ? { narrativeEvents: [] } : { entities: [] }) });
-const nativeSession = ({ failCategory = null, unknownAfterChildren = false, invalidEvidence = false } = {}) => {
+const nativeSession = ({ failCategory = null, unknownAfterChildren = false, invalidEvidence = false, replayChildTurns = false } = {}) => {
   let round = 0;
   const executed = [];
   const retained = new Map();
@@ -30,7 +31,7 @@ const nativeSession = ({ failCategory = null, unknownAfterChildren = false, inva
     await input.recordSession(session);
     for (const task of input.tasks.filter(task => task.execute)) {
       executed.push(task.category);
-      const identity = { threadId: 'native-' + task.category, turnId: task.category + '-' + round };
+      const identity = { threadId: 'native-' + task.category, turnId: task.category + '-' + (replayChildTurns ? 1 : round) };
       await input.recordInvocationIdentity(identity);
       const response = { ...identity, category: task.category, output: taskOutput(input, task.category), toolCalls: [],
         ...(task.category === failCategory ? { error: { code: 'MODEL_UNAVAILABLE', message: 'model temporarily unavailable' } } : {}) };
@@ -103,7 +104,40 @@ test('an interruption after immutable publication repairs the episode journal wi
   assert.equal((await readEpisodeExtractionState(args.projectRoot, 1, args.document)).status, 'succeeded');
 });
 
-test('continue grants exactly five more attempts to failed work and replay cannot grant a second budget', async t => {
+test('each manual continue grants one semantic retry, retains successes and never erases history', async t => {
+  const args = await fixture(t);
+  const adapter = nativeSession({ invalidEvidence: true });
+  let stopped = await extractEpisodeCandidates({ ...args, runEpisodeSession: adapter.run });
+  const preserved = structuredClone(stopped.categories.slice(1));
+  for (const operationId of ['semantic-continue-one', 'semantic-continue-two']) {
+    const previous = stopped.categories[0].attempts.length;
+    const continued = transitionEpisodeDisposition(stopped, { operationId, disposition: 'retry' });
+    await writeEpisodeExtractionState(args.projectRoot, continued, args.document);
+    stopped = await extractEpisodeCandidates({ ...args, recoverOnly: true, runEpisodeSession: adapter.run });
+    assert.equal(stopped.status, 'waiting_user_disposition');
+    assert.equal(stopped.categories[0].attempts.length, previous + 1);
+    assert.deepEqual(stopped.categories.slice(1), preserved);
+    assert.deepEqual(transitionEpisodeDisposition(structuredClone(stopped), { operationId, disposition: 'retry' }), stopped);
+  }
+  const history = structuredClone(stopped.categories[0].attempts);
+  await writeEpisodeExtractionState(args.projectRoot,
+    transitionEpisodeDisposition(stopped, { operationId: 'semantic-fixed', disposition: 'retry' }), args.document);
+  const result = await extractEpisodeCandidates({ ...args, recoverOnly: true, runEpisodeSession: async input => {
+    assert.equal(input.semanticReworkLimit, 5);
+    assert.equal(input.semanticReworkRound, 5);
+    // A new turn of the existing native child succeeds after its input is corrected.
+    const response = { category: 'people', threadId: 'native-people', turnId: 'people-fixed',
+      output: taskOutput(input, 'people'), toolCalls: [] };
+    await input.onChildResult(response);
+    return { results: [response], review: { accepted: ['people'], rework: [] }, parentError: null };
+  } });
+  assert.equal(result.status, 'succeeded');
+  const recovered = await readEpisodeExtractionState(args.projectRoot, 1, args.document);
+  assert.deepEqual(recovered.categories[0].attempts.slice(0, -1), history);
+  assert.deepEqual(recovered.categories.slice(1), preserved);
+});
+
+test('continue grants exactly one more attempt to failed work and replay cannot grant a second budget', async t => {
   const args = await fixture(t);
   const adapter = nativeSession({ failCategory: 'scene_props' });
   const stopped = await extractEpisodeCandidates({ ...args, runEpisodeSession: adapter.run });
@@ -111,9 +145,51 @@ test('continue grants exactly five more attempts to failed work and replay canno
   await writeEpisodeExtractionState(args.projectRoot, continued, args.document);
   const again = await extractEpisodeCandidates({ ...args, recoverOnly: true, runEpisodeSession: adapter.run });
   assert.equal(again.status, 'waiting_user_disposition');
-  assert.equal(adapter.executed.filter(category => category === 'scene_props').length, 11);
+  assert.equal(adapter.executed.filter(category => category === 'scene_props').length, 7);
   assert.equal(adapter.executed.filter(category => category === 'people').length, 1);
   const replay = transitionEpisodeDisposition(again, { operationId: 'continue-one', disposition: 'retry' });
   assert.deepEqual(replay, again);
   assert.equal(replay.categories.find(category => category.category === 'people').failureLimit, 6);
+});
+
+test('replaying a child result after its running attempt was persisted settles that exact attempt', async t => {
+  const args = await fixture(t);
+  const pending = createEpisodeExtractionState({ ...args, schemaVersion: CURRENT_EPISODE_SCHEMA_VERSION });
+  const narrative = pending.categories.find(entry => entry.category === 'narrative');
+  narrative.status = 'running';
+  narrative.attempts.push({ attempt: 1, threadId: 'native-narrative', turnId: 'narrative-1', status: 'running', failure: null });
+  await writeEpisodeExtractionState(args.projectRoot, pending, args.document);
+  const adapter = nativeSession({ replayChildTurns: true });
+  const result = await extractEpisodeCandidates({ ...args, recoverOnly: true, runEpisodeSession: adapter.run });
+  assert.equal(result.status, 'succeeded', 'resume must finish the persisted child attempt instead of adding its identity twice');
+  const recovered = await readEpisodeExtractionState(args.projectRoot, 1, args.document);
+  assert.equal(recovered.parentFailures, 0, 'a repeated receipt must not exhaust the parent retry budget');
+  assert.deepEqual(recovered.categories.find(entry => entry.category === 'narrative').attempts, [
+    { attempt: 1, threadId: 'native-narrative', turnId: 'narrative-1', status: 'succeeded', failure: null },
+  ]);
+});
+
+test('a manual execution retry that reveals a semantic error stops after that one attempt and remains retryable', async t => {
+  const args = await fixture(t);
+  const failed = await extractEpisodeCandidates({ ...args, runEpisodeSession: nativeSession({ failCategory: 'people' }).run });
+  await writeEpisodeExtractionState(args.projectRoot,
+    transitionEpisodeDisposition(failed, { operationId: 'retry-execution-once', disposition: 'retry' }), args.document);
+  let calls = 0;
+  const run = async input => {
+    calls++;
+    const response = { category: 'people', threadId: 'native-people', turnId: `semantic-${calls}`,
+      output: { ...taskOutput(input, 'people'), entities: [{ name: '小明', category: 'characters', subjectKind: 'individual',
+        aliases: [], identityFacts: [], relationships: [], evidence: [], visualForms: [{ proposedName: '小明', scriptSetting: '', evidence: [],
+          visualDescription: '', scriptSettingEvidence: [], occurrenceFacts: [{ sceneIndex: 1, text: '原文没有这句话。' }] }] }] }, toolCalls: [] };
+    await input.onChildResult(response);
+    return { results: [response], review: { accepted: [], rework: [] }, parentError: null };
+  };
+  const first = await extractEpisodeCandidates({ ...args, recoverOnly: true, runEpisodeSession: run });
+  assert.equal(calls, 1);
+  assert.equal(first.status, 'waiting_user_disposition');
+  await writeEpisodeExtractionState(args.projectRoot,
+    transitionEpisodeDisposition(first, { operationId: 'retry-semantic-once', disposition: 'retry' }), args.document);
+  const second = await extractEpisodeCandidates({ ...args, recoverOnly: true, runEpisodeSession: run });
+  assert.equal(calls, 2);
+  assert.equal(second.status, 'waiting_user_disposition');
 });

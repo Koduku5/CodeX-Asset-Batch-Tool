@@ -14,6 +14,9 @@ import {
   validateQuarantinedResult
 } from '../builtin-generation/quarantined-result-contract.mjs';
 import {
+  normalizeTurnWithoutImageEvidence,
+} from '../imagegen-global-scheduler-contract.mjs';
+import {
   normalizeRecoveryFenceV1,
   normalizeRecoveryPortDecision,
   recoveryFenceV1MismatchedFields,
@@ -57,6 +60,7 @@ const EVIDENCE_FIELDS = Object.freeze([
   'threadId',
   'turnId',
   'itemId',
+  'turnWithoutImageEvidence',
   'candidates'
 ]);
 const PNG_SHA256 = /^[a-f0-9]{64}$/u;
@@ -318,6 +322,9 @@ const normalizeEvidence = (value) => {
     threadId: safeId(value.threadId, 'evidence.threadId', { nullable: true }),
     turnId: safeId(value.turnId, 'evidence.turnId', { nullable: true }),
     itemId: safeId(value.itemId, 'evidence.itemId', { nullable: true }),
+    turnWithoutImageEvidence: value.turnWithoutImageEvidence === null
+      ? null
+      : normalizeTurnWithoutImageEvidence(value.turnWithoutImageEvidence),
     candidates: Object.freeze(value.candidates.map(normalizeCandidate))
   });
 };
@@ -481,11 +488,17 @@ export const createImagegenPersistenceRecoveryKernel = ({
     return { claim, receipt };
   };
 
-  const releaseCapacity = async (context, state, quarantinedResult = null) => {
+  const releaseCapacity = async (
+    context,
+    state,
+    quarantinedResult = null,
+    turnWithoutImageEvidence = null
+  ) => {
     const released = await capacityPort.releaseClaim({
       fullFence: context.fullFence,
       state,
-      ...(quarantinedResult === null ? {} : { quarantinedResult })
+      ...(quarantinedResult === null ? {} : { quarantinedResult }),
+      ...(turnWithoutImageEvidence === null ? {} : { turnWithoutImageEvidence })
     });
     if (released !== true && released !== false) {
       throw new TypeError('capacity release port returned an invalid result');
@@ -1056,7 +1069,23 @@ export const createImagegenPersistenceRecoveryKernel = ({
         );
       }
       if (evidence.state === 'terminated_without_image' && !trustedImageObserved(receipt)) {
-        await releaseCapacity(context, 'no_trusted_image');
+        const diagnostic = {
+          reasonCode: 'TURN_TERMINATED_WITHOUT_IMAGE',
+          message: 'Exact App Server turn terminated without an ImageGen item; claim retired before requeue.',
+          observedAt: nowIso(now)
+        };
+        await context.journal.retire(context.claimFence, diagnostic);
+        await context.receipt.retire({
+          identity: context.fullFence,
+          reasonCode: diagnostic.reasonCode,
+          message: diagnostic.message
+        });
+        await releaseCapacity(
+          context,
+          'no_trusted_image',
+          null,
+          evidence.turnWithoutImageEvidence
+        );
         return decision({
           state: 'no_trusted_image',
           message: '旧 turn 已精确证明终止且没有可信图片；仅上层可决定是否创建后续资格。'

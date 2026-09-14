@@ -14,6 +14,7 @@ import { archiveBlockedMergeAttempt, mergeAttemptCanRetry, mergeAttemptMatchesBi
 import { grantMatchingRetries } from './matching-retries.mjs';
 import { grantNarrativeRetries } from './narrative-recovery.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
+import { recoverRejectedFinalReviews } from './final-review-recovery.mjs';
 
 export const createBlockedMergeRetry = ({ withFrozenProjectSource }) => async ({
   projectId, blockId, operationId, expectedAttemptHash
@@ -64,6 +65,7 @@ export const requestBlockedMergeRetry = async ({ projectId, projectRoot, documen
         return { operationId: attempt.operationId, inputFingerprint: invocation.inputFingerprint };
       });
       if (!mergeAttemptMatchesBindings(attempt, bindings)) fail('MERGE_RETRY_SOURCE_CHANGED', '失败记录不再匹配当前原文、候选、规则或前驱');
+      await recoverRejectedFinalReviews(projectRoot, bindings);
       await grantMatchingRetries(projectRoot, request.operationId);
       await grantNarrativeRetries(projectRoot, request.operationId);
       return result(await archiveBlockedMergeAttempt(projectRoot, request));

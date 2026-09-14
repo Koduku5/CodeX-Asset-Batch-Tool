@@ -1494,18 +1494,25 @@ test('verified terminal foreign failure allows ordinary generation polling witho
     invocationIdentity: { threadId: identity.threadId, turnId: identity.turnId, itemId: identity.itemId } });
   const capacityFile = path.join(root, 'state', 'imagegen-capacity', `${priorAccount}.v1.json`);
   const before = await readFile(capacityFile);
-  let generationPolls = 0, providerCalls = 0;
+  let generationPolls = 0, providerCalls = 0, sourceReads = 0;
   const workspace = await createWorkspace(root, []);
   workspace.stagingPathFor = ({ projectId, lane, executionId, claimId }) => ({
     stagingPath: path.join(workspace.workspaceRoot, projectId, lane, executionId, claimId)
   });
   const manager = createManager([]), admit = manager.withAccountScopedClientAdmission;
   manager.withAccountScopedClientAdmission = operation => admit((client, account) => operation({ ...client,
-    readThread: async () => ({ thread: { id: identity.threadId, turns: [{
+    readThread: async () => { throw new Error('thread not loaded'); }
+  }, account));
+  const sourceThreadResponse = () => ({ thread: {
+      id: identity.threadId,
+      daybreakEnabled: null,
+      environments: null,
+      originator: 'ka-asset-batch',
+      turns: [{
       id: identity.turnId, status: 'completed', items: [{ type: 'imageGeneration',
         id: identity.itemId, status: 'failed', result: '', savedPath: null }]
-    }] } })
-  }, account));
+      }]
+    } });
   const coordinator = createImagegenProductionCoordinator({ applicationStateRoot: root,
     codexAppServerManager: manager, managedCodexWorkspace: workspace,
     managedCodexThreadStartCoordinator: {},
@@ -1521,11 +1528,22 @@ test('verified terminal foreign failure allows ordinary generation polling witho
     resolveGeneratedImagesRoot: async () => path.join(root, 'generated'),
     createReceipt: () => ({ readSnapshot: async () => ({ ...identity, state: 'image_started',
       imageStartedAt: '2026-09-04T12:08:35.000Z', savedPath: null, pngSha256: null }) }),
+    readForeignTerminalThread: async () => {
+      sourceReads += 1;
+      return sourceThreadResponse();
+    },
     setTimer: () => ({ unref() {} }), clearTimer: () => {}
   });
+  const admission = await coordinator.setProjectAdmission({
+    projectId: 'current-project',
+    state: 'open',
+    operationId: 'test-open-after-source-history-recovery'
+  });
+  assert.equal(admission.status, 'open');
   const result = await coordinator.pollOnce();
   assert.notEqual(result.status, 'blocked', JSON.stringify(result));
   assert.ok(generationPolls > 0);
+  assert.equal(sourceReads, 1);
   assert.equal(providerCalls, 0, 'the old failed request must never be rerun');
   assert.deepEqual(await readFile(capacityFile), before, 'old history and reservation remain byte-identical');
 });

@@ -2,7 +2,7 @@ import * as React from "react"
 
 import { controlAdapter } from "@/features/workbench/workbench-adapters"
 import {
-  allMergeBlocksCommitted,
+  allEpisodesCommitted,
   candidateIndex,
   operationId,
   record,
@@ -144,12 +144,13 @@ export function useScreenplayPipelineController({
       setReview(next)
       setSelectedAssetIds([])
       setMergeName("")
+      if (command.type === "set_protagonists") await refreshStatus(true)
     } catch (error) {
       if (selectionIsCurrent(request)) notify(safeMessage(error, "保存人工审核修改失败"), "error")
     } finally {
       if (selectionIsCurrent(request)) setReviewBusy(false)
     }
-  }, [notify, projectId, rememberCandidates, review, selectionIsCurrent, selectionRequest])
+  }, [notify, projectId, rememberCandidates, review, selectionIsCurrent, selectionRequest, refreshStatus])
 
   const undo = React.useCallback(async () => {
     const sourceRevision = revisionReference(review)
@@ -191,13 +192,22 @@ export function useScreenplayPipelineController({
   React.useEffect(() => {
     const serverWorkActive = status?.schedulerActive === true || status?.schedulerQueued === true
       || records(record(status?.run)?.activeCalls).length > 0
-    if (!projectId || (!scheduling && !serverWorkActive)) return
-    const timer = window.setInterval(() => void refreshStatus(true), 1500)
-    return () => window.clearInterval(timer)
+    const cancellationPending = record(status?.run)?.lifecycle === "cancelled"
+      && record(status?.run)?.cancellationPending === true
+    if (!projectId || (!scheduling && !serverWorkActive && !cancellationPending)) return
+    let cancelled = false
+    let timer = 0
+    const poll = async () => {
+      await refreshStatus(true)
+      if (!cancelled) timer = window.setTimeout(poll, 1500)
+    }
+    timer = window.setTimeout(poll, 1500)
+    return () => { cancelled = true; window.clearTimeout(timer) }
   }, [projectId, refreshStatus, scheduling, status])
 
   React.useEffect(() => {
-    if (!productionPublication && !stageComplete("analysis") && !reviewApproved && allMergeBlocksCommitted(status) && !review && !reviewBusy) {
+    if (!productionPublication && !stageComplete("analysis") && !reviewApproved && !reviewBusy
+      && (allEpisodesCommitted(status) && !review || review && record(review.sourceRevision)?.directoryHash !== record(status?.assetDirectory)?.revision)) {
       void loadReview()
     }
   }, [loadReview, productionPublication, review, reviewApproved, reviewBusy, stageComplete, status])
@@ -224,10 +234,7 @@ export function useScreenplayPipelineController({
   const unresolvedCandidateIds = new Set(cases.flatMap((item) => (
     Array.isArray(item.candidateIds) ? item.candidateIds.map(String) : []
   )))
-  const visibleAssets = assets.filter((asset) => (
-    Array.isArray(asset.candidateIds)
-    && asset.candidateIds.some((candidateId) => unresolvedCandidateIds.has(String(candidateId)))
-  ))
+  const visibleAssets = assets
   const mergeSelection = visibleAssets.filter((asset) => (
     selectedAssetIds.includes(String(asset.draftAssetId))
   ))
@@ -244,11 +251,11 @@ export function useScreenplayPipelineController({
     reviewBusy,
     deliveryFinished,
     completionRecoveryRequired,
-    hasReview: Boolean(review) || Boolean(productionPublication),
+    hasReview: Boolean(review) && allEpisodesCommitted(status) || Boolean(productionPublication),
     completedEpisodes,
   }) as ScreenplayPipelineTaskControl, [
     completedEpisodes, completionRecoveryRequired, deliveryBusy, deliveryFinished,
-    loading, review, reviewBusy, run, schedulerActive, schedulerQueued, scheduling, productionPublication, analysisOwnsControls,
+    loading, review, reviewBusy, run, schedulerActive, schedulerQueued, scheduling, productionPublication, analysisOwnsControls, status,
   ])
 
   const approveReview = React.useCallback(async () => {

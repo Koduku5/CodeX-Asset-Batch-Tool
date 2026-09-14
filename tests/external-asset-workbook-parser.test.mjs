@@ -130,24 +130,27 @@ test('external workbook parser reads the fixed synthetic 415-row production sche
   assert.ok(records.every(({ assetId }) => /^(?:CHR|ENV|EXT|CRE|PRP)-\d{3}-S07$/u.test(assetId)));
   assert.deepEqual(registration.assets.角色[0], {
     assetId: 'CHR-001-S07',
-    assetName: '袁基（太仆朝会礼服）',
+    assetName: '袁基【太仆朝会礼服】',
     productionNotes: '四十岁，沉稳克制，深色朝服配玉带，保持全身比例与服饰层次清晰。',
     rowNumber: 6
   });
   assert.deepEqual(registration.assets.角色[1], {
     assetId: 'CHR-002-S07',
-    assetName: '袁基（雨夜便服）',
+    assetName: '袁基【雨夜便服】',
     productionNotes: '角色002的确定性制作说明：正面全身，轮廓清楚，材质与服装细节可辨。',
     rowNumber: 7
   });
-  assert.deepEqual(registration.assets.道具[0], {
+  const { importance: propImportance, ...firstProp } = registration.assets.道具[0];
+  assert.deepEqual(firstProp, {
     assetId: 'PRP-001-S07',
     assetName: '丈八蛇矛',
     productionNotes: '玄铁长枪，枪缨暗红，金属磨损与锻造纹理可见。',
     rowNumber: 6
   });
+  assert.equal(propImportance.status, 'needs_review');
+  assert.match(propImportance.reason, /外部表原始等级：A/u);
   assert.ok(records.every((record) => (
-    Object.keys(record).sort().join('|') === 'assetId|assetName|productionNotes|rowNumber'
+    Object.keys(record).every((key) => ['assetId', 'assetName', 'importance', 'productionNotes', 'rowNumber'].includes(key))
   )));
   assert.ok(records.every((record) => (
     !JSON.stringify(record).includes('AUX-')

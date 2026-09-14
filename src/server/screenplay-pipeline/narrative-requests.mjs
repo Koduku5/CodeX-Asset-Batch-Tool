@@ -1,6 +1,6 @@
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { createMatchingFailureGate } from './matching-retries.mjs';
-import { isContextCapacityFailure } from './context-capacity-failure.mjs';
+import { isInputCapacityFailure, isLocalInputCapacityFailure } from './context-capacity-failure.mjs';
 
 const initial = () => ({ protocolVersion: 1, failures: 0, failureLimit: 6, retryRequests: [], chargedRequests: [] });
 const unknown = pending => Object.assign(new Error('重要性原请求终态尚未确认，必须恢复原请求'), {
@@ -10,7 +10,7 @@ const exhausted = state => Object.assign(new Error(state.lastError?.message ?? '
   code: 'NARRATIVE_RETRIES_EXHAUSTED', retriesExhausted: true, outcomeUnknown: false
 });
 const errorData = error => ({ code: String(error.code ?? 'NARRATIVE_TURN_FAILED'), message: String(error.message).slice(0, 1000),
-  outcomeUnknown: false, capacity: isContextCapacityFailure(error) });
+  outcomeUnknown: false, capacity: isInputCapacityFailure(error) });
 
 // Budgets belong to forms, so splitting a capacity-rejected batch cannot give
 // any form a new retry allowance. Receipts belong to exact physical requests.
@@ -47,9 +47,12 @@ export function createNarrativeRequests({ scope, readCheckpoint, writeCheckpoint
           const states = await Promise.all(forms.map(form => budget(form.formId)));
           const priorKey = (await readCheckpoint(pointerKey))?.requestKey;
           const prior = priorKey ? await readCheckpoint(priorKey) : null;
-          const requestKey = prior && !prior.settled ? priorKey
+          // A confirmed local size rejection for this exact invocation remains
+          // useful after manual retry: replay it into the split planner, not the model.
+          const replayPrior = prior && (!prior.settled || !prior.pending && isLocalInputCapacityFailure(prior.failure));
+          const requestKey = replayPrior ? priorKey
             : `${jsonSha256({ scope, invocation, budgets: states.map(state => state.failures) })}-request`;
-          let record = prior && !prior.settled ? prior : await readCheckpoint(requestKey);
+          let record = replayPrior ? prior : await readCheckpoint(requestKey);
           if (record?.pending) throw unknown(record.pending);
           if (!record) {
             const blocked = states.find(state => state.failures >= state.failureLimit);
@@ -64,7 +67,8 @@ export function createNarrativeRequests({ scope, readCheckpoint, writeCheckpoint
             const persist = async pending => { record = { ...record, pending }; await writeCheckpoint(requestKey, record); };
             let output, failure;
             try {
-              const retryFeedback = [...new Map(states.filter(state => state.lastError).map(state => [JSON.stringify(state.lastError), state.lastError])).values()];
+              const retryFeedback = [...new Map(states.filter(state => state.lastError && !isLocalInputCapacityFailure(state.lastError))
+                .map(state => [JSON.stringify(state.lastError), state.lastError])).values()];
               await onRequest(invocation, { requestKey });
               output = await runTurn({ ...invocation, ...(retryFeedback.length ? { retryFeedback } : {}) }, { ...control,
                 assertCanStart: async () => { await gate.enter(key, { isolatePeerFailure: true }); await control.assertCanStart?.(); },
@@ -89,12 +93,20 @@ export function createNarrativeRequests({ scope, readCheckpoint, writeCheckpoint
             catch (error) { throw Object.assign(error, { outcomeUnknown: true, threadId: record.identity?.threadId, turnId: record.identity?.turnId }); }
           }
           let output, failure = record.failure;
+          if (record.identity?.turnId) await control.settleInvocationIdentity?.({ threadId: record.identity.threadId, turnId: record.identity.turnId });
           if (!failure) {
             try { output = validate(record.output); }
             catch (error) { failure = errorData(error); }
           }
           if (!failure) { gate.recovered(key); return output; }
           gate.failed(key);
+          if (isLocalInputCapacityFailure(failure)) {
+            // No model request was dispatched. Retain the original receipt and
+            // any historical charges, but do not spend another model retry.
+            if (!record.settled) await writeCheckpoint(requestKey, { ...record, failure, settled: true });
+            gate.recovered(key);
+            throw Object.assign(new Error(failure.message), { ...failure, capacity: true, capacitySplit: forms.length > 1 });
+          }
           await failForms(forms, requestKey, failure);
           await writeCheckpoint(requestKey, { ...record, failure, settled: true });
           if (failure.capacity && forms.length > 1) {

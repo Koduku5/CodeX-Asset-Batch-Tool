@@ -48,6 +48,7 @@ import type {
   GalleryAsset,
   GalleryNotify,
   GalleryState,
+  GalleryStyle,
 } from "@/features/gallery/gallery-types"
 import { useGallery } from "@/features/gallery/use-gallery"
 import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
@@ -91,12 +92,38 @@ export function GalleryDialog({
 }) {
   const workspace = presentation === "workspace"
   const gallery = useGallery({ adapter, notify, open, projectId })
-  const catalog = useGalleryStyles(adapter, projectId, open, gallery.state)
+  const [catalogRefresh, setCatalogRefresh] = React.useState(0)
+  const catalog = useGalleryStyles(adapter, projectId, open && Boolean(gallery.state), catalogRefresh)
+  const pageStyles = React.useMemo<readonly GalleryStyle[]>(() => (gallery.state?.assets ?? []).map((asset) => ({
+    galleryStyleId: `page-${asset.assetType}-${asset.assetId}`,
+    entityId: `page-${asset.assetType}-${asset.assetId}`,
+    name: asset.assetName,
+    description: "",
+    assetType: asset.assetType,
+    assetId: asset.assetId,
+    imageAssetId: asset.assetId,
+    currentImageId: asset.currentImageId,
+    coverImageId: asset.currentImageId,
+    images: asset.versions.map((version) => ({ imageId: version.imageId })),
+    entity: {
+      entityId: `page-${asset.assetType}-${asset.assetId}`,
+      name: asset.assetName,
+      defaultStyleId: null,
+      defaultReason: "",
+    },
+  })), [gallery.state])
+  const visibleStyles: readonly GalleryStyle[] = catalog.styles.length
+    ? projectGalleryStyles(catalog.styles, projectId, seriesEnabled)
+    : pageStyles
+  const refreshGallery = React.useCallback(async () => {
+    setCatalogRefresh((value) => value + 1)
+    await gallery.refresh()
+  }, [gallery.refresh])
   const seriesCatalog = useSeriesGallery({ projectId, enabled: seriesEnabled && open, onChanged: gallery.refresh })
   const [organized, setOrganized] = React.useState(false)
   const [reviewMode, setReviewMode] = React.useState(false)
   const [derivationRefresh, setDerivationRefresh] = React.useState(0)
-  const derivations = useGalleryDerivationBatches({ projectId, adapter, notify, open, refreshVersion: derivationRefresh, onImagesChanged: () => void gallery.refresh() })
+  const derivations = useGalleryDerivationBatches({ projectId, adapter, notify, open, refreshVersion: derivationRefresh, onImagesChanged: () => void refreshGallery() })
   React.useEffect(() => {
     try { setOrganized(localStorage.getItem(`gallery-organized:${projectId}`) === "true") }
     catch { setOrganized(false) }
@@ -200,14 +227,14 @@ export function GalleryDialog({
       const result = await adapter.deleteGalleryImages({ projectId, imageId, scope }) as { deletedCount?: number }
       if (scope === "asset") gallery.setLightboxOpen(false)
       notify(`已将 ${result.deletedCount ?? (scope === "asset" ? asset.versionCount : scope === "single" ? 1 : descendants.size)} 张图片移入回收站，将在 7 天后永久清理`)
-      await gallery.refresh()
+      await refreshGallery()
       if (scope === "asset" && selected?.reviewStatus === "current") setTrashOpen(true)
     } catch (error) {
       notify(error instanceof Error ? error.message : "删除图库图片失败", "error")
     } finally {
       setDeleting(false)
     }
-  }, [adapter, deleting, gallery, notify, projectId])
+  }, [adapter, deleting, gallery, notify, projectId, refreshGallery])
 
   const setDerivationVisibility = React.useCallback((next: boolean) => {
     setDerivationOpen(next)
@@ -243,8 +270,8 @@ export function GalleryDialog({
     if (shouldRefreshGalleryForRevisionSnapshot({
       previousFingerprint: previous,
       nextFingerprint: terminalRevisionFingerprint,
-    })) void gallery.refresh()
-  }, [gallery, open, terminalRevisionFingerprint])
+    })) void refreshGallery()
+  }, [open, refreshGallery, terminalRevisionFingerprint])
 
   const reviewToggle = (
     <label className="gallery-review-toggle inline-flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium">
@@ -314,7 +341,7 @@ export function GalleryDialog({
             showOnlyType={gallery.showOnlyType}
             query={gallery.query}
             setQuery={gallery.setQuery}
-            refresh={() => void gallery.refresh()}
+            refresh={() => void refreshGallery()}
             refreshing={gallery.refreshing}
             loading={gallery.loading}
             projectId={projectId}
@@ -337,22 +364,22 @@ export function GalleryDialog({
               <div className="mb-3">{reviewToggle}</div>
               <GalleryRevisionReview key={projectId} projectId={projectId} adapter={adapter} notify={notify}
                 query={gallery.query} types={[...gallery.enabledTypes]} refreshToken={gallery.state}
-                imageUrl={imageUrl} onChanged={gallery.refresh}
+                imageUrl={imageUrl} onChanged={refreshGallery}
                 onRevise={async (item) => {
                   const asset = await gallery.ensureAsset(item.assetId)
                   setRevisionTarget({ asset, imageId: item.imageId, label: `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}` })
                   setRevisionOpen(true)
                 }} />
               </>
-            ) : catalog.loading && !catalog.styles.length ? (
+            ) : gallery.loading && !gallery.state ? (
               <GalleryGridSkeleton />
-            ) : catalog.error ? (
+            ) : catalog.error && !pageStyles.length ? (
               <div role="alert"><p>{catalog.error}</p><Button variant="outline" onClick={catalog.retry}>重新读取造型</Button></div>
             ) : (
               <GalleryStyleBrowser
                 key={projectId}
                 toolbar={reviewToggle}
-                styles={projectGalleryStyles(catalog.styles, projectId, seriesEnabled)}
+                styles={visibleStyles}
                 emptyMessage="暂无图片。完成出图或导入图片后会显示在这里。"
                 renderContext={seriesEnabled ? (style) => <GalleryStyleSourceButton style={style} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} /> : undefined}
                 organized={organized}
@@ -397,14 +424,14 @@ export function GalleryDialog({
             onCreated={async () => {
               setDerivationRefresh((value) => value + 1)
               gallery.clearSelection()
-              await Promise.all([gallery.refresh(), revisions.refresh()])
+              await Promise.all([refreshGallery(), revisions.refresh()])
             }}
           />
         </DialogContent>
       </Dialog>
 
       <GalleryLightbox
-        style={catalog.styles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === gallery.lightboxAsset?.assetId)}
+        style={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === gallery.lightboxAsset?.assetId)}
         open={open && Boolean(gallery.lightboxAsset)}
         onOpenChange={gallery.setLightboxOpen}
         asset={gallery.lightboxAsset}
@@ -457,7 +484,7 @@ export function GalleryDialog({
           void adapter.unbindExternalAsset({ projectId, externalAssetId }).then(async () => {
             gallery.setLightboxOpen(false)
             notify("已解除绑定，外部资产卡片已恢复显示")
-            await gallery.refresh()
+            await refreshGallery()
           }).catch((error) => notify(error instanceof Error ? error.message : "解除绑定失败", "error"))
         }}
         notify={notify}
@@ -479,7 +506,7 @@ export function GalleryDialog({
         notify={notify}
         onCreated={async () => {
           gallery.clearSelection()
-          await Promise.all([gallery.refresh(), revisions.refresh()])
+          await Promise.all([refreshGallery(), revisions.refresh()])
         }}
       />
 
@@ -500,7 +527,7 @@ export function GalleryDialog({
             gallery.showOnlyType("external")
             gallery.selectImages(imageIds)
           } else {
-            await gallery.refresh()
+            await refreshGallery()
           }
         }}
         onContinueDerivation={(imageIds) => {
@@ -519,7 +546,7 @@ export function GalleryDialog({
         adapter={adapter}
         notify={notify}
         onChanged={async () => {
-          await gallery.refresh()
+          await refreshGallery()
         }}
         presentation={workspace && initialSurface === "trash" ? "workspace" : "dialog"}
       />
@@ -535,7 +562,7 @@ export function GalleryDialog({
         notify={notify}
         request={bindingRequest}
         externalAssets={(gallery.state?.assets ?? []).filter((asset) => asset.assetType === "external")}
-        onChanged={gallery.refresh}
+        onChanged={refreshGallery}
       />
 
     </>

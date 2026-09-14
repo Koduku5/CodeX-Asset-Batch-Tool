@@ -47,6 +47,7 @@ export async function settleResolutionRequest({ requestKey, record, readCheckpoi
     if (state.chargedRequests.includes(requestKey)) continue;
     if (state.failures >= state.failureLimit) throw exhausted(state);
     await writeCheckpoint(familyStateKey(key), { ...state, failures: state.failures + 1, lastError,
+      ...(invalid.some(({ task }) => task.validation.finalReview && task.familyKeys.includes(key)) ? { finalReviewBlocked: true } : {}),
       chargedRequests: [...state.chargedRequests, requestKey] });
   }
   await writeCheckpoint(requestKey, { ...record, settled: true });
@@ -54,21 +55,35 @@ export async function settleResolutionRequest({ requestKey, record, readCheckpoi
 }
 
 export async function runResolutionRequests({ packets, makeInvocation, runTurn, validateResult,
-  readCheckpoint, writeCheckpoint, control = {}, maximumConcurrentTasks = 12, onRequest = () => {} }) {
+  readCheckpoint, writeCheckpoint, control = {}, maximumConcurrentTasks = 12, onRequest = () => {}, onProgress = () => {} }) {
   if (!Number.isSafeInteger(maximumConcurrentTasks) || maximumConcurrentTasks < 1 || maximumConcurrentTasks > 12) {
     throw new TypeError('消解并发设置必须在 1–12 之间');
   }
   const gate = createMatchingFailureGate();
+  const answers = new Map(), activeRequests = new Set(), retrying = new Set();
+  let lastResultAt = null;
+  const report = async () => {
+    const progress = { totalTasks: packets.flat().length, completedTasks: answers.size,
+      activeRequests: activeRequests.size, retryingTasks: retrying.size,
+      contextRequests: [...answers.values()].filter(result => result.status === 'needs_context' && result.requestedContexts?.length).length,
+      lastResultAt };
+    // A display projection must not spend a model failure allowance or discard its receipt.
+    try { await onProgress(progress); } catch { /* authoritative request/result checkpoints remain available */ }
+  };
   const order = [];
   for (const packet of packets) {
     const taskKey = jsonSha256(packet.map(task => task.resultKey));
     const states = await Promise.all(packet.flatMap(task => task.familyKeys).map(key => readFamily(key, readCheckpoint)));
     const failed = states.some(state => state.failures > 0);
-    const unfinished = (await Promise.all(packet.map(task => readCheckpoint(task.resultKey)))).some(result => !result);
+    const cached = await Promise.all(packet.map(task => readCheckpoint(task.resultKey)));
+    cached.forEach((result, index) => { if (result) answers.set(packet[index].resultKey, result); });
+    const unfinished = cached.some(result => !result);
+    if (failed) packet.forEach((task, index) => { if (!cached[index]) retrying.add(task.resultKey); });
     if (failed && unfinished) gate.failed(taskKey);
     order.push({ packet, taskKey, failed: failed && unfinished });
   }
   order.sort((a, b) => Number(b.failed) - Number(a.failed));
+  await report();
   let cursor = 0;
   const worker = async () => {
     while (cursor < order.length) {
@@ -83,7 +98,7 @@ export async function runResolutionRequests({ packets, makeInvocation, runTurn, 
         const budgets = {}, previousErrors = new Map();
         for (const key of new Set(remaining.flatMap(task => task.familyKeys))) {
           const state = await readFamily(key, readCheckpoint);
-          if (state.failures >= state.failureLimit) throw exhausted(state);
+          if (state.failures >= state.failureLimit || state.finalReviewBlocked) throw exhausted(state);
           budgets[key] = state.failures;
           if (state.lastError) previousErrors.set(key, state.lastError);
           await writeCheckpoint(familyStateKey(key), state);
@@ -108,6 +123,7 @@ export async function runResolutionRequests({ packets, makeInvocation, runTurn, 
           const persistIdentity = async pending => {
             record = { ...record, pending };
             await writeCheckpoint(requestKey, record);
+            if (pending.phase === 'running') { activeRequests.add(requestKey); await report(); }
           };
           let output, failure;
           try {
@@ -137,19 +153,27 @@ export async function runResolutionRequests({ packets, makeInvocation, runTurn, 
             gate.failed(taskKey);
             failure = errorData(error);
           }
-          record = { ...record, identity: record.pending, pending: null, ...(failure ? { failure } : { output }) };
+          record = { ...record, identity: record.pending, pending: null, receivedAt: new Date().toISOString(), ...(failure ? { failure } : { output }) };
           try { await writeCheckpoint(requestKey, record); }
           catch (error) { throw Object.assign(error, { outcomeUnknown: true,
             threadId: record.identity.threadId, turnId: record.identity.turnId }); }
         }
         let settlement;
-        try { settlement = await settleResolutionRequest({ requestKey, record, readCheckpoint, writeCheckpoint, validateResult }); }
+        try {
+          if (record.identity?.turnId) await control.settleInvocationIdentity?.({ threadId: record.identity.threadId, turnId: record.identity.turnId });
+          activeRequests.delete(requestKey);
+          settlement = await settleResolutionRequest({ requestKey, record, readCheckpoint, writeCheckpoint, validateResult });
+        }
         catch (error) {
           if (!error.retriesExhausted) Object.assign(error, { outcomeUnknown: true,
             threadId: record.identity?.threadId ?? null, turnId: record.identity?.turnId ?? null });
           throw error;
         }
         if (settlement.invalid.length) gate.failed(taskKey);
+        for (const { task, result } of settlement.valid) { answers.set(task.resultKey, result); retrying.delete(task.resultKey); }
+        for (const { task } of settlement.invalid) retrying.add(task.resultKey);
+        if (record.receivedAt && (!lastResultAt || record.receivedAt > lastResultAt)) lastResultAt = record.receivedAt;
+        await report();
         remaining = settlement.invalid.map(({ task }) => packet.find(item => item.taskId === task.taskId));
       }
       gate.recovered(taskKey);

@@ -4,10 +4,10 @@ const normalize = (value) => typeof value === 'string' ? value.normalize('NFC').
 const subjects = ['角色主体', '主体', '场景名称', '群演名称', '名称', '道具名称'];
 const forms = ['服装类型', '造型', '形态'];
 const identityFromName = (name) => {
-  const match = normalize(name).match(/^([^（）()]+)(?:（([^（）]+)）|\(([^()]+)\))$/u);
+  const match = normalize(name).match(/^([^【】（）()]+)(?:【([^【】]+)】|（([^（）]+)）|\(([^()]+)\))$/u);
   if (!match) return null;
   const subjectName = normalize(match[1]);
-  const formName = normalize(match[2] ?? match[3]);
+  const formName = normalize(match[2] ?? match[3] ?? match[4]);
   return subjectName && formName ? { subjectName, formName } : null;
 };
 

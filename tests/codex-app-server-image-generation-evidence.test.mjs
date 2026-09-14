@@ -217,6 +217,14 @@ test('rebuilds one exact completed lifecycle from a full terminal thread/read sn
 test('thread/read restart evidence rejects a second ImageGen candidate and item conflict', () => {
   assert.throws(() => collectFromThreadRead({
     ...IDENTITY,
+    itemId: null,
+    threadReadResponse: threadReadResponse([]),
+    startedAtMs: 1000,
+    completedAtMs: 2000,
+    protocolToken: PROTOCOL_TOKEN
+  }), expectCode('CODEX_IMAGEGEN_EVIDENCE_TURN_TERMINATED_WITHOUT_IMAGE'));
+  assert.throws(() => collectFromThreadRead({
+    ...IDENTITY,
     threadReadResponse: threadReadResponse([
       imageItem(),
       imageItem({ id: 'image-item-second' })

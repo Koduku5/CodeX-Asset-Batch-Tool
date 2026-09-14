@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { createApplicationServer } from '../src/server/server.mjs';
-import { createServerServices } from '../src/server/server-services.mjs';
+import {
+  createServerServices,
+  resolveCodexSourceHistoryExecutable
+} from '../src/server/server-services.mjs';
 import { createManagedCodexThreadStartCoordinator } from '../src/server/managed-codex-thread-lifecycle.mjs';
 
 
@@ -43,6 +46,19 @@ const closeServer = async (server) => {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 };
+
+test('source history executable awaits the manager public status', async () => {
+  let resolved = false;
+  const executable = await resolveCodexSourceHistoryExecutable({
+    getStatus: async () => {
+      await Promise.resolve();
+      resolved = true;
+      return STATUS;
+    }
+  });
+  assert.equal(resolved, true);
+  assert.equal(executable, STATUS.cli.path);
+});
 
 test('application composition prewarms and closes one injected App Server manager', async () => {
   const calls = [];

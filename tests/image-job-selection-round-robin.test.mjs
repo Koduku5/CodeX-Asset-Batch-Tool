@@ -76,6 +76,30 @@ test('round-robin skips an exhausted selected category without stalling other ca
   assert.equal(next.selected.item.key, '角色:1');
 });
 
+test('an explicitly requeued no-image claim remains selectable despite its audit attempt history', async () => {
+  const first = queue.items[0];
+  const progress = {
+    version: 3,
+    routingFingerprint: 'test',
+    items: {
+      [first.key]: {
+        attemptLedger: {
+          builtin: {
+            inputFingerprint: `prompt-${first.key}`,
+            attempts: 2,
+            lastError: '',
+            updatedAt: '2026-09-14T00:00:00.000Z'
+          }
+        }
+      }
+    }
+  };
+
+  const next = await selection({ progress, startSheetIndex: 0 });
+  assert.equal(next.selected.item.key, first.key);
+  assert.equal(next.selected.builtinAttempt.attempts, 2);
+});
+
 test('legacy selection never accepts a completed result with an unproven asset input identity', async () => {
   const candidate = queue.items[0];
   const result = await selectNextImageJob({

@@ -63,14 +63,15 @@ export async function frozenProductionRunIsActive({ skillRoot, snapshot }) {
   if (!info.isFile() || info.isSymbolicLink() || info.size > 64 * 1024) fail('内置批次运行状态无效');
   const run = JSON.parse(await fs.readFile(target, 'utf8'));
   if (run.version !== 4 || !Number.isSafeInteger(run.controlRevision)
-    || run.runId !== snapshot.request.runId || run.desiredState !== 'running'
+    || run.desiredState !== 'running'
     || !['preparing', 'classifying', 'queue-ready', 'dispatching', 'generating', 'recovering', 'recovering-output'].includes(run.phase)
     || run.presetConfirmedAt !== snapshot.request.batchConfirmedAt) return false;
   return true;
 }
 
-// A frozen file alone is not permission to restart an obsolete batch. Only the
-// durable supervisor's current, non-terminal run may keep consuming it.
+// A frozen file alone is not permission to restart an obsolete batch. A new
+// durable run may, however, explicitly reuse the same confirmed locked batch;
+// the queue/snapshot fingerprints below remain the immutable authority.
 export async function activeFrozenProductionMatchesQueue({ skillRoot, builtinGenerationRoot, queue }) {
   const ref = queue.candidateSnapshot;
   if (!ref?.runId) return false;

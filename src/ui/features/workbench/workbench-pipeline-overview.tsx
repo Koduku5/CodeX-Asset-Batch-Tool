@@ -32,7 +32,7 @@ export type WorkbenchPipelineOverviewStudio = {
     canCancel: boolean
     canPause: boolean
     canStart: boolean
-    intent: "start" | "resume" | "recover"
+    intent: "start" | "resume" | "recover" | "restart"
   }
   activateStage: (stage: JsonRecord) => void
   cancel?: () => void
@@ -60,8 +60,9 @@ export function WorkbenchPipelineOverview({ studio }: { studio: WorkbenchPipelin
   const taskRunning = screenplayTaskControl?.running
     ?? (pipelineActuallyRunning || pauseTaskAllowed)
   const effectiveStartIntent = screenplayTaskControl?.intent ?? startTaskIntent
-  const nextEntry = effectiveStartIntent === "recover" ? undefined : idleEntry
+  const nextEntry = ["recover", "restart"].includes(effectiveStartIntent) ? undefined : idleEntry
   const startLabel = nextEntry?.label ?? (effectiveStartIntent === "recover" ? "恢复完成状态"
+    : effectiveStartIntent === "restart" ? "重新开始分析"
     : effectiveStartIntent === "start" ? "开始任务" : effectiveStartIntent === "resume" ? "继续任务" : "暂无可执行任务")
   const taskLabel = taskRunning
     ? "暂停任务"

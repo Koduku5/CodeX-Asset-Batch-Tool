@@ -44,14 +44,17 @@ const completionSourceFingerprint = (snapshot: JsonRecord | null) => JSON.string
 
 export function useWorkbenchAssetCompletion({
   adapter,
+  enabled = true,
   projectId,
   snapshot,
 }: {
   adapter: GalleryAdapterLike
+  enabled?: boolean
   projectId: string | null
   snapshot: JsonRecord | null
 }) {
   const gate = React.useRef(createLatestRequestGate())
+  const formalTargetsRef = React.useRef<{ projectId: string; value: readonly unknown[] } | null>(null)
   const [state, setState] = React.useState<CompletionState>({
     resolvedProjectId: null,
     status: "idle",
@@ -60,7 +63,7 @@ export function useWorkbenchAssetCompletion({
 
   const refresh = React.useCallback(async () => {
     const token = gate.current.begin()
-    if (!projectId) {
+    if (!projectId || !enabled) {
       setState({ resolvedProjectId: null, status: "idle", value: EMPTY_COMPLETION })
       return
     }
@@ -77,6 +80,7 @@ export function useWorkbenchAssetCompletion({
         loadWorkbenchFormalAssetTargets(adapter, projectId),
       ])
       if (!gate.current.isCurrent(token) || galleryState.projectId !== projectId) return
+      formalTargetsRef.current = { projectId, value: formalTargets }
       setState({
         resolvedProjectId: projectId,
         status: "ready",
@@ -92,24 +96,34 @@ export function useWorkbenchAssetCompletion({
           value: EMPTY_COMPLETION,
         })
     }
-  }, [adapter, projectId])
+  }, [adapter, enabled, projectId])
 
   const adoptGalleryState = React.useCallback((galleryState: GalleryState | null) => {
-    if (!projectId || !galleryState || galleryState.projectId !== projectId) return
+    if (!enabled || !projectId || !galleryState || galleryState.projectId !== projectId) return
     gate.current.invalidate()
-    void refresh()
-  }, [projectId, refresh])
+    const targets = formalTargetsRef.current
+    if (!targets || targets.projectId !== projectId) {
+      void refresh()
+      return
+    }
+    setState({
+      resolvedProjectId: projectId,
+      status: "ready",
+      value: deriveWorkbenchAssetCompletion(galleryState, targets.value) as AssetCompletion,
+    })
+  }, [enabled, projectId, refresh])
 
   const semanticCompletionSources = completionSourceFingerprint(snapshot)
   React.useEffect(() => {
+    if (formalTargetsRef.current?.projectId !== projectId) formalTargetsRef.current = null
     void refresh()
     return () => gate.current.invalidate()
   }, [projectId, semanticCompletionSources, refresh])
   React.useEffect(() => {
-    if (!projectId || state.status !== 'error') return
+    if (!enabled || !projectId || state.status !== 'error') return
     const timer = window.setTimeout(() => void refresh(), 3000)
     return () => window.clearTimeout(timer)
-  }, [projectId, state.status, refresh])
+  }, [enabled, projectId, state.status, refresh])
 
   return {
     ...state,

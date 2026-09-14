@@ -40,7 +40,7 @@ export const createQuarantinedRecoveryAcknowledgement = ({
   const receiptSha256 = invocationReceiptSha256(receipt);
   const quarantineAuthoritySha256 = quarantinedResultSha256(quarantinedResult);
   const terminalAuthority = await manager.withAccountScopedClientAdmission(
-    async (_client, rawAccountContext) => {
+    async (client, rawAccountContext) => {
       const accountContext = normalizeAccountContext(rawAccountContext);
       if (accountContext.accountIdentityHash !== fullFence.accountIdentityHash) {
         throw new ImagegenProductionCoordinatorError(
@@ -48,7 +48,7 @@ export const createQuarantinedRecoveryAcknowledgement = ({
           '隔离复检业务确认不属于当前 Codex 账号'
         );
       }
-      const scheduler = await schedulerFor(accountContext);
+      const scheduler = await schedulerFor(accountContext, client);
       const snapshot = await scheduler.inspect();
       const released = snapshot.releasedReservations?.find(
         (entry) => entry.reservationToken === record.reservationToken

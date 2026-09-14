@@ -1,29 +1,21 @@
-import { retiredScreenplayActionError } from '../retired-screenplay-action.mjs';
+import { readDirectoryImportance } from './directory-importance-service.mjs';
+import { categoryPipelineProjection } from './category-pipeline.mjs';
+import { readDirectorySeriesSnapshot } from './directory-series-context.mjs';
 import { cancellationIsPending, screenplayCancellation } from './cancellation-status.mjs';
 import { lstat, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { freezeSeriesRun, readMergeAnalysisProgress } from './series-run.mjs';
+import { freezeSeriesRun } from './series-run.mjs';
 import { join } from 'node:path';
 
 import { fail } from './contracts.mjs';
-import { readEpisodeCandidateResults } from './episode-candidate-store.mjs';
+import { readEpisodeCandidateResults, readEpisodeCandidateStatus } from './episode-candidate-store.mjs';
 import { readEpisodeExtractionStates } from './episode-extraction-state.mjs';
 import { materializeEpisodeJsonDocuments } from './episode-json-service.mjs';
-import {
-  ensureMergeBlocks,
-  mergeBlockStatus,
-  readMergeBlocks,
-  readFirstMergeBlock
-} from './first-merge-block-state.mjs';
-import { MergePartitionStore } from './first-merge-partition-store.mjs';
-import { readMergeAttemptStates } from './merge-block-attempt-state.mjs';
-import { readMergeExecutionSnapshot } from './merge-execution-state.mjs';
-import { assertPartitionChainForPlan } from './merge-block-runner.mjs';
-import { sameJson } from './first-merge-contracts.mjs';
 import {
   assertScreenplayRunWritable,
   ensureScreenplayRun,
   publicScreenplayRun,
+  recoverDeadScreenplayCalls,
   readScreenplayRun
 } from './run-control.mjs';
 import { prepareScreenplaySource } from './source-document.mjs';
@@ -45,25 +37,7 @@ export const rebuildScreenplayPersistentDag = (status) => {
         episodeStatus === 'running' || episodeStatus === 'reconciling_outcome'
       ))
       .map(({ episodeIndex, operationId }) => ({ episodeIndex, operationId })),
-    readyMergeClaims: (status.mergeBlocks ?? [])
-      .filter(({ status: blockStatus }) => (
-        blockStatus === 'ready' || blockStatus === 'waiting_noop_checkpoint'
-      ))
-      .map(({ blockId }) => blockId),
-    recoverableMergeAttempts: (status.mergeBlocks ?? [])
-      .filter(({ mergeExecution }) => mergeExecution !== undefined)
-      .map(({ blockId, mergeExecution }) => ({
-        blockId,
-        operationId: mergeExecution.operationId,
-        stage: mergeExecution.stage,
-        runFence: structuredClone(mergeExecution.runFence)
-      })),
-    waitingPredecessor: (status.mergeBlocks ?? [])
-      .filter(({ status: blockStatus }) => blockStatus === 'waiting_predecessor')
-      .map(({ blockId }) => blockId),
-    committedBlocks: (status.mergeBlocks ?? [])
-      .filter(({ status: blockStatus }) => blockStatus === 'committed')
-      .map(({ blockId }) => blockId)
+
   });
 };
 
@@ -71,7 +45,6 @@ export const createScreenplayProjectSession = ({
   workspace,
   clock,
   extractDocxText,
-  partitionMaybeFault,
 }) => {
   const projectPreparationTails = new Map();
   const serializeProjectPreparation = (projectId, operation) => {
@@ -135,11 +108,9 @@ export const createScreenplayProjectSession = ({
       });
       status = await writeScreenplayPipelineState(project.projectRoot, document);
     }
-    const previousPlan = await readFirstMergeBlock(project.projectRoot, document);
-    if (previousPlan && previousPlan.protocolVersion !== 2) throw retiredScreenplayActionError();
     await materializeEpisodeJsonDocuments({ projectRoot: project.projectRoot, document });
-    const mergeBlocks = await ensureMergeBlocks(project.projectRoot, document);
-    if (mergeBlocks[0]?.protocolVersion === 2) await freezeSeriesRun(workspace, project, document.sourceFingerprint);
+    await freezeSeriesRun(workspace, project, document.sourceFingerprint);
+    const mergeBlocks = [];
     const run = await ensureScreenplayRun(project.projectRoot, document, mergeBlocks);
     return {
       project,
@@ -147,7 +118,7 @@ export const createScreenplayProjectSession = ({
       document,
       status: Object.freeze({
         ...status,
-        mergeBlocks: mergeBlocks.map((block) => mergeBlockStatus(block))
+        mergeBlocks
       })
     };
   })).then(operation);
@@ -155,75 +126,35 @@ export const createScreenplayProjectSession = ({
   const prepareCapacityWaitAuthorization = (projectId) => withFrozenProjectSource(
     projectId,
     async ({ project, document }) => {
-      const blocks = await readMergeBlocks(project.projectRoot, document);
-      return () => assertScreenplayRunWritable(project.projectRoot, document, blocks);
+      return () => assertScreenplayRunWritable(project.projectRoot, document, []);
     }
   );
 
   const readPublicStatus = async ({ project, document, status }) => {
-    const [extractions, episodeExtractions, mergeBlocks] = await Promise.all([
-      readEpisodeCandidateResults(project.projectRoot, document),
+    const [episodeExtractions, seriesSnapshot] = await Promise.all([
       readEpisodeExtractionStates(project.projectRoot, document),
-      document.phase === 'frozen' ? readMergeBlocks(project.projectRoot, document) : null
+      readDirectorySeriesSnapshot(project.projectRoot, document.sourceFingerprint)
     ]);
-    const partitions = mergeBlocks === null
-      ? []
-      : await new MergePartitionStore(project.projectRoot, {
-          maybeFault: partitionMaybeFault ?? undefined
-        }).readCommittedChain();
-    if (mergeBlocks !== null) assertPartitionChainForPlan(partitions, mergeBlocks, document);
-    const partitionByBlock = new Map(partitions.map((partition) => [partition.blockId, partition]));
-    const mergeAttemptStates = mergeBlocks === null
-      ? []
-      : await readMergeAttemptStates(project.projectRoot, mergeBlocks);
-    const mergeExecutionStates = mergeBlocks === null
-      ? []
-      : await Promise.all(mergeBlocks.map(({ blockId }) => (
-          readMergeExecutionSnapshot(project.projectRoot, blockId)
-        )));
-    const run = mergeBlocks === null
-      ? null
-      : await readScreenplayRun(project.projectRoot, document, mergeBlocks);
-    // Before the first pause/continue fence rotation, the frozen merge plan
-    // and the run authority must name the same execution fence. Without this
-    // check a modified block could still be projected as a healthy public
-    // status because the plan fingerprint intentionally excludes the mutable
-    // execution fence. Later run epochs retain their prior fence in the
-    // operation ledger; those historical block fences are validated by the
-    // merge/recovery paths that consume them.
-    if (mergeBlocks !== null && run !== null && run.runFence.fenceEpoch === 1
-      && mergeBlocks.some((block) => !sameJson(block.runFence, run.runFence))) {
-      fail('MERGE_BLOCK_STATE_INVALID', '归并块 run fence 与剧本 run authority 不一致');
-    }
-    return Object.freeze({
-      ...status,
-      ...(run === null ? {} : { run: { ...publicScreenplayRun(run),
-        ...(run.lifecycle === 'cancelled' ? { cancellationPending: cancellationIsPending({
-          ...screenplayCancellation(run)?.result,
-          episodeSessions: episodeExtractions.filter(state => state.protocolVersion === 4 && state.status !== 'succeeded').map(state => state.session)
-        }) } : {}) },
-        analysisProgress: await readMergeAnalysisProgress(project, document, run) }),
-      ...(extractions.length > 0 ? { extractions } : {}),
-      ...(episodeExtractions.length > 0 ? { episodeExtractions } : {}),
-      ...(mergeBlocks === null ? {} : {
-        mergeBlocks: mergeBlocks.map((mergeBlock, index) => mergeBlockStatus({
-          ...mergeBlock,
-          runFence: partitionByBlock.has(mergeBlock.blockId)
-            ? mergeBlock.runFence
-            : run.runFence
-        }, {
-          episodeStates: episodeExtractions,
-          candidateResults: extractions,
-          partition: partitionByBlock.get(mergeBlock.blockId) ?? null,
-          predecessorBlockId: index === 0 ? null : mergeBlocks[index - 1].blockId,
-          predecessorPartition: index > 0
-            ? partitionByBlock.get(mergeBlocks[index - 1].blockId) ?? null
-            : null,
-          attemptState: mergeAttemptStates[index],
-          executionState: mergeExecutionStates[index]
-        }))
-      })
-    });
+    const categoryProgress = categoryPipelineProjection(episodeExtractions, document, seriesSnapshot);
+    const candidateStatus = categoryProgress
+      ? await readEpisodeCandidateStatus(project.projectRoot, document)
+      : (() => readEpisodeCandidateResults(project.projectRoot, document).then(extractions => ({
+          extractions, directory: extractions.at(-1)?.directory ?? null
+        })))();
+    const { extractions, directory } = await candidateStatus;
+    let run = document.phase === 'frozen'
+      ? await readScreenplayRun(project.projectRoot, document, []) : null;
+    if (run?.lifecycle === 'pausing') run = await recoverDeadScreenplayCalls(project.projectRoot, document, []);
+    const directoryImportance = await readDirectoryImportance(project.projectRoot);
+    return Object.freeze({ ...status, mergeBlocks: [], extractions, episodeExtractions,
+      ...(categoryProgress ? { categoryProgress } : {}),
+      assetDirectory: directory, directoryImportance,
+      analysisReady: Boolean(directory?.committedEpisodes === document.episodes.length && directoryImportance?.selection
+        && directoryImportance.directoryRevision === directory.revision && !directoryImportance.pendingLinks?.length),
+      ...(run ? { run: { ...publicScreenplayRun(run), ...(run.lifecycle === 'cancelled' ? {
+        cancellationPending: cancellationIsPending({ ...screenplayCancellation(run)?.result,
+          episodeSessions: episodeExtractions.filter(state => state.status !== 'succeeded').map(state => ({ ...state.session, episodeIndex: state.episodeIndex })) })
+      } : {}) } } : {}) });
   };
 
   return Object.freeze({

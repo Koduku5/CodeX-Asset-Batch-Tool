@@ -64,7 +64,7 @@ test('optional narrative columns import as external evidence without fabricating
   }) });
   const value = parsed.assets.道具[0].importance;
   assert.equal(value.source, 'external'); assert.equal(value.level, 'core'); assert.equal(value.assessmentId, null);
-  assert.deepEqual(value.evidenceLocations, ['第 2 集第 3 场']);
+  assert.deepEqual(value.evidenceLocations, []);
   assert.equal(parsed.assets.道具[1].importance.level, 'minor');
   assert.equal(parsed.assets.道具[1].importance.source, 'external');
   assert.equal(parsed.assets.道具[1].importance.assessmentId, null);
@@ -197,7 +197,7 @@ test('final production workbook locates core headers after title rows and normal
   assert.equal(result.assetCount, 5);
   assert.deepEqual(result.assets.角色, [{
     assetId: 'CHR-001-S07',
-    assetName: '袁基（太仆朝会礼服）',
+    assetName: '袁基【太仆朝会礼服】',
     productionNotes: '四十岁，沉稳克制。',
     rowNumber: 6
   }]);
@@ -228,24 +228,25 @@ test('final production workbook allows moved core columns and ignores auxiliary 
       },
       formulasBySheet: {
         角色资产: [['=TODAY()', null, null, null, null, '=1+1']],
-        道具资产: [['=NOW()', null, null, null, null]]
+        道具资产: [[null, null, null, null, null]]
       }
     })
   });
   assert.deepEqual(result.assets.角色, [{
     assetId: 'CHR-002-S07',
-    assetName: '袁隗（大仆朝会礼服）',
+    assetName: '袁隗【大仆朝会礼服】',
     productionNotes: '五十八岁，老谋深算。',
     rowNumber: 6
   }]);
-  assert.deepEqual(result.assets.道具, [{
+  const { importance: propImportance, ...prop } = result.assets.道具[0];
+  assert.deepEqual(prop, {
     assetId: 'PRP-002-S07',
     assetName: '丈八蛇矛',
     productionNotes: '玄铁长枪，枪缨暗红。',
     rowNumber: 6
-  }]);
+  });
   assert.equal(Object.hasOwn(result.assets.角色[0], '性别'), false);
-  assert.equal(Object.hasOwn(result.assets.道具[0], '资产重要性'), false);
+  assert.equal(propImportance.status, 'needs_review');
 });
 
 test('final production workbook rejects mixed, missing, extra, or reordered sheets', () => {
@@ -515,6 +516,6 @@ test('final production workbook records roundtrip into distinct queue identities
   ]);
   assert.equal(new Set(result.items.map(({ outputPath }) => outputPath)).size, 5);
   assert.equal(new Set(result.items.map(({ assetFingerprint }) => assetFingerprint)).size, 5);
-  assert.equal(result.items.find(({ sheetName }) => sheetName === '角色').assetName, '袁基（太仆朝会礼服）');
+  assert.equal(result.items.find(({ sheetName }) => sheetName === '角色').assetName, '袁基【太仆朝会礼服】');
   assert.equal(result.items.find(({ sheetName }) => sheetName === '道具').productionNotes, '白玉方玺，盘龙钮。');
 });

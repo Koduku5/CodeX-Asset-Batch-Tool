@@ -71,7 +71,7 @@ test('season numbering stays aligned through formal publication, Excel and the p
   assert.equal(queue.items[49].assetId, 'CHAR-050-EP30-S01');
 });
 
-test('Excel appends narrative information without changing the four production columns', async (context) => {
+test('Excel ends at importance and keeps evidence in the project', async (context) => {
   const root = await makeProject(context, [{ assetId: 'PROP-001-EP1', category: 'props', assetName: '铁钥匙',
     scriptSetting: '铁钥匙打开门锁。', appearanceCount: 1, sourceOrder: 1, productionNotes: '铁制钥匙。',
     importance: { ...emptyImportance(), status: 'assessed', level: 'core', reason: '打开牢门完成营救。', evidenceLocations: ['第 2 集第 3 场'] } },
@@ -81,12 +81,10 @@ test('Excel appends narrative information without changing the four production c
   const first = await buildCurrentFormalWorkbook({ projectRoot: root });
   const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
   const book = await SpreadsheetFile.importXlsx(await FileBlob.load(first.workbookPath));
-  assert.deepEqual(book.worksheets.getItem('道具').getRange('E1:I3').values, [IMPORTANCE_HEADERS,
-    ['核心', '已评估', '打开牢门完成营救。', null, '第 2 集第 3 场'],
-    ['次要', '已评估', '仅作背景陈设。', null, null]]);
+  assert.deepEqual(book.worksheets.getItem('道具').getRange('F1:F3').values, [['资产重要性'], ['核心'], ['次要']]);
 });
 
-test('final workbook keeps verbatim script settings in four-column asset sheets without occurrence facts', async (context) => {
+test('final workbook keeps verbatim script settings in six-column asset sheets without occurrence facts', async (context) => {
   const projectRoot = await makeProject(context, [
     {
       assetId: 'CHAR-001-EP1', category: 'characters', assetName: '陆沉',
@@ -111,17 +109,17 @@ test('final workbook keeps verbatim script settings in four-column asset sheets 
     ['剧本解析', '角色', '生物', '群演', '场景', '道具']
   );
   assert.deepEqual(
-    workbook.worksheets.getItem('角色').getRange('A1:D2').values,
+    workbook.worksheets.getItem('角色').getRange('A1:F2').values,
     [
-      ['资产ID', '资产名称', '制作说明', '剧本设定'],
-      ['CHAR-001-EP1', '陆沉', '黑色短发，穿深灰分层保暖服。', '无明确设定']
+      ['资产ID', '资产名称', '角色身份', '制作说明', '剧本设定', '资产重要性'],
+      ['CHAR-001-EP1', '陆沉', null, '黑色短发，穿深灰分层保暖服。', '剧本未明示', '未评估']
     ]
   );
   assert.deepEqual(
-    workbook.worksheets.getItem('场景').getRange('A1:D2').values,
+    workbook.worksheets.getItem('场景').getRange('A1:F2').values,
     [
-      ['资产ID', '资产名称', '制作说明', '剧本设定'],
-      ['SCENE-001-EP1', '女仆咖啡厅', '冻土荒原中的粉红色木屋式女仆咖啡厅。', '粉红色木屋，门口悬挂霓虹灯牌。']
+      ['资产ID', '资产名称', '角色身份', '制作说明', '剧本设定', '资产重要性'],
+      ['SCENE-001-EP1', '女仆咖啡厅', null, '冻土荒原中的粉红色木屋式女仆咖啡厅。', '粉红色木屋，门口悬挂霓虹灯牌。', '未评估']
     ]
   );
   assert.equal(workbook.worksheets.items.some(({ name }) => name === '出场事实'), false);
@@ -151,7 +149,7 @@ test('final workbook refuses incomplete production notes without creating an out
   await assert.rejects(access(workbookPath), { code: 'ENOENT' });
 });
 
-test('rebuilding final workbook keeps the four-column contract and backs up the old file', async (context) => {
+test('rebuilding final workbook keeps the six-column contract and backs up the old file', async (context) => {
   const projectRoot = await makeProject(context, [{
     assetId: 'CHAR-001', category: 'characters', assetName: '陆沉',
     scriptSetting: '', appearanceCount: 3, sourceOrder: 1,
@@ -173,8 +171,8 @@ test('rebuilding final workbook keeps the four-column contract and backs up the 
   assert.ok(rebuilt.backupPath);
   await access(rebuilt.backupPath);
   const delivered = await SpreadsheetFile.importXlsx(await FileBlob.load(rebuilt.workbookPath));
-  assert.deepEqual(delivered.worksheets.getItem('角色').getRange('A1:D1').values[0], [
-    '资产ID', '资产名称', '制作说明', '剧本设定'
+  assert.deepEqual(delivered.worksheets.getItem('角色').getRange('A1:F1').values[0], [
+    '资产ID', '资产名称', '角色身份', '制作说明', '剧本设定', '资产重要性'
   ]);
 });
 

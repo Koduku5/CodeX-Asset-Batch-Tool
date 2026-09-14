@@ -24,6 +24,7 @@ export {
   assertScreenplayCallActive,
   publicScreenplayRun,
   recordScreenplayCallIdentity,
+  settleScreenplayCallIdentity,
   recoverDeadScreenplayCalls,
   settleScreenplayCall,
   withScreenplayCallCommit,
@@ -122,6 +123,32 @@ export const continueScreenplayRun = async (
       fail('SCREENPLAY_RUN_NOT_PAUSED', '只有活动调用全部终态后的 paused run 才能 Continue');
     }
     state.lifecycle = 'running';
+    state.runFence = {
+      runId: state.runId,
+      executionId: `execution-${randomUUID().replaceAll('-', '')}`,
+      fenceEpoch: state.runFence.fenceEpoch + 1
+    };
+  }
+});
+
+// A cancelled run is a durable terminal decision for the current attempt. A
+// restart deliberately creates a new fenced execution generation so results
+// from the cancelled attempt cannot commit into the fresh run.
+export const restartScreenplayRun = async (
+  projectRoot, document, blocks, operationId
+) => applyControlTransition(projectRoot, document, blocks, {
+  operationId,
+  action: 'restart',
+  transition: (state) => {
+    if (state.lifecycle !== 'cancelled') {
+      fail('SCREENPLAY_RUN_NOT_CANCELLED', '只有已取消的剧本 run 才能从头开始');
+    }
+    if (state.activeCalls.length > 0) {
+      fail('SCREENPLAY_RUN_CANCELLATION_PENDING', '取消仍在收尾，暂时不能从头开始');
+    }
+    state.lifecycle = 'running';
+    state.completion = null;
+    state.completionIntent = null;
     state.runFence = {
       runId: state.runId,
       executionId: `execution-${randomUUID().replaceAll('-', '')}`,

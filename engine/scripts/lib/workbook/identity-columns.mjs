@@ -6,7 +6,7 @@ import { currentScreenplayStoragePaths } from '../project-storage-layout.mjs';
 export const IDENTITY_HEADERS = Object.freeze(['主体', '造型', '基础形态', '主体标识', '基础形态依据']);
 export const IDENTITY_COLUMN_WIDTHS = Object.freeze([24, 28, 14, 30, 48]);
 const formLabel = (name, subject) => {
-  for (const [open, close] of [['（', '）'], ['(', ')']]) {
+  for (const [open, close] of [['【', '】'], ['（', '）'], ['(', ')']]) {
     if (name.startsWith(`${subject}${open}`) && name.endsWith(close)) return name.slice(subject.length + 1, -1);
   }
   return name.startsWith(`${subject}·`) ? name.slice(subject.length + 1) : name;
@@ -50,7 +50,7 @@ export const readWorkbookIdentity = async ({ projectRoot, document }) => {
         if (typeof row.entityName !== 'string' || !row.entityName.trim() || typeof row.internalEntityId !== 'string'
           || typeof row.assetName !== 'string' || typeof row.isDefault !== 'boolean') throw new Error('提取结果缺少明确主体与基础形态判断');
         cells.set(row.assetId, [row.entityName, formLabel(row.assetName, row.entityName),
-          row.decision === 'pending' ? '' : row.isDefault ? '是' : '否', row.internalEntityId, row.reason ?? '沿用提取归并结果']);
+          row.decision === 'pending' ? '' : row.isDefault ? '是' : '否', row.internalEntityId, row.reason ?? '沿用提取关联结果']);
       }
       const subject = cells.get(row.assetId)?.[0];
       const form = imported ? cells.get(row.assetId)?.[1] : formLabel(asset.assetName ?? row.assetName, subject);

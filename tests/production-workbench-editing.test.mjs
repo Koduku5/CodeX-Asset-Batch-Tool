@@ -57,6 +57,11 @@ test('explicit generation leaves review editable, skips reuse, persists manual c
   assert.equal(data.review.canEdit, true);
   assert.equal(f.calls.world, 1);
   assert.equal(f.noteCalls.length, 2);
+  for (const call of f.noteCalls) {
+    const asset = data.assets.find((item) => item.key === call.assetId);
+    assert.equal(call.scriptSetting, asset.visualDescription,
+      'generation must use the same visual setting shown in the workbench, not accumulated narrative facts');
+  }
   assert.ok(f.noteCalls.every((call) => !call.assetName.includes('老王')));
   assert.equal(await new IdentitySealStore(f.project.projectRoot).readCurrent(), null);
   assert.equal(await readCurrentFormalAssets(f.project.projectRoot), null);

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { ScreenplayPipelineError } from './contracts.mjs';
 import { productionNoteOutcomeUnknown, runProductionNoteWorkers } from './production-note-workers.mjs';
 import { productionNotesFromResponse, projectProductionNoteWorkUnits } from './production-note-service.mjs';
-import { PRODUCTION_NOTE_CONCURRENCY } from './scheduler-state-schema.mjs';
+import { GLOBAL_AGENT_SESSION_LIMIT, PRODUCTION_NOTE_CONCURRENCY } from './scheduler-state-schema.mjs';
 
 export const productionNoteAssetsWithDraft = (approvedAssets, currentDraft) => approvedAssets.map((asset) => {
   const entry = currentDraft?.document?.entries?.find(({ assetId }) => assetId === asset.assetId);
@@ -17,6 +17,16 @@ export async function runProductionNoteDraftWorkers({
   runProductionNoteTurn, reconcileProductionNoteTurn, generateProductionNoteForAsset,
   initialNotesByAssetId = {}
 }) {
+    // A source-process restart can leave durable run admissions whose transient
+    // leases belong to the dead process.  Recover those owners before trying to
+    // admit the stage again; otherwise every retry burns the full merge-busy
+    // window even though no work is actually running.
+    if (typeof supervisor.recover === 'function') {
+      await supervisor.recover({ projectId });
+    }
+    const processingSpeed = typeof supervisor.syncProcessingSpeed === 'function'
+      ? await supervisor.syncProcessingSpeed({ projectId, operationId })
+      : null;
     const approvedById = new Map(approvedAssets.map((asset) => [asset.assetId, asset]));
     const assetsWithDraftNotes = (currentDraft) => productionNoteAssetsWithDraft(approvedAssets, currentDraft);
     const draft = await draftStore.readCurrent();
@@ -28,7 +38,13 @@ export async function runProductionNoteDraftWorkers({
       return { ...unit, retrying: !!(entry?.uncertainDispatch || entry?.retryState?.failures) };
     }).sort((a, b) => Number(b.retrying) - Number(a.retrying));
     await runProductionNoteWorkers({
-      workerCount: PRODUCTION_NOTE_CONCURRENCY,
+      // Do not create more durable capacity waiters than this project can use.
+      // The shared scheduler remains the global authority, while matching the
+      // local worker count to the configured speed avoids a hot waiter queue
+      // starving the actual capacity grants.
+      workerCount: Number.isSafeInteger(processingSpeed)
+        ? Math.min(GLOBAL_AGENT_SESSION_LIMIT, Math.max(1, processingSpeed))
+        : PRODUCTION_NOTE_CONCURRENCY,
       workUnits,
       runUnit: async (unit, index, failureGate) => {
         await authorizeStageNewWork();
@@ -45,17 +61,36 @@ export async function runProductionNoteDraftWorkers({
             let uncertainDispatch = currentEntry?.uncertainDispatch ?? null;
             if (uncertainDispatch !== null) {
               if (typeof uncertainDispatch.threadId !== 'string') {
-                throw productionNoteOutcomeUnknown(uncertainDispatch);
+                // startTurn is issued only after startThread returns and the
+                // thread identity has been durably recorded.  With no thread
+                // identity, no model turn could have been dispatched, so this
+                // conservative startThread outcome can be settled as rejected
+                // and retried without risking duplicate generation.
+                await commit(() => draftStore.clearSettledDispatch({
+                  sourceSeal,
+                  assetId: unit.assetId,
+                  operationId: uncertainDispatch.operationId,
+                  threadId: null,
+                  turnId: null,
+                  turnStatus: 'rejected',
+                  chargeFailure: true
+                }));
+                uncertainDispatch = null;
               }
-              let reconciled;
-              try {
-                reconciled = await reconcileProductionNoteTurn({
-                  threadId: uncertainDispatch.threadId,
-                  turnId: uncertainDispatch.turnId
-                });
-              } catch (error) {
-                throw productionNoteOutcomeUnknown(uncertainDispatch, error);
+              let reconciled = null;
+              if (uncertainDispatch !== null) {
+                try {
+                  reconciled = await reconcileProductionNoteTurn({
+                    threadId: uncertainDispatch.threadId,
+                    turnId: uncertainDispatch.turnId
+                  });
+                } catch (error) {
+                  throw productionNoteOutcomeUnknown(uncertainDispatch, error);
+                }
               }
+              if (uncertainDispatch === null) {
+                // Continue below with a fresh, explicitly recorded attempt.
+              } else {
               if (uncertainDispatch.turnId === null && reconciled?.threadId === uncertainDispatch.threadId
                 && typeof reconciled.turnId === 'string' && reconciled.turnId) {
                 const { entry } = await commit(() => draftStore.recordDispatchIdentity({ sourceSeal, assetId: unit.assetId,
@@ -75,7 +110,7 @@ export async function runProductionNoteDraftWorkers({
                 }
               }
               if (reconciled?.status !== 'terminal_reconciled'
-                || !['failed', 'interrupted', 'completed_invalid'].includes(reconciled.turnStatus)
+                || !['failed', 'interrupted', 'completed_invalid', 'rejected'].includes(reconciled.turnStatus)
                 || reconciled.threadId !== uncertainDispatch.threadId
                 || reconciled.turnId !== uncertainDispatch.turnId) {
                 throw productionNoteOutcomeUnknown(uncertainDispatch);
@@ -88,6 +123,7 @@ export async function runProductionNoteDraftWorkers({
                 turnId: uncertainDispatch.turnId,
                 turnStatus: reconciled.turnStatus, chargeFailure: true
               }));
+              }
             }
             await commit(() => draftStore.recordAttempt({ sourceSeal, assetId: unit.assetId }));
             if (Object.hasOwn(initialNotesByAssetId, unit.assetId)) {

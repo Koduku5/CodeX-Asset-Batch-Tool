@@ -27,6 +27,9 @@ export const validateMatch = (response, schema, members, input) => {
   const categoryReview = new Set();
   const historicalAnchors = new Map(), reusedVisuals = new Set();
   for (const op of response.operations) {
+    // A version without a visual reference is an unused transport placeholder,
+    // not an identity decision or a historical binding. Normalize it locally.
+    if (op.decision !== 'reuse' && op.visualId === '') op.visualVersion = 0;
     if (!candidates.has(op.identityCandidateId) || !op.candidateIds.includes(op.referenceCandidateId)) fail('MERGE_OPERATIONS_INVALID', '实体代表候选不属于本次比较');
     for (const id of op.candidateIds) {
       if (!candidates.has(id) || consumed.has(id)) fail('MERGE_CANDIDATE_DUPLICATED', '每个已知候选必须且只能分配一次');

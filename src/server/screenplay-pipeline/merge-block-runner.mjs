@@ -89,6 +89,7 @@ export const createMergeBlockRunner = ({
     },
     authorizeNewWork = async (operation) => operation(),
     recordInvocationIdentity = async () => {},
+    settleInvocationIdentity = async () => {},
     acquireMergeClaim = acquireProjectMergeClaim,
     onCommitted = null
   }) => {
@@ -329,6 +330,7 @@ export const createMergeBlockRunner = ({
               projectId,
               operationId,
               recordInvocationIdentity,
+              settleInvocationIdentity,
               assertCanStart: () => authorizeNewWork(async () => {}),
               commit,
               threadMode: execution.attempt === 1 ? 'initial' : 'new_thread'

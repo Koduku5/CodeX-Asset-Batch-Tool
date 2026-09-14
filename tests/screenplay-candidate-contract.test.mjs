@@ -95,7 +95,7 @@ test('episode candidate keeps locatable occurrence facts while allowing an empty
     operationId: 'extract-candidate-context'
   });
 
-  assert.equal(episodeInputs.length, 3);
+  assert.equal(episodeInputs.length, 4);
   assert.ok(episodeInputs.every((episode) => (
     JSON.stringify(episode) === JSON.stringify(episodeInputs[0])
   )));

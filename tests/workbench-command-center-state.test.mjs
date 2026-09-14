@@ -39,7 +39,7 @@ test('screenplay admission-open state stays idle between independently clickable
     running: false,
     busy: false,
     canCancel: true,
-    canPause: false,
+    canPause: true,
     canStart: true,
     intent: 'resume'
   });
@@ -90,6 +90,24 @@ test('a committed Excel artifact exposes one recovery action without reopening o
   assert.equal(recovering.busy, true);
   assert.equal(recovering.canStart, false);
   assert.equal(recovering.intent, 'recover');
+});
+
+test('a settled cancelled screenplay run exposes a fresh-start action', () => {
+  assert.deepEqual(deriveScreenplayTaskControl({
+    run: { lifecycle: 'cancelled', cancellationPending: false, activeCalls: [] },
+    deliveryFinished: false
+  }), {
+    running: false,
+    busy: false,
+    canCancel: false,
+    canPause: false,
+    canStart: true,
+    intent: 'restart'
+  });
+  assert.equal(deriveScreenplayTaskControl({
+    run: { lifecycle: 'cancelled', cancellationPending: true, activeCalls: [] },
+    deliveryFinished: false
+  }).canStart, false);
 });
 
 test('1.3.0 exposes disabled experiments and only the queue builder as a generic downstream action', () => {
@@ -433,8 +451,8 @@ test('screenplay pipeline controller keeps the six cards intact and opens review
   assert.match(source, /onProgressChange/u);
   assert.match(source, /等待人工审核/u);
   assert.match(source, /fixed top-4 left-1\/2/u);
-  assert.match(source, /<Dialog open=\{reviewDialogOpen\}/u);
-  assert.match(source, /人工审核归并结果/u);
+  assert.match(source, /<Dialog open=\{reviewDialogOpen \|\| stageOpen\}/u);
+  assert.match(source, /审核阶段资产与来源/u);
   assert.doesNotMatch(source, /人工审核正式资产|正式资产需要人工审核|正式资产待确认/u);
   assert.match(source, /cancelScreenplayPipeline/u);
   assert.doesNotMatch(source, /pause-for-cancel/u);

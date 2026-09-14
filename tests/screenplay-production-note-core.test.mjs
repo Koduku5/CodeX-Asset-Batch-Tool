@@ -17,6 +17,8 @@ const formalDocument = () => ({
     category: 'characters',
     assetName: '林舟',
     scriptSetting: '',
+    identityFacts: [{ statement: '曾为教师，后成为店长', qualification: '不同阶段', evidence: [] }],
+    relationships: [{ targetName: '小明', relation: '老师', qualification: '自称', evidence: [] }],
     appearanceCount: 2,
     sourceOrder: 1
   }, {

@@ -212,7 +212,7 @@ const normalizeThreadMetadata = (metadata) => {
 
 const normalizeThreadStartParams = (params = {}) => {
   const value = exactKeys(cloneRecord(params, 'thread start parameters'), new Set([
-    'cwd', 'developerInstructions', 'model', 'approvalPolicy', 'sandbox', 'config'
+    'cwd', 'baseInstructions', 'developerInstructions', 'model', 'approvalPolicy', 'sandbox', 'config'
   ]), 'thread start parameters');
   const normalized = {};
   if (value.model !== undefined) normalized.model = boundedString(value.model, 'model', 256);
@@ -228,14 +228,14 @@ const normalizeThreadStartParams = (params = {}) => {
   if (value.cwd !== undefined) {
     normalized.cwd = boundedString(value.cwd, 'cwd', MAX_CWD_LENGTH);
   }
-  if (value.developerInstructions !== undefined) {
-    const instructions = value.developerInstructions;
+  for (const field of ['baseInstructions', 'developerInstructions']) if (value[field] !== undefined) {
+    const instructions = value[field];
     if (typeof instructions !== 'string' || !instructions.trim()
       || instructions.length > MAX_DEVELOPER_INSTRUCTIONS_LENGTH
       || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(instructions)) {
-      throw new TypeError('developerInstructions must be bounded, non-empty, and text-safe');
+      throw new TypeError(`${field} must be bounded, non-empty, and text-safe`);
     }
-    normalized.developerInstructions = instructions;
+    normalized[field] = instructions;
   }
   return normalized;
 };

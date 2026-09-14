@@ -1,10 +1,23 @@
 import { emptyImportance } from '../../engine/scripts/lib/asset-importance.mjs';
+import { isDistinctiveAlias } from '../../engine/scripts/lib/person-fact-display.mjs';
 import { narrativeBinding } from './screenplay-pipeline/narrative-project.mjs';
 
 const unique = (values) => [...new Map(values.map((value) => [
   `${value.episodeIndex}:${value.sceneIndex}:${value.sourceSpan.startByte}:${value.sourceSpan.endByte}`, value
 ])).values()].sort((left, right) => left.episodeIndex - right.episodeIndex
   || left.sourceSpan.startByte - right.sourceSpan.startByte);
+
+// Keep only the current source encoding. Every quote still checks its current
+// text, fingerprint and scene bounds; changing the source replaces the bytes.
+let encodedSourceText = null;
+let encodedSourceBytes = null;
+const sourceBytes = (text) => {
+  if (text !== encodedSourceText) {
+    encodedSourceBytes = Buffer.from(text, 'utf8');
+    encodedSourceText = text;
+  }
+  return encodedSourceBytes;
+};
 
 // Narrative catalogs validate their envelope on read. Recheck each quote
 // against the current normalized source before presenting it as evidence.
@@ -15,7 +28,7 @@ export function workbenchQuote(document, quote, episodeIndex = quote.episodeInde
   if (!scene || !span || !Number.isSafeInteger(span.startByte) || !Number.isSafeInteger(span.endByte)
     || span.startByte < scene.sourceSpan.startByte || span.endByte > scene.sourceSpan.endByte
     || span.startByte >= span.endByte || quote.sourceFingerprint && quote.sourceFingerprint !== document.sourceFingerprint
-    || Buffer.from(document.normalizedText).subarray(span.startByte, span.endByte).toString('utf8') !== quote.text) return null;
+    || sourceBytes(document.normalizedText).subarray(span.startByte, span.endByte).toString('utf8') !== quote.text) return null;
   return { episodeIndex, sceneIndex: scene.sceneIndex, text: quote.text, sourceSpan: { ...span },
     sourceFingerprint: document.sourceFingerprint,
     location: `第 ${episodeIndex} 集 · ${scene.originalLabel?.trim() || `本集第 ${episode.scenes.indexOf(scene) + 1} 场`}` };
@@ -28,7 +41,7 @@ export function workbenchIdentityEvidence(candidate, document) {
     workbenchQuote(document, quote, candidate.episodeIndex)).filter(Boolean));
   const aliases = (candidate.entity?.aliases ?? []).map((alias) => ({
     name: alias.name, evidence: checked(alias.evidence)
-  })).filter((alias) => alias.name && alias.evidence.length);
+  })).filter((alias) => isDistinctiveAlias(alias.name) && alias.evidence.length);
   const identityEvidence = unique([...checked(candidate.entity?.evidence), ...aliases.flatMap((alias) => alias.evidence)]);
   return {
     observedName: candidate.entity?.name ?? candidate.proposedName,

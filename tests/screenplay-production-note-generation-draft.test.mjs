@@ -44,8 +44,9 @@ test('editable generation injects reused notes, persists new notes, and reopens 
     calls++;
     assert.equal(invocation.input.assetId, 'draft-new');
     assert.equal(invocation.input.content, '当代校园。');
-    assert.deepEqual(invocation.input.identityFacts, f.approved.assets[1].identityFacts);
-    assert.deepEqual(invocation.input.relationships, f.approved.assets[1].relationships);
+    assert.equal(Object.hasOwn(invocation.input, 'identityFacts'), false);
+    assert.equal(Object.hasOwn(invocation.input, 'relationships'), false);
+    assert.equal(invocation.input.scriptSetting, '白色礼服');
     await invocation.recordInvocationIdentity({ threadId: 'thread-new', turnId: 'turn-new' });
     return { output: { productionNotes: '白色礼服的完整制作说明' }, toolCalls: [] };
   });

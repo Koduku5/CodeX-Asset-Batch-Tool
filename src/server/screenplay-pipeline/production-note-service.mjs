@@ -104,8 +104,6 @@ export const generateProductionNoteForAsset = async ({
     category: asset.category,
     assetName: asset.assetName,
     scriptSetting: asset.scriptSetting,
-    ...(asset.identityFacts ? { identityFacts: structuredClone(asset.identityFacts) } : {}),
-    ...(asset.relationships ? { relationships: structuredClone(asset.relationships) } : {}),
     genre: genre.trim(),
     content: content.replace(/\r\n?/gu, '\n').trim()
   });

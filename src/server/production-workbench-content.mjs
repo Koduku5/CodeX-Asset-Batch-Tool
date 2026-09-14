@@ -68,7 +68,7 @@ export async function readProductionContentView(project, data) {
   const missing = worldState !== 'ready' || Object.values(assetsByKey).some((item) => ['missing', 'failed'].includes(item.state));
   production.blockedReason = running ? '正在生成制作内容。' : data.sourceKind === 'external'
     ? '已导入的资产表直接核对和编辑，不重新生成其制作内容。'
-    : !data.review.sourceRevision ? '请先完成剧本分析与人工核对。' : unresolved ? '请先处理剩余的身份与造型疑点。'
+    : !data.analysisReady || !data.review.sourceRevision ? '请先完成全部逐集提交、主角识别与人工核对。' : unresolved ? '请先处理剩余的身份与造型疑点。'
       : !assets.length ? '当前没有需要制作的资产。' : !missing && !needsRecovery ? '制作内容已齐全，可继续核对和修改。' : null;
   production.canGenerate = !production.blockedReason;
   production.canRetry = production.canGenerate && Boolean(job && error);

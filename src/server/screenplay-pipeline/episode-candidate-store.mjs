@@ -1,3 +1,5 @@
+import { buildEpisodeAssetDirectory, validateEpisodeDirectoryReceipt } from './episode-asset-directory.mjs';
+import { readDirectorySeriesSnapshot } from './directory-series-context.mjs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -27,8 +29,18 @@ const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.
 const validSpan = (value) => exactKeys(value, ['endByte', 'startByte'])
   && Number.isSafeInteger(value.startByte) && Number.isSafeInteger(value.endByte)
   && value.startByte >= 0 && value.endByte > value.startByte;
-const sourceSlice = (text, span) => new TextDecoder('utf-8', { fatal: true })
-  .decode(Buffer.from(text, 'utf8').subarray(span.startByte, span.endByte));
+// Keep one source encoding, not validation results. Every quote still checks
+// its current text and exact UTF-8 span; changing projects replaces the buffer.
+let encodedSourceText = null;
+let encodedSourceBytes = null;
+const sourceSlice = (text, span) => {
+  if (text !== encodedSourceText) {
+    encodedSourceBytes = Buffer.from(text, 'utf8');
+    encodedSourceText = text;
+  }
+  return new TextDecoder('utf-8', { fatal: true })
+    .decode(encodedSourceBytes.subarray(span.startByte, span.endByte));
+};
 
 const occurrenceFactMatchesDocument = (value, episode, normalizedText) => {
   if (!exactKeys(value, ['sceneIndex', 'sourceSpan', 'text'])
@@ -48,11 +60,20 @@ const occurrenceFactMatchesDocument = (value, episode, normalizedText) => {
 const validCandidate = (value, result, document, episode, expectedSourceOrder) => {
   if (!exactKeys(value, [
     'candidateId', 'category', 'episodeIndex', 'occurrenceFacts', 'proposedName', 'scriptSetting',
-    'sourceFingerprint', 'sourceOrder', ...(value?.entity ? ['entity'] : []),
+    'sourceFingerprint', 'sourceOrder', 'association', ...(value?.entity ? ['entity'] : []),
+    ...(value?.visualScope ? ['visualScope'] : []),
     ...(Object.hasOwn(value ?? {}, 'visualDescription') ? ['visualDescription', 'scriptSettingEvidence'] : []),
     ...(Object.hasOwn(value ?? {}, 'keyEvidence') ? ['keyEvidence'] : [])
   ])
     || value.episodeIndex !== result.episodeIndex
+    || value.visualScope && (Array.isArray(value.visualScope) && (!value.visualScope.length || value.visualScope.length > 100)
+      || (Array.isArray(value.visualScope) ? value.visualScope : [value.visualScope]).some(scope => !exactKeys(scope, ['basis', 'appliesTo', 'temporaryStates'])
+      || !['observation', 'explicit_change', 'late_description', 'recollection', 'uncertain'].includes(scope.basis)
+      || !Array.isArray(scope.appliesTo) || !scope.appliesTo.length
+      || !scope.appliesTo.every(fact => occurrenceFactMatchesDocument(fact, episode, document.normalizedText))
+      || !Array.isArray(scope.temporaryStates) || !scope.temporaryStates.every(state =>
+        exactKeys(state, ['state', 'evidence']) && typeof state.state === 'string' && state.state.trim()
+        && Array.isArray(state.evidence) && state.evidence.length && state.evidence.every(fact => occurrenceFactMatchesDocument(fact, episode, document.normalizedText)))))
     || !EPISODE_CANDIDATE_CATEGORIES.includes(value.category)
     || value.sourceFingerprint !== document.sourceFingerprint
     || value.sourceOrder !== expectedSourceOrder
@@ -75,12 +96,16 @@ const validCandidate = (value, result, document, episode, expectedSourceOrder) =
       fact, episode, document.normalizedText
     ))) return false;
   if (value.entity && (!exactKeys(value.entity, ['localId', 'name', 'aliases', 'evidence',
+    ...(Object.hasOwn(value.entity, 'revision') ? ['revision'] : []),
     ...(Object.hasOwn(value.entity, 'identityFacts') ? ['identityFacts', 'relationships'] : []),
     ...(Object.hasOwn(value.entity, 'subjectKind') ? ['subjectKind'] : [])])
     || (Object.hasOwn(value.entity, 'subjectKind') && (value.category !== 'extras'
       || !['individual', 'group', 'unknown'].includes(value.entity.subjectKind)))
     || !new RegExp(`^ENTITY-EP${episode.episodeIndex}-${value.category}-[1-9][0-9]*$`, 'u').test(value.entity.localId)
     || typeof value.entity.name !== 'string' || !value.entity.name.trim()
+    || value.entity.revision && (!exactKeys(value.entity.revision, ['canonicalName', 'mergeEntityIds', 'moveCandidateIds', 'evidence'])
+      || !Array.isArray(value.entity.revision.evidence) || !value.entity.revision.evidence.length
+      || !value.entity.revision.evidence.every(fact => occurrenceFactMatchesDocument(fact, episode, document.normalizedText)))
     || !validStoredPersonFacts(value.entity, fact => occurrenceFactMatchesDocument(fact, episode, document.normalizedText),
       new Set(result.candidates.filter(candidate => ['characters', 'extras'].includes(candidate.category)).map(candidate => candidate.entity?.localId)))
     || !Array.isArray(value.entity.evidence)
@@ -104,7 +129,7 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     category,
     sourceFingerprint: document.sourceFingerprint
   };
-  const version = Number(/\/v(12|11|10|[4-9])$/u.exec(value?.schemaId ?? '')?.[1] ?? 5);
+  const version = Number(/\/v(16|15|14|13|12|11|10|[4-9])$/u.exec(value?.schemaId ?? '')?.[1] ?? 5);
   const outputSchema = episodeCandidateOutputSchema({ ...schemaArguments, version });
   if (version >= 8 && (category === 'narrative'
     ? candidateCount !== 0 || !Array.isArray(value.narrativeEvents)
@@ -115,11 +140,15 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     .some(candidate => !Object.hasOwn(candidate.entity ?? {}, 'identityFacts'))) return false;
   return exactKeys(value, [
     'candidateCount', 'category', 'inputFingerprint', 'operationId', 'schemaId', 'schemaSha256',
-    'sourceFingerprint', 'status', ...(value?.narrativeEvents ? ['narrativeEvents'] : []),
+    'sourceFingerprint', 'status', 'directoryRevision', 'contentHash', ...(value?.narrativeEvents ? ['narrativeEvents'] : []),
     ...(Object.hasOwn(value ?? {}, 'promptSha256') ? ['promptSha256'] : [])
   ])
     && (!Object.hasOwn(value, 'promptSha256') || /^[a-f0-9]{64}$/u.test(value.promptSha256))
     && value.category === category
+    && value.contentHash === jsonSha256({ candidates: result.candidates.filter(candidate => category === 'people'
+      ? ['characters', 'extras'].includes(candidate.category) : category === 'scene_props'
+      ? ['scenes', 'props'].includes(candidate.category) : candidate.category === category),
+      ...(category === 'narrative' ? { narrativeEvents: value.narrativeEvents } : {}) })
     && value.status === 'succeeded'
     && value.operationId === result.operationId
     && value.sourceFingerprint === document.sourceFingerprint
@@ -153,7 +182,11 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
 
 const validateResult = (value, document, expectedEpisodeIndex) => {
   const episode = document?.episodes?.find(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex);
-  const version = value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v12')) ? 12
+  const version = value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v16')) ? 16
+    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v15')) ? 15
+    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v14')) ? 14
+    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v13')) ? 13
+    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v12')) ? 12
     : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v11')) ? 11
     : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v10')) ? 10
     : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v9')) ? 9
@@ -162,7 +195,7 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
   if (!episode
     || !exactKeys(value, [
       'candidates', 'checkpoints', 'episode', 'episodeIndex', 'operationId', 'sourceFingerprint',
-      'status'
+      'status', 'parentReview', 'directory', 'previousRevision', 'directedResults'
     ])
     || value.status !== 'succeeded'
     || value.episodeIndex !== expectedEpisodeIndex
@@ -200,6 +233,7 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
   ))) {
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选 checkpoint 无效');
   }
+  validateEpisodeDirectoryReceipt(value);
   return structuredClone(value);
 };
 
@@ -207,7 +241,7 @@ export const episodeCandidateCategoryIsValid = ({
   checkpoint, candidates, document, episodeIndex, operationId, category
 }) => {
   const episode = document?.episodes?.find((item) => item.episodeIndex === episodeIndex);
-  const version = Number(/\/v(12|11|10|[4-9])$/u.exec(checkpoint?.schemaId ?? '')?.[1] ?? 5);
+  const version = Number(/\/v(16|15|14|13|12|11|10|[4-9])$/u.exec(checkpoint?.schemaId ?? '')?.[1] ?? 5);
   if (!episode || !episodeExtractionTasks(version).includes(category)
     || (category === 'narrative' && candidates?.length !== 0)
     || !Array.isArray(candidates)) return false;
@@ -262,10 +296,46 @@ export const readEpisodeCandidateResults = async (projectRoot, document) => {
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选目录含重复剧集结果');
   }
   const results = [];
+  const seriesSnapshot = await readDirectorySeriesSnapshot(projectRoot, document.sourceFingerprint);
   for (const episodeIndex of indexes) {
-    results.push(await readEpisodeCandidateResult(projectRoot, episodeIndex, document));
+    const result = await readEpisodeCandidateResult(projectRoot, episodeIndex, document);
+    if (document.episodes[results.length]?.episodeIndex !== episodeIndex
+      || jsonSha256(buildEpisodeAssetDirectory(result, results.at(-1)?.directory ?? null, seriesSnapshot,
+        { namingVersion: result.directory.version })) !== jsonSha256(result.directory)) {
+      fail('EPISODE_CANDIDATE_STATE_INVALID', '已提交目录链与逐集事实不一致');
+    }
+    results.push(result);
   }
   return results;
+};
+
+// Polling needs progress and the latest directory, not every cumulative
+// immutable directory that preceded it. Scheduler admission still calls the
+// full reader above and verifies the complete chain before dispatching work.
+export const readEpisodeCandidateStatus = async (projectRoot, document) => {
+  const root = screenplayPipelinePaths(projectRoot).coreferenceCandidates;
+  let names;
+  try {
+    names = await readdir(root);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { extractions: [], directory: null };
+    fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选目录无法读取', error);
+  }
+  const indexes = names.map((name) => /^第([0-9]{4,})集\.json$/u.exec(name))
+    .filter(Boolean).map((match) => Number(match[1])).sort((left, right) => left - right);
+  if (new Set(indexes).size !== indexes.length
+    || indexes.some((episodeIndex, offset) => document.episodes[offset]?.episodeIndex !== episodeIndex)) {
+    fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选目录集数不连续');
+  }
+  const latest = indexes.length
+    ? await readEpisodeCandidateResult(projectRoot, indexes.at(-1), document)
+    : null;
+  return {
+    extractions: indexes.map(episodeIndex => ({
+      episodeIndex, status: 'succeeded', sourceFingerprint: document.sourceFingerprint
+    })),
+    directory: latest?.directory ?? null
+  };
 };
 
 export const writeEpisodeCandidateResult = async (projectRoot, result, document) => {
@@ -278,6 +348,6 @@ export const writeEpisodeCandidateResult = async (projectRoot, result, document)
     if (error?.code !== 'EEXIST') throw error;
   }
   const existing = await readEpisodeCandidateResult(projectRoot, result.episodeIndex, document);
-  if (existing?.operationId === result.operationId) return existing;
+  if (existing?.operationId === result.operationId && jsonSha256(existing) === jsonSha256(validated)) return existing;
   fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集已有不同 operation 的候选结果');
 };

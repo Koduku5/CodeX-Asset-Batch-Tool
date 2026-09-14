@@ -237,6 +237,7 @@ test('screenplay pipeline routes expose only the new Supervisor commands', async
       async runScheduler(input) { calls.push(['schedule', input]); return { operationId: input.operationId }; },
       async pause(input) { calls.push(['pause', input]); return { run: { state: 'paused' } }; },
       async continue(input) { calls.push(['continue', input]); return { run: { state: 'running' } }; },
+      async restart(input) { calls.push(['restart', input]); return { run: { state: 'running' } }; },
       async cancel(input) { calls.push(['cancel', input]); return { run: { state: 'cancelled' } }; },
       async recover(input) { calls.push(['recover', input]); return { status: { projectId: input.projectId } }; },
       async startReview(input) { calls.push(['review', input]); return { draft: { assets: [] }, unresolvedCases: [] }; },
@@ -257,6 +258,7 @@ test('screenplay pipeline routes expose only the new Supervisor commands', async
     [{ method: 'POST', body: { operationId: 'schedule-1' } }, '/api/projects/project-a/screenplay-pipeline/schedule'],
     [{ method: 'POST', body: { operationId: 'pause-1' } }, '/api/projects/project-a/screenplay-pipeline/pause'],
     [{ method: 'POST', body: { operationId: 'continue-1' } }, '/api/projects/project-a/screenplay-pipeline/continue'],
+    [{ method: 'POST', body: { operationId: 'restart-1' } }, '/api/projects/project-a/screenplay-pipeline/restart'],
     [{ method: 'DELETE', body: { operationId: 'cancel-1' } }, '/api/projects/project-a/screenplay-pipeline'],
     [{ method: 'POST' }, '/api/projects/project-a/screenplay-pipeline/recover'],
     [{ method: 'POST' }, '/api/projects/project-a/screenplay-pipeline/review'],
@@ -276,7 +278,7 @@ test('screenplay pipeline routes expose only the new Supervisor commands', async
     assert.equal(response.body.ok, true);
   }
   assert.deepEqual(calls.filter(([kind]) => !['ready', 'resolve'].includes(kind)).map(([kind]) => kind), [
-    'status', 'start', 'schedule', 'pause', 'continue', 'cancel', 'recover', 'review',
+    'status', 'start', 'schedule', 'pause', 'continue', 'restart', 'cancel', 'recover', 'review',
     'review-command', 'review-undo', 'review-seal', 'world', 'production-notes', 'excel', 'finish'
   ]);
   assert.deepEqual(calls.find(([kind]) => kind === 'schedule'), [

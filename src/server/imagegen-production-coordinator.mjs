@@ -16,7 +16,10 @@ import {
 import { readTrustedImagegenTerminalOutcome } from './imagegen-app-server-attempt.mjs';
 import { hasTerminalImagegenRecoveryReceipt } from './imagegen-app-server-thread-read-recovery.mjs';
 import { openImagegenGlobalScheduler } from './imagegen-global-scheduler.mjs';
-import { PROJECT_ADMISSION_SET } from './imagegen-global-scheduler-contract.mjs';
+import {
+  PROJECT_ADMISSION_SET,
+  normalizeTurnWithoutImageEvidence
+} from './imagegen-global-scheduler-contract.mjs';
 import { createImagegenInvocationReceiptStore } from './imagegen-invocation-receipt-store.mjs';
 import { QUARANTINE_REASON_CODES, createQuarantinedResult, quarantinedResultSha256, quarantineReasonRequiresProjectBlock } from './builtin-generation/quarantined-result-contract.mjs';
 import {
@@ -105,6 +108,7 @@ export const createImagegenProductionCoordinator = ({
   createClaimId = randomUUID,
   createNonce = randomUUID,
   readTrustedTerminalOutcome = readTrustedImagegenTerminalOutcome,
+  readForeignTerminalThread = null,
   projectIntegrityGate = null,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   executionRenewIntervalMs = DEFAULT_EXECUTION_RENEW_INTERVAL_MS,
@@ -440,7 +444,9 @@ export const createImagegenProductionCoordinator = ({
 
   const checkForeignAccounts = createForeignAccountAdmissionGuard({
     applicationStateRoot: stateRoot, workspace, createReceipt,
-    resolveGeneratedImagesRoot, openScheduler, now: () => readNow().getTime()
+    resolveGeneratedImagesRoot, openScheduler,
+    readTerminalThread: readForeignTerminalThread,
+    now: () => readNow().getTime()
   });
   const schedulerFor = async (accountContext, client = null) => {
     const account = normalizeAccountContext(accountContext);
@@ -1299,7 +1305,7 @@ export const createImagegenProductionCoordinator = ({
       setProjectClaimingState({ projectId, state });
     }
     try {
-      return await manager.withAccountScopedClientAdmission(async (_client, rawAccountContext) => {
+      return await manager.withAccountScopedClientAdmission(async (client, rawAccountContext) => {
         const accountContext = normalizeAccountContext(rawAccountContext);
         if ((expectedAccountIdentityHash !== null
           && accountContext.accountIdentityHash !== expectedAccountIdentityHash)
@@ -1310,7 +1316,7 @@ export const createImagegenProductionCoordinator = ({
             '项目 admission 请求与当前账号或 App Server runtime 不一致'
           );
         }
-        const scheduler = await schedulerFor(accountContext);
+        const scheduler = await schedulerFor(accountContext, client);
         const result = await scheduler.setProjectAdmission({
           operationId,
           projectId,
@@ -1533,7 +1539,7 @@ export const createImagegenProductionCoordinator = ({
         '隔离结果只能通过 exact quarantine publication authority 复检落库'
       );
     }
-    return manager.withAccountScopedClientAdmission(async (_client, rawAccountContext) => {
+    return manager.withAccountScopedClientAdmission(async (client, rawAccountContext) => {
       const accountContext = normalizeAccountContext(rawAccountContext);
       const terminalReplay = record.releasedPublication?.outcome === 'provider_success'
         && record.releasedPublication.publicationAcknowledgedAt === null
@@ -1552,7 +1558,7 @@ export const createImagegenProductionCoordinator = ({
         error.protectedRecovery = true;
         throw error;
       }
-      const scheduler = await schedulerFor(accountContext);
+      const scheduler = await schedulerFor(accountContext, client);
       let settlement = null;
       let permit = null;
       const result = await withProjectIntegrityClear(record, accountContext, operation, {
@@ -1624,7 +1630,7 @@ export const createImagegenProductionCoordinator = ({
     }
     await assertVerifiedQuarantineDisposition(record, quarantinedResult);
     const quarantineAuthoritySha256 = quarantinedResultSha256(quarantinedResult);
-    return manager.withAccountScopedClientAdmission(async (_client, rawAccountContext) => {
+    return manager.withAccountScopedClientAdmission(async (client, rawAccountContext) => {
       const accountContext = normalizeAccountContext(rawAccountContext);
       if (accountContext.accountIdentityHash !== fullFence.accountIdentityHash) {
         throw new ImagegenProductionCoordinatorError(
@@ -1632,7 +1638,7 @@ export const createImagegenProductionCoordinator = ({
           '隔离复检不属于当前 Codex 账号'
         );
       }
-      const scheduler = await schedulerFor(accountContext);
+      const scheduler = await schedulerFor(accountContext, client);
       if (typeof scheduler.prepareQuarantinedPublicationPermit !== 'function'
         || typeof scheduler.commitQuarantinedPublicationPermit !== 'function') {
         throw new ImagegenProductionCoordinatorError(
@@ -1828,7 +1834,7 @@ export const createImagegenProductionCoordinator = ({
       result: Object.freeze({ done: true, recoveryState: 'completed' })
     });
     const acknowledgement = await manager.withAccountScopedClientAdmission(
-      async (_client, rawAccountContext) => {
+      async (client, rawAccountContext) => {
         const accountContext = normalizeAccountContext(rawAccountContext);
         if (accountContext.accountIdentityHash !== fullFence.accountIdentityHash) {
           throw new ImagegenProductionCoordinatorError(
@@ -1836,7 +1842,7 @@ export const createImagegenProductionCoordinator = ({
             '业务完成确认不属于当前 Codex 账号'
           );
         }
-        const scheduler = await schedulerFor(accountContext);
+        const scheduler = await schedulerFor(accountContext, client);
         if (typeof scheduler.acknowledgePublicationPermit !== 'function') {
           throw new ImagegenProductionCoordinatorError(
             'IMAGEGEN_SCHEDULER_PUBLICATION_AUTHORITY_REQUIRED',
@@ -1888,7 +1894,7 @@ export const createImagegenProductionCoordinator = ({
       result: Object.freeze({ done: true, recoveryState: 'retired' })
     });
     const retirement = await manager.withAccountScopedClientAdmission(
-      async (_client, rawAccountContext) => {
+      async (client, rawAccountContext) => {
         const accountContext = normalizeAccountContext(rawAccountContext);
         if (accountContext.accountIdentityHash !== fullFence.accountIdentityHash) {
           throw new ImagegenProductionCoordinatorError(
@@ -1896,7 +1902,7 @@ export const createImagegenProductionCoordinator = ({
             '放弃隔离结果不属于当前 Codex 账号'
           );
         }
-        const scheduler = await schedulerFor(accountContext);
+        const scheduler = await schedulerFor(accountContext, client);
         if (typeof scheduler.retireQuarantinedPublicationAuthority !== 'function') {
           throw new ImagegenProductionCoordinatorError(
             'IMAGEGEN_QUARANTINE_PUBLICATION_AUTHORITY_REQUIRED',
@@ -2047,12 +2053,16 @@ export const createImagegenProductionCoordinator = ({
   const releaseRecoveryClaim = async ({
     fullFence: rawFence,
     state,
-    quarantinedResult: rawQuarantinedResult = null
+    quarantinedResult: rawQuarantinedResult = null,
+    turnWithoutImageEvidence: rawTurnWithoutImageEvidence = null
   } = {}) => {
     const fullFence = normalizeRecoveryFenceV1(rawFence);
     const identityKey = claimKey(fullFence);
     const record = claims.get(identityKey) ?? retainedRecoveryClaims.get(identityKey) ?? null;
     const blockedState = ['integrity_blocked', 'project_integrity_blocked'].includes(state);
+    const turnWithoutImageEvidence = rawTurnWithoutImageEvidence === null
+      ? null
+      : normalizeTurnWithoutImageEvidence(rawTurnWithoutImageEvidence);
     if (blockedState && record === null) {
       throw new ImagegenProductionCoordinatorError(
         'IMAGEGEN_RECOVERY_PUBLICATION_AUTHORITY_MISSING',
@@ -2087,7 +2097,7 @@ export const createImagegenProductionCoordinator = ({
         );
       }
     }
-    const result = await manager.withAccountScopedClientAdmission(async (_client, rawAccountContext) => {
+    const result = await manager.withAccountScopedClientAdmission(async (client, rawAccountContext) => {
       const accountContext = normalizeAccountContext(rawAccountContext);
       if (accountContext.accountIdentityHash !== fullFence.accountIdentityHash) {
         throw new ImagegenProductionCoordinatorError(
@@ -2095,7 +2105,7 @@ export const createImagegenProductionCoordinator = ({
           '恢复释放请求不属于当前账号'
         );
       }
-      const scheduler = await schedulerFor(accountContext);
+      const scheduler = await schedulerFor(accountContext, client);
       const snapshot = await scheduler.inspect();
       const pending = snapshot.queues.flatMap((queue) => queue.pending)
         .find((entry) => claimKey(entry.identity) === identityKey) ?? null;
@@ -2113,6 +2123,23 @@ export const createImagegenProductionCoordinator = ({
       const releasedReservation = snapshot.releasedReservations?.find(
         (entry) => claimKey(entry.identity) === identityKey
       ) ?? null;
+      const closedWithoutImage = snapshot.turnClosedReservations?.find(
+        (entry) => claimKey(entry.identity) === identityKey
+      ) ?? null;
+      if (closedWithoutImage !== null && state === 'no_trusted_image') {
+        if (turnWithoutImageEvidence === null) {
+          throw new ImagegenProductionCoordinatorError(
+            'IMAGEGEN_TURN_WITHOUT_IMAGE_EVIDENCE_REQUIRED',
+            'turn-bound 无图释放缺少精确终态证据'
+          );
+        }
+        const closed = await scheduler.closeTurnWithoutImage({
+          reservationToken: closedWithoutImage.reservationToken,
+          turnBoundIdentity: closedWithoutImage.identity,
+          evidence: turnWithoutImageEvidence
+        });
+        return Object.freeze({ released: true, grants: closed.grants });
+      }
       const publicationReservation = reservation ?? releasedReservation;
       if (publicationReservation?.publicationPermit !== null
         && publicationReservation?.publicationPermit !== undefined) {
@@ -2155,6 +2182,20 @@ export const createImagegenProductionCoordinator = ({
           reasonCode: `RECOVERY_${String(state).toUpperCase()}`.slice(0, 128)
         });
         return Object.freeze({ released: true, grants: aborted.grants });
+      }
+      if (reservation.identity.itemId === null && state === 'no_trusted_image') {
+        if (turnWithoutImageEvidence === null) {
+          throw new ImagegenProductionCoordinatorError(
+            'IMAGEGEN_TURN_WITHOUT_IMAGE_EVIDENCE_REQUIRED',
+            'turn-bound 无图释放缺少精确终态证据'
+          );
+        }
+        const closed = await scheduler.closeTurnWithoutImage({
+          reservationToken: reservation.reservationToken,
+          turnBoundIdentity: reservation.identity,
+          evidence: turnWithoutImageEvidence
+        });
+        return Object.freeze({ released: true, grants: closed.grants });
       }
       const outcome = state === 'completed'
         ? 'provider_success'
@@ -2199,9 +2240,9 @@ export const createImagegenProductionCoordinator = ({
       retainedRecoveryClaims.delete(identityKey);
     }
     if (result.grants.length > 0) {
-      await manager.withAccountScopedClientAdmission(async (_client, rawAccountContext) => {
+      await manager.withAccountScopedClientAdmission(async (client, rawAccountContext) => {
         const accountContext = normalizeAccountContext(rawAccountContext);
-        const scheduler = await schedulerFor(accountContext);
+        const scheduler = await schedulerFor(accountContext, client);
         routeGrants(result.grants, scheduler, accountContext);
       });
     }

@@ -22,27 +22,29 @@ import {
 } from './immutable-json-store-support.mjs';
 
 const REFERENCE_KEYS = ['draftHash', 'revisionId'];
-const SOURCE_KEYS = ['partitionHash', 'revisionId'];
+const SOURCE_KEYS = ['directoryHash', 'sourceFingerprint'];
 const ASSET_KEYS = [
   'assetName', 'candidateIds', 'category', 'draftAssetId', 'scriptSetting'
 ];
 const REVISION_KEYS = [
-  'assets', 'deletedCandidateIds', 'draftHash', 'kind', 'operationHash', 'operationId',
-  'parentReference', 'resolvedConflictIds', 'revisionId', 'sourcePartition', 'version'
+  'assets', 'deletedCandidateIds', 'deletedOccurrenceKeys', 'draftHash', 'kind', 'operationHash', 'operationId',
+  'parentReference', 'resolvedConflictIds', 'revisionId', 'sourceDirectory', 'version', 'localConflicts'
 ];
 
 const revisionPayload = (value) => ({
   version: value.version,
   kind: value.kind,
   revisionId: value.revisionId,
-  sourcePartition: value.sourcePartition,
+  sourceDirectory: value.sourceDirectory,
   parentReference: value.parentReference,
   ...(Object.hasOwn(value, 'undoReference') ? { undoReference: value.undoReference } : {}),
   operationId: value.operationId,
   operationHash: value.operationHash,
   assets: value.assets,
   deletedCandidateIds: value.deletedCandidateIds,
+  deletedOccurrenceKeys: value.deletedOccurrenceKeys,
   resolvedConflictIds: value.resolvedConflictIds
+  , localConflicts: value.localConflicts
 });
 
 const validateReference = (value, code = 'IDENTITY_REVIEW_STATE_INVALID') => {
@@ -53,10 +55,10 @@ const validateReference = (value, code = 'IDENTITY_REVIEW_STATE_INVALID') => {
   return structuredClone(value);
 };
 
-const validateSourcePartition = (value) => {
+const validateSourceDirectory = (value) => {
   if (!exactKeys(value, SOURCE_KEYS)
-    || !UUID_PATTERN.test(value.revisionId ?? '') || !SHA256_PATTERN.test(value.partitionHash ?? '')) {
-    fail('IDENTITY_REVIEW_STATE_INVALID', '审核来源 partition 引用无效');
+    || !SHA256_PATTERN.test(value.sourceFingerprint ?? '') || !SHA256_PATTERN.test(value.directoryHash ?? '')) {
+    fail('IDENTITY_REVIEW_STATE_INVALID', '审核来源目录 引用无效');
   }
   return structuredClone(value);
 };
@@ -68,14 +70,20 @@ const validateAssets = (assets, deletedCandidateIds) => {
   const owned = new Set();
   const draftIds = new Set();
   for (const asset of assets) {
-    if (!exactKeys(asset, [...ASSET_KEYS, ...(asset.identity ? ['identity'] : []),
+    if (!exactKeys(asset, [...ASSET_KEYS, ...(asset.identity ? ['identity'] : []), ...(asset.occurrenceSelection ? ['occurrenceSelection'] : []),
+      ...(Object.hasOwn(asset, 'stateVisualSources') ? ['stateVisualSources'] : []),
       ...(Object.hasOwn(asset, 'comparisonCandidateIds') ? ['comparisonCandidateIds'] : []),
       ...(Object.hasOwn(asset, 'importanceStale') ? ['importanceStale'] : [])])
       || (Object.hasOwn(asset, 'comparisonCandidateIds') && (!Array.isArray(asset.comparisonCandidateIds)
         || asset.comparisonCandidateIds.some((id) => typeof id !== 'string' || !id)
         || new Set(asset.comparisonCandidateIds).size !== asset.comparisonCandidateIds.length))
       || (Object.hasOwn(asset, 'importanceStale') && typeof asset.importanceStale !== 'boolean')
+      || (Object.hasOwn(asset, 'stateVisualSources') && (!Array.isArray(asset.stateVisualSources)
+        || asset.stateVisualSources.some(source => !exactKeys(source, ['candidateId', 'stateIndex'])
+          || typeof source.candidateId !== 'string' || !source.candidateId
+          || !Number.isSafeInteger(source.stateIndex) || source.stateIndex < 0)))
       || (asset.identity && !validAssetIdentity(asset.identity))
+      || asset.occurrenceSelection && (!Array.isArray(asset.occurrenceSelection) || !asset.occurrenceSelection.length || asset.occurrenceSelection.some(key => typeof key !== 'string' || !key))
       || typeof asset.draftAssetId !== 'string' || !asset.draftAssetId
       || draftIds.has(asset.draftAssetId)
       || typeof asset.assetName !== 'string' || !asset.assetName.trim()
@@ -86,7 +94,7 @@ const validateAssets = (assets, deletedCandidateIds) => {
     }
     draftIds.add(asset.draftAssetId);
     for (const candidateId of asset.candidateIds) {
-      if (typeof candidateId !== 'string' || !candidateId || owned.has(candidateId)) {
+      if (typeof candidateId !== 'string' || !candidateId || (!asset.occurrenceSelection && owned.has(candidateId))) {
         fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft 来源候选归属无效');
       }
       owned.add(candidateId);
@@ -120,11 +128,17 @@ const validateRevision = (value, expectedReference = null) => {
     || (value.parentReference !== null && !exactKeys(value.parentReference, REFERENCE_KEYS))) {
     fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft revision 信封无效');
   }
-  validateSourcePartition(value.sourcePartition);
+  validateSourceDirectory(value.sourceDirectory);
   if (value.parentReference !== null) validateReference(value.parentReference);
   if (Object.hasOwn(value, 'undoReference') && value.undoReference !== null) validateReference(value.undoReference);
   validateAssets(value.assets, value.deletedCandidateIds);
+  if (!Array.isArray(value.deletedOccurrenceKeys) || value.deletedOccurrenceKeys.some(key => typeof key !== 'string' || !key)
+    || new Set(value.deletedOccurrenceKeys).size !== value.deletedOccurrenceKeys.length) fail('IDENTITY_REVIEW_STATE_INVALID', '删除出场引用无效');
   validateResolvedConflicts(value.resolvedConflictIds);
+  if (!Array.isArray(value.localConflicts) || value.localConflicts.some(item => !item.caseId
+    || !Array.isArray(item.candidateIds) || !Array.isArray(item.conflictTypes) || typeof item.reviewRationale !== 'string')) {
+    fail('IDENTITY_REVIEW_STATE_INVALID', '审核局部冲突无效');
+  }
   if (value.draftHash !== jsonSha256(revisionPayload(value))) {
     fail('IDENTITY_REVIEW_STATE_INVALID', '审核 draft revision 摘要无效');
   }
@@ -265,7 +279,7 @@ export class IdentityReviewDraftStore {
 
   #assertReplay(revision, request) {
     if (revision.operationHash !== request.operationHash
-      || !sameJson(revision.sourcePartition, request.sourcePartition)
+      || !sameJson(revision.sourceDirectory, request.sourceDirectory)
       || !sameJson(revision.parentReference, request.expectedCurrentRef)) {
       fail('IDENTITY_REVIEW_OPERATION_CONFLICT', '审核 operationId 已绑定其他命令或来源 revision');
     }
@@ -309,7 +323,7 @@ export class IdentityReviewDraftStore {
         version: 1,
         kind: 'screenplay-identity-review-draft',
         revisionId: randomUUID(),
-        sourcePartition: validateSourcePartition(request.sourcePartition),
+        sourceDirectory: validateSourceDirectory(request.sourceDirectory),
         parentReference: request.expectedCurrentRef === null ? null : validateReference(request.expectedCurrentRef),
         ...(Object.hasOwn(request, 'undoReference') ? {
           undoReference: request.undoReference === null ? null : validateReference(request.undoReference)
@@ -318,7 +332,9 @@ export class IdentityReviewDraftStore {
         operationHash: request.operationHash,
         assets: structuredClone(request.assets),
         deletedCandidateIds: structuredClone(request.deletedCandidateIds),
-        resolvedConflictIds: structuredClone(request.resolvedConflictIds)
+        deletedOccurrenceKeys: structuredClone(request.deletedOccurrenceKeys ?? []),
+        resolvedConflictIds: structuredClone(request.resolvedConflictIds),
+        localConflicts: structuredClone(request.localConflicts ?? [])
       };
       const revision = { ...payload, draftHash: jsonSha256(payload) };
       validateRevision(revision);

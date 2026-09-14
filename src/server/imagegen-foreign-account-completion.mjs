@@ -12,7 +12,11 @@ const IDENTITY_FIELDS = Object.freeze([
 // This is only a read-only cross-account admission check. It grants no authority
 // to settle, retry or publish the old account's claim. Exact successful evidence
 // is cached; changed scheduler/receipt identities must be verified again.
-export const createForeignImagegenCompletionVerifier = ({ readReceipt, now = Date.now }) => {
+export const createForeignImagegenCompletionVerifier = ({
+  readReceipt,
+  readTerminalThread = null,
+  now = Date.now
+}) => {
   const verified = new Set();
   return async ({ accountIdentityHash, snapshot, withdrawals, client, accountContext }) => {
     if (withdrawals.length > 0 || snapshot.queues.some(queue => queue.pending.length > 0)) return false;
@@ -28,8 +32,22 @@ export const createForeignImagegenCompletionVerifier = ({ readReceipt, now = Dat
         const key = createHash('sha256')
           .update(JSON.stringify([accountIdentityHash, identity, receipt])).digest('hex');
         if (verified.has(key)) return true;
-        if (!client || !await hasTerminalImagegenRecoveryReceipt({
-          client, receipt, nowMs: now(), requireNoImage: true
+        const terminalClient = !client || readTerminalThread === null ? client : {
+            readThread: async (threadId, options) => {
+              try {
+                return await client.readThread(threadId, options);
+              } catch (primaryError) {
+                return readTerminalThread({
+                  threadId,
+                  includeTurns: options?.includeTurns === true,
+                  primaryError
+                });
+              }
+            }
+          };
+        if (!terminalClient || !await hasTerminalImagegenRecoveryReceipt({
+          client: terminalClient,
+          receipt, nowMs: now(), requireNoImage: true
         })) return false;
         verified.add(key);
         if (verified.size > 256) verified.delete(verified.values().next().value);
@@ -44,8 +62,8 @@ export const createForeignImagegenCompletionVerifier = ({ readReceipt, now = Dat
 };
 
 export const createForeignAccountAdmissionGuard = ({ applicationStateRoot, workspace,
-  createReceipt, resolveGeneratedImagesRoot, openScheduler, now }) => {
-  const verifyCompletion = createForeignImagegenCompletionVerifier({ now,
+  createReceipt, resolveGeneratedImagesRoot, openScheduler, readTerminalThread = null, now }) => {
+  const verifyCompletion = createForeignImagegenCompletionVerifier({ now, readTerminalThread,
     readReceipt: async (identity, accountContext, client) => {
       // Resolve existing staging without creating directories or claim markers.
       const staging = workspace.stagingPathFor(identity);

@@ -117,6 +117,7 @@ export default function App() {
     destination, setDestination, generationDockOpen, setGenerationDockOpen,
     destinationButtonRefs, galleryReturnFocusRef, closePromptStudio, openDestination,
   } = useWorkbenchNavigation({ activeProjectId, closeStudio, setStudioOpen })
+  const galleryOpen = destination === "gallery" || destination === "trash"
 
   const removeDeletedProjectState = React.useCallback((projectId: string) => {
     removeProjectTask(projectId)
@@ -185,11 +186,12 @@ export default function App() {
     snapshotAvailable,
     snapshotStale,
   })
-  const productionStatus = useProductionPipelineStatus(activeProjectId, queueWorkbenchOpen)
+  const productionStatus = useProductionPipelineStatus(activeProjectId, queueWorkbenchOpen || galleryOpen)
   const displayPipelineStages = productionPipelineStages(observedPipelineStages, productionStatus.data, productionStatus)
   const visibleTask = deriveVisibleWorkbenchTask({ snapshot, activeTask })
   const assetCompletion = useWorkbenchAssetCompletion({
     adapter: galleryAdapter,
+    enabled: !galleryOpen,
     projectId: activeProjectId,
     snapshot: snapshot as JsonRecord | null,
   })
@@ -213,7 +215,6 @@ export default function App() {
   const deleteTarget = parentSelected ? multi.activeGroup!.name
     : multi.activeSeason ? `${multi.activeGroup!.name} / 第 ${multi.activeSeason.seasonNumber} 季` : activeProject?.displayName ?? ''
 
-  const galleryOpen = destination === "gallery" || destination === "trash"
   const quickImports = useWorkbenchQuickImports({
     activeProjectId, destinationButtonRefs, openDestination, setDestination, setGenerationDockOpen,
     setStudioOpen,
@@ -232,7 +233,7 @@ export default function App() {
   )
 
   return (
-    <AssetImportanceProvider projectId={activeProjectId} busy={projectBusy}>
+    <AssetImportanceProvider projectId={activeProjectId} busy={projectBusy} enabled={!galleryOpen}>
     <WorkbenchMotion reduced={reducedMotion}>
       <div className="command-root">
         {quickImports.inputElements}
@@ -337,7 +338,7 @@ export default function App() {
                   summaryProgress,
                   visualSpecsTask,
                   screenplayTaskControl: screenplayRuntime.controlsActive ? screenplayRuntime.taskControl ?? undefined : undefined,
-                  idleEntry: productionStatus.data?.assets.length ? {
+                  idleEntry: productionStatus.data?.assets.length && screenplayRuntime.progress?.source !== "screenplay-analysis" ? {
                     label: productionStatus.data.production?.lock?.state === "published" ? "配置出图" : "出图队列检查编辑",
                     activate: () => {
                       if (productionStatus.data?.production?.lock?.state === "published") setGenerationDockOpen(true)

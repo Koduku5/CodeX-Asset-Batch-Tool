@@ -8,6 +8,22 @@ import { runParallelAssetMatching } from '../src/server/screenplay-pipeline/para
 import { coverageAnswerFixture, resolutionAnswerFixture } from './fixtures/screenplay-resolution.mjs';
 import { matchingCheckpointRoot, grantMatchingRetries } from '../src/server/screenplay-pipeline/matching-retries.mjs';
 
+test('manual continuation reopens a failed final review once without erasing its failure ledger', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-final-review-retry-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = matchingCheckpointRoot(root); await mkdir(directory, { recursive: true });
+  const path = join(directory, 'a'.repeat(64) + '-retry.json');
+  const failed = { protocolVersion: 1, failures: 1, failureLimit: 6, finalReviewBlocked: true,
+    retryRequests: [], chargedRequests: ['first-request'] };
+  await writeJsonFileAtomic(path, failed);
+  await grantMatchingRetries(root, 'retry-final-once');
+  const granted = JSON.parse(await readFile(path, 'utf8'));
+  assert.equal(granted.finalReviewBlocked, false); assert.equal(granted.failures, 1);
+  await writeJsonFileAtomic(path, { ...granted, failures: 2, finalReviewBlocked: true });
+  await grantMatchingRetries(root, 'retry-final-once');
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).finalReviewBlocked, true, 'replaying the same click cannot grant another attempt');
+});
+
 const fixture = () => {
   const candidates = Array.from({ length: 6 }, (_, i) => ({ candidateId: `candidate-${i}`,
     category: 'props', episodeIndex: 1, sourceFingerprint: 'a'.repeat(64), proposedName: `物品[${i}]`,
@@ -22,7 +38,7 @@ const fixture = () => {
   return { invocation, answer };
 };
 
-test('failed packets get five retries, queued packets wait, and explicit continuation grants only five more', async t => {
+test('failed packets get initial retries, queued packets wait, and each explicit continuation grants one attempt', async t => {
   const root = await mkdtemp(join(tmpdir(), 'ka-matching-retries-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const checkpointRoot = matchingCheckpointRoot(root), f = fixture(), calls = [];
@@ -49,7 +65,7 @@ test('failed packets get five retries, queued packets wait, and explicit continu
   assert.equal(calls.length, 7, 'restart without user disposition cannot replenish the budget');
   await grantMatchingRetries(root, 'continue-one'); await grantMatchingRetries(root, 'continue-one');
   await assert.rejects(runParallelAssetMatching({ ...options, runTurn }), { code: 'MERGE_PACKET_RETRIES_EXHAUSTED' });
-  assert.equal(calls.filter(id => id === failedId).length, 11);
+  assert.equal(calls.filter(id => id === failedId).length, 7);
   assert.equal(calls.filter(id => id === succeededId).length, 1, 'successful packet remains cached');
   assert.ok(calls.every(id => id === failedId || id === succeededId));
   await grantMatchingRetries(root, 'continue-two');

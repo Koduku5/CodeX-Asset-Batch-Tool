@@ -39,6 +39,35 @@ test('extraction completion and resumed extraction stop at the workbench even wi
  assert.deepEqual(calls, ['continueScreenplayPipeline', 'scheduleScreenplayPipeline', 'workbench']);
 });
 
+test('a settled cancelled run restarts from scratch before scheduling', async () => {
+ calls.length = 0;
+ await useScreenplayPipelineActions(controller({
+  status: { run: { lifecycle: 'cancelled', cancellationPending: false }, phase: 'frozen', episodes: [] },
+  lifecycle: 'cancelled',
+  stageComplete: () => false,
+ })).runPipeline();
+ assert.deepEqual(calls, ['restartScreenplayPipeline', 'scheduleScreenplayPipeline']);
+ calls.length = 0;
+ await useScreenplayPipelineActions(controller({
+  status: { run: { lifecycle: 'cancelled', cancellationPending: false }, phase: 'frozen',
+   episodes: [{ episodeIndex: 1 }], assetDirectory: { committedEpisodes: 1 } },
+  lifecycle: 'cancelled', review: { unresolvedCases: [] }, stageComplete: () => true,
+ })).runPipeline();
+ assert.deepEqual(calls, ['restartScreenplayPipeline', 'scheduleScreenplayPipeline']);
+});
+
+test('starting an incomplete analysis does not report a blocking workbench warning', async () => {
+ calls.length = 0;
+ const notices = [];
+ await useScreenplayPipelineActions(controller({
+  notify: message => notices.push(message),
+  refreshStatus: async () => ({ episodes: [{ episodeIndex: 1 }], assetDirectory: null }),
+  stageComplete: () => false,
+ })).runPipeline();
+ assert.deepEqual(calls, ['startScreenplayPipeline', 'scheduleScreenplayPipeline']);
+ assert.deepEqual(notices, []);
+});
+
 test('review, no-ambiguity, already approved and already merged entry points cannot start delivery', async () => {
  for (const state of [{ review: { unresolvedCases: [] } }, { review: { unresolvedCases: [{}] }, cases: [{}] }, { status: committed }, { reviewApproved: true }, { stageComplete: id => ['split','analysis'].includes(id) }]) {
   for (const action of ['runPipeline', 'startOrContinue', 'continuePipeline']) {

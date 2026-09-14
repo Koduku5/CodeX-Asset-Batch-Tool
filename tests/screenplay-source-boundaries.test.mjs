@@ -59,15 +59,36 @@ test('explicit scene labels work without a separate number and mix with existing
   ]);
 });
 
-test('standalone numbers, cast and scene mentions in dialogue are not boundaries', async () => {
+test('missing scene headings use an episode evidence range without interpreting dialogue as headings', async () => {
   for (const text of [
     '第一集 起点\n1：\n人物：甲\n甲：说。',
     '第一集 起点\n甲：场景：这里是一间书房。',
-    '第一集 起点\n场景：\n人物：甲',
-    '场景：书房\n甲：说。'
+    '第一集 起点\n场景：\n人物：甲'
   ]) {
-    await assert.rejects(prepare(text), { code: 'SCREENPLAY_BOUNDARIES_UNRECOGNIZED' });
+    const document = await prepare(text);
+    assert.equal(document.episodes[0].scenes.length, 1);
+    assert.equal(document.episodes[0].scenes[0].originalLabel, '第一集 起点');
+    assert.equal(createEpisodeJsonDocument(document, document.episodes[0]).scenes[0].text, text);
   }
+  await assert.rejects(prepare('场景：书房\n甲：说。'), { code: 'SCREENPLAY_BOUNDARIES_UNRECOGNIZED' });
+});
+
+test('compressed headings and mistaken episode numbers retain original text and ordered internal indexes', async () => {
+  const text = '第38集起点\n38-1日/内 女仆咖啡厅大厅\n甲：进来。\n38-2夜/外 街道\n乙：走吧。\n第38集转折\n99-1内/日 房间\n甲：到了。';
+  const document = await prepare(text);
+  assert.deepEqual(document.episodes.map(e => e.episodeIndex), [1, 2]);
+  assert.deepEqual(document.episodes.map(e => e.scenes.length), [2, 1]);
+  assert.deepEqual(document.episodes.map(e => e.originalLabel), ['第38集起点', '第38集转折']);
+  assert.equal(document.normalizedText, text);
+});
+
+test('unlabelled introductory action remains locatable before the first explicit scene', async () => {
+  const text = '第1集\n甲穿蓝衣推门。\n1-2夜/外 街道\n乙：等你很久了。';
+  const document = await prepare(text);
+  assert.equal(document.episodes[0].scenes.length, 2);
+  const episode = createEpisodeJsonDocument(document, document.episodes[0]);
+  assert.match(episode.scenes[0].text, /甲穿蓝衣/u);
+  assert.equal(episode.scenes.map(s => s.text).join(''), text);
 });
 
 test('episode closing markers never create phantom episodes', async () => {
@@ -75,4 +96,12 @@ test('episode closing markers never create phantom episodes', async () => {
     const document = await prepare(`第一集 起点\n第1场 书房\n甲：说。\n第一集${ending}`);
     assert.equal(document.episodes.length, 1);
   }
+});
+
+test('episode and scene numbers mentioned in prose do not create structural boundaries', async () => {
+  const text = '第1集\n1-1 日 外 广场\n第1场比赛开始，陆沉走上擂台。\n第1集的录像在大屏幕上播放。\n陆沉：停下。';
+  const document = await prepare(text);
+  assert.equal(document.episodes.length, 1);
+  assert.equal(document.episodes[0].scenes.length, 1);
+  assert.equal(createEpisodeJsonDocument(document, document.episodes[0]).scenes[0].text, text.slice(text.indexOf('1-1')));
 });

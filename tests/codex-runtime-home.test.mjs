@@ -18,6 +18,7 @@ test('asset runtime seeds its own login once and never shares desktop task stora
   const actual = await initializeCodexRuntimeEnvironment({ environment, applicationStateRoot: app });
   assert.equal(actual.CODEX_HOME, join(app, 'codex'));
   assert.equal(actual.KA_DESKTOP_CODEX_HOME, actual.CODEX_HOME);
+  assert.equal(actual.KA_DESKTOP_SOURCE_CODEX_HOME, desktop);
   assert.equal(environment.CODEX_HOME, desktop);
   assert.equal(await readFile(join(actual.CODEX_HOME, 'auth.json'), 'utf8'), '{"testLogin":"initial"}');
   assert.ok(!(await readdir(actual.CODEX_HOME)).includes('state_5.sqlite'));

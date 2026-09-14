@@ -188,7 +188,14 @@ export async function selectNextImageJob({
     }
     const attempts = builtinAttempt.attempts;
     const matchingBuiltinTerminal = prior.backend === 'builtin' && prior.terminal === true;
-    if (matchingBuiltinTerminal || attempts >= MAX_IMAGE_ATTEMPTS) {
+    // An explicit recovery requeue keeps the attempt ledger for audit, but
+    // removes the failed/generating state only after the old turn has been
+    // proven not to own a usable image.  Historical attempts alone therefore
+    // cannot make that pending item permanently unclaimable.
+    const matchingBuiltinExhaustedFailure = prior.backend === 'builtin'
+      && prior.status === 'failed'
+      && attempts >= MAX_IMAGE_ATTEMPTS;
+    if (matchingBuiltinTerminal || matchingBuiltinExhaustedFailure) {
       blocked += 1;
       continue;
     }

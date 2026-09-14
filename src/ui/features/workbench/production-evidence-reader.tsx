@@ -55,12 +55,12 @@ function ReadingPane({ side, initialKind, target, includeProduction, placement, 
         </>}
         {kind === "occurrences" && <ReadingPassages items={occurrences} empty={episode ? "这一集没有已保存的出场事实。" : "尚无已保存的逐次出场事实。"} />}
         {kind === "visual" && <>
-          <p className="whitespace-pre-wrap break-words text-base leading-8">{(side.visualDescription ?? side.scriptSetting) || "剧本未提供明确的造型描述。"}</p>
+          <p className="whitespace-pre-wrap break-words text-base leading-8">{(side.visualDescription ?? side.scriptSetting) || "剧本未明示"}</p>
           <ReadingPassages items={side.scriptEvidence} empty="尚无已保存的视觉原文依据。" />
         </>}
         {kind === "setting" && <>
-          <p className="whitespace-pre-wrap break-words text-base leading-8">{side.scriptSetting || "尚无已保存的剧本设定。"}</p>
-          <ReadingPassages items={side.scriptSettingEvidence ?? []} empty="尚无已保存的设定原文依据。" />
+          <p className="whitespace-pre-wrap break-words text-base leading-8">{(side.visualDescription ?? side.scriptSetting) || "剧本未明示"}</p>
+          <ReadingPassages items={side.scriptEvidence} empty="尚无已保存的设定原文依据。" />
         </>}
         {kind === "importance" && <>
           {side.importance.reason && <section className="space-y-2"><h3 className="text-sm font-semibold">为什么重要</h3><p className="whitespace-pre-wrap break-words text-base leading-8">{side.importance.reason}</p></section>}

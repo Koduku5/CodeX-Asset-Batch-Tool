@@ -182,13 +182,14 @@ export function WorkbenchRuntimeControls({
         >
           <SelectTrigger className="w-full" aria-label="选择 Codex 思考等级"><span className="min-w-0 truncate">{selectedReasoning}</span></SelectTrigger>
           <SelectContent className="command-runtime-menu" side="top" sideOffset={8} align="start">
-            {CODEX_REASONING_OPTIONS.map((option) => <SelectItem className="command-runtime-menu-item" key={option.value} value={option.value}>{option.label}</SelectItem>)}
+            {CODEX_REASONING_OPTIONS.map((option) => <SelectItem className="command-runtime-menu-item" key={option.value} value={option.value}
+              disabled={selectedModel === "gpt-6-astra" && option.value === "minimal"}>{option.label}</SelectItem>)}
           </SelectContent>
         </Select>
         </div>
       </div>
       <div className="generation-config-field generation-speed-field">
-        <Label>处理速度</Label>
+        <Label title="逐集推进；每集最多四组分类任务，受资源上限约束">处理速度</Label>
         <ConcurrencyDial
             disabled={disabled}
             saving={saving}

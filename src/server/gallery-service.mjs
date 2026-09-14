@@ -429,7 +429,7 @@ export function createGalleryService({
     });
   return Object.freeze({
     ...galleryReads,
-    ...createGalleryStyleOperations({ withReconciledIndex, assertRootIdentityUnchanged, clock }),
+    ...createGalleryStyleOperations({ withReconciledIndex, withCachedIndex, assertRootIdentityUnchanged, clock }),
     setCurrent,
     registerReceipt,
     importExternalImage,

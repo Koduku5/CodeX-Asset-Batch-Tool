@@ -369,12 +369,16 @@ export class ProductionNoteDraftStore {
         '制作说明 identityless dispatch 无法按该终态核销');
     }
     const expected = hasExactIdentity || hasRejectedThread
-      ? validateUncertainDispatch({
+      ? [validateUncertainDispatch({
           operationId, status: 'outcome_unknown', threadId, turnId
-        })
-      : validateUncertainDispatch({
-          operationId, status: 'dispatch_armed', threadId: null, turnId: null
-        });
+        })]
+      : turnStatus === 'rejected'
+        ? ['dispatch_armed', 'outcome_unknown'].map(status => validateUncertainDispatch({
+            operationId, status, threadId: null, turnId: null
+          }))
+        : [validateUncertainDispatch({
+            operationId, status: 'dispatch_armed', threadId: null, turnId: null
+          })];
     return this.#withLock(async () => {
       const current = await readDraftFile(this.target);
       if (current === null || !sameSourceSeal(current.document.sourceSeal, seal)) {
@@ -384,7 +388,7 @@ export class ProductionNoteDraftStore {
       const entry = entryIndex < 0 ? null : current.document.entries[entryIndex];
       if (entry === null) fail('PRODUCTION_NOTE_ASSET_NOT_FOUND', '制作说明目标草稿条目不存在');
       if (!entry.uncertainDispatch
-        || JSON.stringify(entry.uncertainDispatch) !== JSON.stringify(expected)) {
+        || !expected.some(candidate => JSON.stringify(entry.uncertainDispatch) === JSON.stringify(candidate))) {
         fail('PRODUCTION_NOTE_DRAFT_CONFLICT', '制作说明核销不属于当前 dispatch');
       }
       const document = structuredClone(current.document);

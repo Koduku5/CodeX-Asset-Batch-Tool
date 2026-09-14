@@ -42,7 +42,7 @@ const validFailure = (value) => value && typeof value === 'object' && !Array.isA
 
 const validateState = (value, document, expectedEpisodeIndex) => {
   const native = value?.protocolVersion === 4;
-  const tasks = episodeExtractionTasks(native ? 10 : value?.protocolVersion === 3 ? 9 : value?.protocolVersion === 2 ? 8 : 7);
+  const tasks = episodeExtractionTasks(native ? value.schemaVersion ?? 10 : value?.protocolVersion === 3 ? 9 : value?.protocolVersion === 2 ? 8 : 7);
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || ![1, 2, 3, 4].includes(value.protocolVersion)
     || value.episodeIndex !== expectedEpisodeIndex
@@ -121,17 +121,20 @@ const validateState = (value, document, expectedEpisodeIndex) => {
     }
   }
   if (native) {
-    if (![10, 11, 12].includes(value.schemaVersion)
-      || !Number.isSafeInteger(value.semanticReworkRounds) || value.semanticReworkRounds < 0 || value.semanticReworkRounds > 2
+    if (![10, 11, 12, 13, 14, 15, 16].includes(value.schemaVersion)
+      || (value.manualRetry !== undefined && typeof value.manualRetry !== 'boolean')
+      || !Number.isSafeInteger(value.semanticReworkLimit ?? 2) || (value.semanticReworkLimit ?? 2) < (value.manualRetry ? 0 : 2)
+      || !Number.isSafeInteger(value.semanticReworkRounds) || value.semanticReworkRounds < 0
+      || value.semanticReworkRounds > (value.semanticReworkLimit ?? 2)
       || !Number.isSafeInteger(value.parentFailures) || value.parentFailures < 0
-      || !Number.isSafeInteger(value.parentFailureLimit) || value.parentFailureLimit < 6
+      || !Number.isSafeInteger(value.parentFailureLimit) || value.parentFailureLimit < (value.manualRetry ? 1 : 6)
       || !Array.isArray(value.retryRequests) || !value.retryRequests.every(episodeOperationIdIsValid)
       || new Set(value.retryRequests).size !== value.retryRequests.length
       || !value.session || (value.session.parentThreadId !== null && !IDENTIFIER.test(value.session.parentThreadId))
       || !Array.isArray(value.session.turns) || !Array.isArray(value.session.children)
       || typeof value.reviewPending !== 'boolean'
       || value.categories.some(category => !Number.isSafeInteger(category.executionFailures) || category.executionFailures < 0
-        || !Number.isSafeInteger(category.failureLimit) || category.failureLimit < 6
+        || !Number.isSafeInteger(category.failureLimit) || category.failureLimit < (value.manualRetry ? 1 : 6)
         || category.checkpoint && !category.checkpoint.schemaId.endsWith(`/v${value.schemaVersion}`))) {
       fail('EPISODE_EXTRACTION_STATE_INVALID', '原生单集执行状态或重试预算无效');
     }
@@ -148,7 +151,7 @@ const validateState = (value, document, expectedEpisodeIndex) => {
 export const createEpisodeExtractionState = ({ document, episodeIndex, operationId, schemaVersion = 7 }) => ({
   protocolVersion: schemaVersion >= 10 ? 4 : schemaVersion >= 9 ? 3 : schemaVersion >= 8 ? 2 : 1,
   ...(schemaVersion >= 10 ? { schemaVersion, session: { parentThreadId: null, turns: [], children: [] },
-    semanticReworkRounds: 0, parentFailures: 0, parentFailureLimit: 6, retryRequests: [], reviewPending: true, lastFailure: null } : {}),
+    semanticReworkRounds: 0, semanticReworkLimit: 2, parentFailures: 0, parentFailureLimit: 6, retryRequests: [], reviewPending: true, lastFailure: null } : {}),
   status: 'running',
   operationId,
   episodeIndex,
@@ -198,15 +201,19 @@ export const transitionEpisodeDisposition = (value, { operationId, disposition }
       fail('EPISODE_DISPOSITION_NOT_READY', '该剧集尚未耗尽重试，不能提前增加重试次数');
     }
     if (value.lastFailure?.code === 'EPISODE_SEMANTIC_REWORK_EXHAUSTED') {
-      fail('EPISODE_SEMANTIC_REWORK_EXHAUSTED', '已完成两轮定向返工，需修正规则后重新分析；继续不能重置返工次数');
+      value.semanticReworkLimit = value.semanticReworkRounds + 1;
+      // This schedules the single user-requested round. Cumulative history and
+      // the operation receipt remain intact across pauses and duplicate requests.
+      value.semanticReworkRounds += 1;
     }
-    for (const category of value.categories.filter(category => category.status === 'exhausted')) {
-      category.failureLimit += 5;
-      category.status = 'pending';
+    value.manualRetry = true;
+    for (const category of value.categories.filter(category => category.status !== 'succeeded' || category.instruction)) {
+      category.failureLimit = category.executionFailures + 1;
+      if (category.status === 'exhausted') category.status = 'pending';
     }
-    if (value.parentFailures >= value.parentFailureLimit) value.parentFailureLimit += 5;
+    value.parentFailureLimit = value.parentFailures + 1;
     value.retryRequests.push(operationId);
-    value.reviewPending = true;
+    value.reviewPending = value.executionMode === 'category_lanes_v1' ? false : !value.parentReview;
     return transitionEpisodeAggregateState(value, { status: 'running', mergeReadiness: 'not_ready' });
   }
   if (value.protocolVersion === 4 && disposition !== 'cancel') {

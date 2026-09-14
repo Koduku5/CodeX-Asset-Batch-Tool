@@ -2,7 +2,7 @@ import { controlAdapter } from "@/features/workbench/workbench-adapters"
 import type { ScreenplayPipelineController } from "@/features/workbench/use-screenplay-pipeline-controller"
 import { safeMessage } from "@/features/workbench/workbench-utils"
 import {
-  allMergeBlocksCommitted,
+  allEpisodesCommitted,
   operationId,
   reviewCases,
   records,
@@ -26,18 +26,21 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       : "请在工作台核对队列，再点击生成世界观及制作说明")
   }
   const readyForWorkbench = () => {
-    if (status?.phase === "frozen" && !allMergeBlocksCommitted(status)
+    if (status?.phase === "frozen" && !allEpisodesCommitted(status)
       && ["running", "pausing", "paused"].includes(lifecycle)) return false
-    return Boolean(productionPublication) || Boolean(review) || reviewApproved || stageComplete("analysis") || allMergeBlocksCommitted(status)
+    return Boolean(productionPublication) || reviewApproved || stageComplete("analysis") || allEpisodesCommitted(status)
   }
 
   const runPipeline = async () => {
     if (!projectId) return
-    if (readyForWorkbench()) return stopAtWorkbench()
+    const restartingCancelledRun = lifecycle === "cancelled" && status?.run?.cancellationPending !== true
+    if (!restartingCancelledRun && readyForWorkbench()) return stopAtWorkbench()
     const request = selectionRequest()
     setScheduling(true)
     try {
-      const started = await controlAdapter.startScreenplayPipeline({ projectId })
+      const started = lifecycle === "cancelled" && status?.run?.cancellationPending !== true
+        ? await controlAdapter.restartScreenplayPipeline({ projectId, operationId: operationId("restart") })
+        : await controlAdapter.startScreenplayPipeline({ projectId })
       if (!selectionIsCurrent(request)) return
       setStatus(started)
       await controlAdapter.scheduleScreenplayPipeline({
@@ -47,17 +50,19 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       if (!selectionIsCurrent(request)) return
       const next = await refreshStatus(true)
       if (!selectionIsCurrent(request)) return
-      if (!next || !allMergeBlocksCommitted(next)) {
-        notify("候选提取与逐块归并尚未完成", "warning")
-        return
-      }
+      // Starting the analysis is asynchronous. A scheduler response can be
+      // successful while the first lanes are still extracting or reconciling;
+      // that is normal progress, not a blocked workbench action. Only open
+      // the workbench after every episode is committed, and leave the live
+      // status/poller to report the in-progress or retryable state meanwhile.
+      if (!next || !allEpisodesCommitted(next)) return
       const nextReview = await loadReview()
       if (!nextReview) return
       const unresolved = reviewCases(nextReview)
       openProductionWorkbench()
       notify(unresolved.length > 0
-        ? `提取与归并已完成，请在工作台处理 ${unresolved.length} 个待确认结果`
-        : "提取与归并已完成，请核对队列后显式生成世界观及制作说明", unresolved.length > 0 ? "warning" : undefined)
+        ? `提取与逐集目录已提交，请在工作台处理 ${unresolved.length} 个待确认结果`
+        : "提取与逐集目录已提交，请核对队列后显式生成世界观及制作说明", unresolved.length > 0 ? "warning" : undefined)
     } catch (error) {
       if (!selectionIsCurrent(request)) return
       notify(safeMessage(error, "候选提取或逐块归并失败"), "error")
@@ -96,7 +101,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       if (!selectionIsCurrent(request)) return
       const next = await refreshStatus(true)
       if (!selectionIsCurrent(request)) return
-      if (!next || !allMergeBlocksCommitted(next)) return
+      if (!next || !allEpisodesCommitted(next)) return
       const nextReview = await loadReview()
       if (!nextReview) return
       openProductionWorkbench()
@@ -144,7 +149,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       setStatus(cancelled)
       await refreshStatus(true)
       notify(cancelled.cancellationPending === true
-        ? "已停止派发，正在核对剩余 Agent 是否结束" : "已取消流水线，相关 Agent 调用已结束", "warning")
+        ? "已停止派发，正在放弃本次分析并等待剩余 Agent 收尾" : "已取消并放弃本次分析，可重新开始", "warning")
     } catch (error) {
       if (selectionIsCurrent(request)) notify(safeMessage(error, "取消流水线失败"), "error")
     }
@@ -171,7 +176,8 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     if (!projectId) return
     // Completing a previously committed Excel transaction is recovery, not a new delivery.
     if (completionRecoveryRequired) return recover()
-    if (readyForWorkbench()) return stopAtWorkbench()
+    const restartingCancelledRun = lifecycle === "cancelled" && status?.run?.cancellationPending !== true
+    if (!restartingCancelledRun && readyForWorkbench()) return stopAtWorkbench()
     const failedExtractions = records(status?.episodeExtractions).filter(entry => entry.status === "waiting_user_disposition")
     if (failedExtractions.length > 0) {
       const request = selectionRequest()

@@ -5,7 +5,7 @@ import { readSafeJson, readVerifiedPng } from './path-safety.mjs';
 import { writeJsonAtomic } from './persistence.mjs';
 import { assertStyleId, normalizeStyle } from './style-contracts.mjs';
 import { fail } from './errors.mjs';
-import { adaptLegacyStyles, styleDto } from './style-read-adapter.mjs';
+import { adaptLegacyStyles, indexStyleReceipts, styleDto } from './style-read-adapter.mjs';
 import { readFormalStyleIdentity } from './formal-style-identity.mjs';
 
 const catalogPath = (root) => join(root, '.ka/state/gallery/styles.json');
@@ -21,7 +21,7 @@ const readCatalog = async (root) => {
   }
   return styles;
 };
-export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootIdentityUnchanged, clock }) => {
+export const createGalleryStyleOperations = ({ withReconciledIndex, withCachedIndex, assertRootIdentityUnchanged, clock }) => {
   const save = (context, styles) => writeJsonAtomic(context.projectRoot, catalogPath(context.projectRoot), {
     version: 1, styles: styles.filter((style) => !context.importedStyleIds?.has(style.galleryStyleId))
   }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
@@ -48,9 +48,10 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
     }
     return adapted;
   };
-  const listStyles = async ({ projectId } = {}) => withReconciledIndex(projectId, async (snapshot) => {
+  const listStyles = async ({ projectId } = {}) => withCachedIndex(projectId, async (snapshot) => {
     const context = { ...snapshot };
     const { styles, receiptsByKey } = await read(context);
+    const receiptIndex = indexStyleReceipts(context.index.receipts);
     const managedKeys = new Set([...context.importedBindings.values()].map((binding) => `${binding.assetType}:${binding.assetId}`));
     return { version: 1, projectId: context.id,
       styles: styles.filter((style) => context.importedBindings.has(style.galleryStyleId)
@@ -59,7 +60,7 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
         || context.importedBindings.has(style.galleryStyleId)
         || !style.firstFormalBinding || style.firstFormalBinding.projectId !== context.id
         || context.currentFormalIds.has(context.lifecycle.assetAliases.assets[style.firstFormalBinding.assetId]
-          ?? style.firstFormalBinding.assetId)).map((style) => styleDto(style, context, receiptsByKey)) };
+          ?? style.firstFormalBinding.assetId)).map((style) => styleDto(style, context, receiptsByKey, receiptIndex)) };
   });
   const getStyle = async ({ projectId, galleryStyleId } = {}) => {
     assertStyleId(galleryStyleId);
@@ -71,6 +72,7 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
   const register = async ({ projectId, style } = {}, shared = false) => withReconciledIndex(projectId, async (snapshot) => {
     const context = { ...snapshot };
     const { styles, receiptsByKey } = await read(context);
+    const receiptIndex = indexStyleReceipts(context.index.receipts);
     if (style?.legacyAssetKey !== undefined) {
       fail('INVALID_GALLERY_STYLE', '旧图库身份只能通过集中读取适配登记', { status: 422 });
     }
@@ -108,7 +110,7 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
       await readVerifiedPng(context.projectRoot, receipt.blobPath, { expected: receipt.source });
     }
     if (!existing) await save(context, [...styles, normalized]);
-    return styleDto(normalized, context, receiptsByKey);
+    return styleDto(normalized, context, receiptsByKey, receiptIndex);
   });
   const attachSharedSource = ({ projectId, galleryStyleId, source }) => withReconciledIndex(projectId, async (snapshot) => {
     const context = { ...snapshot };

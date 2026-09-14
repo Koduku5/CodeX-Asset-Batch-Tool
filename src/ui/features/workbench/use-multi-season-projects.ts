@@ -129,6 +129,8 @@ export function useMultiSeasonProjects({ activeProjectId, projects, projectBusy,
     rename: (group?: MultiSeasonGroup) => openDialog('rename', group), remove: (group?: MultiSeasonGroup) => openDialog('delete', group),
     renumber: (group: MultiSeasonGroup, season: SeasonNode) => openDialog('renumber', group, season),
     mutationBlocked: loading || Boolean(error) || busy || Boolean(pending),
-    deleteBlocked: selectedGroupId ? groupBusy : projectBusy,
+    // Individual project deletion cancels and drains screenplay work on the server.
+    // A stale or busy client snapshot must not prevent reaching that coordinator.
+    deleteBlocked: Boolean(selectedGroupId && groupBusy),
   }
 }

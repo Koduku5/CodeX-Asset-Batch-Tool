@@ -1,7 +1,6 @@
 import {
   classifyTransientPipelineLockOwner, readPipelineLock
 } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
-import { readMergeBlocks } from '../screenplay-pipeline/first-merge-block-state.mjs';
 import { callLeasePath } from '../screenplay-pipeline/run-control-admission.mjs';
 import { readState } from '../screenplay-pipeline/run-control-state.mjs';
 import { deriveExecutionProjection } from './execution-projection.mjs';
@@ -29,9 +28,7 @@ export const deriveScreenplayExecutionProjection = async (projectRoot, document,
   const base = deriveExecutionProjection(inputs);
   if (document?.phase !== 'frozen' || base.executionActive || !base.executionKnown) return base;
   try {
-    const blocks = await readMergeBlocks(projectRoot, document);
-    if (blocks === null) return base;
-    const run = await readState(projectRoot, document, blocks);
+    const run = await readState(projectRoot, document, []);
     if (run === null) return unknownProjection(base);
     if (['cancelled', 'completed'].includes(run.lifecycle)) {
       return { ...base, execution: stoppedExecution() };

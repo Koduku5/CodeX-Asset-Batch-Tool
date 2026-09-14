@@ -60,6 +60,9 @@ export const normalizeCodexRuntimeSelection = (value, { nullable = false } = {})
   if (!nullable && (model === null || reasoningEffort === null)) {
     throw configError('INVALID_CODEX_RUNTIME_CONFIG', '请选择模型和思考等级');
   }
+  if (model === 'gpt-6-astra' && reasoningEffort === 'minimal') {
+    throw configError('INVALID_CODEX_RUNTIME_CONFIG', 'gpt-6-astra 不支持 minimal 思考等级，请选择 low 或更高等级后重试。');
+  }
   if (!validAnalysisConcurrency(analysisConcurrency)) {
     throw configError('INVALID_CODEX_RUNTIME_CONFIG', '并发会话数必须是 1–12 的整数');
   }

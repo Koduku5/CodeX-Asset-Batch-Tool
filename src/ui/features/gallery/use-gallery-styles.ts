@@ -1,7 +1,7 @@
 import * as React from "react"
-import type { GalleryAdapterLike, GalleryState, GalleryStyle } from "./gallery-types"
+import type { GalleryAdapterLike, GalleryStyle } from "./gallery-types"
 
-export function useGalleryStyles(adapter: GalleryAdapterLike, projectId: string | null, open: boolean, state: GalleryState | null) {
+export function useGalleryStyles(adapter: GalleryAdapterLike, projectId: string | null, open: boolean, refreshVersion = 0) {
   const [styles, setStyles] = React.useState<readonly GalleryStyle[]>([])
   const [error, setError] = React.useState("")
   const [loading, setLoading] = React.useState(false)
@@ -17,6 +17,6 @@ export function useGalleryStyles(adapter: GalleryAdapterLike, projectId: string 
       if (active) setError(cause instanceof Error ? cause.message : "读取造型失败")
     }).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [adapter, attempt, open, projectId, state])
+  }, [adapter, attempt, open, projectId, refreshVersion])
   return { styles, error, loading, retry }
 }

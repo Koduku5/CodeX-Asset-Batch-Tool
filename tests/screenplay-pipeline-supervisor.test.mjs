@@ -44,6 +44,46 @@ import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agen
 
 const MAX_NORMALIZED_SCREENPLAY_BYTES = 5 * 1024 * 1024;
 
+for (const owner of ['dead', 'alive', 'unknown']) {
+  test(`status refresh settles pausing only for a ${owner} admission owner`, async context => {
+    const fixture = await createFixture(context);
+    const created = await fixture.supervisor.createProject({ displayName: `暂停恢复-${owner}`,
+      screenplay: { filename: 'pause.txt', buffer: Buffer.from(screenplayEpisodes(1)) } });
+    const started = await fixture.supervisor.start({ projectId: created.projectId });
+    const { projectRoot } = await fixture.workspace.getProject(created.projectId);
+    const { document } = await readScreenplayPipelineState(projectRoot, created.projectId);
+    const blocks = await readMergeBlocks(projectRoot, document);
+    const { admitScreenplayCall, recordScreenplayCallIdentity } = await import('../src/server/screenplay-pipeline/run-control.mjs');
+    const { callLeasePath } = await import('../src/server/screenplay-pipeline/run-control-admission.mjs');
+    const admission = await admitScreenplayCall(projectRoot, document, blocks,
+      { kind: 'merge', key: 'block-001', operationId: 'pause-restart-merge' });
+    const pending = { threadId: 'original-thread', turnId: 'original-turn', phase: 'running' };
+    await recordScreenplayCallIdentity(projectRoot, document, blocks, admission,
+      { threadId: pending.threadId, turnId: pending.turnId });
+    const checkpoint = join(projectRoot, 'cache/screenplay/narrative/checkpoints/original-request.json');
+    await mkdir(join(checkpoint, '..'), { recursive: true });
+    await writeFile(checkpoint, JSON.stringify({ pending }));
+    const before = await readFile(checkpoint);
+    await fixture.supervisor.pause({ projectId: created.projectId, operationId: 'pause-before-restart' });
+    const leasePath = callLeasePath(projectRoot, admission.admissionId);
+    const lease = await readPipelineLock(leasePath);
+    if (owner === 'dead') {
+      const child = spawn(process.execPath, ['-e', 'process.exit(0)'], { windowsHide: true });
+      await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
+      lease.processId = child.pid;
+    } else if (owner === 'unknown') lease.host = 'unverifiable-host';
+    await writeFile(leasePath, JSON.stringify(lease));
+    const restarted = createSupervisorFixture({ workspace: fixture.workspace,
+      runMergeTurn: async () => assert.fail('status recovery must not submit model work') });
+    const polled = await restarted.getStatus({ projectId: created.projectId });
+    assert.equal(polled.run.lifecycle, owner === 'dead' ? 'paused' : 'pausing');
+    assert.equal(polled.run.activeCalls.length, owner === 'dead' ? 0 : 1);
+    assert.deepEqual(polled.run.runFence, started.run.runFence);
+    assert.deepEqual(await readFile(checkpoint), before, 'unknown remote outcome stays recoverable');
+    assert.deepEqual((await restarted.getStatus({ projectId: created.projectId })).run, polled.run);
+  });
+}
+
 const screenplayEpisodes = (count) => Array.from({ length: count }, (_, index) => [
   `第${index + 1}集 剧集${index + 1}`,
   `第${index + 1}场 场景${index + 1}`,
@@ -195,6 +235,36 @@ test('episode and merge work share one twelve-session capacity boundary', async 
   releaseFirstWave();
   await Promise.all([...active, merge]);
   assert.equal(mergeStarted, true);
+});
+
+test('production-note capacity follows the configured processing speed', async (context) => {
+  const workspaceRoot = await mkdtemp(join(tmpdir(), 'ka-screenplay-note-capacity-'));
+  context.after(() => rm(workspaceRoot, { recursive: true, force: true }));
+  await admitScreenplaySchedulerProject(workspaceRoot, 'note-project');
+  await configureEpisodeTicketLimit(workspaceRoot, {
+    projectId: 'note-project', limit: 2, operationId: 'note-limit-two'
+  });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  context.after(() => release());
+  let started = 0;
+  let firstWaveReady;
+  const firstWave = new Promise((resolve) => { firstWaveReady = resolve; });
+  const runs = Array.from({ length: 3 }, (_, index) => withScreenplayPoolCapacity(
+    workspaceRoot,
+    { pool: 'production_note', projectId: 'note-project', operationId: `note-${index}` },
+    async () => {
+      started += 1;
+      if (started === 2) firstWaveReady();
+      await gate;
+    }
+  ));
+  await firstWave;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(started, 2);
+  release();
+  await Promise.all(runs);
+  assert.equal(started, 3);
 });
 
 test('a waiting project receives the next shared slot before a large project requeues', async (context) => {

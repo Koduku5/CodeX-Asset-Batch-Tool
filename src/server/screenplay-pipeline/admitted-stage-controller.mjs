@@ -1,5 +1,4 @@
 import { fail } from './contracts.mjs';
-import { readMergeBlocks } from './first-merge-block-state.mjs';
 import {
   admitScreenplayCall,
   assertScreenplayCallActive,
@@ -25,7 +24,7 @@ export const createScreenplayAdmittedStageController = ({
     return trackAdmittedWork(projectId, withFrozenProjectSource(
       projectId,
       async ({ project, document }) => {
-        const blocks = await readMergeBlocks(project.projectRoot, document);
+        const blocks = [];
         const admission = await admitScreenplayCall(project.projectRoot, document, blocks, {
           kind, key, operationId
         });
@@ -96,7 +95,7 @@ export const createScreenplayAdmittedStageController = ({
     return trackAdmittedWork(projectId, withFrozenProjectSource(
       projectId,
       async ({ project, document }) => {
-        const blocks = await readMergeBlocks(project.projectRoot, document);
+        const blocks = [];
         return reconcileCompletedScreenplayCompletionRepair(
           project.projectRoot,
           document,
@@ -116,7 +115,7 @@ export const createScreenplayAdmittedStageController = ({
   } = {}) => trackAdmittedWork(projectId, withFrozenProjectSource(
     projectId,
     async ({ project, document }) => {
-      const blocks = await readMergeBlocks(project.projectRoot, document);
+      const blocks = [];
       return repairCompletedScreenplayCompletion(
         project.projectRoot,
         document,
@@ -133,7 +132,7 @@ export const createScreenplayAdmittedStageController = ({
     const reconciliation = await trackAdmittedWork(projectId, withFrozenProjectSource(
       projectId,
       async ({ project, document }) => {
-        const blocks = await readMergeBlocks(project.projectRoot, document);
+        const blocks = [];
         return reconcileScreenplayCompletion(
           project.projectRoot,
           document,
@@ -151,7 +150,7 @@ export const createScreenplayAdmittedStageController = ({
   const assertWritable = async ({ projectId } = {}) => withFrozenProjectSource(
     projectId,
     async ({ project, document }) => {
-      const blocks = await readMergeBlocks(project.projectRoot, document);
+      const blocks = [];
       await assertScreenplayRunWritable(project.projectRoot, document, blocks);
       return Object.freeze({ writable: true });
     }

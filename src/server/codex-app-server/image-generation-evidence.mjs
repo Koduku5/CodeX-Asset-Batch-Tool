@@ -58,9 +58,9 @@ const TURN_KEYS = new Set([
 const THREAD_READ_RESPONSE_KEYS = new Set(['thread']);
 const THREAD_KEYS = new Set([
   'agentNickname', 'agentRole', 'canAcceptDirectInput', 'cliVersion',
-  'createdAt', 'cwd', 'ephemeral', 'extra', 'forkedFromId', 'gitInfo',
+  'createdAt', 'cwd', 'daybreakEnabled', 'environments', 'ephemeral', 'extra', 'forkedFromId', 'gitInfo',
   'historyMode', 'id', 'model', 'modelProvider', 'name', 'parentThreadId',
-  'path', 'preview', 'projectId', 'reasoningEffort', 'recencyAt', 'section',
+  'originator', 'path', 'preview', 'projectId', 'reasoningEffort', 'recencyAt', 'section',
   'sectionEnteredAt', 'sessionId', 'source', 'status', 'threadSource',
   'turns', 'updatedAt'
 ]);
@@ -1392,6 +1392,13 @@ export const collectCodexAppServerV0150ImageGenerationEvidenceFromThreadRead = (
     fail('CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_NOT_TERMINAL', 'thread/read turn 尚未终止');
   }
   const imageItems = turn.items.filter((candidate) => candidate?.type === 'imageGeneration');
+  if (imageItems.length === 0) {
+    fail(
+      'CODEX_IMAGEGEN_EVIDENCE_TURN_TERMINATED_WITHOUT_IMAGE',
+      'thread/read exact turn 已终止且没有 ImageGen item',
+      { imageCandidateCount: 0, terminalStatus: turn.status }
+    );
+  }
   if (imageItems.length !== 1) {
     fail(
       'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_AMBIGUOUS',

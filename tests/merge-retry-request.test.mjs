@@ -32,14 +32,15 @@ test('explicit retry archives the exhausted attempt once and replay cannot erase
   const archived = await attempts.archiveBlockedMergeAttempt(root, request);
   assert.equal(archived.replayed, false);
   assert.deepEqual(archived.attempt, blocked);
-  assert.equal((await attempts.readMergeAttemptState(root, binding.blockId)).failureLimit, 11);
+  assert.equal((await attempts.readMergeAttemptState(root, binding.blockId)).failureLimit, 7);
   const next = await attempts.recordMergeAttemptFailure(root, binding);
   const replayed = await attempts.archiveBlockedMergeAttempt(root, request);
   assert.equal(replayed.replayed, true);
   assert.deepEqual(replayed.attempt, blocked);
   assert.deepEqual(await attempts.readMergeAttemptState(root, binding.blockId), next);
-  await assert.rejects(attempts.archiveBlockedMergeAttempt(root, { ...request, operationId: 'manual-retry-two',
-    expectedAttemptHash: jsonSha256(next) }), { code: 'MERGE_RETRY_NOT_ALLOWED' });
+  assert.equal(next.status, 'blocked', 'one failed manual attempt blocks again');
+  await attempts.archiveBlockedMergeAttempt(root, { ...request, operationId: 'manual-retry-two', expectedAttemptHash: jsonSha256(next) });
+  assert.equal((await attempts.readMergeAttemptState(root, binding.blockId)).failureLimit, 8);
   await assert.rejects(attempts.archiveBlockedMergeAttempt(root, { ...request, blockId: '../block-001' }));
   await assert.rejects(attempts.archiveBlockedMergeAttempt(root, { ...request, operationId: '../retry' }));
 });

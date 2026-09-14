@@ -296,6 +296,9 @@ export const createScreenplayPipelineDeliveryService = ({
     const methods = ['initialize', 'readCurrent', 'recordAttempt', 'armDispatch', 'recordDispatchIdentity',
       'recordUnknownOutcome', 'clearUnknownOutcome', 'clearSettledDispatch', 'addProductionNotes'];
     if (!draftStore || methods.some((name) => typeof draftStore[name] !== 'function')) throw new TypeError('production note draft store is invalid');
+    // Recovery must precede the outer stage admission. Calling it only from the
+    // workers is too late when a dead process still owns production_notes_stage.
+    if (typeof supervisor.recover === 'function') await supervisor.recover({ projectId });
     return supervisor.runAdmittedWork({ projectId, kind: 'production_notes_stage', key: 'production-notes', operationId },
       async ({ authorizeNewWork, authorizeCompletion, commit }) => {
         await authorizeCompletion();
@@ -328,6 +331,7 @@ export const createScreenplayPipelineDeliveryService = ({
       if (published !== null) return published;
     }
     try {
+      if (typeof supervisor.recover === 'function') await supervisor.recover({ projectId });
       return await supervisor.runAdmittedWork({
         projectId, kind: 'production_notes_stage', key: 'production-notes', operationId
       }, async ({ authorizeNewWork, authorizeCompletion, commit }) => {

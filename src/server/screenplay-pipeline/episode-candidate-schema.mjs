@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { narrativeEventOutputSchema } from './narrative-assessment.mjs';
 import { episodeNarrativeOutputSchema } from './episode-narrative.mjs';
 import { personFactsSchema } from './person-facts.mjs';
+import { visualScopeSchema } from './directory-visual-scope.mjs';
 
 export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
   'characters', 'extras', 'scenes', 'props', 'creatures'
@@ -9,8 +10,10 @@ export const EPISODE_CANDIDATE_CATEGORIES = Object.freeze([
 export const EPISODE_CANDIDATE_CATEGORY_TOKENS = Object.freeze({
   characters: 'CHAR', extras: 'CROWD', scenes: 'SCENE', props: 'PROP', creatures: 'CREATURE'
 });
-export const CURRENT_EPISODE_SCHEMA_VERSION = 12;
-export const episodeExtractionTasks = (version) => version >= 10
+export const CURRENT_EPISODE_SCHEMA_VERSION = 16;
+export const episodeExtractionTasks = (version) => version >= 16
+  ? ['people', 'scenes', 'props', 'creatures'] : version >= 15
+  ? ['people', 'scene_props', 'creatures'] : version >= 10
   ? ['people', 'scene_props', 'creatures', 'narrative'] : version >= 9
   ? ['characters', 'extras', 'scene_props', 'creatures', 'narrative'] : version >= 8
   ? [...EPISODE_CANDIDATE_CATEGORIES, 'narrative'] : [...EPISODE_CANDIDATE_CATEGORIES];
@@ -110,8 +113,27 @@ export const episodeCandidateOutputSchema = ({ episodeIndex, category, sourceFin
     schema.properties.entities.items.required.push('category', 'subjectKind');
   }
   if (version >= 12 && category === 'people') {
-    Object.assign(schema.properties.entities.items.properties, personFactsSchema(evidence));
+    Object.assign(schema.properties.entities.items.properties, personFactsSchema(evidence, version));
     schema.properties.entities.items.required.push('identityFacts', 'relationships');
+  }
+  if (version >= 13) {
+    schema.properties.entities.items.properties.existingEntityId = { type: ['string', 'null'], minLength: 1 };
+    schema.properties.entities.items.required.push('existingEntityId');
+    schema.properties.entities.items.properties.revision = { anyOf: [{ type: 'null' }, {
+      type: 'object', additionalProperties: false,
+      required: ['canonicalName', 'mergeEntityIds', 'moveCandidateIds', 'evidence'], properties: {
+        canonicalName: { type: ['string', 'null'], minLength: 1, maxLength: 200 },
+        mergeEntityIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1 } },
+        moveCandidateIds: { type: 'array', maxItems: 1000, items: { type: 'string', minLength: 1 } }, evidence
+      }
+    }] };
+    schema.properties.entities.items.required.push('revision');
+    visual.properties.existingVisualId = { type: ['string', 'null'], minLength: 1 };
+    visual.required.push('existingVisualId');
+    visual.properties.visualScope = visualScopeSchema(occurrenceFactSchema);
+    if (version >= 14) visual.properties.visualScope = { anyOf: [visualScopeSchema(occurrenceFactSchema),
+      { type: 'array', minItems: 1, maxItems: 100, items: visualScopeSchema(occurrenceFactSchema) }] };
+    visual.required.push('visualScope');
   }
   schema.required = ['episodeIndex', 'category', 'sourceFingerprint', 'entities'];
   if (version >= 6 && version < 8) {
@@ -133,6 +155,9 @@ export const jsonSha256 = (value) => createHash('sha256')
 
 export const episodeCandidateContext = ({ episode, normalizedText }) => Object.freeze({
   ...structuredClone(episode),
+  ...(episode.labelSpan && episode.scenes.some(scene => scene.labelSpan?.startByte === episode.labelSpan.startByte) ? {
+    boundaryNotes: ['与本集标题共用起点的场次是未标场次正文的证据定位段，不表示故事只有一个场景；按实际原文提取场景，证据使用所给 sceneIndex。']
+  } : {}),
   text: new TextDecoder('utf-8', { fatal: true }).decode(
     Buffer.from(normalizedText, 'utf8').subarray(
       episode.sourceSpan.startByte,

@@ -192,7 +192,8 @@ export function CodexStatusCard({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {CODEX_REASONING_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+              {CODEX_REASONING_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}
+                disabled={selectedModel === "gpt-6-astra" && option.value === "minimal"}>{option.label}</SelectItem>)}
             </SelectContent>
           </Select>
           <Select
@@ -204,7 +205,7 @@ export function CodexStatusCard({
             })}
             disabled={configDisabled}
           >
-            <SelectTrigger size="sm" className="h-7 w-full min-w-0 px-2 text-[9px]" aria-label="选择分析并发数">
+            <SelectTrigger size="sm" className="h-7 w-full min-w-0 px-2 text-[9px]" aria-label="选择分类任务并发上限，剧集按顺序推进">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

@@ -183,12 +183,12 @@ function AssetGauge({ completion, projectId, reducedMotion, status }: {
   )
 }
 
-function CurrentBatch({ batch }: { batch: CurrentBatchPresentation }) {
+export function CurrentBatch({ batch }: { batch: CurrentBatchPresentation }) {
   const determinateProgress = batch.progress.mode === "determinate" ? batch.progress : null
   const percent = determinateProgress?.percent ?? null
   const stateLabel = batch.statusLabel ?? (batch.state === "complete" ? "已完成" : batch.state === "paused" ? "已暂停" : batch.state === "failed" ? "需处理" : batch.state === "cancelled" ? "已取消" : batch.state === "idle" ? "等待配置" : "运行中")
   return (
-    <section className="command-panel command-batch" aria-labelledby="current-batch-title">
+    <section className="command-panel command-batch" data-source={batch.source} aria-labelledby="current-batch-title">
       <div className="command-section-head">
         <div><p className="command-kicker">Current batch</p><h2 id="current-batch-title" className="command-shimmer-text">{batch.label}</h2></div>
         <div className="command-batch-actions">
@@ -203,7 +203,7 @@ function CurrentBatch({ batch }: { batch: CurrentBatchPresentation }) {
       </div>
       <div className="command-batch-detail" aria-live="polite">
         <span>{batch.message}</span>
-        {determinateProgress && <strong>已处理 {determinateProgress.done} / {determinateProgress.total}</strong>}
+        {determinateProgress && <strong>{batch.source === "screenplay-analysis" ? "本阶段" : "已处理"} {determinateProgress.done} / {determinateProgress.total}</strong>}
         {batch.completed > 0 && <strong>成功 {batch.completed}</strong>}
         {batch.failed > 0 && <strong className="is-danger">{batch.failed} 项失败</strong>}
       </div>

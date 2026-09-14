@@ -8,15 +8,17 @@ export const IMPORTANCE_STATUS_LABELS = Object.freeze({
 export const IMPORTANCE_TAGS = Object.freeze(['关键转折', '高潮／结局', '伏笔／线索兑现', '身份／关系揭示', '情感关键点']);
 export const emptyImportance = () => ({
   version: 1, level: null, status: 'unassessed', reason: '', tags: [], focus: '',
-  evidenceLocations: [], assessmentId: null, source: 'model', stale: false
+  evidenceLocations: [], assessmentId: null, source: 'external', stale: false
 });
 export function validateImportance(value) {
   const keys = Object.keys(emptyImportance()).sort().join('|');
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).sort().join('|') !== keys || value.version !== 1
+    || Object.keys(value).filter(key => key !== 'computation').sort().join('|') !== keys || value.version !== 1
     || ![null, ...IMPORTANCE_LEVELS].includes(value.level)
     || !IMPORTANCE_STATUSES.includes(value.status)
-    || !['model', 'external'].includes(value.source) || typeof value.stale !== 'boolean'
+    || !['model', 'program', 'external'].includes(value.source) || typeof value.stale !== 'boolean'
+    || value.source === 'program' && (!value.computation || value.computation.ruleVersion !== 'protagonist-appearance-v1'
+      || !value.computation.directoryRevision || !value.computation.protagonistRevision)
     || (value.assessmentId !== null && (typeof value.assessmentId !== 'string' || !value.assessmentId))
     || !['reason', 'focus'].every((key) => typeof value[key] === 'string' && value[key].length <= 4000)
     || !Array.isArray(value.tags) || new Set(value.tags).size !== value.tags.length
@@ -44,6 +46,6 @@ export function compareAssetImportance(left, right) {
 export const importanceWorkbookCells = (value = emptyImportance()) => [
   IMPORTANCE_LABELS[effectiveImportanceLevel(value)] ?? '',
   `${IMPORTANCE_STATUS_LABELS[value.status]}${value.stale ? '（依据已变化）' : ''}${value.source === 'external' ? '（外部来源）' : ''}`,
-  effectiveImportanceReason(value), value.focus, value.evidenceLocations.join('\n')
+  effectiveImportanceReason(value), value.focus
 ];
-export const IMPORTANCE_HEADERS = Object.freeze(['剧情重要性', '评估状态', '重要原因', '制作关注点', '依据位置']);
+export const IMPORTANCE_HEADERS = Object.freeze(['剧情重要性', '评估状态', '重要原因', '制作关注点']);

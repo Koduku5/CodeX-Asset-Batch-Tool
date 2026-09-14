@@ -87,10 +87,10 @@ test('active screenplay analysis owns the monitor title even when an older revie
   const status = { run: { lifecycle: 'running', activeCalls: [
     { kind: 'episode', key: '2' }, { kind: 'episode', key: '3' }
   ] }, episodes: [{ episodeIndex: 1 }, { episodeIndex: 2 }, { episodeIndex: 3 }, { episodeIndex: 4 }] };
-  assert.equal(presentation.analysisCurrentBatch(status).label, '正在提取第 2 至第 3 集候选');
+  assert.equal(presentation.analysisCurrentBatch(status).label, '正在提取候选：2-3集');
   assert.equal(presentation.productionCurrentBatch(old).state, 'complete');
   status.run.activeCalls = [{ kind: 'merge', key: 'block-001' }];
-  assert.equal(presentation.analysisCurrentBatch(status).label, '正在消解');
+  assert.equal(presentation.analysisCurrentBatch(status).label, '正在消解：准备比较资料');
   status.analysisProgress = { phase: 'importance', state: 'running' };
   assert.equal(presentation.analysisCurrentBatch(status).label, '评估重要性中');
   status.run.lifecycle = 'cancelled';
@@ -98,6 +98,40 @@ test('active screenplay analysis owns the monitor title even when an older revie
   assert.equal(presentation.analysisCurrentBatch({ run: { lifecycle: 'completed', activeCalls: [] } }), null);
   const shown = productionPipelineStages([{ id: 'analysis', state: 'active', label: '资产提取与消解' }], old);
   assert.equal(shown[0].state, 'active');
+});
+
+test('merge progress distinguishes coverage, comparisons, source reads and finalization without a false overall percentage', () => {
+  const status = { run: { lifecycle: 'running', activeCalls: [{ kind: 'merge', turns: Array(256).fill({}) }] },
+    analysisProgress: { phase: 'matching', state: 'running', matching: { stage: 'coverage', pass: 1,
+      totalTasks: 1199, completedTasks: 254, activeRequests: 6, retryingTasks: 0, contextRequests: 2,
+      lastResultAt: '2026-09-10T05:00:00.000Z' } } };
+  let shown = presentation.analysisCurrentBatch(status, { now: Date.parse('2026-09-10T05:00:30.000Z') });
+  assert.equal(shown.label, '正在消解：扫描跨集关联');
+  assert.deepEqual(shown.progress, { mode: 'determinate', done: 254, total: 1199, percent: 21 });
+  assert.match(shown.message, /正在运行 6 个请求.*2 项需补充依据.*最近返回.*进度仅表示当前阶段/u);
+  assert.equal(shown.completed, 0, 'coverage is not a delivered asset count');
+  shown = presentation.analysisCurrentBatch(status, { now: Date.parse('2026-09-10T05:03:00.000Z') });
+  assert.equal(shown.statusLabel, '等待返回');
+  assert.match(shown.message, /3 分钟无新返回/u);
+  assert.equal(shown.state, 'running', 'lack of a recent result alone does not prove timeout');
+  status.analysisProgress.matching = { stage: 'resolution', pass: 2, totalTasks: 20, completedTasks: 3, activeRequests: 1, retryingTasks: 1 };
+  shown = presentation.analysisCurrentBatch(status);
+  assert.equal(shown.label, '正在消解：判断身份与造型');
+  assert.equal(shown.statusLabel, '重试中');
+  assert.match(shown.message, /第 2 轮比较/u);
+  status.analysisProgress.matching.finalReview = true;
+  shown = presentation.analysisCurrentBatch(status);
+  assert.match(shown.message, /剩余疑点最后核对（完整相关原文）/u);
+  assert.doesNotMatch(shown.message, /第 2 轮比较/u);
+  for (const stage of ['context', 'finalizing']) {
+    status.analysisProgress.matching.stage = stage;
+    assert.equal(presentation.analysisCurrentBatch(status).progress.mode, 'indeterminate');
+  }
+  status.analysisProgress.state = 'failed'; status.analysisProgress.error = { message: '活动调用数量超过上限' };
+  assert.equal(presentation.analysisCurrentBatch(status).message, '活动调用数量超过上限');
+  assert.equal(presentation.analysisCurrentBatch(status).state, 'failed');
+  status.run.lifecycle = 'paused';
+  assert.equal(presentation.analysisCurrentBatch(status).state, 'paused');
 });
 
 test('active screenplay analysis remains visible above an older completed generation batch', async () => {
@@ -149,4 +183,23 @@ test('a previous verified publication cannot disable controls for the current un
   status.run.lifecycle = 'cancelled';
   status.run.cancellationPending = true;
   assert.equal(presentation.analysisCurrentBatch(status).label, '正在取消分析');
+});
+
+test('linked analysis shows protagonist work then yields the monitor to production review', () => {
+  const status = { run: { lifecycle: 'running', activeCalls: [{ kind: 'review', key: 'protagonists' }] },
+    episodes: [{ episodeIndex: 1 }], assetDirectory: { committedEpisodes: 1 } };
+  assert.equal(presentation.analysisCurrentBatch(status).label, '正在识别主角与计算重要性');
+  status.run.activeCalls = [];
+  status.directoryImportance = { selection: { status: 'assessed' } };
+  assert.equal(presentation.analysisCurrentBatch(status), null);
+});
+
+test('a successful pause remains paused when an episode also requires retry', () => {
+  for (const lifecycle of ['pausing', 'paused']) {
+    const result = presentation.analysisCurrentBatch({ run: { lifecycle, activeCalls: [] },
+      episodeExtractions: [{ episodeIndex: 38, status: 'waiting_user_disposition', lastFailure: { message: '证据错误' } }] });
+    assert.equal(result.state, 'paused');
+    assert.match(result.label, /暂停/u);
+    assert.match(result.message, /第 38 集.*继续/u);
+  }
 });

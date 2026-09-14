@@ -107,7 +107,7 @@ export const createImagegenDirectedRetryController = ({
         '定向重试与当前 Codex 账号不一致'
       );
     }
-    const scheduler = await schedulerFor(accountContext);
+    const scheduler = await schedulerFor(accountContext, client);
     const migrationSourceFence = replacementFence;
     const migrationRequired = replacementFence.runtimeGeneration
       !== accountContext.runtimeGeneration;

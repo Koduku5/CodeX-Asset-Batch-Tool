@@ -53,5 +53,10 @@ export const initializeCodexRuntimeEnvironment = async ({ environment = process.
     await writeFile(marker, '{"version":1}\n', { flag: 'wx' })
       .catch(error => { if (error.code !== 'EEXIST') throw error; });
   }
-  return { ...environment, CODEX_HOME: runtimeHome, KA_DESKTOP_CODEX_HOME: runtimeHome };
+  return {
+    ...environment,
+    CODEX_HOME: runtimeHome,
+    KA_DESKTOP_CODEX_HOME: runtimeHome,
+    ...(sourceHome ? { KA_DESKTOP_SOURCE_CODEX_HOME: resolve(sourceHome) } : {})
+  };
 };

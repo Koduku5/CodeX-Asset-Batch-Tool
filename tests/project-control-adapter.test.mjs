@@ -255,6 +255,21 @@ test('stage timings use one strict project Cache API contract', async () => {
   );
 });
 
+test('cancelled screenplay runs expose a project-scoped restart command', async () => {
+  const requests = [];
+  const adapter = new ProjectControlAdapter({
+    bridge: null,
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      return { ok: true, json: async () => envelope({ run: { lifecycle: 'running' } }) };
+    }
+  });
+  await adapter.restartScreenplayPipeline({ projectId: 'alpha', operationId: 'restart-1' });
+  assert.deepEqual(requests.map(({ url, init }) => [url, init.method, JSON.parse(init.body)]), [
+    ['/api/projects/alpha/screenplay-pipeline/restart', 'POST', { operationId: 'restart-1' }]
+  ]);
+});
+
 test('external workbook registration returns only the selected workbook registration', async () => {
   const requests = [];
   const registration = {

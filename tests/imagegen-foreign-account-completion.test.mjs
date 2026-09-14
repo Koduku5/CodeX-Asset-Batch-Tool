@@ -37,6 +37,24 @@ test('only exact terminal failed no-image work stops blocking another account; p
   assert.equal(await verify(args), false, 'a changed claim cannot inherit proof');
 });
 
+test('source history fallback proves a terminal old thread missing from the managed CODEX_HOME', async () => {
+  let fallbackReads = 0;
+  const verify = createForeignImagegenCompletionVerifier({
+    readReceipt: async () => receipt,
+    readTerminalThread: async ({ threadId, includeTurns, primaryError }) => {
+      fallbackReads += 1;
+      assert.equal(threadId, identity.threadId);
+      assert.equal(includeTurns, true);
+      assert.match(primaryError.message, /thread not loaded/u);
+      return response();
+    }
+  });
+  const args = input();
+  args.client.readThread = async () => { throw new Error('thread not loaded'); };
+  assert.equal(await verify(args), true);
+  assert.equal(fallbackReads, 1);
+});
+
 for (const [name, change] of [
   ['pending request', args => { args.snapshot.queues = [{ pending: [{}] }]; }],
   ['pending withdrawal', args => { args.withdrawals = [{}]; }],

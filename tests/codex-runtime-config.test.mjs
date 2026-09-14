@@ -40,6 +40,8 @@ test('software Codex model settings reject unsupported SDK reasoning levels and 
   const softwareRoot = await mkdtemp(path.join(os.tmpdir(), 'ka-codex-runtime-invalid-'));
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
   const store = createCodexRuntimeConfigStore({ softwareRoot });
+  await assert.rejects(store.update({ model: 'gpt-6-astra', reasoningEffort: 'minimal' }),
+    { code: 'INVALID_CODEX_RUNTIME_CONFIG' });
 
   await assert.rejects(
     store.update({ model: 'gpt-5.6-sol', reasoningEffort: 'max' }),

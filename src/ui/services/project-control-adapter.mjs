@@ -357,6 +357,10 @@ export class ProjectControlAdapter {
     return screenplayClient.pipeline(this, 'continue', { projectId: requestedProjectId, operationId });
   }
 
+  async restartScreenplayPipeline({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'restart', { projectId: requestedProjectId, operationId });
+  }
+
   async retryScreenplayMerge({ projectId: requestedProjectId, blockId, operationId, expectedAttemptHash }) {
     return screenplayClient.pipeline(this, 'retryMerge', { projectId: requestedProjectId, blockId, operationId, expectedAttemptHash });
   }

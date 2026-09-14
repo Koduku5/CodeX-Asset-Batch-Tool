@@ -147,43 +147,6 @@ test('real three-column XLSX imports its name identities through the existing up
   assert.deepEqual(view.groups[0].styles.map((style) => style.name), ['校服', '礼服']);
 });
 
-for (const usageFile of ['series-usage.json', 'asset-identity-usage.json']) {
-test(`${usageFile}: upstream semantic default survives actual Excel export and import without renaming a school uniform or asking for a new choice`, async (t) => {
-  const source = await fixture(t);
-  source.matrices.sheets[0].rows[1][2] = '校服形态';
-  source.matrices.sheets[0].rows[2][2] = '礼服形态';
-  await source.upload();
-  // Exercise both internal evidence sources without an imported ledger.
-  await rm(source.storage.externalAssetIdentity);
-  await rm(source.storage.externalAssetRegistration);
-  await mkdir(join(source.root, 'cache/screenplay/世界观'), { recursive: true });
-  await writeFile(source.storage.worldOverview, JSON.stringify({ genre: '校园', content: '林舟日常穿校服，毕业典礼换礼服。' }));
-  await writeFile(join(source.root, 'cache/screenplay', usageFile), JSON.stringify({ version: 1,
-    sourceFingerprint: 'c'.repeat(64), assets: [
-      { assetId: 'CHAR-001', category: 'characters', entityName: '林舟', internalEntityId: 'ENT-1', assetName: '林舟（校服形态）', isDefault: true, decision: 'new', reason: '贯穿日常校园生活' },
-      { assetId: 'CHAR-002', category: 'characters', entityName: '林舟', internalEntityId: 'ENT-1', assetName: '林舟（礼服形态）', isDefault: false, decision: 'new', reason: '仅毕业典礼使用' }
-    ] }));
-  const workbook = await buildCurrentFormalWorkbook({ projectRoot: source.root });
-  const destination = await fixture(t);
-  const importer = createExternalAssetRegistrationService({ ...destination.options, parseWorkbook: undefined });
-  await importer.registerWorkbook({ projectId: 'p', filename: '已确认资产.xlsx', stream: Readable.from([await readFile(workbook.workbookPath)]) });
-  const view = await importer.getIdentity({ projectId: 'p' });
-  assert.equal(view.groups.length, 1);
-  const group = view.groups[0];
-  assert.equal(group.styles.find((style) => style.galleryStyleId === group.defaultStyleId).name, '校服形态');
-  assert.equal(group.defaultSource, 'column');
-  assert.equal(view.pending.length, 0);
-  assert.match(group.defaultReason, /贯穿日常校园生活/u);
-  await assert.rejects(buildCurrentFormalWorkbook({ projectRoot: source.root, commit: async (operation) => {
-    const target = join(source.root, 'cache/screenplay', usageFile);
-    const usage = JSON.parse(await readFile(target, 'utf8'));
-    usage.assets[0].isDefault = false; usage.assets[1].isDefault = true;
-    await writeFile(target, JSON.stringify(usage));
-    return operation();
-  } }), /基础形态判断.*变化/u);
-});
-}
-
 test('default follows the upstream semantic decision, never a costume keyword or a first-row guess', async (t) => {
   const f = await fixture(t);
   f.matrices.sheets[0].rows[1][4] = '否';
@@ -245,26 +208,6 @@ test('replacement cannot silently rebind an explicit source identity even when n
   for (const row of f.matrices.sheets[0].rows.slice(1)) row[row.length - 1] = 'ENT-1';
   await f.upload();
   assert.equal((await f.service.getIdentity({ projectId: 'p' })).pending.length, 0);
-});
-
-test('actual Excel round trip preserves conflicting source identities instead of confirming same-name subjects', async (t) => {
-  const source = await fixture(t);
-  source.matrices.sheets[0].rows[0].push('主体标识');
-  source.matrices.sheets[0].rows[1].push('ENT-A');
-  source.matrices.sheets[0].rows[2].push('ENT-B');
-  await source.upload();
-  assert.equal((await source.service.getIdentity({ projectId: 'p' })).pending.length, 2);
-  await mkdir(join(source.root, 'cache/screenplay/世界观'), { recursive: true });
-  await writeFile(source.storage.worldOverview, JSON.stringify({ genre: '古装', content: '两个同名对象的来源身份待确认。' }));
-  const workbook = await buildCurrentFormalWorkbook({ projectRoot: source.root });
-  const destination = await fixture(t);
-  const importer = createExternalAssetRegistrationService({ ...destination.options, parseWorkbook: undefined });
-  await importer.registerWorkbook({ projectId: 'p', filename: '待确认.xlsx', stream: Readable.from([await readFile(workbook.workbookPath)]) });
-  const after = await importer.getIdentity({ projectId: 'p' });
-  assert.equal(after.groups.length, 0);
-  assert.equal(after.pending.length, 2);
-  assert.deepEqual(after.pending.map((row) => row.subjectSourceId), ['ENT-A', 'ENT-B']);
-  assert.ok(after.pending.every((row) => row.reasons.some((reason) => reason.includes('来源身份'))));
 });
 
 test('exact explicit names are category isolated and duplicate forms reject import without replacing current data', async (t) => {

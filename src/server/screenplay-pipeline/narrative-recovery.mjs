@@ -6,7 +6,7 @@ import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { assertSafeTargetChain } from '../software-workspace/path-safety.mjs';
 import { sameJson } from './first-merge-contracts.mjs';
 import { resumeReconciledMatching } from './merge-execution-state.mjs';
-import { isContextCapacityFailure } from './context-capacity-failure.mjs';
+import { isInputCapacityFailure } from './context-capacity-failure.mjs';
 
 const checkpointRoot = projectRoot => join(dirname(screenplayPipelinePaths(projectRoot).formalAssets), 'narrative', 'checkpoints');
 const read = async path => {
@@ -27,7 +27,7 @@ export async function grantNarrativeRetries(projectRoot, operationId) {
       || !Number.isSafeInteger(state.failureLimit) || state.failureLimit < 6 || state.failures > state.failureLimit
       || !Array.isArray(state.retryRequests) || !Array.isArray(state.chargedRequests)) throw new Error('重要性失败预算无效');
     if (state.failures < state.failureLimit || state.retryRequests.includes(operationId)) continue;
-    await writeJsonFileAtomic(path, { ...state, failureLimit: state.failureLimit + 5, retryRequests: [...state.retryRequests, operationId] });
+    await writeJsonFileAtomic(path, { ...state, failureLimit: state.failureLimit + 1, retryRequests: [...state.retryRequests, operationId] });
   }
 }
 
@@ -56,7 +56,7 @@ export async function recoverNarrativeExecution({ projectRoot, snapshot, sourceF
     catch (error) {
       if (error.outcomeUnknown !== false) throw error;
       result = { failure: { code: String(error.code ?? 'NARRATIVE_TURN_FAILED'), message: String(error.message).slice(0, 1000),
-        outcomeUnknown: false, capacity: isContextCapacityFailure(error) } };
+        outcomeUnknown: false, capacity: isInputCapacityFailure(error) } };
     }
     await commit(() => writeJsonFileAtomic(path, { ...record, identity: record.pending, pending: null, ...result }));
   }

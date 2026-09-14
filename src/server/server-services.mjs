@@ -23,6 +23,7 @@ import { createCodexAppServerManager } from './codex-app-server-manager.mjs';
 import { createCodexImagegenHandoffService } from './codex-imagegen-handoff.mjs';
 import { createCodexRuntimeConfigStore } from './codex-runtime-config.mjs';
 import { createCodexRuntimeActivityOracle } from './codex-runtime-activity-oracle.mjs';
+import { createCodexSourceThreadReader } from './codex-source-thread-reader.mjs';
 import { createUnavailableCodexAppServerStatusService } from './codex-app-server-status.mjs';
 import { createExternalAssetRegistrationService } from './external-asset-registration-service.mjs';
 import { createExternalAssetWorkbookParser } from './external-asset-workbook-parser.mjs';
@@ -89,6 +90,15 @@ const requireManagedCodexWorkspaceContract = (service) => {
     throw new TypeError('managedCodexWorkspace must expose an absolute workspaceRoot and prepare');
   }
   return service;
+};
+
+export const resolveCodexSourceHistoryExecutable = async (manager) => {
+  const status = await manager?.getStatus();
+  const executable = status?.cli?.path;
+  if (typeof executable !== 'string') {
+    throw new Error('Codex App Server executable is unavailable for source history read');
+  }
+  return executable;
 };
 
 export const createServerServices = (options = {}) => {
@@ -410,7 +420,7 @@ export const createServerServices = (options = {}) => {
   }) : null;
   const seriesProductionService = softwareWorkspace ? createSeriesProductionService({
     workspace: softwareWorkspace, galleryService, galleryRevisionService,
-    withIdle: taskRunner.withProjectIdle, runDefaults: screenplayCodexTurnPorts.runMergeTurn
+    withIdle: taskRunner.withProjectIdle, runDefaults: screenplayCodexTurnPorts.runIdentityTurn
   }) : null;
   const externalAssetWorkbookParser = softwareWorkspace
     ? options.externalAssetWorkbookParser ?? createExternalAssetWorkbookParser()
@@ -432,6 +442,16 @@ export const createServerServices = (options = {}) => {
     ? createPromptPresetStateStore({ softwareRoot: resolvedSoftwareRoot })
     : null;
 
+  const readForeignImagegenTerminalThread = options.readForeignImagegenTerminalThread ?? (
+    imagegenProductionEnabled && sdkEnvironment.KA_DESKTOP_SOURCE_CODEX_HOME
+      ? createCodexSourceThreadReader({
+          sourceCodexHome: sdkEnvironment.KA_DESKTOP_SOURCE_CODEX_HOME,
+          resolveCodexExecutable: () => resolveCodexSourceHistoryExecutable(codexAppServerManager),
+          environment: sdkEnvironment
+        })
+      : null
+  );
+
   const productionComposition = createImagegenProductionServiceComposition({
     enabled: imagegenProductionEnabled,
     codexAppServerManager,
@@ -445,7 +465,10 @@ export const createServerServices = (options = {}) => {
     renewProjectExecution: projectExecutionCoordinator?.renewBuiltinImagegen,
     projectIntegrityGate: imagegenProjectIntegrityGate,
     runtimeBridge: imagegenProductionRuntimeBridge,
-    productionOptions: options
+    productionOptions: readForeignImagegenTerminalThread === null ? options : {
+      ...options,
+      readForeignImagegenTerminalThread
+    }
   });
   const imagegenProductionLanePorts = productionComposition.lanePorts;
   imagegenProductionCoordinator = productionComposition.coordinator;

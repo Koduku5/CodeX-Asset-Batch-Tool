@@ -1,6 +1,7 @@
 import { fail } from './contracts.mjs';
+import { setDirectoryProtagonists } from './directory-importance-service.mjs';
+import { assertReviewIsMutable } from './identity-review-guards.mjs';
 import { readSeriesChoices, validateSeriesIdentity } from './series-run.mjs';
-import { readMergeBlocks } from './first-merge-block-state.mjs';
 import {
   applyIdentityReviewCommand,
   sealIdentityReview,
@@ -28,7 +29,7 @@ export const createScreenplayIdentityReviewController = ({
     return trackAdmittedWork(projectId, withFrozenProjectSource(
       projectId,
       async ({ project, document }) => {
-        const blocks = await readMergeBlocks(project.projectRoot, document);
+        const blocks = [];
         const effectiveOperationId = operationId ?? `review-start-${document.sourceFingerprint}`;
         const admission = await admitScreenplayCall(project.projectRoot, document, blocks, {
           kind: 'review', key: 'identity', operationId: effectiveOperationId
@@ -64,6 +65,12 @@ export const createScreenplayIdentityReviewController = ({
   const applyReviewCommand = async ({
     projectId, sourceRevision, operationId, command
   } = {}) => runReviewMutation({ projectId, operationId }, async ({ project, document }) => {
+    if (command?.type === 'set_protagonists') {
+      await assertReviewIsMutable(project.projectRoot, document);
+      await setDirectoryProtagonists({ projectRoot: project.projectRoot, projectId: project.projectId, document, selectedEntityIds: command.selectedEntityIds,
+        expectedRevision: command.expectedRevision, operationId });
+      return startIdentityReview({ projectRoot: project.projectRoot, document });
+    }
     if (command?.type === 'refresh_series' && Object.keys(command).length === 1) {
       await refreshSeries(project);
       return startIdentityReview({ projectRoot: project.projectRoot, document });

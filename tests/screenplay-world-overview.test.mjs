@@ -1,5 +1,4 @@
-import { nativeSessionFixture } from './fixtures/screenplay-native-session.mjs';
-import { resolutionAnswerFixture } from './fixtures/screenplay-resolution.mjs';
+import { linkedEpisodeSessionFixture as nativeSessionFixture } from './fixtures/linked-episode-session.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -27,10 +26,7 @@ const SCREENPLAY = [
   '地下城只在午夜回应钟声。'
 ].join('\n');
 
-const expectedWorldTaskData = (approvedAssetQueue) => ({
-  approvedAssetQueue,
-  normalizedScreenplay: SCREENPLAY
-});
+const expectedWorldTaskData = () => ({ normalizedScreenplay: SCREENPLAY });
 
 const modelCapability = ({
   model = 'verified-model', contextWindowTokens = 8_192,
@@ -53,7 +49,9 @@ const modelCapability = ({
 const emptyNativeSession = nativeSessionFixture(task => task.category === 'narrative' ? { narrativeEvents: [] } : { entities: [] });
 const personNativeSession = nativeSessionFixture((task,input) => task.category === 'narrative' ? { narrativeEvents: [] }
   : { entities: task.category === 'people' && input.episodeIndex === 1 ? [{ name: '林舟', category: 'characters', subjectKind: 'individual',
-    aliases: [], identityFacts: [], relationships: [], evidence: [{ sceneIndex: 1, text: '林舟' }], visualForms: [{ proposedName: '林舟', scriptSetting: '深色外套',
+    existingEntityId: null, revision: null,
+    aliases: [], identityFacts: [], relationships: [], evidence: [{ sceneIndex: 1, text: '林舟' }], visualForms: [{ proposedName: '深色外套', scriptSetting: '深色外套',
+      existingVisualId: null, visualScope: { basis: 'observation', appliesTo: [{ sceneIndex: 1, text: '林舟' }], temporaryStates: [] },
       visualDescription: '深色外套', scriptSettingEvidence: [{ sceneIndex: 1, text: '林舟穿着深色外套，在雨夜登上钟楼。' }],
       evidence: [{ sceneIndex: 1, text: '林舟穿着深色外套，在雨夜登上钟楼。' }], occurrenceFacts: [{ sceneIndex: 1, text: '林舟' }] }] }] : [] });
 
@@ -73,7 +71,6 @@ const createFixture = async (context, overrides = {}) => {
     workspace,
     worldTargetModel: 'verified-model',
     runEpisodeSession: emptyNativeSession,
-    runMergeTurn: async input => resolutionAnswerFixture(input, () => ({ operations: [] })),
     resolveWorldModelCapability: async () => {
       calls.resolve += 1;
       return modelCapability();
@@ -119,45 +116,18 @@ const createFixture = async (context, overrides = {}) => {
   };
 };
 
-const completeAndSeal = async (fixture) => {
-  const frozen = await fixture.supervisor.start({ projectId: fixture.projectId });
-  for (const episodeIndex of [1, 2]) {
-    await fixture.supervisor.extractEpisode({
-      projectId: fixture.projectId,
-      episodeIndex,
-      operationId: `extract-world-${episodeIndex}`
-    });
-  }
-  await fixture.supervisor.merge({
-    projectId: fixture.projectId,
-    blockId: 'block-001',
-    operationId: 'merge-world',
-    expectedPredecessor: null,
-    expectedRunFence: frozen.mergeBlocks[0].runFence
-  });
-  const review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
-  return fixture.supervisor.sealReview({
-    projectId: fixture.projectId,
-    sourceRevision: review.draft.reference,
-    operationId: 'seal-world'
-  });
+const completeThroughDirectory = async (fixture) => {
+  await fixture.supervisor.start({ projectId: fixture.projectId });
+  await fixture.supervisor.runScheduler({ projectId: fixture.projectId, operationId: 'extract-world' });
+  const status = await fixture.supervisor.getStatus({ projectId: fixture.projectId });
+  assert.equal(status.assetDirectory.committedEpisodes, 2);
 };
 
-const completeThroughMerge = async (fixture) => {
-  const frozen = await fixture.supervisor.start({ projectId: fixture.projectId });
-  for (const episodeIndex of [1, 2]) {
-    await fixture.supervisor.extractEpisode({
-      projectId: fixture.projectId,
-      episodeIndex,
-      operationId: `extract-review-fence-${episodeIndex}`
-    });
-  }
-  await fixture.supervisor.merge({
-    projectId: fixture.projectId,
-    blockId: 'block-001',
-    operationId: 'merge-review-fence',
-    expectedPredecessor: null,
-    expectedRunFence: frozen.mergeBlocks[0].runFence
+const completeAndSeal = async (fixture) => {
+  await completeThroughDirectory(fixture);
+  const review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
+  return fixture.supervisor.sealReview({
+    projectId: fixture.projectId, sourceRevision: review.draft.reference, operationId: 'seal-world'
   });
 };
 
@@ -184,29 +154,7 @@ test('world overview stays behind the formal identity seal and binds the complet
   const evidenceText = '林舟';
   const fixture = await createFixture(context, {
     runEpisodeSession: personNativeSession,
-    runMergeTurn: async (invocation) => {
-      if (invocation.forms) return { assessments: invocation.forms.map(form => ({ formId: form.formId,
-        status: 'assessed', level: 'general', reason: '人物在钟楼出现。', tags: [], focus: '', evidenceIds: form.evidenceIds })), links: [], requestedSceneIds: [] };
-      return resolutionAnswerFixture(invocation, input => {
-      const candidates = input.candidates;
-      return {
-        operations: candidates.length === 0 ? [] : [{
-          type: 'group',
-          category: 'characters',
-          candidateIds: candidates.map(({ candidateId }) => candidateId),
-          referenceCandidateId: candidates[0].candidateId,
-          identityCandidateId: candidates[0].candidateId,
-          entityId: '',
-          visualId: '',
-          visualVersion: 0,
-          decision: 'new',
-          reviewReasons: [],
-          inputFingerprint: input.inputFingerprint,
-          rulesFingerprint: input.rulesFingerprint
-        }]
-      };
-      });
-    }
+
   });
   await assert.rejects(
     fixture.supervisor.generateWorldOverview({
@@ -226,7 +174,7 @@ test('world overview stays behind the formal identity seal and binds the complet
     candidateIds: asset.candidateIds
   })), [{
     assetId: 'CHAR-001-EP1',
-    assetName: '林舟',
+    assetName: '林舟【深色外套】',
     category: 'characters',
     scriptSetting: '深色外套',
     candidateIds: ['CAND-EP0001-CHAR-0001']
@@ -244,7 +192,7 @@ test('world overview stays behind the formal identity seal and binds the complet
   assert.equal(fixture.invocations.length, 1);
   const invocation = fixture.invocations[0];
   assert.equal(invocation.prompt, SCREENPLAY_WORLD_PROMPT_FIXTURE);
-  assert.deepEqual(invocation.taskData, expectedWorldTaskData(approvedAssetQueue));
+  assert.deepEqual(invocation.taskData, expectedWorldTaskData());
   assert.deepEqual(invocation.outputSchema, {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
     $id: 'https://ka.local/schemas/screenplay-world-overview/v1',
@@ -269,7 +217,7 @@ test('world overview stays behind the formal identity seal and binds the complet
 
 test('cancel permanently fences review initialization, edits, undo, and formal identity seal', async (context) => {
   const fixture = await createFixture(context);
-  await completeThroughMerge(fixture);
+  await completeThroughDirectory(fixture);
   const review = await fixture.supervisor.startReview({ projectId: fixture.projectId });
   const project = await fixture.workspace.getProject(fixture.projectId);
   const storage = currentScreenplayStoragePaths(
@@ -305,52 +253,6 @@ test('cancel permanently fences review initialization, edits, undo, and formal i
 
   assert.equal(await readFile(storage.identityReviewCurrent, 'utf8'), reviewCurrentBeforeCancel);
   await assert.rejects(access(storage.identitySealCurrent), (error) => error?.code === 'ENOENT');
-});
-
-test('merge never retries an exact turn whose terminal outcome is unknown', async (context) => {
-  let turns = 0;
-  const fixture = await createFixture(context, {
-    runEpisodeSession: personNativeSession,
-    runMergeTurn: async (_invocation, control) => {
-      turns += 1;
-      const identity = {
-        threadId: 'merge-thread-unknown',
-        turnId: 'merge-turn-unknown'
-      };
-      await control.recordInvocationIdentity(identity);
-      throw Object.assign(new Error('remote merge turn may still be running'), {
-        code: 'CODEX_TURN_OUTCOME_UNKNOWN',
-        outcomeUnknown: true,
-        ...identity
-      });
-    }
-  });
-  const frozen = await fixture.supervisor.start({ projectId: fixture.projectId });
-  for (const episodeIndex of [1, 2]) {
-    await fixture.supervisor.extractEpisode({
-      projectId: fixture.projectId,
-      episodeIndex,
-      operationId: `extract-unknown-merge-${episodeIndex}`
-    });
-  }
-  const request = {
-    projectId: fixture.projectId,
-    blockId: 'block-001',
-    operationId: 'merge-unknown-outcome',
-    expectedPredecessor: null,
-    expectedRunFence: frozen.mergeBlocks[0].runFence
-  };
-
-  await assert.rejects(fixture.supervisor.merge(request), {
-    code: 'MERGE_TURN_OUTCOME_UNKNOWN',
-    outcomeUnknown: true,
-    threadId: 'merge-thread-unknown',
-    turnId: 'merge-turn-unknown'
-  });
-  await assert.rejects(fixture.supervisor.merge(request), {
-    code: 'MERGE_TURN_OUTCOME_UNKNOWN'
-  });
-  assert.equal(turns, 1);
 });
 
 test('cancel fences a returned world turn before any post-cancel terminal or CURRENT write', async (context) => {
@@ -472,9 +374,9 @@ test('each of at most three world turns uses a new thread and the current editab
     prompt: 'world retry 2 prompt\n'
   }]);
   for (const invocation of seen) {
-    assert.deepEqual(invocation.taskData, expectedWorldTaskData(approvedAssetQueue));
+    assert.deepEqual(invocation.taskData, expectedWorldTaskData());
   }
-  const taskData = expectedWorldTaskData(approvedAssetQueue);
+  const taskData = expectedWorldTaskData();
   assert.deepEqual(fixture.measurements.map(({ prompt, taskData }) => ({ prompt, taskData })), [
     { prompt: SCREENPLAY_WORLD_PROMPT_FIXTURE, taskData },
     { prompt: 'world retry 1 prompt\n', taskData },
@@ -855,7 +757,7 @@ test('recovery after exact invocation persistence reconciles that turn and never
       assert.equal(request.threadId, 'world-thread-1');
       assert.equal(request.turnId, 'world-turn-1');
       assert.equal(request.prompt, SCREENPLAY_WORLD_PROMPT_FIXTURE);
-      assert.deepEqual(request.taskData, expectedWorldTaskData(approvedAssetQueue));
+      assert.deepEqual(request.taskData, expectedWorldTaskData());
       return {
         status: 'completed',
         threadId: request.threadId,

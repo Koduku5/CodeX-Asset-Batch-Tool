@@ -20,7 +20,7 @@ test('recovery of an unobserved native dispatch retains unknown outcome without 
 
 test('native children submit short evidence tables while the episode host receives restored domain answers', async () => {
   const sourceFingerprint = 'a'.repeat(64);
-  const categories = ['people', 'scene_props', 'creatures', 'narrative'];
+  const categories = ['people', 'scenes', 'props', 'creatures', 'narrative'];
   const tasks = categories.map(category => ({ category, execute: true, prompt: `${category} rules`,
     outputSchema: episodeCandidateOutputSchema({ episodeIndex: 1, category, sourceFingerprint, version: CURRENT_EPISODE_SCHEMA_VERSION }) }));
   const raw = new Map(tasks.map(task => [task.category, { episodeIndex: 1, category: task.category, sourceFingerprint,

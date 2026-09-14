@@ -7,7 +7,6 @@ import {
   releasePipelineLockIfPresent
 } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
-import { readMergeBlocks } from './first-merge-block-state.mjs';
 import { inspectScreenplayPipelineState } from './state-store.mjs';
 import {
   readScreenplayRun,
@@ -196,7 +195,7 @@ export const createScreenplayProjectDeletionCoordinator = ({
   const persisted = await inspectScreenplayPipelineState(project.projectRoot, projectId);
   if (persisted?.document.phase === 'frozen') {
     const { document } = persisted;
-    const blocks = await readMergeBlocks(project.projectRoot, document);
+    const blocks = [];
     let currentRun = await readScreenplayRun(project.projectRoot, document, blocks);
     if (currentRun.completionIntent !== null) {
       if (reconcileExcelCompletion === null) {

@@ -73,7 +73,8 @@ export const admitScreenplayCall = async (
         fail('SCREENPLAY_RUN_COMPLETION_RECOVERY_REQUIRED', 'Excel 完成事务必须先恢复后才能接收新工作');
       }
       if (state.lifecycle !== 'running') fail('SCREENPLAY_RUN_PAUSED', '剧本 run 已停止接收新工作');
-      const conflict = state.activeCalls.find((call) => call.kind === kind && call.key === key);
+      const conflict = state.activeCalls.find((call) => call.kind === kind
+        && (call.key === key || kind === 'episode' && (call.key === 'category-pipelines' || key === 'category-pipelines')));
       if (conflict) {
         if (kind === 'episode') {
           fail('EPISODE_EXTRACTION_OPERATION_CONFLICT', '该剧集正在执行不同 operation 的候选提取');
@@ -148,6 +149,21 @@ export const recordScreenplayCallIdentity = async (
   state.revision += 1;
   await writeState(projectRoot, state, document, blocks);
   return structuredClone(active);
+});
+
+// Only callers holding a durable terminal receipt may retire this exact identity.
+// Historical results stay in their request ledger; this list is for live cancellation.
+export const settleScreenplayCallIdentity = async (
+  projectRoot, document, blocks, admission, identity
+) => withControlLock(projectRoot, async () => {
+  if (!turnIdentityIsValid(identity)) fail('SCREENPLAY_RUN_TURN_IDENTITY_INVALID', '结算调用缺少 exact thread/turn identity');
+  const state = await readState(projectRoot, document, blocks);
+  const active = assertActiveAdmission(state, admission);
+  const index = active.turns.findIndex(turn => sameJson(turn, identity));
+  if (index < 0) return;
+  active.turns.splice(index, 1);
+  state.revision += 1;
+  await writeState(projectRoot, state, document, blocks);
 });
 
 export const assertScreenplayCallActive = async (

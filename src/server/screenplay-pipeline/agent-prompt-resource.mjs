@@ -17,15 +17,6 @@ const promptPath = (sharedAssetsRoot, task, category = null) => {
   let segments;
   if (task === 'candidate' && category !== 'narrative' && episodeExtractionTasks(CURRENT_EPISODE_SCHEMA_VERSION).includes(category)) {
     segments = ['剧本资产分析', '候选提取', `${category}.md`];
-  } else if (task === 'candidate' && category === 'narrative') {
-    segments = ['剧本资产分析', '剧情事件.md'];
-
-  } else if (task === 'episode_parent' && category === null) {
-    segments = ['剧本资产分析', '单集主会话.md'];
-  } else if (task === 'entity_visual_merge' && category === null) {
-    segments = ['剧本资产分析', '实体视觉归并.md'];
-  } else if (task === 'association_coverage' && category === null) {
-    segments = ['剧本资产分析', '关联覆盖.md'];
   } else if (task === 'importance' && category === null) {
     segments = ['剧本资产分析', '剧情重要性.md'];
   } else if (task === 'production_note' && category === null) {

@@ -36,6 +36,16 @@ const createConnection = (responses) => {
   return { connection, calls, subscriptions, get generation() { return generation; } };
 };
 
+test('closed business analysis can set bounded base instructions without inheriting coding instructions', async () => {
+  const fixture = createConnection({ 'thread/start': { thread: { id: 'business' } } });
+  const client = createCodexAppServerClient({ connection: fixture.connection });
+  await client.startThread({ baseInstructions: '只按给定资料输出 JSON。' });
+  assert.equal(fixture.calls[0][2].baseInstructions, '只按给定资料输出 JSON。');
+  for (const baseInstructions of ['', null, '\u0000', 'x'.repeat(2 * 1024 * 1024 + 1)]) {
+    assert.throws(() => client.startThread({ baseInstructions }), /baseInstructions/);
+  }
+});
+
 const readyResponses = ({
   account = { type: 'chatgpt', email: 'a@example.com', planType: 'pro' },
   omitAccount = false,

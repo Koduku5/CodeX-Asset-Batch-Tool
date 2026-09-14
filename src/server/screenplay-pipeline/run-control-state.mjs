@@ -1,7 +1,9 @@
-import { lstat, readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { dirname } from 'node:path';
+import { lstat, readFile, mkdir } from 'node:fs/promises';
 import {
   acquirePipelineLock,
-  releasePipelineLock
+  releasePipelineLockIfPresent
 } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
@@ -168,7 +170,7 @@ const runFenceIsValid = (value, runId = null) => value
 
 const planFingerprint = (document, blocks) => jsonSha256({
   sourceFingerprint: document.sourceFingerprint,
-  blocks: blocks.map(({ blockId, members, rules }) => ({ blockId, members, rules }))
+  blocks: (blocks ?? []).map(({ blockId, members, rules }) => ({ blockId, members, rules }))
 });
 
 const normalizeLegacyCall = (call) => {
@@ -305,6 +307,7 @@ const validateState = (value, document, blocks) => {
     const isCancel = operation?.action === 'cancel';
     const isComplete = operation?.action === 'complete';
     const isRepair = operation?.action === 'repair';
+    const isRestart = operation?.action === 'restart';
     const cancelResultKeysValid = !isCancel
       || exactKeys(operation.result, ['activeCalls', 'interruptions', 'lifecycle', 'retiredCalls', 'runFence'])
       || exactKeys(operation.result, ['activeCalls', 'lifecycle', 'retiredCalls', 'runFence']);
@@ -314,7 +317,7 @@ const validateState = (value, document, blocks) => {
     if (!exactKeys(operation, ['action', 'operationId', 'result', 'revision'])
       || !episodeOperationIdIsValid(operation.operationId)
       || operationIds.has(operation.operationId)
-      || !['pause', 'continue', 'complete', 'cancel', 'repair'].includes(operation.action)
+      || !['pause', 'continue', 'complete', 'cancel', 'repair', 'restart'].includes(operation.action)
       || !Number.isSafeInteger(operation.revision) || operation.revision < 1
       || operation.revision > value.revision
       || !cancelResultKeysValid
@@ -343,7 +346,8 @@ const validateState = (value, document, blocks) => {
       || (operation.action === 'complete'
         && (operation.result.lifecycle !== 'completed'
           || !completionIsValid(operation.result.completion)))
-      || (operation.action === 'cancel' && operation.result.lifecycle !== 'cancelled')) {
+      || (operation.action === 'cancel' && operation.result.lifecycle !== 'cancelled')
+      || (isRestart && operation.result.lifecycle !== 'running')) {
       fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run operation ledger 无效');
     }
     operationIds.add(operation.operationId);
@@ -384,7 +388,7 @@ export const readState = async (projectRoot, document, blocks) => {
 
 const executeRunControlLocked = createScreenplayRunControlLockExecutor({
   acquireLock: acquirePipelineLock,
-  releaseLock: releasePipelineLock,
+  releaseLock: releasePipelineLockIfPresent,
   waitForRetry: waitForControlRetry,
   maxAttempts: MAX_CONTROL_ATTEMPTS
 });
@@ -399,12 +403,14 @@ export const writeState = async (projectRoot, state, document, blocks) => {
   if (Buffer.byteLength(JSON.stringify(validated), 'utf8') > MAX_RUN_STATE_BYTES) {
     fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run authority 超过持久上限');
   }
+  await mkdir(dirname(screenplayPipelinePaths(projectRoot).screenplayRunState), { recursive: true });
   await writeJsonFileAtomic(screenplayPipelinePaths(projectRoot).screenplayRunState, validated);
   return validated;
 };
 
 export const initialState = (document, blocks) => {
-  const runFence = structuredClone(blocks[0].runFence);
+  const runFence = { runId: `screenplay-run-${document.sourceFingerprint.slice(0, 16)}`,
+    executionId: `execution-${randomUUID().replaceAll('-', '')}`, fenceEpoch: 1 };
   return {
     protocolVersion: 1,
     runId: runFence.runId,

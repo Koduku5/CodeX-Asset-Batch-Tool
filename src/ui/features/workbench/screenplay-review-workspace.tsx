@@ -14,7 +14,38 @@ import {
   record,
   records,
   type ReviewCommand,
+  allEpisodesCommitted,
 } from "@/features/workbench/screenplay-pipeline-model"
+
+function ReviewFinding({ finding, disabled, submit }: { finding: JsonRecord, disabled: boolean, submit: (command: ReviewCommand) => Promise<void> }) {
+  const [reason, setReason] = React.useState("")
+  return <div className="rounded-md border p-3 text-sm">
+    <p>{String(finding.reviewRationale ?? finding.caseId)}</p>
+    {records(finding.evidence).map((quote, index) => <p key={index} className="text-xs text-muted-foreground">{String(quote.text)}</p>)}
+    <Input aria-label="疑点核对依据" placeholder="填写核对依据后确认保留当前内容" value={reason} onChange={event => setReason(event.target.value)} disabled={disabled} />
+    <Button size="sm" variant="outline" disabled={disabled || !reason.trim()} onClick={() => void submit({ type: "resolve_case", caseId: finding.caseId, reason: reason.trim() })}>记录核对结论</Button>
+  </div>
+}
+
+function ProtagonistSelection({ controller }: { controller: ScreenplayPipelineController }) {
+  const selection = record(record(controller.status?.directoryImportance)?.selection)
+  const currentAssets = controller.productionWorkbench?.assets
+  const entities = currentAssets?.length ? [...new Map(currentAssets.filter(asset => ["characters", "extras"].includes(asset.category))
+    .map(asset => [asset.entityId, { entityId: asset.entityId, name: asset.entityName }])).values()]
+    : records(record(controller.status?.assetDirectory)?.entities).filter(entity => !entity.redirectTo && ["characters", "extras"].includes(String(entity.category)))
+  const [selected, setSelected] = React.useState<string[]>([])
+  React.useEffect(() => setSelected(Array.isArray(selection?.selectedEntityIds) ? selection.selectedEntityIds.map(String) : []), [selection?.revision])
+  if (!selection) return <p className="text-xs text-muted-foreground">全部剧集提交后识别主角并计算资产重要性。</p>
+  return <fieldset className="rounded-md border p-3 text-sm">
+    <legend>主角（可多选）</legend>
+    <div className="flex flex-wrap gap-3">{entities.map(entity => <label key={String(entity.entityId)} className="flex items-center gap-2">
+      <Checkbox checked={selected.includes(String(entity.entityId))} disabled={controller.reviewBusy} onCheckedChange={checked => setSelected(current => checked ? [...new Set([...current, String(entity.entityId)])] : current.filter(id => id !== entity.entityId))} />
+      {String(entity.name)}
+    </label>)}</div>
+    <p className="my-2 text-xs text-muted-foreground">{selection.source === "manual" ? "人工选择" : "自动识别"}：{String(selection.reason)}。修改后按已有依据重算；缺失关系保留待核。</p>
+    <Button size="sm" disabled={controller.reviewBusy || !selected.length} onClick={() => void controller.submitReviewCommand({ type: "set_protagonists", selectedEntityIds: selected, expectedRevision: selection.revision })}>保存主角选择</Button>
+  </fieldset>
+}
 
 function ReviewAssetCard({
   asset,
@@ -107,10 +138,15 @@ function ReviewAssetCard({
                   <p className="font-medium text-foreground">
                     第 {String(candidate.episodeIndex ?? "—")} 集 · {String(candidate.proposedName ?? "未命名")}
                   </p>
-                  <p className="mt-1 whitespace-pre-wrap">{String(candidate.scriptSetting || "无明确设定")}</p>
+                  <p className="mt-1 whitespace-pre-wrap">{String(candidate.visualDescription || "剧本未明示")}</p>
                   <p className="mt-1 line-clamp-3">
                     {records(candidate.occurrenceFacts).map((fact) => String(fact.text ?? "")).filter(Boolean).join("；")}
                   </p>
+                  {(Array.isArray(candidate.visualScope) ? records(candidate.visualScope) : [record(candidate.visualScope)])
+                    .flatMap(scope => records(scope?.temporaryStates)).map((state, stateIndex) => <Button key={stateIndex} size="sm" variant="outline" disabled={disabled}
+                    onClick={() => void onCommand({ type: "separate_state", draftAssetId, candidateId: candidate.candidateId, stateIndex, assetName: `${currentName}·${state.state}` })}>
+                    将“{String(state.state)}”对应出场单列为造型
+                  </Button>)}
                 </div>
               ))}
             </div>
@@ -170,9 +206,10 @@ export function ScreenplayReviewWorkspace({ controller }: {
 
   return (
     <div className="screenplay-review-workspace studio-control-theme studio-workspace-theme dark">
+      <ProtagonistSelection controller={controller} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-base font-semibold">人工审核归并结果</h3>
+          <h3 className="text-base font-semibold">人工审核资产目录</h3>
           <p className="mt-1 text-xs text-muted-foreground">确认、改名、改类别、合并、拆分或删除；处理完后确认审核结果，再按卡片依次执行世界观、制作说明和 Excel。</p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -204,6 +241,7 @@ export function ScreenplayReviewWorkspace({ controller }: {
       </div>
 
       <div className="mt-3 space-y-3">
+        {cases.map(item => <ReviewFinding key={String(item.caseId)} finding={item} disabled={reviewBusy || deliveryBusy} submit={submitReviewCommand} />)}
         {visibleAssets.map((asset) => {
           const ids = Array.isArray(asset.candidateIds) ? asset.candidateIds.map(String) : []
           const relatedCases = cases.filter((item) => (
@@ -242,7 +280,7 @@ export function ScreenplayReviewWorkspace({ controller }: {
               {cases.length > 0 ? `还剩 ${cases.length} 个待确认资产。` : "确认后，世界观总览卡片将可以执行。"}
             </p>
           </div>
-          <Button variant="success" onClick={() => void approveReview()} disabled={reviewBusy || cases.length > 0 || reviewApproved || stageComplete("analysis")}>
+          <Button variant="success" onClick={() => void approveReview()} disabled={reviewBusy || !controller.status?.analysisReady || !allEpisodesCommitted(controller.status) || cases.length > 0 || reviewApproved || stageComplete("analysis")}>
             {reviewBusy ? <LoaderCircle className="animate-spin" /> : <Check />}
             {reviewApproved || stageComplete("analysis") ? "人工审核已确认" : "确认人工审核结果"}
           </Button>

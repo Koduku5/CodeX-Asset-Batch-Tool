@@ -8,30 +8,42 @@ const scene = object({ episodeIndex: { type: 'integer', minimum: 1 }, sceneIndex
   candidateIds: { type: 'array', minItems: 1, items: string } });
 const association = object({ leftCandidateId: string, rightCandidateId: string, clueIds: array(string), reason: string });
 
-export function resolutionResultSchema(invocation, members) {
+export function resolutionResultSchema(invocation, members, { finalReview = false } = {}) {
   const operation = parallelMatchSchema(invocation, members).properties.operations.items;
   for (const field of ['inputFingerprint', 'rulesFingerprint']) {
     delete operation.properties[field]; operation.required = operation.required.filter(key => key !== field);
   }
-  return object({ taskId: string, status: { type: 'string', enum: ['decided', 'needs_context', 'source_insufficient'] },
+  return object({ taskId: string, status: { type: 'string', enum: finalReview ? ['decided', 'source_insufficient'] : ['decided', 'needs_context', 'source_insufficient'] },
     reason: string, operations: array(operation), associations: array(association), requestedContexts: array(scene),
     coverage: array(object({ candidateId: string, handledClueIds: array(string) })),
-    handledEventIds: array(string) });
+    handledEventIds: array(string), ...(finalReview ? { reviewCandidateIds: array(string) } : {}) });
 }
 
-export const resolutionOutputSchema = (invocation, members) => object({ results: array(resolutionResultSchema(invocation, members)) });
+export const resolutionOutputSchema = (invocation, members, options) => object({ results: array(resolutionResultSchema(invocation, members, options)) });
 const invalid = message => { throw Object.assign(new Error(message), { code: 'MATCHING_TASK_OUTPUT_INVALID' }); };
+
+// In the final answer, a known comparison outside this case is a review note,
+// not a new automatic dependency and not an invalid entire answer.
+export const finalExternalComparisons = (result, validation) => validation.finalReview && validation.kind === 'resolution'
+  ? result.associations.filter(edge => [edge.leftCandidateId, edge.rightCandidateId].some(id =>
+    validation.currentDirectoryIds.includes(id) && !validation.members.some(member => member.candidateId === id))) : [];
 
 // These same checks consume live answers and exact receipts after restart.
 export function validateResolutionResult(result, validation) {
   const { invocation, members, input, kind, taskId, directoryIds, clueIds, focus } = validation;
   result = structuredClone(result);
   for (const op of result.operations ?? []) { delete op.inputFingerprint; delete op.rulesFingerprint; }
-  if (!new Ajv2020({ strict: true }).compile(resolutionResultSchema(invocation, members))(result)) invalid('消解问题答卷结构无效');
+  if (!new Ajv2020({ strict: true }).compile(resolutionResultSchema(invocation, members, validation))(result)) invalid('消解问题答卷结构无效');
   if (result.taskId !== taskId) invalid('消解问题标识不匹配');
   if (result.status !== 'decided' && !result.reason.trim()) invalid('补证或来源不足必须说明缺失依据');
   if (result.status === 'needs_context' && !result.requestedContexts.length && !result.associations.length) invalid('补证必须指定所需场次或比较对象');
   if (result.status !== 'needs_context' && result.requestedContexts.length) invalid('未处理的补证请求不能冒充已完成');
+  if (validation.finalReview) {
+    const allowed = kind === 'coverage' ? validation.currentDirectoryIds : members.map(member => member.candidateId);
+    if (new Set(result.reviewCandidateIds).size !== result.reviewCandidateIds.length
+      || result.reviewCandidateIds.some(id => !allowed.includes(id))
+      || (result.status === 'decided') !== (result.reviewCandidateIds.length === 0)) invalid('最后核对必须精确列出尚有歧义的候选');
+  }
   if (result.requestedContexts.some(scene => !validation.sceneIds?.includes(`${scene.episodeIndex}:${scene.sceneIndex}`))) invalid('补证场次不存在');
   const contextIds = kind === 'coverage' && validation.eventIds?.length
     ? validation.currentDirectoryIds ?? directoryIds : members.map(member => member.candidateId);
@@ -70,6 +82,11 @@ export function validateResolutionResult(result, validation) {
         || anchor.entityId !== op.entityId) invalid('同一实体的各视觉归属或最终类别不一致');
     }
     if (result.status === 'decided' && checked.operations.some(op => op.decision === 'pending')) invalid('待核对项必须说明补证需求或来源不足');
+    if (validation.finalReview) {
+      const pendingIds = checked.operations.filter(op => op.decision === 'pending').flatMap(op => op.candidateIds);
+      if (pendingIds.length !== result.reviewCandidateIds.length || pendingIds.some(id => !result.reviewCandidateIds.includes(id))) invalid('人工候选范围与待核对裁决不一致');
+    }
+    if (validation.reviewHints && !result.reason.trim()) invalid('必须说明前序关联疑点如何解决或保留');
     result = { ...result, operations: checked.operations };
   }
   return result;

@@ -505,6 +505,14 @@ export const createCodexAppServerManager = ({
   const getStatus = async ({ refresh = false } = {}) => {
     if (typeof refresh !== 'boolean') throw new TypeError('refresh must be boolean');
     if (!startedOnce || refresh) await start({ force: refresh });
+    // A candidate refresh can finish after an earlier, bounded desktop poll
+    // has timed out.  In that race the retained session is already ready but
+    // the admission latch can still reflect the preceding switch window.
+    // Keep the public ready state and the actual client admission invariant in
+    // sync whenever status is observed.
+    if (publicStatus.state === 'ready' && currentSession !== null) {
+      clientAdmission.unblock();
+    }
     return publicStatus;
   };
 

@@ -18,8 +18,8 @@ import {
 } from '../pipeline_runtime.mjs';
 import { currentScreenplayStoragePaths } from '../project-storage-layout.mjs';
 import { assertProductionPublicationReady } from '../production-publication-guard.mjs';
-import { IMPORTANCE_HEADERS, importanceWorkbookCells } from '../asset-importance.mjs';
-import { IDENTITY_HEADERS, IDENTITY_COLUMN_WIDTHS, readWorkbookIdentity, assertWorkbookIdentityUnchanged } from './identity-columns.mjs';
+import { IMPORTANCE_LABELS, IMPORTANCE_STATUS_LABELS } from '../asset-importance.mjs';
+import { readWorkbookIdentity, assertWorkbookIdentityUnchanged } from './identity-columns.mjs';
 import {
   commitPreparedWorkbookDelivery,
   prepareWorkbookDelivery,
@@ -40,8 +40,8 @@ const SHEET_SPECS = Object.freeze([
 const DELIVERY_SHEET_NAMES = Object.freeze([
   '剧本解析', ...SHEET_SPECS.map(({ sheetName }) => sheetName)
 ]);
-const CORE_HEADERS = Object.freeze(['资产ID', '资产名称', '制作说明', '剧本设定', ...IMPORTANCE_HEADERS]);
-const CORE_COLUMN_WIDTHS = Object.freeze([20, 24, 54, 64, 14, 20, 54, 42, 32]);
+const CORE_HEADERS = Object.freeze(['资产ID', '资产名称', '角色身份', '制作说明', '剧本设定', '资产重要性']);
+const CORE_COLUMN_WIDTHS = Object.freeze([20, 24, 28, 54, 64, 16]);
 const MAX_WORLD_OVERVIEW_BYTES = 5 * 1024 * 1024;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 
@@ -100,13 +100,15 @@ const assertReadyFormalAssets = (document) => {
   }
 };
 
-const outputHeadersFor = (withIdentity = false) => [...CORE_HEADERS, ...(withIdentity ? IDENTITY_HEADERS : [])];
+const outputHeadersFor = () => [...CORE_HEADERS];
 const assetRow = (asset) => [
   asset.assetId,
   asset.assetName,
+  asset.roleIdentity ?? '',
   asset.productionNotes,
-  cleanText(asset.scriptSetting) || '无明确设定',
-  ...importanceWorkbookCells(asset.importance)
+  cleanText(asset.scriptSetting) || '剧本未明示',
+  asset.importance?.stale ? '待复核' : IMPORTANCE_LABELS[asset.importance?.level]
+    ?? IMPORTANCE_STATUS_LABELS[asset.importance?.status] ?? '未评估'
 ];
 
 const validateExistingWorkbook = async ({ FileBlob, SpreadsheetFile, workbookPath, specs, withIdentity }) => {
@@ -208,8 +210,7 @@ const createWorkbook = async ({ document, world, identity }) => {
   for (const spec of SHEET_SPECS) {
     const withIdentity = identity.cells.size > 0;
     const headers = outputHeadersFor(withIdentity);
-    const rows = bySheet.get(spec.sheetName).map((asset, rowIndex) => [...assetRow(asset),
-      ...(withIdentity ? identity.cells.get(asset.assetId) ?? IDENTITY_HEADERS.map(() => '') : [])]
+    const rows = bySheet.get(spec.sheetName).map((asset, rowIndex) => assetRow(asset)
       .map((value, columnIndex) => assertExcelCellValue(
       value,
       `${spec.sheetName}!${columnName(columnIndex)}${rowIndex + 2}`
@@ -220,7 +221,7 @@ const createWorkbook = async ({ document, world, identity }) => {
       headers,
       rows,
       tableName: spec.tableName,
-      columnWidths: [...CORE_COLUMN_WIDTHS, ...(withIdentity ? IDENTITY_COLUMN_WIDTHS : [])]
+      columnWidths: CORE_COLUMN_WIDTHS
     });
   }
   return Object.freeze({ workbook, SpreadsheetFile });
@@ -231,6 +232,7 @@ const createWorkbook = async ({ document, world, identity }) => {
 export const renderReviewedWorkbook = async ({ document, world, identity, target }) => {
   assertReadyFormalAssets(document);
   const { workbook, SpreadsheetFile } = await createWorkbook({ document, world, identity });
+  workbook.recalculate();
   const output = await SpreadsheetFile.exportXlsx(workbook);
   await output.save(target);
 };

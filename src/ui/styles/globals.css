@@ -416,6 +416,81 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .command-monitor-workspace > .command-main { position: relative; z-index: 1; }
 .command-destination-surface { min-width: 0; flex: 1; height: 100%; overflow: hidden; background: var(--command-shell-bg); color: var(--command-text); }
 
+/* Read-only screenplay turn diagnostics.  This is deliberately independent
+   from the Codex authorization/task-log inspector: it exposes the durable
+   per-turn timings and usage emitted by the screenplay host. */
+.screenplay-turn-monitor-trigger {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 76;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, .16);
+  border-radius: 10px;
+  color: var(--command-text);
+  background: rgba(11, 12, 11, .94);
+  box-shadow: 0 12px 35px rgba(0, 0, 0, .34);
+  font-size: 12px;
+  cursor: pointer;
+  backdrop-filter: blur(12px);
+}
+.screenplay-turn-monitor-trigger:hover { border-color: rgba(255, 159, 252, .55); background: rgba(24, 25, 24, .96); }
+.screenplay-turn-monitor-trigger > svg { width: 15px; height: 15px; color: #ff9ffc; }
+.screenplay-turn-monitor-trigger > strong { color: var(--command-muted); font-weight: 500; }
+.screenplay-turn-monitor {
+  position: fixed;
+  right: 18px;
+  bottom: 64px;
+  z-index: 75;
+  display: flex;
+  width: min(850px, calc(100vw - 36px));
+  max-height: min(56dvh, 560px);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 14px;
+  color: var(--command-text);
+  background: rgba(11, 12, 11, .97);
+  box-shadow: 0 22px 70px rgba(0, 0, 0, .48);
+  backdrop-filter: blur(18px);
+}
+.screenplay-turn-monitor-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 16px 10px; border-bottom: 1px solid rgba(255, 255, 255, .09); }
+.screenplay-turn-monitor-head h3 { margin: 2px 0 0; font-size: 15px; font-weight: 650; }
+.screenplay-turn-monitor-subtitle { margin: 3px 0 0; color: var(--command-muted); font-size: 11px; }
+.screenplay-turn-monitor-close { display: grid; width: 28px; height: 28px; place-items: center; border: 0; border-radius: 7px; color: var(--command-muted); background: transparent; cursor: pointer; }
+.screenplay-turn-monitor-close:hover { color: var(--command-text); background: rgba(255, 255, 255, .08); }
+.screenplay-turn-monitor-close svg { width: 15px; height: 15px; }
+.screenplay-turn-monitor-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 9px 16px; color: var(--command-muted); font-size: 11px; }
+.screenplay-turn-monitor-summary span { display: inline-flex; align-items: center; gap: 5px; }
+.screenplay-turn-monitor-summary svg { width: 13px; height: 13px; color: #ff9ffc; }
+.screenplay-turn-monitor-summary b { color: var(--command-text); font-weight: 600; }
+.screenplay-turn-monitor-table-wrap { min-height: 0; overflow: auto; padding: 0 10px 10px; }
+.screenplay-turn-monitor-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.screenplay-turn-monitor-table th { position: sticky; top: 0; z-index: 1; padding: 7px 6px; color: var(--command-muted); background: #111211; font-weight: 500; text-align: left; white-space: nowrap; }
+.screenplay-turn-monitor-table td { padding: 8px 6px; border-top: 1px solid rgba(255, 255, 255, .07); vertical-align: top; white-space: nowrap; }
+.screenplay-turn-monitor-table tr.is-running td { background: rgba(255, 159, 252, .045); }
+.screenplay-turn-monitor-table tr.is-failed td { background: rgba(255, 113, 128, .06); }
+.screenplay-turn-monitor-table td:first-child { min-width: 150px; white-space: normal; }
+.screenplay-turn-monitor-table td:first-child strong, .screenplay-turn-monitor-table td:first-child span, .screenplay-turn-monitor-table td:first-child small { display: block; }
+.screenplay-turn-monitor-table td:first-child span { margin-top: 2px; color: #ffb5ff; }
+.screenplay-turn-monitor-table small { display: block; margin-top: 2px; color: var(--command-muted); font-size: 10px; }
+.screenplay-turn-status { display: inline-flex; padding: 2px 6px; border: 1px solid rgba(255, 255, 255, .13); border-radius: 999px; color: var(--command-muted); }
+.screenplay-turn-status.is-running, .screenplay-turn-status.is-dispatched { border-color: rgba(255, 159, 252, .45); color: #ffb5ff; }
+.screenplay-turn-status.is-completed { border-color: rgba(124, 224, 177, .35); color: #9eeac5; }
+.screenplay-turn-status.is-failed, .screenplay-turn-status.is-outcome_unknown { border-color: rgba(255, 113, 128, .45); color: #ff9aa5; }
+.screenplay-turn-monitor-empty { margin: 12px 6px; color: var(--command-muted); font-size: 12px; line-height: 1.6; }
+.screenplay-turn-monitor-footnote { margin: 0; padding: 0 16px 10px; color: var(--command-muted); font-size: 10px; }
+@media (max-width: 760px) {
+  .screenplay-turn-monitor-trigger { right: 10px; bottom: 10px; }
+  .screenplay-turn-monitor { right: 10px; bottom: 56px; width: calc(100vw - 20px); max-height: 62dvh; }
+  .screenplay-turn-monitor-table { min-width: 700px; }
+  .screenplay-turn-monitor-table-wrap { overflow-x: auto; }
+}
+
 .command-kicker {
   margin: 0;
   color: var(--command-muted);
@@ -977,6 +1052,8 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .command-batch-detail > span { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .command-batch-detail > strong { flex: 0 0 auto; color: var(--command-text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .command-batch-detail > strong.is-danger { color: var(--command-danger); }
+.command-batch[data-source="screenplay-analysis"] .command-batch-detail { flex-wrap: wrap; }
+.command-batch[data-source="screenplay-analysis"] .command-batch-detail > span { flex-basis: 100%; overflow: visible; white-space: normal; overflow-wrap: anywhere; }
 .command-shimmer-text { display: inline-block; background: linear-gradient(90deg,rgba(242,243,242,.38) 0%,rgba(242,243,242,.62) 36%,var(--command-text) 50%,rgba(242,243,242,.62) 64%,rgba(242,243,242,.38) 100%); background-position: -200% center; background-size: 200% auto; color: transparent; background-clip: text; animation: command-prototype-shimmer 3s linear infinite; }
 
 @keyframes command-prototype-shimmer { from { background-position: -200% center; } to { background-position: 200% center; } }

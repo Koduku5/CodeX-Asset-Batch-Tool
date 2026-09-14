@@ -22,7 +22,10 @@ import {
   VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL,
   collectCodexAppServerV0150ImageGenerationEvidenceFromThreadRead
 } from './codex-app-server/image-generation-evidence.mjs';
-import { normalizeGenerationControlFence } from './imagegen-global-scheduler-contract.mjs';
+import {
+  createTurnWithoutImageEvidence,
+  normalizeGenerationControlFence
+} from './imagegen-global-scheduler-contract.mjs';
 
 const sha256File = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
 const PNG_SHA256 = /^[0-9a-f]{64}$/u;
@@ -365,6 +368,7 @@ export const createImagegenProductionRuntime = ({
             threadId: input.threadId,
             turnId: input.turnId,
             itemId: input.itemId,
+            turnWithoutImageEvidence: null,
             candidates: Object.freeze([])
           });
         }
@@ -394,6 +398,25 @@ export const createImagegenProductionRuntime = ({
             protocolToken: VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL
           });
         } catch (error) {
+          if (input.itemId === null
+            && error?.code === 'CODEX_IMAGEGEN_EVIDENCE_TURN_TERMINATED_WITHOUT_IMAGE') {
+            return Object.freeze({
+              state: 'terminated_without_image',
+              threadId: input.threadId,
+              turnId: input.turnId,
+              itemId: null,
+              turnWithoutImageEvidence: createTurnWithoutImageEvidence({
+                evidenceId: `recovery-no-image-${input.fullFence.claimId}`,
+                source: 'app_server_turn_read',
+                runtimeGeneration: input.fullFence.runtimeGeneration,
+                threadId: input.threadId,
+                turnId: input.turnId,
+                terminalStatus: error.details.terminalStatus,
+                verifiedAt: now().toISOString()
+              }),
+              candidates: Object.freeze([])
+            });
+          }
           if (error?.code === 'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_NOT_TERMINAL'
             || error?.code === 'CODEX_IMAGEGEN_EVIDENCE_SNAPSHOT_INCOMPLETE') {
             return Object.freeze({
@@ -401,6 +424,7 @@ export const createImagegenProductionRuntime = ({
               threadId: input.threadId,
               turnId: input.turnId,
               itemId: input.itemId,
+              turnWithoutImageEvidence: null,
               candidates: Object.freeze([])
             });
           }
@@ -415,6 +439,7 @@ export const createImagegenProductionRuntime = ({
             threadId: input.threadId,
             turnId: input.turnId,
             itemId,
+            turnWithoutImageEvidence: null,
             candidates: Object.freeze([])
           });
         }
@@ -426,6 +451,7 @@ export const createImagegenProductionRuntime = ({
           threadId: input.threadId,
           turnId: input.turnId,
           itemId: input.itemId,
+          turnWithoutImageEvidence: null,
           candidates: Object.freeze([])
         });
       }
@@ -435,6 +461,7 @@ export const createImagegenProductionRuntime = ({
         threadId: input.threadId,
         turnId: input.turnId,
         itemId,
+        turnWithoutImageEvidence: null,
         candidates: Object.freeze([Object.freeze({
           threadId: input.threadId,
           turnId: input.turnId,

@@ -6,20 +6,33 @@ import { duplicateReviewNames } from './screenplay-pipeline/identity-review-guar
 export const unavailableWorkbenchReview = () => ({ canEdit: false, canInitialize: false, sourceRevision: null, canUndo: false,
   cases: [], entityTargets: [] });
 
+const reviewEntityKey = (asset, directory) => {
+  if (asset.identity?.entityId) return `entity:${asset.identity.entityId}`;
+  const candidateId = asset.identity?.identityCandidateId ?? asset.candidateIds?.[0];
+  const binding = directory?.bindings?.find(item => item.candidateId === candidateId)
+    ?? directory?.bindings?.find(item => asset.candidateIds?.includes(item.candidateId));
+  return binding?.entityId ? `entity:${binding.entityId}` : candidateId ? `candidate:${candidateId}` : null;
+};
+
 export async function projectWorkbenchReview({ draft, unsealed, source, assets, frozen, catalog, sealed, workspaceRoot }) {
-  if (!source.document || source.reason || !source.partition) return unavailableWorkbenchReview();
+  if (!source.document || source.reason || !source.directorySource) return unavailableWorkbenchReview();
   const byId = new Map(source.candidates.map((candidate) => [candidate.candidateId, candidate]));
   const activeIds = new Set(unsealed.flatMap((asset) => asset.candidateIds));
   const resolved = new Set(draft?.resolvedConflictIds ?? []);
-  const sourceCases = projectIdentityReviewCases(source.partition, byId);
+  const sourceCases = [...projectIdentityReviewCases(source.directorySource, byId), ...(draft?.localConflicts ?? [])];
   const historicalEvidence = createWorkbenchHistoricalEvidenceReader(workspaceRoot, frozen);
   const duplicateNames = duplicateReviewNames(unsealed);
   const cases = (await Promise.all(unsealed.map(async (asset) => {
     const namesakes = duplicateNames.get(asset.draftAssetId) ?? [];
-    const otherNamesakes = namesakes.filter(other => other.draftAssetId !== asset.draftAssetId);
+    const currentEntityKey = reviewEntityKey(asset, source.directorySource?.directory);
+    // Same entity + same production name is one visual, even when a stale
+    // draft still contains more than one row. Never present those rows as a
+    // comparison pair; that is the self-comparison shown in the workbench.
+    const otherNamesakes = namesakes.filter(other => other.draftAssetId !== asset.draftAssetId
+      && (!currentEntityKey || reviewEntityKey(other, source.directorySource?.directory) !== currentEntityKey));
     const nameComparison = otherNamesakes.find(other => other.candidateIds.some(id => asset.comparisonCandidateIds?.includes(id)))
       ?? otherNamesakes[0];
-    const groups = source.partition.groups.filter((group) => group.candidateIds.some((id) => asset.candidateIds.includes(id)));
+    const groups = source.directorySource.groups.filter((group) => group.candidateIds.some((id) => asset.candidateIds.includes(id)));
     const conflictTypes = [...new Set(sourceCases.filter((item) => item.candidateIds.some((id) => asset.candidateIds.includes(id)))
       .flatMap((item) => item.conflictTypes.filter((type) => !resolved.has(`${item.caseId}::${type}`)))
       .concat(asset.identity?.decision === 'pending' ? ['identity', 'visual_form'] : [], namesakes.length ? ['name'] : []))];
@@ -87,5 +100,7 @@ export async function projectWorkbenchReview({ draft, unsealed, source, assets, 
       && [...activeIds].every((id) => byId.has(id)),
     sourceRevision: draft ? { revisionId: draft.revisionId, draftHash: draft.draftHash } : null,
     canUndo: !sealed && Boolean(draft && (Object.hasOwn(draft, 'undoReference') ? draft.undoReference : draft.parentReference)),
-    cases: sealed ? [] : cases, entityTargets: [...local.values(), ...historical] };
+    cases: sealed ? [] : [...cases, ...sourceCases.filter(item => !item.candidateIds.length
+      && item.conflictTypes.some(type => !resolved.has(`${item.caseId}::${type}`))).map(item => ({ ...item,
+        draftAssetIds: [], sides: [], comparisonUnavailableReason: item.reviewRationale }))], entityTargets: [...local.values(), ...historical] };
 }

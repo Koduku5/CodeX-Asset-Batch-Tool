@@ -5,9 +5,10 @@ import { independentNarrativeEvents } from './episode-narrative.mjs';
 import { buildRelatedMatchTasks } from './matching-case-plan.mjs';
 import { buildAssociationDirectory, coveragePages, planResolutionRequests, compileResolutionPacket,
   estimateResolutionRequest, RESOLUTION_REQUEST_TARGET_BYTES } from './resolution-plan.mjs';
-import { resolutionOutputSchema, validateResolutionResult } from './resolution-contracts.mjs';
+import { resolutionOutputSchema, validateResolutionResult, finalExternalComparisons } from './resolution-contracts.mjs';
 import { runResolutionRequests } from './resolution-requests.mjs';
 import { compactMatchingInput } from './matching-input.mjs';
+import { finalReviewInput, FINAL_REVIEW_PROMPT } from './matching-final-review.mjs';
 
 export { buildRelatedMatchTasks } from './matching-case-plan.mjs';
 export { parallelMatchSchema, validateMatch } from './matching-validation.mjs';
@@ -16,14 +17,24 @@ const edgeKey = edge => JSON.stringify([edge.leftCandidateId, edge.rightCandidat
 const stop = (code, message) => { throw Object.assign(new Error(message), { code, retriesExhausted: true, outcomeUnknown: false }); };
 const unique = values => [...new Set(values)];
 const needsCoverageSource = result => result.status === 'needs_context' && result.requestedContexts.length > 0;
-const operationsWithRationale = results => results.flatMap(result => result.operations.map(operation => ({
-  ...operation,
-  ...(operation.reviewReasons.length && result.reason.trim() ? { reviewRationale: result.reason.trim() } : {})
-})));
+const operationsWithRationale = (outputs, byId) => outputs.flatMap(({ result, validation }) => {
+  const external = finalExternalComparisons(result, validation);
+  return result.operations.map(operation => {
+    const notes = external.filter(edge => operation.candidateIds.some(id =>
+      id === edge.leftCandidateId || id === edge.rightCandidateId)).map(edge => {
+      const peer = operation.candidateIds.includes(edge.leftCandidateId) ? edge.rightCandidateId : edge.leftCandidateId;
+      const candidate = byId.get(peer);
+      return `待人工核对与“${candidate?.proposedName ?? candidate?.entity?.name ?? peer}”（${peer}）的关系：${edge.reason}`;
+    });
+    const reviewReasons = unique([...operation.reviewReasons, ...(notes.length ? ['identity'] : [])]);
+    const rationale = [reviewReasons.length ? result.reason.trim() : '', ...notes].filter(Boolean).join('\n');
+    return { ...operation, reviewReasons, ...(rationale ? { reviewRationale: rationale } : {}) };
+  });
+});
 
 export async function runParallelAssetMatching({ invocation, runTurn, control = {}, snapshot = null,
   document = null, maximumConcurrentTasks = 12, readCheckpoint = async () => null,
-  writeCheckpoint = async () => {}, prompt = null, coveragePrompt = null, runtimeConfig = null }) {
+  writeCheckpoint = async () => {}, prompt = null, coveragePrompt = null, runtimeConfig = null, onProgress = async () => {} }) {
   // Even callers without a disk store must use the same in-run result/receipt ledger.
   const memory = new Map();
   const read = async key => memory.has(key) ? structuredClone(memory.get(key)) : readCheckpoint(key);
@@ -59,9 +70,10 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
     const results = await Promise.all(state.decisions.map(async decision => {
       const result = await read(decision.resultKey);
       if (!result) stop('MATCHING_STAGE_STATE_INVALID', '已完成消解缺少原答卷，不能创建替代调用');
-      return validateResolutionResult(result, { ...decision.validation, invocation: binding });
+      const validation = { ...decision.validation, invocation: binding };
+      return { result: validateResolutionResult(result, validation), validation };
     }));
-    const operations = operationsWithRationale(results);
+    const operations = operationsWithRationale(results, byId);
     const ids = operations.flatMap(op => op.candidateIds);
     if (ids.length !== candidates.length || new Set(ids).size !== candidates.length || ids.some(id => !byId.has(id))) {
       stop('MATCHING_STAGE_STATE_INVALID', '已完成消解的候选覆盖不完整');
@@ -80,6 +92,8 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
       jsonSha256({ protocol: 2, kind, source: invocation.sourceFingerprint, eventId: event.eventId }))], input,
       validation: { kind, taskId, invocation: binding, members: members.map(({ candidateId, category, entity }) => ({
         candidateId, category, entity: { subjectKind: entity?.subjectKind ?? null } })),
+        ...(input.finalReview ? { finalReview: true } : {}),
+        ...(input.reviewHints?.length ? { reviewHints: true } : {}),
         input: { historicalEntities: input.historicalEntities ?? [], historicalVisuals: input.historicalVisuals ?? [] },
         directoryIds: index.directory.map(entry => entry.candidateId), currentDirectoryIds: candidates.map(candidate => candidate.candidateId),
         clueIds: (input.clues ?? []).map(clue => clue.clueId),
@@ -106,14 +120,17 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
       await saveState();
     }
     const results = await runResolutionRequests({ packets, readCheckpoint: read, writeCheckpoint: write,
+      onProgress: progress => onProgress({ matching: { stage: kind, pass: state.wave + 1,
+        finalReview: tasks.some(task => task.validation.finalReview), ...progress } }),
       validateResult: validateResolutionResult, runTurn, maximumConcurrentTasks,
       control: { ...control, runFence: invocation.runFence },
       makeInvocation: members => ({ ...(kind === 'coverage' ? { taskId: members[0].taskId, ...members[0].input }
         : compileResolutionPacket(members, index)),
         phase: kind === 'coverage' ? 'association_coverage' : 'identity_resolution',
-        prompt: kind === 'coverage' ? coveragePrompt : prompt, runtimeConfig: modelConfig,
+        prompt: (kind === 'coverage' ? coveragePrompt : prompt) + (members.some(task => task.validation.finalReview) ? FINAL_REVIEW_PROMPT : ''), runtimeConfig: modelConfig,
         inputFingerprint: invocation.inputFingerprint, rulesFingerprint: invocation.rules.fingerprint,
-        outputSchema: resolutionOutputSchema(binding, members.flatMap(task => task.validation.members)) }),
+        outputSchema: resolutionOutputSchema(binding, members.flatMap(task => task.validation.members),
+          { finalReview: members.every(task => task.validation.finalReview) }) }),
       onRequest: async (input, members, { requestKey }) => {
         state.requestKeys ??= [];
         if (state.requestKeys.includes(requestKey)) return;
@@ -149,13 +166,23 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
   const addEdges = (outputs, edges) => {
     const result = new Map(edges.map(edge => [edgeKey(edge), edge]));
     const added = [];
-    for (const { result: output } of outputs) for (const edge of output.associations) {
+    for (const { result: output, task } of outputs) for (const edge of output.associations.filter(edge =>
+      !finalExternalComparisons(output, task.validation).includes(edge))) {
       const previous = result.get(edgeKey(edge));
       if (!previous || edge.clueIds.some(id => !previous.clueIds.includes(id))) added.push(edge);
       result.set(edgeKey(edge), previous ? { ...previous, clueIds: unique([...previous.clueIds, ...edge.clueIds]),
         reason: unique([...previous.reason.split('\n'), ...edge.reason.split('\n')]).join('\n') } : edge);
     }
     return { edges: [...result.values()], added };
+  };
+  const closeQuestions = async (outputs, index, kind) => {
+    const unresolved = outputs.filter(({ result }) => kind === 'coverage' ? needsCoverageSource(result) : result.status === 'needs_context');
+    if (!unresolved.length) return outputs;
+    const tasks = unresolved.map(({ task, result }) => makeTask(kind,
+      task.validation.members.map(member => byId.get(member.candidateId)), finalReviewInput(task, result, document), index));
+    const closed = await execute(tasks, index, kind);
+    const replacements = new Map(closed.map(output => [output.task.taskId, output]));
+    return outputs.map(output => replacements.get(output.task.taskId) ?? output);
   };
   while (true) {
     await control.assertCanStart?.();
@@ -172,7 +199,16 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
     }
     const coverageTasks = coveragePages(index, state.focusIds, undefined, state.coveragePlan.eventIds).map(input => makeTask('coverage',
       input.focus.map(item => byId.get(item.candidateId)), input, index));
-    const coverage = await execute(coverageTasks, index, 'coverage');
+    let coverage = await execute(coverageTasks, index, 'coverage');
+    if (state.wave >= 2 || state.reviewClosure) coverage = await closeQuestions(coverage, index, 'coverage');
+    // Final coverage evidence and specific unresolved questions must reach the
+    // identity model; the host does not manufacture pending asset operations.
+    const reviewHints = coverage.filter(({ result }) => result.status === 'source_insufficient').map(({ result, task }) => ({
+      candidateIds: result.reviewCandidateIds ?? task.validation.members.map(member => member.candidateId),
+      reason: result.reason, clues: task.input.clues, eventIds: task.validation.eventIds }));
+    for (const { task } of coverage.filter(({ task }) => task.validation.finalReview)) {
+      for (const clue of task.input.clues) if (!index.clues.some(item => item.clueId === clue.clueId)) index.clues.push(clue);
+    }
     for (const { result, task } of coverage) for (const focus of task.input.focus) {
       state.coverage[focus.candidateId] = { resultKey: task.resultKey, handledClueIds: focus.clueIds, status: result.status };
     }
@@ -190,12 +226,20 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
         const ids = new Set(group.members.map(member => member.candidateId));
         const edgeClues = new Set(state.edges.filter(edge => ids.has(edge.leftCandidateId) || ids.has(edge.rightCandidateId)).flatMap(edge => edge.clueIds));
         const input = { ...group.input, clues: index.clues.filter(clue => edgeClues.has(clue.clueId) || clue.candidateIds.some(id => ids.has(id))),
+          ...(reviewHints.some(hint => hint.candidateIds.some(id => ids.has(id))) ? {
+            reviewHints: reviewHints.filter(hint => hint.candidateIds.some(id => ids.has(id))) } : {}),
           associations: state.edges.filter(edge => ids.has(edge.leftCandidateId) || ids.has(edge.rightCandidateId)),
           additionalContext: [...new Map(group.members.flatMap(member => state.contexts[member.candidateId] ?? [])
             .map(context => [jsonSha256(context), context])).values()] };
         return makeTask('resolution', group.members, input, index);
       });
       decisions = await execute(tasks, index, 'resolution');
+      // First incorporate any newly discovered comparisons, then adjudicate
+      // the resulting group once with the full requested source.
+      const outsideGroup = decisions.some(({ result, task }) => result.associations.some(edge =>
+        [edge.leftCandidateId, edge.rightCandidateId].some(id => byId.has(id)
+          && !task.validation.members.some(member => member.candidateId === id))));
+      if ((state.wave >= 2 || state.reviewClosure) && !outsideGroup) decisions = await closeQuestions(decisions, index, 'resolution');
     }
     // An association-only coverage request is fulfilled by compiling the expanded
     // comparison immediately; no duplicate coverage call is necessary.
@@ -207,9 +251,10 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
       group.members.some(member => member.candidateId === edge.leftCandidateId)
       && group.members.some(member => member.candidateId === edge.rightCandidateId)))];
     if (!pending.length && !externalEdges.length) {
+      await onProgress({ matching: { stage: 'finalizing', pass: state.wave + 1 } });
       if (candidates.some(candidate => !state.coverage[candidate.candidateId])) stop('MATCHING_COVERAGE_INCOMPLETE', '关联覆盖尚未完成');
       if (index.events.some(event => !state.eventCoverage[event.eventId])) stop('MATCHING_COVERAGE_INCOMPLETE', '剧情身份线索尚未覆盖');
-      const operations = operationsWithRationale(decisions.map(({ result }) => result));
+      const operations = operationsWithRationale(decisions.map(({ result, task }) => ({ result, validation: task.validation })), byId);
       const owners = new Map(operations.flatMap(op => op.candidateIds.map(id => [id, op])));
       if (owners.size !== candidates.length || operations.reduce((count, op) => count + op.candidateIds.length, 0) !== candidates.length) {
         stop('MATCHING_COVERAGE_INCOMPLETE', '消解结果未恰好覆盖每个候选');
@@ -231,7 +276,16 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
       await saveState();
       return { operations, metrics: state.metrics };
     }
-    if (state.wave >= 2) stop('MATCHING_SEMANTIC_REWORK_EXHAUSTED', '两轮定向补证后仍有未处理比较或资料请求，消解已停止');
+    if (state.wave >= 2 || state.reviewClosure) {
+      // Freeze the expanded comparison before final adjudication. On replay the
+      // normal answers and completed final reviews keep their exact receipts.
+      state = { ...state, edges: expansion.edges, reviewClosure: true };
+      if (!externalEdges.length) stop('MATCHING_FINAL_REVIEW_INCOMPLETE', '最后核对仍有未完成比较，请检查答卷');
+      // New edges are finite; unchanged comparisons replay from their ledger.
+      await saveState();
+      continue;
+    }
+    await onProgress({ matching: { stage: 'context', pass: state.wave + 1, contextRequests: pending.length } });
     const affected = new Set(externalEdges.flatMap(edge => [edge.leftCandidateId, edge.rightCandidateId]).filter(id => byId.has(id)));
     const contexts = structuredClone(state.contexts);
     const eventContexts = structuredClone(state.eventContexts ?? {});
@@ -253,7 +307,11 @@ export async function runParallelAssetMatching({ invocation, runTurn, control = 
         }
       }
     }
-    if (!newMaterial && !externalEdges.length) stop('MATCHING_SEMANTIC_NO_PROGRESS', '消解重复申请相同资料且没有新增比较，已停止重复调用');
+    if (!newMaterial && !externalEdges.length) {
+      state.reviewClosure = true;
+      await saveState();
+      continue;
+    }
     // Newly linked candidates invalidate their entire comparison/identity scope,
     // including an earlier A=B conclusion when a new C/B counterexample arrives.
     const expandedGroups = buildRelatedMatchTasks(candidates, snapshot, narrativeEvents, expansion.edges);

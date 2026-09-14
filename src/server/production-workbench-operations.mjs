@@ -93,6 +93,11 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         await writeProductionContent(project.projectRoot, state);
         return (await inspect(project)).data;
       } catch (error) {
+        if (['EPERM', 'EBUSY', 'EACCES'].includes(error.code) && [error.path, error.dest]
+          .some(target => typeof target === 'string' && target.endsWith('剧本资产制表.xlsx'))) {
+          error = Object.assign(productionError('PRODUCTION_WORKBOOK_IN_USE',
+            '无法替换资产表。请关闭 WPS 或 Excel 中打开的“剧本资产制表.xlsx”，确认输出目录可写后，再点击锁定出图队列重试。已生成内容会保留。'), { cause: error });
+        }
         state.lock = { ...state.lock, state: 'failed', ownerPid: null, error: error.message };
         await writeProductionContent(project.projectRoot, state);
         throw error;
@@ -174,7 +179,8 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         const approved = { sealId: basisId, sourceDraft: view.data.review.sourceRevision,
           sourceFingerprint: view.data.sourceFingerprint,
           assets: assets.map((asset) => ({ assetId: asset.key, draftAssetId: asset.draftAssetId,
-            category: asset.category, assetName: asset.assetName, scriptSetting: asset.scriptSetting,
+            category: asset.category, assetName: asset.assetName,
+            scriptSetting: asset.visualDescription ?? asset.scriptSetting,
             identityFacts: asset.identityFacts ?? [], relationships: asset.relationships ?? [],
             appearanceCount: asset.occurrences.length, sourceOrder: asset.sourceOrder,
             candidateIds: asset.candidateIds, identity: asset.identity })),

@@ -142,6 +142,11 @@ internal sealed partial class DesktopSidecar : IDisposable
                 throw new InvalidOperationException("Node sidecar 返回了无效的本地来源。");
             }
 
+            // stdout carries one ready record, then optional diagnostics.
+            // Keep draining it: a full redirected pipe can block Node's event
+            // loop even though the application no longer needs these bytes.
+            _ = DrainOutputAsync(process.StandardOutput);
+
             sidecar = new DesktopSidecar(process, job, origin, token, nativeToken);
             job = null;
             await sidecar.VerifyHealthAsync(cancellationToken).ConfigureAwait(false);
@@ -165,6 +170,17 @@ internal sealed partial class DesktopSidecar : IDisposable
             if (diagnostic.Length > 0) Debug.WriteLine(diagnostic);
             throw;
         }
+    }
+
+    private static async Task DrainOutputAsync(StreamReader output)
+    {
+        try
+        {
+            var buffer = new char[4096];
+            while (await output.ReadAsync(buffer.AsMemory()).ConfigureAwait(false) != 0) { }
+        }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
     }
 
     public HttpRequestMessage CreateRequest(HttpMethod method, string relativePath)

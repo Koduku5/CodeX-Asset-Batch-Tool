@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { reconcileAppServerStructuredTurn, runAppServerStructuredTurn } from '../src/server/screenplay-pipeline/app-server-structured-turn.mjs';
 import { createScreenplayCodexTurnPorts } from '../src/server/screenplay-codex-turn-ports.mjs';
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const schema = { type: 'object', properties: { body: { type: 'string' } }, required: ['body'], additionalProperties: false };
@@ -17,6 +18,94 @@ const setup = (options = {}) => {
   return { ports, client, events, turns };
 };
 
+test('unsupported frozen configuration never dispatches a remote thread', async () => {
+  const f = setup();
+  await assert.rejects(f.ports.runIdentityTurn({ prompt: 'rules', outputSchema: schema,
+    runtimeConfig: { model: 'gpt-6-astra', reasoningEffort: 'minimal' } }),
+  { code: 'INVALID_CODEX_RUNTIME_CONFIG' });
+  assert.deepEqual(f.events, []);
+});
+
+test('transport progress separates thread startup and turn acknowledgement without redispatch', async () => {
+  const f = setup();
+  const progress = [];
+  let starts = 0;
+  f.client.startTurn = async ({ threadId }) => {
+    starts++;
+    const turn = { id: 'timed-turn', status: 'completed', items: [{ type: 'agentMessage', text: '{"body":"ok"}' }] };
+    f.turns.set(threadId, turn);
+    return { turn };
+  };
+  await runAppServerStructuredTurn({ client: f.client, activeTurn: { controller: new AbortController() },
+    cwd: process.cwd(), runtime: {}, prompt: 'rules', taskData: {}, outputSchema: schema,
+    recordProgress: async value => progress.push(value) });
+  assert.equal(starts, 1);
+  assert.equal(f.events.length, 1);
+  const timing = progress.at(-1).requestTiming;
+  const times = ['threadStartRequestedAt', 'threadStartedAt', 'turnStartRequestedAt', 'turnStartedAt']
+    .map(key => Date.parse(timing[key]));
+  assert.ok(times.every(Number.isFinite));
+  assert.deepEqual(times, [...times].sort((a, b) => a - b));
+  assert.ok(times.at(-1) <= Date.parse(progress.at(-1).observedAt));
+});
+
+test('directed work has a bounded wait and records progress before interrupting the exact turn', async () => {
+  const f = setup({ ports: { directedTurnTimeoutMs: 1000 } });
+  const requests = {};
+  await assert.rejects(f.ports.runEpisodeSession({ phase: 'directed', projectId: 'project',
+    episode: { text: '原文' }, session: { requests }, finding: { id: 'missing-interface' },
+    targets: [], tasks: [{ prompt: '补资产' }], outputSchema: schema, reviewAttempt: 1,
+    authorizeDispatch: async () => {}, recordInvocationIdentity: async () => {},
+    recordRequest: async (key, request) => { requests[key] = structuredClone(request); }
+  }), { code: 'SCREENPLAY_AGENT_TURN_TIMEOUT' });
+  assert.deepEqual(f.events, [['start', 'thread-1'], ['interrupt', 'thread-1', 'thread-1-turn']]);
+  const receipt = requests['directed:missing-interface'];
+  assert.equal(receipt.status, 'failed');
+  assert.equal(receipt.progress.remoteStatus, 'inProgress');
+  assert.equal(receipt.progress.observedOutputChars, 0);
+  assert.match(receipt.error.message, /missing-interface/);
+});
+
+test('world port projects the exact domain envelope instead of leaking transport receipt metadata', async () => {
+  const f = setup();
+  f.client.startTurn = async ({ threadId }) => {
+    const turn = { id: 'world-turn', status: 'completed', items: [{ type: 'agentMessage', text: '{"body":"世界观"}' }] };
+    f.turns.set(threadId, turn);
+    return { turn };
+  };
+  const result = await f.ports.runWorldTurn({ ...invocation, taskData: { original: '原文' }, recordInvocationIdentity: async () => {} });
+  assert.deepEqual(Object.keys(result).sort(), ['output', 'status', 'threadId', 'threadMode', 'toolCalls', 'turnId']);
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(result.output, { body: '世界观' });
+});
+
+test('world recovery reads the persisted exact receipt without dispatching a replacement turn', async () => {
+  const f = setup();
+  f.turns.set('original-world', { id: 'original-turn', status: 'completed', items: [{ type: 'agentMessage', text: '{"body":"原答卷"}' }] });
+  const result = await f.ports.reconcileWorldTurn({ threadId: 'original-world', turnId: 'original-turn', outputSchema: schema });
+  assert.deepEqual(result, { status: 'completed', threadId: 'original-world', turnId: 'original-turn', threadMode: 'new_thread', output: { body: '原答卷' }, toolCalls: [] });
+  assert.deepEqual(f.events, []);
+  f.turns.get('original-world').status = 'inProgress';
+  assert.equal((await f.ports.reconcileWorldTurn({ threadId: 'original-world', turnId: 'original-turn', outputSchema: schema })).status, 'outcome_unknown');
+  assert.deepEqual(f.events, []);
+});
+
+test('identity defaults transmit source text unchanged without the retired global matching encoding', async () => {
+  const input = { texts: { a: '她是老师。', b: '她不是老师。' }, candidates: [{ candidateId: 'a' }] };
+  const saved = structuredClone(input);
+  const f = setup();
+  let transmitted;
+  f.client.startTurn = async args => {
+    transmitted = JSON.parse(args.input[0].text.split('\n').at(-1));
+    const turn = { id: 'identity-turn', status: 'completed', items: [{ type: 'agentMessage', text: '{"body":"ok"}' }] };
+    f.turns.set(args.threadId, turn);
+    return { turn };
+  };
+  await f.ports.runIdentityTurn({ prompt: 'rules', outputSchema: schema, ...input });
+  assert.deepEqual(transmitted, input);
+  assert.deepEqual(input, saved);
+});
+
 test('a frozen matching configuration reaches App Server even if live settings change between tasks', async () => {
   const f = setup({ ports: { readRuntimeConfig: async () => ({ model: 'later-model', reasoningEffort: 'high' }) } });
   let startedModel, startedEffort;
@@ -27,7 +116,7 @@ test('a frozen matching configuration reaches App Server even if live settings c
     const turn = { id: 'frozen-turn', status: 'completed', items: [{ type: 'agentMessage', text: '{"body":"ok"}' }] };
     f.turns.set(options.threadId, turn); return { turn };
   };
-  await f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema,
+  await f.ports.runIdentityTurn({ prompt: 'rules', outputSchema: schema,
     runtimeConfig: { model: 'gpt-6-astra', reasoningEffort: 'low' } });
   assert.equal(startedModel, 'gpt-6-astra'); assert.equal(startedEffort, 'low');
 });
@@ -57,7 +146,7 @@ test('cancellation before configuration resolves prevents all remote dispatch', 
 test('cancellation after a durable dispatch intent still proves a turn was never sent', async () => {
   const f = setup(); let starts = 0;
   f.client.startTurn = async () => { starts++; throw new Error('must not dispatch'); };
-  await assert.rejects(f.ports.runMergeTurn(invocation, { projectId: 'project',
+  await assert.rejects(f.ports.runIdentityTurn(invocation, { projectId: 'project',
     recordDispatchIntent: async () => {
       await f.ports.interruptProjectTurns({ projectId: 'project' });
     }
@@ -73,6 +162,25 @@ test('restart cancellation reads completed exact receipts without interrupting t
   const recovered = await f.ports.reconcileProductionNoteTurn({ threadId: 'old', turnId: 'old-turn' });
   assert.equal(recovered.turnStatus, 'completed');
   assert.equal(recovered.output.productionNotes, '蓝色衬衫，简洁利落的校园服装设计。');
+});
+test('production-note recovery treats a durable empty thread as a rejected turn start', async () => {
+  const f = setup();
+  assert.deepEqual(await f.ports.reconcileProductionNoteTurn({ threadId: 'empty-thread', turnId: null }), {
+    status: 'terminal_reconciled', threadId: 'empty-thread', turnId: null, turnStatus: 'rejected'
+  });
+  assert.deepEqual(f.events, []);
+});
+test('production-note recovery treats a missing thread rollout as a rejected turn start', async () => {
+  const missing = Object.assign(new Error('thread not loaded: missing-thread'), { code: 'APP_SERVER_RPC_ERROR' });
+  const noRollout = Object.assign(new Error('no rollout found for thread id missing-thread'), { code: 'APP_SERVER_RPC_ERROR' });
+  const f = setup({ client: {
+    readThread: async () => { throw missing; },
+    resumeThread: async () => { throw noRollout; }
+  } });
+  assert.deepEqual(await f.ports.reconcileProductionNoteTurn({ threadId: 'missing-thread', turnId: null }), {
+    status: 'terminal_reconciled', threadId: 'missing-thread', turnId: null, turnStatus: 'rejected'
+  });
+  assert.deepEqual(f.events, []);
 });
 test('invalid completed JSON retains a settled exact identity', async () => {
   const f = setup(); f.client.startTurn = async ({ threadId }) => { const turn = { id: 'bad-json', status: 'completed', items: [{ type: 'agentMessage', text: 'invalid' }] }; f.turns.set(threadId, turn); return { turn }; };
@@ -118,7 +226,7 @@ test('live matching waits for completion when an active thread temporarily reads
     return { thread: { id, status: { type: reads === 1 ? 'active' : 'idle' }, turns: [{ id: `${id}-turn`,
       status: reads === 1 ? 'interrupted' : 'completed', items: reads === 1 ? [] : [{ type: 'agentMessage', text: '{"body":"ok"}' }] }] } };
   } } });
-  const result = await f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema });
+  const result = await f.ports.runIdentityTurn({ prompt: 'rules', outputSchema: schema });
   assert.deepEqual(result, { body: 'ok' });
   assert.equal(f.events.filter(event => event[0] === 'start').length, 1);
 });
@@ -133,7 +241,7 @@ test('an active completed projection waits for the original answer beyond six re
       items: ready ? [{ type: 'agentMessage', text: '{"body":"original answer"}' }] : []
     }] } };
   } } });
-  assert.deepEqual(await f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema }), { body: 'original answer' });
+  assert.deepEqual(await f.ports.runIdentityTurn({ prompt: 'rules', outputSchema: schema }), { body: 'original answer' });
   assert.equal(reads, 8);
   assert.equal(f.events.filter(event => event[0] === 'start').length, 1);
   assert.equal(f.events.filter(event => event[0] === 'interrupt').length, 0);
@@ -147,7 +255,7 @@ test('a live turn survives an unflushed App Server session file without a replac
     return { thread: { id, status: { type: 'idle' }, turns: [{ id: `${id}-turn`, status: 'completed',
       items: [{ type: 'agentMessage', text: '{"body":"original answer"}' }] }] } };
   } } });
-  assert.deepEqual(await f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema }), { body: 'original answer' });
+  assert.deepEqual(await f.ports.runIdentityTurn({ prompt: 'rules', outputSchema: schema }), { body: 'original answer' });
   assert.equal(reads, 8);
   assert.deepEqual(f.events, [['start', 'thread-1']]);
 });
@@ -186,7 +294,7 @@ test('completion notification does not turn a stale snapshot into a missing-answ
       }] } };
     }
   } });
-  assert.deepEqual(await f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema }), { body: 'original answer' });
+  assert.deepEqual(await f.ports.runIdentityTurn({ prompt: 'rules', outputSchema: schema }), { body: 'original answer' });
   assert.equal(f.events.filter(event => event[0] === 'start').length, 1);
   assert.equal(f.events.filter(event => event[0] === 'interrupt').length, 0);
   }
@@ -195,109 +303,25 @@ test('completion notification does not turn a stale snapshot into a missing-answ
 test('restart recovery keeps an active interrupted projection unknown without replacing its turn', async () => {
   const f = setup({ client: { readThread: async id => ({ thread: { id, status: { type: 'active' },
     turns: [{ id: 'original-turn', status: 'interrupted', items: [] }] } }) } });
-  await assert.rejects(f.ports.reconcileMergeTurn({ threadId: 'original-thread', turnId: 'original-turn', outputSchema: schema }),
+  await assert.rejects(reconcileAppServerStructuredTurn({ client: f.client, threadId: 'original-thread', turnId: 'original-turn', outputSchema: schema }),
     { outcomeUnknown: true, threadId: 'original-thread', turnId: 'original-turn' });
   assert.deepEqual(f.events, []);
 });
 
-test('production-note recovery retains an active interrupted original turn as unknown', async () => {
-  const f = setup({ client: { readThread: async id => ({ thread: { id, status: { type: 'active' },
-    turns: [{ id: 'original-turn', status: 'interrupted', items: [] }] } }) } });
+test('production-note recovery exact-interrupts an active interrupted projection before replacement', async () => {
+  let interrupted = false;
+  const f = setup({ client: {
+    readThread: async id => ({ thread: { id, status: { type: interrupted ? 'idle' : 'active' },
+      turns: [{ id: 'original-turn', status: 'interrupted', items: [] }] } }),
+    interruptTurn: async (threadId, turnId) => {
+      assert.equal(threadId, 'original-thread');
+      assert.equal(turnId, 'original-turn');
+      interrupted = true;
+    }
+  } });
   assert.deepEqual(await f.ports.reconcileProductionNoteTurn({ threadId: 'original-thread', turnId: 'original-turn' }),
-    { status: 'outcome_unknown', threadId: 'original-thread', turnId: 'original-turn' });
-  assert.deepEqual(f.events, []);
-});
-
-test('matching transmits overlapping source text once while every evidence excerpt remains reconstructable', async () => {
-  const prefix = '这是同一场次中的上下文。'.repeat(16);
-  const distinction = '林烟雨不是眼前这个人。';
-  const suffix = '她披着蓝色外套，另一人穿着黑色外套。'.repeat(16);
-  const left = prefix + distinction, right = distinction + suffix;
-  const original = { candidates: [{ candidateId: 'candidate-a', evidenceIds: ['left', 'right'] }],
-    texts: { left, right }, evidence: {
-      left: { sourceFingerprint: 'source', episodeIndex: 1, sceneIndex: 1, textId: 'left',
-        sourceSpan: { startByte: 0, endByte: Buffer.byteLength(left) } },
-      right: { sourceFingerprint: 'source', episodeIndex: 1, sceneIndex: 1, textId: 'right',
-        sourceSpan: { startByte: Buffer.byteLength(prefix), endByte: Buffer.byteLength(prefix + right) } }
-    } };
-  // Use a long shared passage so fragment references cost less than duplication.
-  original.texts.left = prefix + distinction + suffix;
-  original.evidence.left.sourceSpan.endByte = Buffer.byteLength(original.texts.left);
-  const saved = structuredClone(original);
-  let transmitted;
-  const f = setup({ ports: { readRuntimeConfig: async () => ({ model: 'gpt-6-astra', reasoningEffort: 'low' }) } });
-  f.client.startTurn = async args => {
-    assert.equal(args.effort, 'low');
-    transmitted = JSON.parse(args.input[0].text.split('\n').at(-1));
-    const turn = { id: 'answer', status: 'completed', items: [{ type: 'agentMessage', text: '{"body":"ok"}' }] };
-    f.turns.set(args.threadId, turn); return { turn };
-  };
-  await f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema, ...original });
-  const reconstruct = text => typeof text === 'string' ? text : text.map(part => typeof part === 'string' ? transmitted.sourceFragments[part] : part.text).join('');
-  const quotes = transmitted.candidates[0].evidenceIds.map(id => reconstruct(transmitted.texts[transmitted.evidence[id].textId]));
-  assert.deepEqual(quotes, [original.texts.left, original.texts.right]);
-  assert.deepEqual(original, saved);
-  assert.equal(Object.values(transmitted.sourceFragments).join(''), distinction + suffix);
-  assert.equal(Object.values(transmitted.texts).filter(value => typeof value === 'string').length, 0);
-  assert.ok(Buffer.byteLength(JSON.stringify(transmitted)) < Buffer.byteLength(JSON.stringify(original)));
-});
-
-test('matching refuses contradictory excerpts at one source location before dispatch', async () => {
-  const f = setup();
-  await assert.rejects(f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema,
-    candidates: [], texts: { a: '她是老师。', b: '她是学生。' }, evidence: {
-      a: { textId: 'a', sourceFingerprint: 'same-source', episodeIndex: 1, sceneIndex: 1,
-        sourceSpan: { startByte: 0, endByte: 15 } },
-      b: { textId: 'b', sourceFingerprint: 'same-source', episodeIndex: 1, sceneIndex: 1,
-        sourceSpan: { startByte: 0, endByte: 15 } }
-    } }), { code: 'MATCHING_SOURCE_CONFLICT', outcomeUnknown: false });
-  assert.equal(f.events.length, 0);
-});
-
-test('matching keeps equal byte positions in different scenes or source versions separate', async () => {
-  for (const different of [{ sourceFingerprint: 'other-source' }, { sceneIndex: 2 }, { episodeIndex: 2 }]) {
-    const f = setup(); let transmitted;
-    f.client.startTurn = async args => {
-      transmitted = JSON.parse(args.input[0].text.split('\n').at(-1));
-      const turn = { id: 'answer', status: 'completed', items: [{ type: 'agentMessage', text: '{"body":"ok"}' }] };
-      f.turns.set(args.threadId, turn); return { turn };
-    };
-    await f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema,
-      candidates: [], texts: { a: '她是老师。', b: '她是学生。' }, evidence: {
-        a: { textId: 'a', sourceFingerprint: 'source', episodeIndex: 1, sceneIndex: 1,
-          sourceSpan: { startByte: 0, endByte: 15 } },
-        b: { textId: 'b', sourceFingerprint: 'source', episodeIndex: 1, sceneIndex: 1, ...different,
-          sourceSpan: { startByte: 0, endByte: 15 } }
-      } });
-    assert.deepEqual(Object.values(transmitted.texts), ['她是老师。', '她是学生。']);
-    assert.equal(transmitted.sourceFragments, undefined);
-  }
-});
-
-test('matching leaves sentence-internal excerpts whole instead of isolating a negation character', async () => {
-  const prefix = '前面的完整上下文。'.repeat(12), denial = '不是另一个人。'.repeat(12);
-  const originals = { full: prefix + denial, denial, partial: denial.slice(1) };
-  let transmitted;
-  const f = setup();
-  f.client.startTurn = async args => {
-    transmitted = JSON.parse(args.input[0].text.split('\n').at(-1));
-    const turn = { id: 'answer', status: 'completed', items: [{ type: 'agentMessage', text: '{"body":"ok"}' }] };
-    f.turns.set(args.threadId, turn); return { turn };
-  };
-  await f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema, candidates: [], texts: originals,
-    evidence: Object.fromEntries(Object.entries(originals).map(([id, text]) => [id, {
-      textId: id, sourceFingerprint: 'source', episodeIndex: 1, sceneIndex: 1,
-      sourceSpan: { startByte: Buffer.byteLength(originals.full) - Buffer.byteLength(text),
-        endByte: Buffer.byteLength(originals.full) }
-    }])) });
-  assert.equal(transmitted.texts.T3, originals.partial, 'a mid-sentence excerpt stays a directly readable string');
-  for (const fragment of Object.values(transmitted.sourceFragments ?? {})) {
-    assert.ok(fragment.trim()); assert.notEqual(fragment, '不');
-  }
-  for (const [index, text] of Object.values(originals).entries()) {
-    const value = transmitted.texts[`T${index + 1}`];
-    assert.equal(typeof value === 'string' ? value : value.map(part => typeof part === 'string' ? transmitted.sourceFragments[part] : part.text).join(''), text);
-  }
+    { status: 'terminal_reconciled', threadId: 'original-thread', turnId: 'original-turn', turnStatus: 'interrupted' });
+  assert.equal(interrupted, true);
 });
 
 test('a completed turn with an unavailable answer keeps its exact identity for recovery', async () => {
@@ -309,12 +333,12 @@ test('a completed turn with an unavailable answer keeps its exact identity for r
     notify({ method: 'turn/completed', params: { threadId: id, turn: { id: `${id}-turn`, status: 'completed', items: [] } } });
     return { thread: { id, status: { type: 'idle' }, turns: [{ id: `${id}-turn`, status: 'completed', items: [] }] } };
   } } });
-  await assert.rejects(f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema }), {
+  await assert.rejects(f.ports.runIdentityTurn({ prompt: 'rules', outputSchema: schema }), {
     code: 'CODEX_AGENT_RECEIPT_UNAVAILABLE', outcomeUnknown: true, threadId: 'thread-1', turnId: 'thread-1-turn'
   });
   assert.equal(reads, 6);
   assert.deepEqual(f.events, [['start', 'thread-1']]);
-  await assert.rejects(f.ports.reconcileMergeTurn({ threadId: 'thread-1', turnId: 'thread-1-turn', outputSchema: schema }),
+  await assert.rejects(reconcileAppServerStructuredTurn({ client: f.client, threadId: 'thread-1', turnId: 'thread-1-turn', outputSchema: schema }),
     { outcomeUnknown: true });
   assert.deepEqual(f.events, [['start', 'thread-1']]);
 });
@@ -328,7 +352,7 @@ test('timeout while awaiting a completed receipt retains the original identity w
       return { thread: { id, status: { type: 'idle' }, turns: [{ id: `${id}-turn`, status: 'completed', items: [] }] } };
     }
   } });
-  await assert.rejects(f.ports.runMergeTurn({ prompt: 'rules', outputSchema: schema }), {
+  await assert.rejects(f.ports.runIdentityTurn({ prompt: 'rules', outputSchema: schema }), {
     code: 'SCREENPLAY_AGENT_TURN_TIMEOUT', outcomeUnknown: true, threadId: 'thread-1', turnId: 'thread-1-turn'
   });
   assert.deepEqual(f.events, [['start', 'thread-1']]);

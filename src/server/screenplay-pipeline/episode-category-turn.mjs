@@ -4,6 +4,8 @@ import { fail } from './contracts.mjs';
 import { locateKeyEvidence } from './key-evidence.mjs';
 import { canonicalEpisodeNarrative } from './episode-narrative.mjs';
 import { canonicalPersonFacts } from './person-facts.mjs';
+import { isDistinctiveAlias } from '../../../engine/scripts/lib/person-fact-display.mjs';
+import { canonicalVisualScope, directoryVisualObservations } from './directory-visual-scope.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
   CURRENT_EPISODE_SCHEMA_VERSION,
@@ -16,6 +18,22 @@ import {
 const compareText = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 const sourceSlice = (text, startByte, endByte) => new TextDecoder('utf-8', { fatal: true })
   .decode(Buffer.from(text, 'utf8').subarray(startByte, endByte));
+
+// A visual description is often projected from a longer source sentence and
+// ends with a sentence mark at the projection boundary.  The source evidence
+// may continue with an action clause (for example, "猩红双眼警惕地扫视四周"),
+// so requiring that artificial terminal mark to occur in the quote rejects a
+// source-supported description.  Only terminal punctuation is relaxed; the
+// remaining characters still have to be a contiguous substring of the frozen
+// source quote.
+const quoteSupportsPassage = (quote, passage) => {
+  if (!quote || typeof quote.text !== 'string' || typeof passage !== 'string') return false;
+  if (quote.text.includes(passage)) return true;
+  const withoutTerminalPunctuation = passage.replace(/[。！？；：，、,.!?;:]+$/u, '');
+  return withoutTerminalPunctuation.length > 0
+    && withoutTerminalPunctuation !== passage
+    && quote.text.includes(withoutTerminalPunctuation);
+};
 
 const canonicalOccurrenceFact = (fact, episode, normalizedText) => {
   const scene = episode.scenes.find(({ sceneIndex }) => sceneIndex === fact.sceneIndex);
@@ -43,20 +61,58 @@ const canonicalOccurrenceFact = (fact, episode, normalizedText) => {
 };
 
 export const canonicalCandidates = ({ output, category, episode, document }) => {
+  const locatedQuotes = new Map();
+  const locate = quote => {
+    const key = JSON.stringify([quote.sceneIndex, quote.text]);
+    if (!locatedQuotes.has(key)) locatedQuotes.set(key, locateKeyEvidence({ quote, episode, document }));
+    return locatedQuotes.get(key);
+  };
+  const sourceFailures = [], sourceRepairPaths = new Set();
+  const checkQuotes = (value, path, label) => {
+    if (!value || typeof value !== 'object') return;
+    if (Object.hasOwn(value, 'sceneIndex') && Object.hasOwn(value, 'text')) {
+      try { locate(value); }
+      catch (error) {
+        if (error.code !== 'EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID') throw error;
+        sourceFailures.push(`${label} ${path}：${error.message}`);
+        sourceRepairPaths.add(path);
+      }
+      return;
+    }
+    for (const item of Object.values(value)) checkQuotes(item, path, label);
+  };
+  for (const [index, entity] of (output.entities ?? []).entries()) {
+    for (const [field, value] of Object.entries(entity)) {
+      if (field === 'visualForms') continue;
+      checkQuotes(field === 'aliases' ? value.filter(alias => isDistinctiveAlias(alias.name)) : value, `/entities/${index}/${field}`, entity.name);
+    }
+    for (const [visualIndex, visual] of entity.visualForms.entries()) {
+      for (const [field, value] of Object.entries(visual)) checkQuotes(value,
+        `/entities/${index}/visualForms/${visualIndex}/${field}`, `${entity.name}【${visual.proposedName}】`);
+    }
+  }
+  if (sourceFailures.length) throw Object.assign(new Error(
+    `以下原文引用无法唯一定位，请一次修正相关字段，保留其余资料和实际出场，不猜选位置：\n${sourceFailures.join('\n')}`),
+    { code: 'EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID', repairPaths: [...sourceRepairPaths] });
   const grouped = new Map();
   const rawCandidates = output.entities ? output.entities.flatMap((entity, index) => {
     const assetCategory = entity.category ?? category;
-    const locate = (quote) => locateKeyEvidence({ quote, episode, document });
     const identity = {
       localId: `ENTITY-EP${episode.episodeIndex}-${assetCategory}-${index + 1}`,
-      name: entity.name.trim(),
+        name: entity.name.trim(),
+        ...(Object.hasOwn(entity, 'revision') ? { revision: entity.revision === null ? null : {
+          ...entity.revision, evidence: entity.revision.evidence.map(locate)
+        } } : {}),
       ...(entity.subjectKind && assetCategory === 'extras' ? { subjectKind: entity.subjectKind } : {}),
-      aliases: entity.aliases.map((alias) => ({ name: alias.name.trim(), evidence: alias.evidence.map(locate) })),
+      aliases: entity.aliases.filter(alias => isDistinctiveAlias(alias.name)).map((alias) => ({ name: alias.name.trim(), evidence: alias.evidence.map(locate) })),
       ...canonicalPersonFacts({ entity, index, entities: output.entities, episodeIndex: episode.episodeIndex, locate }),
       evidence: entity.evidence.map(locate)
     };
-    return entity.visualForms.map((visual) => ({
-      ...visual, category: assetCategory, entity: identity, occurrenceFacts: visual.occurrenceFacts ?? visual.evidence,
+      return entity.visualForms.map((visual, visualIndex) => ({
+        sourcePath: `/entities/${index}/visualForms/${visualIndex}`,
+        ...visual, category: assetCategory, entity: identity,
+      ...(visual.visualScope ? { visualScope: canonicalVisualScope(visual.visualScope, locate) } : {}),
+      association: { entityId: entity.existingEntityId ?? null, visualId: visual.existingVisualId ?? null }, occurrenceFacts: visual.occurrenceFacts ?? visual.evidence,
       ...(visual.scriptSettingEvidence ? { scriptSettingEvidence: visual.scriptSettingEvidence.map(locate) } : {}),
       ...(visual.occurrenceFacts ? { keyEvidence: visual.evidence.map(locate) } : {})
     }));
@@ -65,26 +121,45 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
     episode,
     normalizedText: document.normalizedText
   }).text;
+  const evidenceFailures = [];
+  const repairPaths = new Set();
   for (const [index, candidate] of rawCandidates.entries()) {
     const proposedName = candidate.proposedName.trim();
     const scriptSetting = candidate.scriptSetting.trim();
     const settingPassages = scriptSetting.split(/\r?\n/gu).map((value) => value.trim()).filter(Boolean);
-    if (settingPassages.some((passage) => !episodeText.includes(passage))) {
-      fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID', '剧本设定必须逐字来自所选剧集原文');
-    }
+    const assetLabel = `${candidate.entity?.name ?? proposedName}【${proposedName}】`;
+    const recordMissing = (field, passages) => {
+      for (const passage of passages) evidenceFailures.push(`${assetLabel} ${field}：${passage.slice(0, 240)}`);
+      if (passages.length && candidate.sourcePath) {
+        const fields = field.startsWith('visualDescription') ? ['visualDescription', 'evidence'] : ['scriptSetting', 'scriptSettingEvidence'];
+        fields.forEach(name => repairPaths.add(`${candidate.sourcePath}/${name}`));
+      }
+    };
+    recordMissing('scriptSetting不在本集原文', settingPassages.filter(passage => !episodeText.includes(passage)));
     const hasVisualDescription = Object.hasOwn(candidate, 'visualDescription');
     const visualDescription = hasVisualDescription ? candidate.visualDescription.trim() : null;
-    if (hasVisualDescription && (settingPassages.some(passage => !candidate.scriptSettingEvidence.some(quote => quote.text.includes(passage)))
-      || visualDescription.split(/\r?\n/gu).map(value => value.trim()).filter(Boolean)
-        .some(passage => !candidate.keyEvidence.some(quote => quote.text.includes(passage))))) {
-      fail('EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID', '剧本设定和造型描述必须分别由对应用途的连续原文证据支持');
+    if (hasVisualDescription) {
+      // Reuse only this form's already source-validated quotes for its literal visual text.
+      // This repairs reference placement without inventing appearance or occurrence facts.
+      const visualPassages = visualDescription.split(/\r?\n/gu).map(value => value.trim()).filter(Boolean);
+      const visualEvidence = [...candidate.keyEvidence];
+      for (const passage of visualPassages) {
+        if (visualEvidence.some(quote => quoteSupportsPassage(quote, passage))) continue;
+        const supportingQuote = candidate.scriptSettingEvidence.find(quote => quoteSupportsPassage(quote, passage));
+        if (supportingQuote) visualEvidence.push(supportingQuote);
+      }
+      candidate.keyEvidence = visualEvidence;
+      recordMissing('scriptSetting缺少scriptSettingEvidence', settingPassages.filter(passage => !candidate.scriptSettingEvidence.some(quote => quote.text.includes(passage))));
+      recordMissing('visualDescription缺少visualForms.evidence', visualDescription.split(/\r?\n/gu).map(value => value.trim()).filter(Boolean)
+        .filter(passage => !candidate.keyEvidence.some(quote => quoteSupportsPassage(quote, passage))));
     }
     const key = output.entities ? index : `${proposedName}\0${scriptSetting}`;
-    const group = grouped.get(key) ?? { proposedName, scriptSetting, category: candidate.category ?? category, entity: candidate.entity,
+      const group = grouped.get(key) ?? { association: candidate.association, proposedName, scriptSetting, category: candidate.category ?? category, entity: candidate.entity,
+        ...(candidate.visualScope ? { visualScope: candidate.visualScope } : {}),
       ...(hasVisualDescription ? { visualDescription, scriptSettingEvidence: candidate.scriptSettingEvidence } : {}),
       ...(candidate.keyEvidence ? { keyEvidence: candidate.keyEvidence } : {}), occurrenceFacts: new Map() };
     for (const rawFact of candidate.occurrenceFacts) {
-      const fact = output.entities ? locateKeyEvidence({ quote: rawFact, episode, document })
+      const fact = output.entities ? locate(rawFact)
         : canonicalOccurrenceFact(rawFact, episode, document.normalizedText);
       group.occurrenceFacts.set(
         `${fact.sceneIndex}:${fact.sourceSpan.startByte}:${fact.sourceSpan.endByte}`,
@@ -92,7 +167,18 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
       );
     }
     grouped.set(key, group);
+    if (candidate.visualScope) {
+      try { directoryVisualObservations({ ...group, occurrenceFacts: [...group.occurrenceFacts.values()] }); }
+      catch (error) {
+        if (error.code !== 'EPISODE_VISUAL_SCOPE_INVALID') throw error;
+        evidenceFailures.push(error.message);
+        if (candidate.sourcePath) ['visualScope', 'occurrenceFacts'].forEach(name => repairPaths.add(`${candidate.sourcePath}/${name}`));
+      }
+    }
   }
+  if (evidenceFailures.length) throw Object.assign(new Error(
+    `剧本设定、造型描述及适用范围必须有对应用途的原文支持。请一次修正以下${evidenceFailures.length}处字段及引用：\n${evidenceFailures.join('\n')}。缺乏原文的内容应留空，不得编造证据。`),
+    { code: 'EPISODE_CANDIDATE_SCRIPT_SETTING_INVALID', repairPaths: [...repairPaths] });
   const ordered = [...grouped.values()].map((candidate) => ({
     ...candidate,
     occurrenceFacts: [...candidate.occurrenceFacts.values()].sort((left, right) => (
@@ -111,6 +197,8 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
     const sourceOrder = (orders.get(candidate.category) ?? 0) + 1;
     orders.set(candidate.category, sourceOrder);
     return Object.freeze({
+    association: candidate.association,
+    ...(candidate.visualScope ? { visualScope: candidate.visualScope } : {}),
     candidateId: `CAND-EP${String(episode.episodeIndex).padStart(4, '0')}-${EPISODE_CANDIDATE_CATEGORY_TOKENS[candidate.category]}-${String(sourceOrder).padStart(4, '0')}`,
     episodeIndex: episode.episodeIndex,
     category: candidate.category,
@@ -159,7 +247,7 @@ const attemptIdentity = (value, category) => {
 
 export const runEpisodeCategoryTurn = async ({
   runCategoryTurn, operationId, document, episode, category, attempt,
-  recordAttemptIdentity, schemaVersion = CURRENT_EPISODE_SCHEMA_VERSION
+  recordAttemptIdentity, directoryRevision = null, schemaVersion = CURRENT_EPISODE_SCHEMA_VERSION
 }) => {
   if (schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION) fail('SCREENPLAY_REANALYSIS_REQUIRED', '提取协议已更新，请重新分析剧本');
   const outputSchema = episodeCandidateOutputSchema({
@@ -269,7 +357,8 @@ export const runEpisodeCategoryTurn = async ({
   return Object.freeze({
     ...identity,
     checkpoint: Object.freeze({
-      category,
+      category, directoryRevision,
+      contentHash: jsonSha256({ candidates, ...(narrativeEvents ? { narrativeEvents } : {}) }),
       status: 'succeeded',
       operationId,
       sourceFingerprint: document.sourceFingerprint,

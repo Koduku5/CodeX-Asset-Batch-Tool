@@ -117,6 +117,9 @@ export const createImagegenProductionServiceComposition = ({
       }),
       runAppServerAttempt: productionOptions.runImagegenAppServerAttempt
         ?? defaultRunAppServerAttempt,
+      ...(productionOptions.readForeignImagegenTerminalThread
+        ? { readForeignTerminalThread: productionOptions.readForeignImagegenTerminalThread }
+        : {}),
       ...(productionOptions.createImagegenThreadPinAdapter
         ? { createPinAdapter: productionOptions.createImagegenThreadPinAdapter }
         : {}),

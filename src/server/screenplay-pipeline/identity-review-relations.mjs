@@ -1,6 +1,7 @@
 import { fail } from './contracts.mjs';
 import { exactKeys } from './first-merge-contracts.mjs';
 import { compatibleActorSubjects } from './actor-classification.mjs';
+import { assetOccurrenceSelection } from './review-occurrence-selection.mjs';
 
 // Draft ownership carries explicit category corrections. Extraction evidence is
 // immutable and remains the authority only when validating the original partition.
@@ -87,7 +88,10 @@ export function applyReviewRelationshipCommand(revision, command, candidateById,
         || asset.identity?.entityId !== kept.identity?.entityId) detachReviewEntity(assets, asset);
     });
     const insertion = Math.min(...selected.map((asset) => assets.indexOf(asset)));
+    const occurrences = selected.flatMap(asset => assetOccurrenceSelection(asset, candidateById));
     kept.candidateIds = [...new Set(selected.flatMap((asset) => asset.candidateIds))];
+    kept.occurrenceSelection = occurrences;
+    if (selected.some(asset => asset.stateVisualSources)) kept.stateVisualSources = selected.flatMap(asset => asset.stateVisualSources ?? []);
     kept.identity ??= independent(kept);
     kept.importanceStale = true;
     assets.splice(0, assets.length, ...assets.filter((asset) => !selected.includes(asset)));
@@ -97,11 +101,12 @@ export function applyReviewRelationshipCommand(revision, command, candidateById,
     const other = requireAsset(assets, command.otherDraftAssetId);
     if (asset === other) fail('IDENTITY_REVIEW_COMMAND_INVALID', '请选择另一条目进行对照');
     asset.comparisonCandidateIds = [...other.candidateIds];
-    return { assets, deletedCandidateIds: [...revision.deletedCandidateIds], touchedCandidateIds: [], resolvedConflictTypes: [] };
+    return { assets, deletedCandidateIds: [...revision.deletedCandidateIds], deletedOccurrenceKeys: revision.deletedOccurrenceKeys ?? [], touchedCandidateIds: [], resolvedConflictTypes: [] };
   } else fail('IDENTITY_REVIEW_COMMAND_INVALID', '关系操作字段无效');
   for (const asset of assets) if (asset.identity && !reviewAnchorMatchesCategory(assets, candidateById, asset.identity.identityCandidateId, asset.category)) {
     fail('IDENTITY_REVIEW_COMMAND_INVALID', '实体代表候选类别与条目不一致');
   }
   return { assets, deletedCandidateIds: [...revision.deletedCandidateIds],
+    deletedOccurrenceKeys: revision.deletedOccurrenceKeys ?? [],
     touchedCandidateIds: touched.flatMap((asset) => asset.candidateIds), resolvedConflictTypes: ['identity', 'visual_form', 'name'] };
 }

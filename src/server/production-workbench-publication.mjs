@@ -8,6 +8,7 @@ import { transactionalCommitJson, recoverPendingTransaction } from '../../engine
 import { assertSafeOutputPath, readStableFileSnapshot } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { renderReviewedWorkbook } from '../../engine/scripts/lib/workbook/current-formal-workbook.mjs';
 import { readWorkbookIdentity } from '../../engine/scripts/lib/workbook/identity-columns.mjs';
+import { roleIdentitySummary } from '../../engine/scripts/lib/person-fact-display.mjs';
 import { createWorkbookScopeReceipt } from '../../engine/scripts/lib/workbook/scope-receipt.mjs';
 import { sealIdentityReviewUnderOwner } from './screenplay-pipeline/identity-review-service.mjs';
 import { inspectScreenplayPipelineState } from './screenplay-pipeline/state-store.mjs';
@@ -29,7 +30,8 @@ const publicationIsRunning = (lock) => {
 export const productionContentFingerprint = (data) => productionDigest([
   data.production.world.genre, data.production.world.text,
   [...data.assets].sort((a, b) => a.key.localeCompare(b.key)).map((asset) => [asset.key, asset.assetName, asset.category,
-    asset.candidateIds, asset.identity, asset.scriptSetting, asset.productionNotes])
+    asset.candidateIds, asset.identity, asset.visualDescription ?? asset.scriptSetting,
+    roleIdentitySummary(asset.identityFacts) || asset.roleIdentity || '', asset.productionNotes])
 ]);
 
 export function projectProductionLock(data, state, { running, needsRecovery, unresolved }) {
@@ -39,6 +41,7 @@ export function projectProductionLock(data, state, { running, needsRecovery, unr
   const lockState = pending ? publicationIsRunning(saved) ? 'publishing' : 'failed' : saved?.state;
   const missing = data.assets.some((asset) => data.production.assetsByKey[asset.key]?.state !== 'ready');
   const reason = pending ? '原资产表发布尚未完成，请重试该操作。' : running || needsRecovery ? '请先完成制作内容生成及任务核对。'
+    : data.sourceKind !== 'external' && !data.analysisReady ? '全部逐集分析与主角识别完成后才能锁定。'
     : unresolved ? '请先处理剩余的身份与造型疑点。' : !data.assets.length ? '当前没有需要锁定的资产。'
       : missing ? '请先补齐并核对所有制作说明。'
         : data.sourceKind !== 'external' && data.production.world.state !== 'ready' ? '请先补齐世界观。'
@@ -123,7 +126,8 @@ export async function publishReviewedProduction({ project, workspace, snapshot, 
     const asset = snapshot.assets.find((item) => item.key === record.draftAssetId || item.assetId === record.assetId);
     if (!asset) throw productionError('PRODUCTION_PUBLICATION_BINDING_INVALID', '核对内容与正式编号无法对应');
     return { assetId: record.assetId, category: asset.category, assetName: asset.assetName,
-      scriptSetting: asset.scriptSetting, productionNotes: asset.productionNotes,
+      scriptSetting: asset.visualDescription ?? asset.scriptSetting, productionNotes: asset.productionNotes,
+      roleIdentity: snapshot.sourceKind === 'external' ? asset.roleIdentity ?? '' : roleIdentitySummary(asset.identityFacts),
       appearanceCount: record.appearanceCount ?? (asset.occurrences.length ? new Set(asset.occurrences.map((f) => f.episodeIndex)).size : null),
       sourceOrder: index + 1, importance: asset.importance };
   });
@@ -132,7 +136,7 @@ export async function publishReviewedProduction({ project, workspace, snapshot, 
   const identity = snapshot.sourceKind === 'external' ? await readWorkbookIdentity({ projectRoot: root, document }) : {
     cells: new Map(approved.map((record) => {
       const asset = snapshot.assets.find((item) => item.key === record.draftAssetId || item.assetId === record.assetId);
-      const label = asset.assetName.startsWith(`${asset.entityName}（`) && asset.assetName.endsWith('）')
+      const label = asset.assetName.startsWith(`${asset.entityName}【`) && asset.assetName.endsWith('】')
         ? asset.assetName.slice(asset.entityName.length + 1, -1) : asset.assetName;
       return [record.assetId, [asset.entityName, label, typeof asset.identity?.isDefault === 'boolean'
         ? asset.identity.isDefault ? '是' : '否' : '', asset.entityId, '人工核对的实体与造型归属']];

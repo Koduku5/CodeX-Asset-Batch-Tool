@@ -1,5 +1,4 @@
 import { readScreenplayPipelineState } from './screenplay-pipeline/state-store.mjs';
-import { readMergeBlocks } from './screenplay-pipeline/first-merge-block-state.mjs';
 import { readScreenplayRun } from './screenplay-pipeline/run-control.mjs';
 import { fail } from './software-workspace/contracts.mjs';
 import { join } from 'node:path';
@@ -19,8 +18,7 @@ export const assertProjectSeriesMutable = async (project) => {
     throw error;
   });
   if (state?.document?.phase !== 'frozen') return;
-  const blocks = await readMergeBlocks(project.projectRoot, state.document);
-  if (!blocks) return;
+  const blocks = [];
   const run = await readScreenplayRun(project.projectRoot, state.document, blocks);
   if (run && !['completed', 'cancelled'].includes(run.lifecycle)) {
     fail('PROJECT_TASK_BUSY', '当前剧本任务尚未结束，不能改变已冻结的跨季设置');

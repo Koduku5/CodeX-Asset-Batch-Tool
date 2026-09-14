@@ -44,13 +44,32 @@ export const adaptLegacyStyles = (context, stored) => {
   return { styles, receiptsByKey };
 };
 
-export const styleDto = (style, context, receiptsByKey) => {
+export const indexStyleReceipts = (receipts) => {
+  const ownedByStyleId = new Map();
+  const unownedByAssetKey = new Map();
+  const order = new Map();
+  for (const [position, receipt] of receipts.entries()) {
+    order.set(receipt, position);
+    const index = receipt.imageOwner ? ownedByStyleId : unownedByAssetKey;
+    const key = receipt.imageOwner?.galleryStyleId ?? receipt.assetKey;
+    const bucket = index.get(key);
+    if (bucket) bucket.push(receipt);
+    else index.set(key, [receipt]);
+  }
+  return { order, ownedByStyleId, unownedByAssetKey };
+};
+
+export const styleDto = (style, context, receiptsByKey, receiptIndex = null) => {
   const { legacyAssetKey: key, ...publicStyle } = style;
   const binding = context.importedBindings?.get(style.galleryStyleId);
-  const receipts = context.index.receipts.filter((receipt) => receipt.imageOwner
-    ? receipt.imageOwner.galleryStyleId === style.galleryStyleId
-    : binding ? receipt.assetKey === `${binding.assetType}:${binding.assetId}`
-      : (receiptsByKey.get(key) ?? []).includes(receipt));
+  const indexed = receiptIndex ?? indexStyleReceipts(context.index.receipts);
+  const owned = indexed.ownedByStyleId.get(style.galleryStyleId) ?? [];
+  const unowned = binding
+    ? indexed.unownedByAssetKey.get(`${binding.assetType}:${binding.assetId}`) ?? []
+    : (receiptsByKey.get(key) ?? []).filter((receipt) => !receipt.imageOwner);
+  const receipts = owned.length && unowned.length
+    ? [...owned, ...unowned].sort((left, right) => indexed.order.get(left) - indexed.order.get(right))
+    : owned.length ? owned : unowned;
   const first = receipts[0];
   const currentFormalBinding = binding ? { assetId: binding.assetId, assetType: binding.assetType }
     : first && (key || style.firstFormalBinding?.projectId === context.id) && first.assetType !== 'external' ? {

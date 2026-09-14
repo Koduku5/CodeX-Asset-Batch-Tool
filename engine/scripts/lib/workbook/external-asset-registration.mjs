@@ -52,13 +52,14 @@ const cellText = ({ value, formula, sheetName, rowNumber, field, errors }) => {
 const validateLegacySheetHeaders = (sheet, errors) => {
   const headers = Array.isArray(sheet.rows?.[0]) ? sheet.rows[0] : [];
   if (sheet.definition.assetSheet) {
-    const requiredHeaders = headers.slice(0, REQUIRED_ASSET_HEADERS.length);
-    if (!allHeadersMatch(requiredHeaders, REQUIRED_ASSET_HEADERS)) {
+    const expected = normalizedText(headers[2]) === '角色身份' ? ['资产ID', '资产名称', '角色身份', '制作说明'] : REQUIRED_ASSET_HEADERS;
+    const requiredHeaders = headers.slice(0, expected.length);
+    if (!allHeadersMatch(requiredHeaders, expected)) {
       errors.push(error(
         sheet.name,
         1,
         '表头',
-        `前三列必须依次为：${REQUIRED_ASSET_HEADERS.join('、')}；其余列可省略或忽略`
+        `核心列须为资产ID、资产名称、制作说明；可在资产名称后插入角色身份`
       ));
     }
   } else if (!allHeadersMatch(headers, sheet.definition.headers)) {
@@ -126,13 +127,20 @@ const importedImportance = ({ columns, row, formulaRow, sheetName, rowNumber, er
     columnIndex, headerName: IMPORTANCE_HEADERS[index], row, formulaRow, sheetName, rowNumber, errors
   }));
   if (!values.some(Boolean)) return null;
+  // External production templates used letter grades before this optional column
+  // was read. Retain their meaning as supplied; no internal level mapping is known.
+  if (/^[SABCD]$/iu.test(values[0] ?? '')) {
+    return validateImportance({ ...emptyImportance(), status: 'needs_review',
+      reason: [`外部表原始等级：${values[0]}`, values[2], '尚未配置与本项目等级的对应关系。'].filter(Boolean).join('\n'),
+      focus: values[3] || '' });
+  }
   const level = Object.entries(IMPORTANCE_LABELS).find(([, label]) => label === values[0])?.[0] ?? null;
-  if (values[0] && !level) errors.push(error(sheetName, rowNumber, '剧情重要性', '必须是核心、重要、一般或次要'));
-  const status = values[1]?.startsWith('待复核') ? 'needs_review'
-    : level ? 'assessed' : values[1]?.startsWith('评估失败') ? 'failed' : 'unassessed';
+  if (values[0] && !level && !['未评估', '待复核', '评估失败'].includes(values[0])) errors.push(error(sheetName, rowNumber, '资产重要性', '必须是核心、重要、一般、次要或明确的评估状态'));
+  const status = (values[1] || values[0])?.startsWith('待复核') ? 'needs_review'
+    : level ? 'assessed' : (values[1] || values[0])?.startsWith('评估失败') ? 'failed' : 'unassessed';
   const importance = { ...emptyImportance(), source: 'external', level, status,
     reason: values[2] || (level ? '外部表提供的等级，尚未核验本项目原文。' : ''),
-    focus: values[3] || '', evidenceLocations: values[4] ? values[4].split(/\r?\n/u) : [] };
+    focus: values[3] || '', evidenceLocations: [] };
   try { validateImportance(importance); } catch (cause) { errors.push(error(sheetName, rowNumber, '剧情重要性', cause.message)); }
   return importance;
 };
@@ -248,7 +256,9 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
         sheetName: rawSheet.name,
         errors
       });
-      const importanceColumns = IMPORTANCE_HEADERS.map((headerName) => optionalHeaderColumn({ header, headerName, sheetName: rawSheet.name, errors }));
+      const roleIdentityColumn = optionalHeaderColumn({ header, headerName: '角色身份', sheetName: rawSheet.name, errors });
+      const importanceColumns = IMPORTANCE_HEADERS.map((headerName, index) => optionalHeaderColumn({ header,
+        headerName: index === 0 && header.normalized.includes('资产重要性') ? '资产重要性' : headerName, sheetName: rawSheet.name, errors }));
       const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
       const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
       for (let rowIndex = header.rowIndex + 1; rowIndex < rows.length; rowIndex += 1) {
@@ -270,6 +280,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
         const assetId = readCore(definition.assetIdHeader);
         const assetNameParts = definition.assetNameHeaders.map(readCore);
         const productionNotes = readCore(definition.productionNotesHeader);
+        const roleIdentity = optionalTextAtColumn({ columnIndex: roleIdentityColumn, headerName: '角色身份', row, formulaRow, sheetName: rawSheet.name, rowNumber, errors });
         const scriptSetting = optionalTextAtColumn({
           columnIndex: scriptSettingColumn,
           headerName: '剧本设定',
@@ -296,7 +307,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
           errors.push(error(rawSheet.name, rowNumber, definition.productionNotesHeader, '不能为空'));
         }
         const assetName = assetNameParts.length === 2 && assetNameParts.every(Boolean)
-          ? `${assetNameParts[0]}（${assetNameParts[1]}）`
+          ? `${assetNameParts[0]}【${assetNameParts[1]}】`
           : assetNameParts.length === 1 ? assetNameParts[0] : '';
         validateRecord({
           assetId,
@@ -317,6 +328,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
             assetId,
             assetName,
             productionNotes,
+            ...(roleIdentity === null ? {} : { roleIdentity }),
             ...(scriptSetting === null ? {} : { scriptSetting }),
             ...(appearanceCount === null ? {} : { appearanceCount }),
             ...(importance ? { importance } : {}),
@@ -337,8 +349,11 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
       const rows = Array.isArray(rawSheet.rows) ? rawSheet.rows : [];
       const formulas = Array.isArray(rawSheet.formulas) ? rawSheet.formulas : [];
       const headers = Array.isArray(rows[0]) ? rows[0] : [];
-      const importanceColumns = IMPORTANCE_HEADERS.map((headerName) => optionalHeaderColumn({
-        header: { normalized: headers.map(normalizedText), rowIndex: 0 }, headerName, sheetName: rawSheet.name, errors
+      const roleIdentityColumn = optionalHeaderColumn({ header: { normalized: headers.map(normalizedText), rowIndex: 0 }, headerName: '角色身份', sheetName: rawSheet.name, errors });
+      const notesColumn = normalizedText(headers[2]) === '角色身份' ? 3 : 2;
+      const importanceColumns = IMPORTANCE_HEADERS.map((headerName, index) => optionalHeaderColumn({
+        header: { normalized: headers.map(normalizedText), rowIndex: 0 },
+        headerName: index === 0 && headers.map(normalizedText).includes('资产重要性') ? '资产重要性' : headerName, sheetName: rawSheet.name, errors
       }));
       const scriptSettingColumn = optionalHeaderColumn({
         header: { normalized: headers.map(normalizedText), rowIndex: 0 },
@@ -354,7 +369,8 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
 
         const assetId = cellText({ value: row[0], formula: formulaRow[0], sheetName: rawSheet.name, rowNumber, field: '资产ID', errors });
         const assetName = cellText({ value: row[1], formula: formulaRow[1], sheetName: rawSheet.name, rowNumber, field: '资产名称', errors });
-        const productionNotes = cellText({ value: row[2], formula: formulaRow[2], sheetName: rawSheet.name, rowNumber, field: '制作说明', errors });
+        const productionNotes = cellText({ value: row[notesColumn], formula: formulaRow[notesColumn], sheetName: rawSheet.name, rowNumber, field: '制作说明', errors });
+        const roleIdentity = optionalTextAtColumn({ columnIndex: roleIdentityColumn, headerName: '角色身份', row, formulaRow, sheetName: rawSheet.name, rowNumber, errors });
         const importance = importedImportance({ columns: importanceColumns, row, formulaRow, sheetName: rawSheet.name, rowNumber, errors });
         const scriptSetting = optionalTextAtColumn({
           columnIndex: scriptSettingColumn,
@@ -385,6 +401,7 @@ export const validateExternalAssetWorkbookMatrices = ({ sheets }) => {
             assetId,
             assetName,
             productionNotes,
+            ...(roleIdentity === null ? {} : { roleIdentity }),
             ...(scriptSetting === null ? {} : { scriptSetting }),
             ...(importance ? { importance } : {}),
             rowNumber
@@ -469,7 +486,7 @@ export const validateExternalAssetRegistration = (value, { sheetOrder = EXTERNAL
     const names = new Set();
     for (const record of records) {
       const requiredKeys = ['assetId', 'assetName', 'productionNotes', 'rowNumber'];
-      const allowedKeys = new Set([...requiredKeys, 'appearanceCount', 'scriptSetting', 'importance']);
+      const allowedKeys = new Set([...requiredKeys, 'appearanceCount', 'scriptSetting', 'importance', 'roleIdentity']);
       const keys = isObject(record) ? Object.keys(record) : [];
       if (!isObject(record)
         || requiredKeys.some((key) => !Object.hasOwn(record, key))
@@ -477,6 +494,7 @@ export const validateExternalAssetRegistration = (value, { sheetOrder = EXTERNAL
         || !matchesAssetId(sheetName, cleanText(record.assetId), { externalAssetSource: true })
         || !cleanText(record.assetName) || cleanText(record.assetName).length > MAX_ASSET_NAME_LENGTH
         || !cleanText(record.productionNotes) || cleanText(record.productionNotes).length > MAX_PRODUCTION_NOTES_LENGTH
+        || (Object.hasOwn(record, 'roleIdentity') && (typeof record.roleIdentity !== 'string' || record.roleIdentity.length > 65536))
         || (Object.hasOwn(record, 'scriptSetting')
           && (!cleanText(record.scriptSetting)
             || cleanText(record.scriptSetting).length > MAX_PRODUCTION_NOTES_LENGTH))

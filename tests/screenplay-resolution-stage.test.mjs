@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runParallelAssetMatching, buildRelatedMatchTasks } from '../src/server/screenplay-pipeline/parallel-asset-matching.mjs';
 import { coveragePages, buildAssociationDirectory } from '../src/server/screenplay-pipeline/resolution-plan.mjs';
+import { projectIdentityReviewCases } from '../src/server/screenplay-pipeline/identity-review-service.mjs';
 
 const candidate = (id, name, text = '') => ({ candidateId: id, proposedName: name, category: 'characters', episodeIndex: 1,
   sourceFingerprint: 'a'.repeat(64), scriptSetting: '', keyEvidence: [], occurrenceFacts: [],
@@ -17,17 +18,65 @@ const resolve = input => ({ results: input.cases.map(item => ({ ...result(item.t
     candidateIds: [candidate.candidateId], referenceCandidateId: candidate.candidateId, identityCandidateId: candidate.candidateId,
     decision: 'new', entityId: '', visualId: '', visualVersion: 0, reviewReasons: [] })) })) });
 
+test('a final external comparison becomes one local review note, preserves decisions and never restarts grouping', async () => {
+  const text = '小明出现。'; const document = { sourceFingerprint: 'a'.repeat(64), normalizedText: text,
+    episodes: [{ episodeIndex: 1, scenes: [{ sceneIndex: 1, sourceSpan: { startByte: 0, endByte: Buffer.byteLength(text) } }] }] };
+  const records = new Map(); let finalCalls = 0, calls = 0;
+  const options = { invocation: invocationFor([candidate('a', '小明'), candidate('b', '小红'), candidate('c', '小蓝')]), document,
+    readCheckpoint: async key => structuredClone(records.get(key) ?? null),
+    writeCheckpoint: async (key, value) => { records.set(key, structuredClone(value)); },
+    runTurn: async input => {
+      calls++;
+      if (input.phase === 'association_coverage') return cover(input);
+      const answer = resolve(input);
+      for (const item of input.cases) {
+        if (!item.candidates.some(candidate => candidate.candidateId === 'a')) continue;
+        const output = answer.results.find(result => result.taskId === item.taskId);
+        if (item.finalReview) {
+          finalCalls++; output.reviewCandidateIds = [];
+          output.reason = '本组身份保留，组外另一人的联系仍需核对';
+          output.associations.push({ leftCandidateId: 'a', rightCandidateId: 'b', clueIds: [], reason: '两人关系是否影响身份归并尚不明确' });
+        } else {
+          output.status = 'needs_context'; output.reason = '需要原场次';
+          output.requestedContexts = [{ episodeIndex: 1, sceneIndex: 1, candidateIds: ['a'] }];
+          output.operations[0].decision = 'pending';
+        }
+      }
+      return answer;
+    } };
+  const output = await runParallelAssetMatching(options);
+  assert.equal(finalCalls, 1);
+  assert.equal(output.operations.length, 3);
+  const a = output.operations.find(op => op.candidateIds.includes('a'));
+  assert.equal(a.decision, 'new', 'retain the model decision, not a fabricated pending operation');
+  assert.deepEqual(a.reviewReasons, ['identity']);
+  assert.match(a.reviewRationale, /小红.*b/);
+  assert.ok(output.operations.filter(op => !op.candidateIds.includes('a')).every(op => !op.reviewReasons.length));
+  const review = projectIdentityReviewCases({ groups: output.operations.map((op, index) => ({ ...op,
+    groupId: `group-${index}`, identity: { decision: op.decision } })) }, new Map(options.invocation.episodeCandidateResults[0].candidates
+      .map(candidate => [candidate.candidateId, candidate]))).filter(item => item.conflictTypes.length);
+  assert.equal(review.length, 1);
+  assert.deepEqual(review[0].candidateIds, ['a']);
+  assert.match(review[0].reviewRationale, /小红.*b/);
+  const count = calls;
+  assert.deepEqual((await runParallelAssetMatching(options)).operations, output.operations);
+  assert.equal(calls, count);
+});
+
 test('unrelated identities remain separate cases while a physical request may carry both', async () => {
   const candidates = [candidate('a', '小明'), candidate('b', '小红')];
   assert.equal(buildRelatedMatchTasks(candidates).length, 2);
-  const calls = [];
-  const output = await runParallelAssetMatching({ invocation: invocationFor(candidates), runTurn: async input => {
+  const calls = [], progress = [];
+  const output = await runParallelAssetMatching({ invocation: invocationFor(candidates), onProgress: value => { progress.push(value.matching); }, runTurn: async input => {
     calls.push(input);
     return input.phase === 'association_coverage' ? cover(input) : resolve(input);
   } });
   assert.equal(calls.length, 2); assert.equal(calls[1].cases.length, 2);
   assert.ok(calls[1].cases.every(item => item.candidates.length === 1));
   assert.equal(output.operations.length, 2);
+  assert.ok(progress.some(value => value.stage === 'coverage' && value.completedTasks === value.totalTasks));
+  assert.ok(progress.some(value => value.stage === 'resolution' && value.totalTasks === 2 && value.completedTasks === 2));
+  assert.equal(progress.at(-1).stage, 'finalizing');
 });
 
 test('global coverage can recall identities with no shared name and records every identity clue', async () => {
@@ -285,18 +334,124 @@ test('a later counterexample expands and invalidates the whole earlier compariso
   assert.equal(output.operations.length, 3);
 });
 
-test('same-material semantic requests stop instead of becoming six execution retries or an accepted ambiguity', async () => {
+test('same-material semantic requests receive one final source review and only the uncertain asset needs human review', async () => {
   const text = '小明出现。'; const document = { sourceFingerprint: 'a'.repeat(64), normalizedText: text,
     episodes: [{ episodeIndex: 1, scenes: [{ sceneIndex: 1, sourceSpan: { startByte: 0, endByte: Buffer.byteLength(text) } }] }] };
   let calls = 0;
-  await assert.rejects(runParallelAssetMatching({ invocation: invocationFor([candidate('a', '小明')]), document,
+  const output = await runParallelAssetMatching({ invocation: invocationFor([candidate('a', '小明'), candidate('b', '小红')]), document,
     runTurn: async input => {
       if (input.phase === 'association_coverage') return cover(input);
-      calls++; const answer = resolve(input), item = answer.results[0];
+      calls++; const answer = resolve(input), item = answer.results.find(result => result.operations.some(op => op.candidateIds.includes('a')));
+      if (!item) return answer;
+      const sourceCase = input.cases.find(item => item.candidates.some(candidate => candidate.candidateId === 'a'));
+      if (sourceCase.finalReview) {
+        item.status = 'source_insufficient'; item.reason = '完整相关原文仍未说明身份差异，请人工确认小明。';
+        item.reviewCandidateIds = ['a']; item.operations[0].decision = 'pending';
+        assert.ok(sourceCase.clues.some(clue => clue.text.includes(text)));
+        return answer;
+      }
       item.status = 'needs_context'; item.reason = '需要原场次';
       item.requestedContexts = [{ episodeIndex: 1, sceneIndex: 1, candidateIds: ['a'] }]; item.operations[0].decision = 'pending';
       return answer;
     }
-  }), { code: 'MATCHING_SEMANTIC_NO_PROGRESS', retriesExhausted: true });
-  assert.equal(calls, 2);
+  });
+  assert.equal(output.operations.filter(op => op.decision === 'pending').length, 1);
+  assert.equal(output.operations.find(op => op.candidateIds.includes('b')).decision, 'new');
+  assert.equal(calls, 3, 'two ordinary answers and one final review, with no automatic semantic loop');
+});
+
+test('coverage that still needs source after two waves reaches identity decisions and remains replayable', async () => {
+  const text = '第一场。第二场。第三场。';
+  const document = { sourceFingerprint: 'a'.repeat(64), normalizedText: text,
+    episodes: [{ episodeIndex: 1, scenes: [1, 2, 3].map((sceneIndex, i) => ({ sceneIndex,
+      sourceSpan: { startByte: i * 12, endByte: (i + 1) * 12 } })) }] };
+  const records = new Map(), calls = [];
+  const options = { invocation: invocationFor([candidate('a', '小明'), candidate('b', '小红')]), document,
+    readCheckpoint: async key => structuredClone(records.get(key) ?? null),
+    writeCheckpoint: async (key, value) => { records.set(key, structuredClone(value)); },
+    runTurn: async input => {
+      calls.push(input.phase);
+      if (input.phase === 'identity_resolution') return resolve(input);
+      const answer = cover(input), item = answer.results[0];
+      if (input.finalReview) { item.reviewCandidateIds = []; return answer; }
+      const sceneIndex = Math.min(3, calls.filter(phase => phase === 'association_coverage').length);
+      item.status = 'needs_context'; item.reason = '需要确认小明的前后指代';
+      item.requestedContexts = [{ episodeIndex: 1, sceneIndex, candidateIds: ['a'] }];
+      return answer;
+    } };
+  const output = await runParallelAssetMatching(options);
+  assert.equal(output.operations.length, 2);
+  assert.ok(calls.includes('identity_resolution'));
+  const count = calls.length;
+  assert.deepEqual((await runParallelAssetMatching(options)).operations, output.operations);
+  assert.equal(calls.length, count, 'completed source reviews and identity decisions must replay without model calls');
+});
+
+test('an event-only residual question reaches the precise asset and survives a crash before final commit', async () => {
+  const text = '第一场。第二场。第三场。';
+  const document = { sourceFingerprint: 'a'.repeat(64), normalizedText: text,
+    episodes: [1, 2, 3].map((episodeIndex, i) => ({ episodeIndex, scenes: [{ sceneIndex: episodeIndex,
+      sourceSpan: { startByte: i * 12, endByte: (i + 1) * 12 } }] })) };
+  const invocation = invocationFor([candidate('a', '小明'), candidate('b', '小红')]);
+  invocation.episodeCandidateResults.push({ candidates: [], checkpoints: [{ category: 'narrative', narrativeEvents: [{
+    eventId: 'unidentified', episodeIndex: 3, sourceFingerprint: invocation.sourceFingerprint, summary: '指代不明',
+    participants: [], evidence: [{ text: '第三场。', sceneIndex: 3, sourceSpan: { startByte: 24, endByte: 36 } }] }] }] });
+  const records = new Map(); let asks = 0, finalCalls = 0, identityCalls = 0, crash = true;
+  const options = { invocation, document, readCheckpoint: async key => structuredClone(records.get(key) ?? null),
+    writeCheckpoint: async (key, value) => {
+      if (value?.completed && crash) { crash = false; throw new Error('crash before final commit'); }
+      records.set(key, structuredClone(value));
+    }, runTurn: async input => {
+      if (input.phase === 'association_coverage') {
+        const answer = cover(input), target = answer.results[0];
+        if (!input.events.length) return answer;
+        if (input.finalReview) {
+          finalCalls++;
+          assert.ok(input.clues.some(clue => clue.text === '第二场。'));
+          assert.ok(input.clues.some(clue => clue.text === '第三场。'));
+          Object.assign(target, { status: 'source_insufficient', reason: '小明的指代仍不明确', reviewCandidateIds: ['a'] });
+        } else {
+          asks++;
+          Object.assign(target, { status: 'needs_context', reason: '申请前集资料', requestedContexts: [{
+            episodeIndex: Math.min(asks, 2), sceneIndex: Math.min(asks, 2), candidateIds: ['a'] }] });
+        }
+        return answer;
+      }
+      identityCalls++;
+      const answer = resolve(input);
+      for (const item of input.cases) {
+        const target = answer.results.find(result => result.taskId === item.taskId);
+        if (item.candidates.some(candidate => candidate.candidateId === 'a')) {
+          assert.deepEqual(item.reviewHints[0].candidateIds, ['a']);
+          assert.ok(item.reviewHints[0].clues.some(clue => clue.text === '第二场。'));
+          target.status = 'source_insufficient'; target.reason = '核对前后集，只有小明的指代缺少依据。';
+          target.operations[0].decision = 'pending';
+        } else assert.equal(item.reviewHints, undefined);
+      }
+      return answer;
+    } };
+  await assert.rejects(runParallelAssetMatching(options), /crash before final commit/);
+  const callsBefore = { finalCalls, identityCalls };
+  const output = await runParallelAssetMatching(options);
+  assert.deepEqual({ finalCalls, identityCalls }, callsBefore);
+  assert.equal(finalCalls, 1);
+  assert.equal(output.operations.filter(op => op.decision === 'pending').length, 1);
+  assert.match(output.operations.find(op => op.decision === 'pending').reviewRationale, /只有小明/);
+  assert.equal(output.operations.find(op => op.candidateIds.includes('b')).decision, 'new');
+});
+
+test('a final answer cannot call all assets decided while leaving a review candidate unaccounted for', async () => {
+  const text = '小明出现。'; const document = { sourceFingerprint: 'a'.repeat(64), normalizedText: text,
+    episodes: [{ episodeIndex: 1, scenes: [{ sceneIndex: 1, sourceSpan: { startByte: 0, endByte: Buffer.byteLength(text) } }] }] };
+  let finalCalls = 0;
+  await assert.rejects(runParallelAssetMatching({ invocation: invocationFor([candidate('a', '小明')]), document,
+    runTurn: async input => {
+      if (input.phase === 'association_coverage') return cover(input);
+      const answer = resolve(input), item = answer.results[0];
+      item.status = 'source_insufficient'; item.reason = '身份尚不明确';
+      if (input.cases[0].finalReview) { finalCalls++; item.reviewCandidateIds = ['a']; return answer; }
+      item.status = 'needs_context'; item.requestedContexts = [{ episodeIndex: 1, sceneIndex: 1, candidateIds: ['a'] }];
+      item.operations[0].decision = 'pending'; return answer;
+    } }), { retriesExhausted: true, failureCode: 'MATCHING_TASK_OUTPUT_INVALID' });
+  assert.equal(finalCalls, 1);
 });

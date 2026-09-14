@@ -17,6 +17,20 @@ const validateResult = result => {
 const dependencies = db => ({ ...db, maximumConcurrentTasks: 2, validateResult,
   makeInvocation: tasks => ({ ids: tasks.map(item => item.taskId) }) });
 
+test('a final review technical failure is durable and never loops automatically or becomes ambiguity', async () => {
+  const db = storage(); let calls = 0;
+  const finalTask = { ...task('a'), validation: { finalReview: true } };
+  const options = { ...dependencies(db), packets: [[finalTask]], runTurn: async () => {
+    calls++; throw Object.assign(new Error('network failed'), { code: 'ECONNRESET', outcomeUnknown: false });
+  } };
+  await assert.rejects(runResolutionRequests(options), { retriesExhausted: true, failureCode: 'ECONNRESET' });
+  await assert.rejects(runResolutionRequests(options), { retriesExhausted: true });
+  assert.equal(calls, 1);
+  assert.equal(await db.readCheckpoint(finalTask.resultKey), null);
+  const budget = await db.readCheckpoint(finalTask.familyKeys[0] + '-retry');
+  assert.equal(budget.failures, 1); assert.equal(budget.finalReviewBlocked, true);
+});
+
 test('a peer stopping an unsubmitted resolution request cannot spend its failure budget', async () => {
   const db = storage(), calls = [];
   let releaseB;

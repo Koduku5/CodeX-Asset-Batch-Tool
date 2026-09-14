@@ -10,7 +10,8 @@ import { IdentitySealStore } from '../src/server/screenplay-pipeline/identity-se
 import { writeCurrentFormalAssets } from '../src/server/screenplay-pipeline/current-formal-assets.mjs';
 import { projectApprovedAssetIdentities } from '../src/server/screenplay-pipeline/approved-formal-boundary.mjs';
 import { screenplayPipelinePaths } from '../src/server/screenplay-pipeline/contracts.mjs';
-import { readNarrativeCatalog, narrativeRoot } from '../src/server/screenplay-pipeline/narrative-project.mjs';
+import { readDirectoryImportance } from '../src/server/screenplay-pipeline/directory-importance-service.mjs';
+const narrativeRoot = root => join(screenplayPipelinePaths(root).formalAssets, '..');
 import { createExternalAssetRegistrationService } from '../src/server/external-asset-registration-service.mjs';
 import { handleProductionWorkbenchApiRoute } from '../src/server/routes/api/production-workbench-api-route.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
@@ -28,8 +29,8 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
   await assert.rejects(access(paths.identityReviewCurrent), { code: 'ENOENT' });
   await assert.rejects(access(paths.identitySealCurrent), { code: 'ENOENT' });
   assert.deepEqual(calls, beforeCalls);
-  const black = merged.assets.find((asset) => asset.assetName === '小明（黑色校服）');
-  const white = merged.assets.find((asset) => asset.assetName === '小明（白色礼服）');
+  const black = merged.assets.find((asset) => asset.assetName === '小明【黑色校服】');
+  const white = merged.assets.find((asset) => asset.assetName === '小明【白色礼服】');
   assert.equal(black.entityId, white.entityId);
   assert.equal(black.occurrences.length, 3, 'two appearances in EP1 and one in EP3 stay separate');
   assert.deepEqual(black.occurrences.map((item) => item.episodeIndex), [1, 1, 3]);
@@ -38,9 +39,10 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
   assert.equal(black.importance.status, 'assessed');
   assert.equal(black.importance.stale, false);
   assert.ok(black.importanceEvidence.length);
-  assert.match(black.importance.focus, /银线/);
+  assert.equal(black.importance.source, 'program');
+  assert.equal(black.importance.computation.visualEpisodes, 2);
   const reused = merged.assets.find((asset) => asset.isReuse);
-  assert.equal(reused.assetName, '老王（灰色常服）');
+  assert.equal(reused.assetName, '老王【灰色常服】');
   assert.match(reused.productionNotes, /来源季完整制作说明/);
   assert.equal(reused.occurrences.length, 1);
 
@@ -53,9 +55,10 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
   assert.equal(sealed.sourceKind, 'seal');
   assert.ok(sealed.assets.every((asset) => asset.assetId));
   const seal = await new IdentitySealStore(project.projectRoot).readCurrent();
-  const catalog = await readNarrativeCatalog(project.projectRoot);
+  const catalog = await readDirectoryImportance(project.projectRoot);
   const assets = projectApprovedAssetIdentities(seal).map((asset) => ({ ...asset,
     assetName: asset.assetName.replace('白色礼服', '白色礼服·已核对'),
+    importance: sealed.assets.find(row => row.assetId === asset.assetId).importance,
     productionNotes: '完整制作说明正文\n'.repeat(800) + '最后一段也必须显示。' }));
   const formal = await writeCurrentFormalAssets(project.projectRoot, { expectedSha256: null,
     operationId: 'fixture-publish', assets });
@@ -69,16 +72,14 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
   assert.deepEqual(await readProductionWorkbench(project), ready);
   assert.deepEqual(calls, callsAfterGeneration);
 
-  await t.test('incorrect narrative source bytes are never shown as valid importance evidence', async () => {
+  await t.test('invalid program importance provenance is rejected without reading a legacy catalog', async () => {
+    const path = join(narrativeRoot(project.projectRoot), 'directory-importance.json');
+    const bytes = await readFile(path);
     const invalid = structuredClone(catalog);
     invalid.evidence[0].text = '这不是剧本里的原文';
-    await writeFile(join(narrativeRoot(project.projectRoot), 'current.json'), JSON.stringify(invalid));
-    const changed = await readProductionWorkbench(project);
-    const row = changed.assets.find((asset) => asset.importance.stale);
-    assert.ok(row);
-    assert.deepEqual(row.importanceEvidence, []);
-    assert.match(row.evidenceUnavailableReason, /不一致/);
-    await writeFile(join(narrativeRoot(project.projectRoot), 'current.json'), JSON.stringify(catalog));
+    await writeFile(path, JSON.stringify(invalid));
+    try { await assert.rejects(readProductionWorkbench(project), { code: 'DIRECTORY_IMPORTANCE_INVALID' }); }
+    finally { await writeFile(path, bytes); }
   });
   await t.test('candidate source mismatch preserves production content without leaking old evidence', async () => {
     const path = join(paths.coreferenceCandidates, '第0001集.json');

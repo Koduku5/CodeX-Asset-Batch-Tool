@@ -91,7 +91,11 @@ const materializeViewerSafeReference = async ({
   return target;
 };
 
-export const assertScopedConditionMatchingCurrent = (queue, scopeKeys) => {
+export const assertScopedConditionMatchingCurrent = (
+  queue,
+  scopeKeys,
+  { frozenSnapshot = false } = {},
+) => {
   const activeKeys = queue?.activeScope?.itemKeys;
   const providedKeys = scopeKeys instanceof Set
     ? scopeKeys
@@ -102,7 +106,7 @@ export const assertScopedConditionMatchingCurrent = (queue, scopeKeys) => {
     || activeKeys.some((key) => !providedKeys.has(key))) {
     throw new Error('提示词分支匹配校验范围与当前 activeScope 不一致');
   }
-  assertConditionMatchingQueueCurrent(queue);
+  assertConditionMatchingQueueCurrent(queue, { frozenSnapshot });
 };
 
 export async function loadImageJobQueueContext({
@@ -208,7 +212,9 @@ export async function loadImageJobQueueContext({
       })) {
       throw new Error('空出图队列当前批次作用域无效，请重新准备所选类别');
     }
-    assertScopedConditionMatchingCurrent(queue, queue.activeScope.itemKeys);
+    assertScopedConditionMatchingCurrent(queue, queue.activeScope.itemKeys, {
+      frozenSnapshot: continuesFrozenRun,
+    });
     return Object.freeze({
       queue,
       queueKeys: new Set(),
@@ -236,7 +242,7 @@ export async function loadImageJobQueueContext({
   if (!validateBuiltinPromptBatch(builtinPromptBatch)) {
     throw new Error('本批次尚未确认内置 image_gen 风格与生成类型，请先完成选择式配置');
   }
-  if (!builtinPromptBatchMatchesCatalog(builtinPromptBatch)) {
+  if (!continuesFrozenRun && !builtinPromptBatchMatchesCatalog(builtinPromptBatch)) {
     throw new Error('内置 image_gen 当前活动风格路由已变化，请重新打开风格路由窗口确认');
   }
   const builtinConfigFingerprint = canonicalSha256(builtinPromptBatch);
@@ -249,7 +255,9 @@ export async function loadImageJobQueueContext({
     throw new Error('出图队列当前批次作用域无效，请重新准备所选类别');
   }
   const windowScopeKeys = new Set(queue.activeScope.itemKeys);
-  assertScopedConditionMatchingCurrent(queue, windowScopeKeys);
+  assertScopedConditionMatchingCurrent(queue, windowScopeKeys, {
+    frozenSnapshot: continuesFrozenRun,
+  });
   const classificationFailedKeys = new Set(
     (queue.classificationFailures ?? []).map(({ key }) => key)
   );

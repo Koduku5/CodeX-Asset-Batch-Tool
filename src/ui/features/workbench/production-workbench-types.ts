@@ -8,7 +8,7 @@ export type ReviewCandidate = ScriptEvidencePurposes & { candidateId: string; as
 export type ProductionWorkbenchAsset = ScriptEvidencePurposes & {
   key: string; entityId: string; entityName: string; assetId: string | null; draftAssetId: string | null
   assetName: string; category: string; sourceOrder: number; isReuse: boolean
-  scriptSetting: string; productionNotes: string; occurrences: Evidence[]; scriptEvidence: Evidence[]
+  scriptSetting: string; roleIdentity?: string; productionNotes: string; occurrences: Evidence[]; scriptEvidence: Evidence[]
   importance: ProductionImportance; importanceEvidence: Evidence[]; evidenceUnavailableReason: string | null
   aliases?: { name: string; evidence: Evidence[] }[]
   candidateIds?: string[]; candidates?: ReviewCandidate[]; identity?: ProductionIdentity | null

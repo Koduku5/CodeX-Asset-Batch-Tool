@@ -165,7 +165,7 @@ test('an unknown production-note dispatch survives restart and only a proved fai
   });
 });
 
-test('an identityless unknown production-note dispatch remains durably blocked', async (context) => {
+test('an identityless pre-thread outcome can be settled only as rejected', async (context) => {
   const projectRoot = await mkdtemp(join(tmpdir(), 'ka-production-note-identityless-'));
   context.after(() => rm(projectRoot, { recursive: true, force: true }));
   const sourceSeal = { sealId: 'seal-identityless', sealHash: 'c'.repeat(64) };
@@ -192,4 +192,21 @@ test('an identityless unknown production-note dispatch remains durably blocked',
     store.recordAttempt({ sourceSeal, assetId: 'CHAR-001' }),
     { code: 'PRODUCTION_NOTE_INVOCATION_OUTCOME_UNKNOWN' }
   );
+  await assert.rejects(async () => store.clearSettledDispatch({
+    sourceSeal,
+    assetId: 'CHAR-001',
+    operationId: 'notes-stage-identityless:note:1:CHAR-001',
+    threadId: null,
+    turnId: null,
+    turnStatus: 'interrupted'
+  }), { code: 'PRODUCTION_NOTE_INVOCATION_OUTCOME_UNKNOWN' });
+  await store.clearSettledDispatch({
+    sourceSeal,
+    assetId: 'CHAR-001',
+    operationId: 'notes-stage-identityless:note:1:CHAR-001',
+    threadId: null,
+    turnId: null,
+    turnStatus: 'rejected'
+  });
+  assert.equal((await store.readCurrent()).document.entries[0].uncertainDispatch, undefined);
 });

@@ -45,7 +45,9 @@ const serializedSha256 = (value) => createHash('sha256').update(value).digest('h
 const normalizeAsset = (asset, index) => {
   const hasNotes = isObject(asset) && Object.hasOwn(asset, 'productionNotes');
   const hasImportance = isObject(asset) && Object.hasOwn(asset, 'importance');
-  if (!exactKeys(asset, [...(hasNotes ? NOTED_ASSET_KEYS : BASE_ASSET_KEYS), ...(hasImportance ? ['importance'] : [])])) {
+  const hasRoleIdentity = isObject(asset) && Object.hasOwn(asset, 'roleIdentity');
+  if (hasRoleIdentity && (typeof asset.roleIdentity !== 'string' || asset.roleIdentity.length > MAX_SCRIPT_SETTING_LENGTH)) fail('角色身份必须是有效文本');
+  if (!exactKeys(asset, [...(hasNotes ? NOTED_ASSET_KEYS : BASE_ASSET_KEYS), ...(hasImportance ? ['importance'] : []), ...(hasRoleIdentity ? ['roleIdentity'] : [])])) {
     fail(`正式资产第 ${index + 1} 项字段不符合当前合同`);
   }
   const category = cleanText(asset.category);
@@ -83,6 +85,7 @@ const normalizeAsset = (asset, index) => {
     category,
     assetName,
     scriptSetting,
+    ...(hasRoleIdentity ? { roleIdentity: cleanText(asset.roleIdentity) } : {}),
     appearanceCount: asset.appearanceCount,
     sourceOrder: asset.sourceOrder,
     ...(hasImportance ? { importance: structuredClone(asset.importance) } : {}),
@@ -128,6 +131,7 @@ export const formalAssetsDocumentBySheet = (document) => {
       assetId: asset.assetId,
       assetName: asset.assetName,
       scriptSetting: asset.scriptSetting,
+      ...(Object.hasOwn(asset, 'roleIdentity') ? { roleIdentity: asset.roleIdentity } : {}),
       appearanceCount: asset.appearanceCount,
       sourceOrder: asset.sourceOrder,
       rowNumber: asset.sourceOrder + 1,
@@ -153,6 +157,7 @@ export const normalizeExternalRegistrationToFormalAssets = (registration) => {
       category,
       assetName: record.assetName,
       scriptSetting: cleanText(record.scriptSetting),
+      ...(Object.hasOwn(record, 'roleIdentity') ? { roleIdentity: cleanText(record.roleIdentity) } : {}),
       appearanceCount: Number.isSafeInteger(record.appearanceCount) && record.appearanceCount > 0
         ? record.appearanceCount
         : null,

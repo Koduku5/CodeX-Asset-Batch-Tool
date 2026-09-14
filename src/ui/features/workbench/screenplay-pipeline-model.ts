@@ -17,6 +17,7 @@ export const CONFLICT_LABELS: Record<string, string> = {
   name: "名称",
   category: "类别",
   production_qualification: "制作资格",
+  narrative: "剧情资料",
 }
 
 export type Notify = (message: string, tone?: ToastState["tone"]) => void
@@ -28,7 +29,7 @@ export type ScreenplayPipelineTaskControl = {
   canCancel: boolean
   canPause: boolean
   canStart: boolean
-  intent: "start" | "resume" | "recover"
+  intent: "start" | "resume" | "recover" | "restart"
 }
 
 export type ScreenplayPipelineHandle = {
@@ -70,13 +71,14 @@ export const revisionReference = (review: JsonRecord | null) => {
 export const reviewAssets = (review: JsonRecord | null) => records(record(review?.draft)?.assets)
 export const reviewCases = (review: JsonRecord | null) => records(review?.unresolvedCases)
 
-export const allMergeBlocksCommitted = (status: JsonRecord | null) => {
-  const blocks = records(status?.mergeBlocks)
-  return blocks.length > 0 && blocks.every((block) => block.status === "committed")
+export const allEpisodesCommitted = (status: JsonRecord | null) => {
+  const episodes = records(status?.episodes)
+  const directory = record(status?.assetDirectory)
+  return episodes.length > 0 && directory?.committedEpisodes === episodes.length
 }
 
 export const candidateIndex = (review: JsonRecord | null) => new Map(
-  reviewCases(review).flatMap((item) => records(item.candidates)).map((candidate) => [
+  [...records(review?.candidates), ...reviewCases(review).flatMap((item) => records(item.candidates))].map((candidate) => [
     String(candidate.candidateId),
     candidate,
   ]),

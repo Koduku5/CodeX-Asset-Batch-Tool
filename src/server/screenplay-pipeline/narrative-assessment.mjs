@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { BUNDLED_SCREENPLAY_PROMPT_ROOT, readScreenplayAgentPrompt } from './agent-prompt-resource.mjs';
 import { IMPORTANCE_LEVELS, IMPORTANCE_TAGS, emptyImportance } from '../../../engine/scripts/lib/asset-importance.mjs';
 import { packNarrativeInput } from './narrative-input.mjs';
-import { isContextCapacityFailure } from './context-capacity-failure.mjs';
+import { isInputCapacityFailure } from './context-capacity-failure.mjs';
 import { createNarrativeRequests } from './narrative-requests.mjs';
 
 export const NARRATIVE_RULE_VERSION = 7;
@@ -133,9 +133,9 @@ export async function assessNarrativeForms({ sourceFingerprint, forms, events, e
       await report();
     } catch (error) {
       await assertActive();
-      // Only a confirmed model capacity rejection permits splitting. Every child
+      // Only a confirmed model or local transport capacity rejection permits splitting. Every child
       // retains the entire plot, so late revelations and unnamed consequences survive.
-      if (!isContextCapacityFailure(error) || batch.length < 2) {
+      if (!isInputCapacityFailure(error) || batch.length < 2) {
         throw error;
       }
       const middle = Math.ceil(batch.length / 2);

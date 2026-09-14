@@ -1,7 +1,8 @@
 import {
   acquirePipelineLock,
-  releasePipelineLock
+  releasePipelineLockIfPresent
 } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
+import { resolve } from 'node:path';
 
 import { fail } from './contracts.mjs';
 
@@ -38,7 +39,7 @@ export const runWithCleanupEvidence = async (operation, cleanup) => {
 
 export const createScreenplayRunControlLockExecutor = ({
   acquireLock = acquirePipelineLock,
-  releaseLock = releasePipelineLock,
+  releaseLock = releasePipelineLockIfPresent,
   waitForRetry = () => wait(10),
   maxAttempts = 1000
 } = {}) => {
@@ -50,18 +51,37 @@ export const createScreenplayRunControlLockExecutor = ({
     throw new TypeError('run-control lock executor dependencies are invalid');
   }
   const localTails = new Map();
+  const pendingReleases = new Map();
+  const targetKey = target => process.platform === 'win32' ? resolve(target).toLowerCase() : resolve(target);
+  const releaseOwned = async (target, lock) => {
+    const key = targetKey(target);
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        await releaseLock(target, { token: lock.token });
+        pendingReleases.delete(key);
+        return;
+      } catch (error) {
+        lastError = error;
+        pendingReleases.set(key, lock);
+        if (attempt < 2) await waitForRetry();
+      }
+    }
+    throw lastError;
+  };
 
   const serializeLocally = async (target, operation) => {
-    const previous = localTails.get(target) ?? null;
+    const key = targetKey(target);
+    const previous = localTails.get(key) ?? null;
     let releaseLocal;
     const current = new Promise((resolve) => { releaseLocal = resolve; });
-    localTails.set(target, current);
+    localTails.set(key, current);
     try {
       if (previous !== null) await previous;
       return await operation();
     } finally {
       releaseLocal();
-      if (localTails.get(target) === current) localTails.delete(target);
+      if (localTails.get(key) === current) localTails.delete(key);
     }
   };
 
@@ -70,6 +90,17 @@ export const createScreenplayRunControlLockExecutor = ({
       throw new TypeError('run-control lock target and operation are required');
     }
     return serializeLocally(target, async () => {
+      // Cleanup itself enters this executor. Retry the retained exact owner
+      // before acquisition; otherwise cleanup waits on its own abandoned lock.
+      const pending = pendingReleases.get(targetKey(target));
+      if (pending) {
+        try { await releaseOwned(target, pending); }
+        catch (cause) {
+          throw Object.assign(new Error('运行控制锁释放尚未完成，已保留凭证；请恢复原任务', { cause }), {
+            code: 'SCREENPLAY_RUN_CONTROL_RELEASE_PENDING'
+          });
+        }
+      }
       let lock = null;
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         try {
@@ -87,7 +118,7 @@ export const createScreenplayRunControlLockExecutor = ({
       if (lock === null) fail('SCREENPLAY_RUN_CONTROL_BUSY', '剧本 run authority 正忙');
       return runWithCleanupEvidence(
         operation,
-        () => releaseLock(target, { token: lock.token })
+        () => releaseOwned(target, lock)
       );
     });
   };

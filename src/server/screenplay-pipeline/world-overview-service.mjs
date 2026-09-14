@@ -201,15 +201,11 @@ export const generateWorldOverview = async ({
   if (typeof readWorldPrompt !== 'function') {
     fail('WORLD_OVERVIEW_AGENT_UNAVAILABLE', '世界观提示资源端口尚未配置');
   }
-  const taskData = Object.freeze({
-    approvedAssetQueue: Object.freeze({
-      reference: Object.freeze({ sealId: seal.sealId, sealHash: seal.sealHash }),
-      sourceRevision: structuredClone(seal.sourceDraft),
-      assets: structuredClone(seal.assets),
-      occurrenceFacts: structuredClone(seal.occurrenceFacts)
-    }),
-    normalizedScreenplay: document.normalizedText
-  });
+  // The seal is validated and fingerprint-bound separately. Sending the complete
+  // approved queue here duplicated every asset and occurrence into a world turn
+  // whose prompt only consumes the screenplay, exhausting the model context on
+  // large projects before either world or production-note work could start.
+  const taskData = Object.freeze({ normalizedScreenplay: document.normalizedText });
   const outputSchema = worldOverviewOutputSchema();
   const sealReference = sourceSeal;
   const resolveVerifiedCapability = async () => {

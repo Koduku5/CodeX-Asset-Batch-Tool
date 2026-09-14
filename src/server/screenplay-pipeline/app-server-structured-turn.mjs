@@ -1,5 +1,6 @@
 import { bindAgentOutput } from '../agent-output-contract.mjs';
 import { closedJsonCodexOptions } from '../codex-sdk-options.mjs';
+import { codexThreadRuntimeOptions } from '../codex-runtime-config.mjs';
 import { assertStrictOutputSchema, canonicalPrompt, parseOutput, turnFailureDetails, toolCallFrom, isUnflushedAppServerSession, isTurnExecutionSettled } from './codex-turn-contracts.mjs';
 
 const terminal = turn => turn && ['completed', 'failed', 'interrupted'].includes(turn.status);
@@ -39,8 +40,11 @@ function decodeStructuredTurn(turn, identity, outputSchema) {
 }
 
 export async function runAppServerStructuredTurn({ client, activeTurn, cwd, runtime, prompt, taskData, outputSchema, model, recordIdentity,
-  recordThreadIdentity, recordDispatchIntent, localImagePaths = [] }) {
+  recordThreadIdentity, recordDispatchIntent, recordProgress, localImagePaths = [], baseInstructions = null }) {
   assertStrictOutputSchema(outputSchema);
+  // Validate frozen selections too: old saved settings must not dispatch an
+  // invalid model/effort combination and then exhaust every category's retries.
+  codexThreadRuntimeOptions({ ...runtime, model: model ?? runtime?.model ?? null });
   const outputContract = bindAgentOutput(outputSchema, {
     constantFields: ['episodeIndex', 'category', 'sourceFingerprint'],
     nestedConstantFields: ['inputFingerprint', 'rulesFingerprint']
@@ -49,17 +53,36 @@ export async function runAppServerStructuredTurn({ client, activeTurn, cwd, runt
     if (activeTurn.controller.signal.aborted) throw activeTurn.controller.signal.reason;
   };
   assertActive();
+  const requestTiming = { threadStartRequestedAt: new Date().toISOString() };
   const created = await (activeTurn.pendingRequest = client.startThread({ cwd,
+    ...(baseInstructions ? { baseInstructions } : {}),
     ...(model ?? runtime?.model ? { model: model ?? runtime.model } : {}),
     approvalPolicy: 'never', sandbox: 'read-only',
     config: { ...closedJsonCodexOptions({}).config, mcp_servers: {}, agents: { enabled: false } }
   }));
+  requestTiming.threadStartedAt = new Date().toISOString();
   activeTurn.threadId = created.thread.id;
   await recordThreadIdentity?.({ threadId: activeTurn.threadId });
   assertActive();
   let wake = null;
   const completions = new Map();
+  const tokenUsage = new Map();
+  const modelReroutes = [];
+  const streamed = new Map();
+  let firstObservedOutputAt = null, lastObservedOutputAt = null, observedOutputChars = 0, lastProgressAt = 0;
   const unsubscribe = client.subscribeNotifications({}, event => {
+    if (event.params?.threadId === activeTurn.threadId && typeof event.params.turnId === 'string'
+      && event.method === 'item/agentMessage/delta' && typeof event.params.delta === 'string' && event.params.delta.length) {
+      const now = new Date().toISOString();
+      const value = streamed.get(event.params.turnId) ?? { firstStreamOutputAt: now, lastStreamOutputAt: now, streamedOutputChars: 0 };
+      value.lastStreamOutputAt = now;
+      value.streamedOutputChars += event.params.delta.length;
+      streamed.set(event.params.turnId, value);
+    }
+    if (event.params?.threadId === activeTurn.threadId && event.method === 'thread/tokenUsage/updated') {
+      tokenUsage.set(event.params.turnId, event.params.tokenUsage);
+    }
+    if (event.params?.threadId === activeTurn.threadId && event.method === 'model/rerouted') modelReroutes.push(event.params);
     if (event.method === 'turn/completed' && event.params?.threadId === activeTurn.threadId) {
       completions.set(event.params.turn.id, event.params.turn);
     }
@@ -71,10 +94,12 @@ export async function runAppServerStructuredTurn({ client, activeTurn, cwd, runt
     activeTurn.dispatchAttempted = true;
     let started;
     try {
+      requestTiming.turnStartRequestedAt = new Date().toISOString();
       started = await (activeTurn.pendingRequest = client.startTurn({ threadId: activeTurn.threadId,
         input: [{ type: 'text', text: canonicalPrompt(prompt, taskData) },
           ...localImagePaths.map(path => ({ type: 'localImage', path }))], outputSchema: outputContract.schema,
         ...(runtime?.reasoningEffort ? { effort: runtime.reasoningEffort } : {}) }));
+      requestTiming.turnStartedAt = new Date().toISOString();
     } catch (error) {
       if (error.outcomeUnknown === false) {
         activeTurn.dispatchAttempted = false;
@@ -96,6 +121,26 @@ export async function runAppServerStructuredTurn({ client, activeTurn, cwd, runt
         const reading = await client.readThread(activeTurn.threadId, { includeTurns: true });
         if (reading.thread.id !== activeTurn.threadId) throw new Error('App Server 返回了不匹配的任务');
         turn = reading.thread.turns.find(value => value.id === activeTurn.turnId);
+        const storedChars = (turn?.items ?? []).filter(item => item.type === 'agentMessage')
+          .reduce((count, item) => count + (item.text?.length ?? 0), 0);
+        const stream = streamed.get(activeTurn.turnId);
+        const chars = Math.max(storedChars, stream?.streamedOutputChars ?? 0);
+        const now = Date.now();
+        if (chars > observedOutputChars) {
+          firstObservedOutputAt ??= new Date(now).toISOString();
+          lastObservedOutputAt = new Date(now).toISOString();
+          observedOutputChars = chars;
+        }
+        if (recordProgress && (now - lastProgressAt >= 5000 || terminal(turn))) {
+          await recordProgress({ observedAt: new Date(now).toISOString(), remoteStatus: turn?.status ?? 'unavailable',
+            requestTiming: { ...requestTiming },
+            firstObservedOutputAt, lastObservedOutputAt, observedOutputChars,
+            firstStreamOutputAt: stream?.firstStreamOutputAt ?? null,
+            lastStreamOutputAt: stream?.lastStreamOutputAt ?? null,
+            streamedOutputChars: stream?.streamedOutputChars ?? 0,
+            observedUsage: tokenUsage.get(activeTurn.turnId) ?? null });
+          lastProgressAt = now;
+        }
         const completed = completions.get(activeTurn.turnId);
         awaitingAnswer = completed?.status === 'completed' && reading.thread.status?.type !== 'active'
           && turn?.status === 'completed' && !finalMessage(turn);
@@ -136,8 +181,10 @@ export async function runAppServerStructuredTurn({ client, activeTurn, cwd, runt
     activeTurn.terminal = true;
     activeTurn.receiptPending = false;
     const identity = { threadId: activeTurn.threadId, turnId: activeTurn.turnId };
-    return decodeStructuredTurn(turn, identity, outputSchema);
+    return { ...decodeStructuredTurn(turn, identity, outputSchema),
+      usage: tokenUsage.get(activeTurn.turnId) ?? null, modelReroutes };
   } catch (error) {
+    error.usage = tokenUsage.get(activeTurn.turnId) ?? null;
     if (activeTurn.receiptPending) Object.assign(error, { outcomeUnknown: true,
       threadId: activeTurn.threadId, turnId: activeTurn.turnId });
     throw error;

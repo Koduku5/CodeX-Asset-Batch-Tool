@@ -26,12 +26,12 @@ async function requestImportance(url: string, body?: unknown): Promise<Listing> 
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   })
   const value = await response.json()
-  if (!response.ok) throw new Error(value.error?.message ?? value.message ?? "剧情重要性操作失败")
+  if (!response.ok) throw new Error(value.error?.message ?? value.message ?? "资产重要性操作失败")
   return value
 }
 
-export function AssetImportanceProvider({ projectId, busy, children }: {
-  projectId: string | null; busy: boolean; children: React.ReactNode
+export function AssetImportanceProvider({ projectId, busy, enabled = true, children }: {
+  projectId: string | null; busy: boolean; enabled?: boolean; children: React.ReactNode
 }) {
   const [data, setData] = React.useState<Listing | null>(null)
   const [open, setOpen] = React.useState(false)
@@ -41,12 +41,10 @@ export function AssetImportanceProvider({ projectId, busy, children }: {
   const [error, setError] = React.useState("")
   const [loading, setLoading] = React.useState(false)
   const generation = React.useRef(0)
-  const url = projectId ? `/api/projects/${encodeURIComponent(projectId)}/asset-importance` : null
+  const url = projectId && enabled ? `/api/projects/${encodeURIComponent(projectId)}/asset-importance` : null
   React.useEffect(() => {
-    const token = ++generation.current
+    ++generation.current
     setData(null); setSelected(null); setOpen(false); setError(""); setLoading(false)
-    if (url) void requestImportance(url).then((value) => { if (generation.current === token) setData(value) })
-      .catch((failure: Error) => { if (generation.current === token) setError(failure.message) })
     return () => { generation.current++ }
   }, [url])
   const refresh = React.useCallback(async () => {
@@ -57,7 +55,6 @@ export function AssetImportanceProvider({ projectId, busy, children }: {
     catch (failure) { if (generation.current === token) setError((failure as Error).message) }
     finally { if (generation.current === token) setLoading(false) }
   }, [url])
-  React.useEffect(() => { if (!busy) void refresh() }, [busy, refresh])
   const asset = data?.assets.find((item) => item.assetId === selected)
   const show = React.useCallback((assetId?: string) => {
     setSelected(assetId ?? null); setOpen(true); void refresh()
@@ -76,7 +73,7 @@ export function AssetImportanceProvider({ projectId, busy, children }: {
     {children}
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-5xl">
-        <DialogTitle>资产剧情重要性</DialogTitle>
+        <DialogTitle>资产重要性</DialogTitle>
         <DialogDescription>查看剧情依据并安排制作投入。等级不会自动改变出图数量或制作说明。</DialogDescription>
         <div className="flex flex-wrap items-end gap-3">
           <label className="grid gap-1 text-sm">筛选
@@ -102,7 +99,7 @@ export function AssetImportanceProvider({ projectId, busy, children }: {
         <p className="text-xs text-muted-foreground">覆盖 {data?.coveredEpisodes.length ?? 0} 集 · {rows.length} 个资产</p>
         <div className="grid gap-4 md:grid-cols-2">
           <div className="max-h-[52dvh] space-y-2 overflow-y-auto rounded-md border p-2" aria-label="资产列表">
-            {!rows.length && <p className="p-3 text-sm text-muted-foreground">当前筛选下没有资产。完成归并后可查看没有图片的资产。</p>}
+            {!rows.length && <p className="p-3 text-sm text-muted-foreground">当前筛选下没有资产。提取后可查看没有图片的资产。</p>}
             {rows.map((item) => <button key={item.assetId} type="button" onClick={() => setSelected(item.assetId)}
               aria-pressed={selected === item.assetId}
               className="block w-full rounded-md border p-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-accent">
@@ -116,9 +113,9 @@ export function AssetImportanceProvider({ projectId, busy, children }: {
           <div className="min-w-0 space-y-3 rounded-md border p-3">
             {!asset ? <p className="text-sm text-muted-foreground">选择资产，查看判断理由和原文依据。</p> : <>
               <h3 className="font-semibold">{asset.assetName}</h3>
-              <p className="text-xs text-muted-foreground">{asset.importance.source === "external" ? "外部来源" : "模型评估"} · {statuses[asset.importance.status]}</p>
+              <p className="text-xs text-muted-foreground">{asset.importance.source === "external" ? "外部来源" : "主角关联与出场统计"} · {statuses[asset.importance.status]}</p>
               {asset.importance.stale && <p role="status" className="text-sm">依据已变化，请复核当前等级。</p>}
-              <p className="whitespace-pre-wrap text-sm">{asset.importance.reason || "尚无模型判断理由"}</p>
+              <p className="whitespace-pre-wrap text-sm">{asset.importance.reason || "尚无评估依据"}</p>
               <div className="flex flex-wrap gap-1">{asset.importance.tags.map((tag) => <Badge key={tag} variant="outline">{tag}</Badge>)}</div>
               {asset.importance.focus && <p className="whitespace-pre-wrap text-sm"><strong>制作关注点：</strong>{asset.importance.focus}</p>}
               <div aria-label="剧本原文依据" className="max-h-48 space-y-2 overflow-y-auto">
