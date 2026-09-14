@@ -22,7 +22,7 @@ const validateItem = (item) => {
   if (!exactKeys(item, [
     'galleryStyleId', 'entityId', 'entity', 'name', 'assetType', 'assetId',
     'imageAssetId', 'currentImageId', 'coverImageId', 'versionCount',
-    'pendingReviewCount', 'source', 'sortKey', 'searchText'
+    'pendingReviewCount', 'entityStyleCount', 'source', 'sortKey', 'searchText'
   ]) || !exactKeys(item.entity, [
     'entityId', 'name', 'defaultStyleId', 'defaultReason'
   ]) || !exactKeys(item.source, [
@@ -39,6 +39,8 @@ const validateItem = (item) => {
     || !text(item.imageAssetId, 256)
     || !nullableImage(item.currentImageId) || !nullableImage(item.coverImageId)
     || !count(item.versionCount) || !count(item.pendingReviewCount)
+    || !(item.entityStyleCount === null
+      || Number.isSafeInteger(item.entityStyleCount) && item.entityStyleCount > 0)
     || item.pendingReviewCount > item.versionCount
     || !nullableProject(item.source.creationProjectId)
     || !nullableProject(item.source.firstFormalProjectId)

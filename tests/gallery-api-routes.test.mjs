@@ -106,7 +106,7 @@ test('gallery browse routes keep reads generation-bound and echo structural trac
       }
     }
   };
-  const browseUrl = `/api/projects/${PROJECT_ID}/gallery/browse?limit=48&offset=48&types=characters&query=hero&generation=${page.generation}`;
+  const browseUrl = `/api/projects/${PROJECT_ID}/gallery/browse?limit=48&offset=48&types=characters&query=hero&view=styles&entityId=hero&generation=${page.generation}`;
   const response = createResponse();
   await createHandler()(
     createRequest({ url: browseUrl, headers: { 'x-ka-gallery-interaction-id': INTERACTION_ID } }),
@@ -125,6 +125,8 @@ test('gallery browse routes keep reads generation-bound and echo structural trac
     offset: '48',
     query: 'hero',
     types: ['characters'],
+    view: 'styles',
+    entityId: 'hero',
     expectedGeneration: page.generation
   }]);
 

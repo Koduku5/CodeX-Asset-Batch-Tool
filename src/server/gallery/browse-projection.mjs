@@ -28,6 +28,7 @@ const GENERATION_PATTERN = /^[a-f0-9]{64}$/u;
 const INTERACTION_ID_PATTERN = /^[a-f0-9]{32}$/u;
 const STYLE_ID_PATTERN = /^style-[a-f0-9]{32}$/u;
 const PROJECT_MODES = new Set(['ordinary', 'season']);
+const BROWSE_VIEWS = new Set(['styles', 'entities']);
 const FILE_OPERATION_KEYS = new Set(['lstat', 'realpath', 'readFile']);
 const BROWSE_ITEM_KEYS = Object.freeze([
   'galleryStyleId', 'entityId', 'entity', 'name', 'assetType', 'assetId',
@@ -270,6 +271,8 @@ export const createGalleryBrowseOperations = ({
     limit = 48,
     offset = 0,
     expectedGeneration = null,
+    view = 'styles',
+    entityId = null,
     interactionId
   } = {}) => {
     const startedAt = performance.now();
@@ -278,6 +281,11 @@ export const createGalleryBrowseOperations = ({
     const selectedTypes = normalizeGalleryTypes(types);
     const search = normalizeGalleryQuery(query);
     const page = normalizeGalleryPage({ limit, offset });
+    if (!BROWSE_VIEWS.has(view)
+      || !(entityId === null || text(entityId, 256))
+      || (view === 'entities' && entityId !== null)) {
+      fail('INVALID_GALLERY_QUERY', '图库浏览视图条件无效');
+    }
     if (expectedGeneration !== null && (typeof expectedGeneration !== 'string'
       || !GENERATION_PATTERN.test(expectedGeneration))) {
       fail('INVALID_GALLERY_PAGE', '图库浏览 generation 无效');
@@ -323,15 +331,42 @@ export const createGalleryBrowseOperations = ({
         status: 409
       });
     }
-    const matches = projection.items.filter((item) => (
-      item.versionCount > 0
+    const visible = projection.items.filter((item) => (
+      (item.versionCount > 0
+        || projection.projectMode === 'season'
+          && item.source.creationProjectId !== null
+          && item.source.creationProjectId !== id)
       && (!selectedTypes || selectedTypes.has(item.assetType))
+      && (entityId === null || item.entityId === entityId)
       && (!search || item.searchText.includes(search))
     ));
+    const matches = view === 'styles'
+      ? visible
+      : [...visible.reduce((groups, item) => {
+        const group = groups.get(item.entityId);
+        if (group) group.push(item);
+        else groups.set(item.entityId, [item]);
+        return groups;
+      }, new Map()).values()].map((styles) => {
+        const representative = styles.find((item) => (
+          item.galleryStyleId === item.entity.defaultStyleId
+          && (item.currentImageId || item.coverImageId)
+        )) ?? styles.find((item) => item.currentImageId || item.coverImageId)
+          ?? styles.find((item) => item.galleryStyleId === item.entity.defaultStyleId)
+          ?? styles[0];
+        return Object.freeze({ ...representative, entityStyleCount: styles.length });
+      }).sort((left, right) => {
+        const leftKey = `${left.entity.name.toLocaleLowerCase()}\n${left.entityId}`;
+        const rightKey = `${right.entity.name.toLocaleLowerCase()}\n${right.entityId}`;
+        return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+      });
     if (page.offset > matches.length) {
       fail('INVALID_GALLERY_PAGE', '图库浏览分页偏移无效');
     }
-    const items = matches.slice(page.offset, page.offset + page.limit);
+    const pageItems = matches.slice(page.offset, page.offset + page.limit);
+    const items = view === 'styles'
+      ? pageItems.map((item) => Object.freeze({ ...item, entityStyleCount: null }))
+      : pageItems;
     const nextOffset = page.offset + items.length < matches.length
       ? page.offset + items.length
       : null;

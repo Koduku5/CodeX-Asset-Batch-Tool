@@ -27,15 +27,28 @@ export const galleryInteractionId = (request, HttpError) => {
 
 export const parseBrowseQuery = (request, pathname, HttpError) => {
   const url = new URL(String(request.url || pathname), 'http://127.0.0.1');
-  const allowed = new Set(['limit', 'offset', 'query', 'types', 'generation']);
+  const allowed = new Set([
+    'limit', 'offset', 'query', 'types', 'generation', 'view', 'entityId'
+  ]);
   for (const key of url.searchParams.keys()) {
     if (!allowed.has(key) || url.searchParams.getAll(key).length > 1) {
       throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库浏览查询参数无效');
     }
   }
   const generation = url.searchParams.get('generation');
+  const view = url.searchParams.get('view');
+  const entityId = url.searchParams.get('entityId');
   if (generation !== null && !/^[a-f0-9]{64}$/u.test(generation)) {
     throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库浏览 generation 无效');
+  }
+  if (view !== null && !['styles', 'entities'].includes(view)) {
+    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库浏览视图无效');
+  }
+  if (entityId !== null && (!entityId || entityId.length > 256 || entityId.includes('\0'))) {
+    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '图库浏览主体编号无效');
+  }
+  if (view === 'entities' && entityId !== null) {
+    throw new HttpError(400, 'INVALID_GALLERY_QUERY', '主体目录不能同时限定主体编号');
   }
   return {
     ...(url.searchParams.has('limit') ? { limit: url.searchParams.get('limit') } : {}),
@@ -44,6 +57,8 @@ export const parseBrowseQuery = (request, pathname, HttpError) => {
     ...(url.searchParams.has('types') ? {
       types: url.searchParams.get('types') ? url.searchParams.get('types').split(',') : []
     } : {}),
+    ...(view !== null ? { view } : {}),
+    ...(entityId !== null ? { entityId } : {}),
     ...(generation !== null ? { expectedGeneration: generation } : {})
   };
 };

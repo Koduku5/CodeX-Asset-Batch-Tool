@@ -341,6 +341,7 @@ export type GalleryBrowseItem = {
   readonly coverImageId: string | null
   readonly versionCount: number
   readonly pendingReviewCount: number
+  readonly entityStyleCount: number | null
   readonly source: {
     readonly creationProjectId: string | null
     readonly creationSeasonNumber: number | null
@@ -400,6 +401,8 @@ export type GalleryAdapterLike = {
     query: string
     limit: number
     offset: number
+    view?: "styles" | "entities"
+    entityId?: string | null
     expectedGeneration?: string | null
     interactionId?: string
   }): Promise<GalleryBrowsePage>

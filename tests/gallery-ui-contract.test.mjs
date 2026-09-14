@@ -5,9 +5,10 @@ import test from 'node:test';
 const source = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
 test('gallery UI uses server pages, explicit primary image groups, thumbnails, and generation-bound version history', async () => {
-  const [hook, browse, assetPages, versionPages, imageGroups, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter, requestIds] = await Promise.all([
+  const [hook, browse, browser, assetPages, versionPages, imageGroups, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter, requestIds] = await Promise.all([
     source('src/ui/features/gallery/use-gallery.ts'),
     source('src/ui/features/gallery/use-gallery-browse.ts'),
+    source('src/ui/features/gallery/gallery-style-browser.tsx'),
     source('src/ui/features/gallery/use-gallery-asset-pages.ts'),
     source('src/ui/features/gallery/use-gallery-version-pages.ts'),
     source('src/ui/features/gallery/use-gallery-image-groups.ts'),
@@ -27,6 +28,7 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(browse, /expectedGeneration/u);
   assert.match(browse, /GALLERY_BROWSE_GENERATION_CHANGED/u);
   assert.match(browse, /activeContext\.current\.projectId !== requestProjectId/u);
+  assert.match(browse, /const filterKey = `\$\{view\}\\0\$\{entityId \?\? ""\}/u);
   assert.match(browse, /createGalleryRequestId\(\)/u);
   assert.match(hook, /useGalleryVersionPages/u);
   assert.match(hook, /useGalleryImageDetails/u);
@@ -62,10 +64,14 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(hook, /requestContext !== contextVersion\.current/u);
   assert.match(hook, /activeProjectId\.current !== requestProjectId/u);
   assert.match(dialog, /adapter\.thumbnailUrl/u);
-  assert.match(dialog, /lightweightFlatBrowse = !seriesEnabled && !organized/u);
-  assert.match(dialog, /autoLoad: !lightweightFlatBrowse/u);
-  assert.match(dialog, /enabled: lightweightFlatBrowse/u);
-  assert.match(dialog, /hasMore=\{lightweightFlatBrowse && browse\.hasMore\}/u);
+  assert.match(dialog, /autoLoad: false/u);
+  assert.match(dialog, /enabled: true/u);
+  assert.match(dialog, /view: organized && !browseEntityId \? "entities" : "styles"/u);
+  assert.match(dialog, /entityId: organized \? browseEntityId : null/u);
+  assert.match(dialog, /hasMore=\{browse\.hasMore\}/u);
+  assert.doesNotMatch(dialog, /useGalleryStyles|projectGalleryStyles|pageStyles|lightweightFlatBrowse/u);
+  assert.match(browser, /style\.entityStyleCount \?\? group\.length/u);
+  assert.match(browser, /onEntityChange\(next\)/u);
   assert.match(dialog, /previousTerminalFingerprint = React\.useRef<string \| null>\(null\)/u);
   assert.match(lightbox, /loadMoreVersions/u);
   assert.match(lightbox, /detail\?\.revisionInstruction/u);

@@ -492,6 +492,7 @@ test('gallery adapter carries one interaction id through browse reads and projec
     coverImageId: originalImageId,
     versionCount: 2,
     pendingReviewCount: 1,
+    entityStyleCount: null,
     source: {
       creationProjectId: 'project-a',
       creationSeasonNumber: null,
@@ -529,6 +530,8 @@ test('gallery adapter carries one interaction id through browse reads and projec
     query: '赵媛',
     limit: 48,
     offset: 0,
+    view: 'styles',
+    entityId: 'hero',
     interactionId
   });
   assert.equal(page.items[0].versionCount, 2);
@@ -536,6 +539,8 @@ test('gallery adapter carries one interaction id through browse reads and projec
   assert.equal(calls[0].init.headers['x-ka-gallery-interaction-id'], interactionId);
   assert.match(calls[0].url, /gallery\/browse\?/u);
   assert.match(calls[0].url, /types=characters/u);
+  assert.match(calls[0].url, /view=styles/u);
+  assert.match(calls[0].url, /entityId=hero/u);
   const rebuilt = await adapter.rebuildBrowseProjection({ projectId: 'project-a', interactionId });
   assert.equal(rebuilt.generation, generation);
   assert.equal(calls[1].init.method, 'POST');

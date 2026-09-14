@@ -423,7 +423,7 @@ export default function App() {
           galleryOpen={galleryOpen}
           galleryReturnFocusRef={galleryReturnFocusRef}
           notify={notify}
-          onGalleryStateChange={assetCompletion.adoptGalleryState} onGalleryStateInvalidated={assetCompletion.refresh}
+          onGalleryStateInvalidated={assetCompletion.refresh}
           onPromptClose={closePromptStudio}
           promptStudioClassName={promptStudioClassName}
           setDestination={setDestination}

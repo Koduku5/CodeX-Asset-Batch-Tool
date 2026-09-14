@@ -291,7 +291,7 @@ test('formal asset targets page the entire current-formal catalog', async () => 
   ]);
 });
 
-test('asset completion refresh rejects stale projects and same-project reads superseded by gallery events', async () => {
+test('asset completion rejects stale projects and stays isolated from gallery browse pages', async () => {
   const root = process.cwd();
   const [app, hook] = await Promise.all([
     readFile(join(root, 'src/ui/features/workbench/workbench-app.tsx'), 'utf8'),
@@ -302,7 +302,9 @@ test('asset completion refresh rejects stale projects and same-project reads sup
   assert.match(hook, /deriveWorkbenchAssetCompletion\(galleryState, formalTargets\)/u);
   assert.match(hook, /if \(!gate\.current\.isCurrent\(token\)/u);
   assert.match(hook, /loadWorkbenchGallerySelection\(adapter, projectId\)/u);
-  assert.match(hook, /adoptGalleryState[\s\S]*gate\.current\.invalidate\(\)[\s\S]*void refresh\(\)/u);
+  assert.doesNotMatch(hook, /adoptGalleryState|GalleryState/u);
+  assert.doesNotMatch(app, /onGalleryStateChange|assetCompletion\.adoptGalleryState/u);
+  assert.match(app, /onGalleryStateInvalidated=\{assetCompletion\.refresh\}/u);
   assert.match(app, /assetCompletion\.status === "error"[\s\S]*resolvedProjectId !== activeProjectId/u);
 });
 

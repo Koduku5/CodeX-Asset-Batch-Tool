@@ -4,7 +4,7 @@ import { Images } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { GalleryDialog } from "@/features/gallery/gallery-dialog"
 import { GalleryTrashDrawer } from "@/features/gallery/gallery-trash-drawer"
-import type { GalleryAdapterLike, GalleryNotify, GalleryState } from "@/features/gallery/gallery-types"
+import type { GalleryAdapterLike, GalleryNotify } from "@/features/gallery/gallery-types"
 import type { ProjectFileSelectionRequest } from "@/lib/app-types"
 import { useGalleryRevisionBatches } from "@/features/gallery/use-gallery-revision-batches"
 
@@ -18,7 +18,6 @@ export function GalleryLauncher({
   initialSurface = "gallery",
   returnFocusRef,
   showTrigger = true,
-  onStateChange,
   onStateInvalidated,
   presentation = "dialog",
   imageImportRequest = null,
@@ -35,7 +34,6 @@ export function GalleryLauncher({
   initialSurface?: "gallery" | "trash"
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>
   showTrigger?: boolean
-  onStateChange?: (state: GalleryState | null) => void
   onStateInvalidated?: () => void | Promise<unknown>
   presentation?: "dialog" | "workspace"
   imageImportRequest?: ProjectFileSelectionRequest | null
@@ -101,7 +99,7 @@ export function GalleryLauncher({
         notify={notify}
         revisions={revisions}
         initialSurface={initialSurface}
-        onStateChange={onStateChange}
+        onStateInvalidated={onStateInvalidated}
         returnFocusRef={returnFocusRef ?? launcherRef}
         presentation={presentation}
         imageImportRequest={imageImportRequest}

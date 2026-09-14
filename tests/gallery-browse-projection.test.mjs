@@ -11,6 +11,43 @@ import { prepareStyleFixture } from './support/gallery-style-fixture.mjs';
 
 const INTERACTION_ID = '5'.repeat(32);
 
+const syntheticStyles = (source, count, { stylesPerEntity = 1 } = {}) => (
+  Array.from({ length: count }, (_, index) => {
+    const suffix = index.toString(16).padStart(32, '0');
+    const entityIndex = Math.floor(index / stylesPerEntity);
+    const firstStyleIndex = entityIndex * stylesPerEntity;
+    const defaultSuffix = firstStyleIndex.toString(16).padStart(32, '0');
+    return {
+      ...source,
+      galleryStyleId: `style-${suffix}`,
+      entityId: `entity-${entityIndex.toString().padStart(4, '0')}`,
+      entity: {
+        ...source.entity,
+        entityId: `entity-${entityIndex.toString().padStart(4, '0')}`,
+        name: `主体 ${entityIndex.toString().padStart(4, '0')}`,
+        defaultStyleId: `style-${defaultSuffix}`
+      },
+      name: `造型 ${index.toString().padStart(4, '0')}`,
+      creationSource: {
+        ...source.creationSource,
+        galleryStyleId: `style-${suffix}`
+      }
+    };
+  })
+);
+
+const storeProjection = async (fixture, styles, projectMode = 'ordinary') => {
+  const projection = buildGalleryBrowseProjection({
+    projectId: 'p',
+    projectMode,
+    styles,
+    index: { receipts: [], approvedImageIds: [] },
+    updatedAt: '2026-09-14T00:00:00.000Z'
+  });
+  await writeFile(galleryBrowseProjectionPath(fixture.root), JSON.stringify(projection));
+  return projection;
+};
+
 test('browse projection is a rebuildable, bounded copy while the complete style catalog stays intact', async (t) => {
   const fixture = await prepareStyleFixture(t);
   const businessPaths = [
@@ -103,53 +140,38 @@ test('browse projection is a rebuildable, bounded copy while the complete style 
   await rm(galleryBrowseProjectionPath(fixture.root), { force: true });
 });
 
-test('browse pages require and preserve one projection generation', async (t) => {
+test('49, 477, and 999 style catalogs page completely and search the full projection', async (t) => {
   const fixture = await prepareStyleFixture(t);
   await fixture.gallery.rebuildBrowseProjection({ projectId: 'p', interactionId: INTERACTION_ID });
   const catalog = await fixture.gallery.listStyles({ projectId: 'p' });
   const source = catalog.styles.find((style) => style.currentImageId);
   assert.ok(source);
-  const styles = Array.from({ length: 49 }, (_, index) => {
-    const suffix = index.toString(16).padStart(32, '0');
-    return {
-      ...source,
-      galleryStyleId: `style-${suffix}`,
-      entityId: `entity-${index}`,
-      entity: {
-        ...source.entity,
-        entityId: `entity-${index}`,
-        name: `主体 ${index.toString().padStart(2, '0')}`,
-        defaultStyleId: `style-${suffix}`
-      },
-      name: `造型 ${index.toString().padStart(2, '0')}`,
-      creationSource: {
-        ...source.creationSource,
-        galleryStyleId: `style-${suffix}`
-      }
-    };
-  });
-  const projection = buildGalleryBrowseProjection({
-    projectId: 'p',
-    styles,
-    index: {
-      receipts: [],
-      approvedImageIds: []
-    },
-    updatedAt: '2026-09-14T00:00:00.000Z'
-  });
-  await writeFile(galleryBrowseProjectionPath(fixture.root), JSON.stringify(projection));
-  const first = await fixture.gallery.listBrowse({
-    projectId: 'p', limit: 48, offset: 0, interactionId: INTERACTION_ID
-  });
-  assert.equal(first.items.length, 48);
-  assert.equal(first.page.nextOffset, 48);
-  const second = await fixture.gallery.listBrowse({
-    projectId: 'p', limit: 48, offset: 48,
-    expectedGeneration: first.generation, interactionId: INTERACTION_ID
-  });
-  assert.equal(second.items.length, 1);
-  assert.equal(second.page.nextOffset, null);
-  assert.equal(second.generation, first.generation);
+  for (const count of [49, 477, 999]) {
+    await storeProjection(fixture, syntheticStyles(source, count));
+    const first = await fixture.gallery.listBrowse({
+      projectId: 'p', limit: 48, offset: 0, interactionId: INTERACTION_ID
+    });
+    assert.equal(first.items.length, 48);
+    assert.equal(first.page.total, count);
+    assert.equal(first.page.nextOffset, 48);
+    const finalOffset = Math.floor((count - 1) / 48) * 48;
+    const last = await fixture.gallery.listBrowse({
+      projectId: 'p', limit: 48, offset: finalOffset,
+      expectedGeneration: first.generation, interactionId: INTERACTION_ID
+    });
+    assert.equal(last.items.length, count - finalOffset);
+    assert.equal(last.items.at(-1).name, `造型 ${(count - 1).toString().padStart(4, '0')}`);
+    assert.equal(last.page.nextOffset, null);
+    assert.equal(last.generation, first.generation);
+
+    const lastOnly = await fixture.gallery.listBrowse({
+      projectId: 'p', query: `造型 ${(count - 1).toString().padStart(4, '0')}`,
+      limit: 48, offset: 0, interactionId: INTERACTION_ID
+    });
+    assert.equal(lastOnly.page.total, 1);
+    assert.equal(lastOnly.items[0].galleryStyleId, last.items.at(-1).galleryStyleId);
+  }
+
   await assert.rejects(fixture.gallery.listBrowse({
     projectId: 'p', limit: 48, offset: 48, interactionId: INTERACTION_ID
   }), { code: 'INVALID_GALLERY_PAGE' });
@@ -165,5 +187,69 @@ test('browse pages require and preserve one projection generation', async (t) =>
   await assert.rejects(fixture.gallery.listBrowse({
     projectId: 'p', limit: 1, offset: 0, interactionId: INTERACTION_ID
   }), { code: 'GALLERY_BROWSE_PROJECTION_INVALID' });
+  await fixture.unchanged();
+});
+
+test('ordinary projects fold every style of the same role using the complete projection', async (t) => {
+  const fixture = await prepareStyleFixture(t);
+  const catalog = await fixture.gallery.listStyles({ projectId: 'p' });
+  const source = catalog.styles.find((style) => style.currentImageId);
+  assert.ok(source);
+  await storeProjection(fixture, syntheticStyles(source, 49, { stylesPerEntity: 3 }));
+
+  const entities = await fixture.gallery.listBrowse({
+    projectId: 'p', view: 'entities', limit: 10, offset: 0,
+    interactionId: INTERACTION_ID
+  });
+  assert.equal(entities.projectMode, 'ordinary');
+  assert.equal(entities.page.total, 17);
+  assert.equal(entities.items.length, 10);
+  assert.ok(entities.items.every((item) => item.entityStyleCount === 3));
+
+  const finalEntities = await fixture.gallery.listBrowse({
+    projectId: 'p', view: 'entities', limit: 10, offset: 10,
+    expectedGeneration: entities.generation, interactionId: INTERACTION_ID
+  });
+  assert.equal(finalEntities.items.at(-1).entityStyleCount, 1);
+  const finalEntityId = finalEntities.items.at(-1).entityId;
+  const styles = await fixture.gallery.listBrowse({
+    projectId: 'p', view: 'styles', entityId: finalEntityId,
+    limit: 48, offset: 0, interactionId: INTERACTION_ID
+  });
+  assert.equal(styles.page.total, 1);
+  assert.equal(styles.items[0].entityId, finalEntityId);
+  assert.equal(styles.items[0].entityStyleCount, null);
+  await fixture.unchanged();
+});
+
+test('season browse keeps cross-season empty styles while ordinary browse stays project-local', async (t) => {
+  const fixture = await prepareStyleFixture(t);
+  const catalog = await fixture.gallery.listStyles({ projectId: 'p' });
+  const source = catalog.styles.find((style) => style.currentImageId);
+  assert.ok(source);
+  const emptyCrossSeason = {
+    ...source,
+    currentImageId: null,
+    coverImageId: null,
+    images: [],
+    creationSource: {
+      projectId: 'source-season',
+      seasonNumber: 1,
+      galleryStyleId: source.galleryStyleId
+    }
+  };
+
+  await storeProjection(fixture, [emptyCrossSeason], 'ordinary');
+  assert.equal((await fixture.gallery.listBrowse({
+    projectId: 'p', limit: 48, offset: 0, interactionId: INTERACTION_ID
+  })).page.total, 0);
+
+  await storeProjection(fixture, [emptyCrossSeason], 'season');
+  const season = await fixture.gallery.listBrowse({
+    projectId: 'p', limit: 48, offset: 0, interactionId: INTERACTION_ID
+  });
+  assert.equal(season.page.total, 1);
+  assert.equal(season.items[0].currentImageId, null);
+  assert.equal(season.items[0].source.creationProjectId, 'source-season');
   await fixture.unchanged();
 });

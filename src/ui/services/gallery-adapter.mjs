@@ -97,6 +97,8 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
     query = '',
     limit = 48,
     offset = 0,
+    view = 'styles',
+    entityId = /** @type {string | null} */ (null),
     expectedGeneration = /** @type {string | null} */ (null),
     interactionId = createGalleryRequestId()
   }) {
@@ -106,6 +108,10 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       || typeof query !== 'string' || query.length > 256 || query.includes('\0')
       || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
       || !Number.isSafeInteger(offset) || offset < 0 || offset > 10_000_000
+      || !['styles', 'entities'].includes(view)
+      || !(entityId === null || typeof entityId === 'string'
+        && entityId.length > 0 && entityId.length <= 256 && !entityId.includes('\0'))
+      || (view === 'entities' && entityId !== null)
       || (expectedGeneration !== null && !/^[a-f0-9]{64}$/u.test(expectedGeneration))
       || (offset > 0 && expectedGeneration === null)
       || !/^[a-f0-9]{32}$/u.test(interactionId)) {
@@ -116,6 +122,8 @@ export class GalleryAdapter extends GalleryLifecycleAdapterBase {
       offset: String(offset),
       query,
       types: types.join(','),
+      view,
+      ...(entityId ? { entityId } : {}),
       ...(expectedGeneration ? { generation: expectedGeneration } : {})
     });
     const page = await this.request(

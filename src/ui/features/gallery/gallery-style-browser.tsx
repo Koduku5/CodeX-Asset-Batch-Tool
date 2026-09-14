@@ -9,7 +9,8 @@ import { GalleryStyleProvenance } from './gallery-style-provenance'
 export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, selectedImageIds,
   imageUrl, onOpen, onSelect, renderActions, renderContext, toolbar, openEmpty = false,
   emptyMessage = "暂无造型，导入资产或完成剧本资产分析后会显示在这里。",
-  hasMore = false, loadingMore = false, onLoadMore, total }: {
+  hasMore = false, loadingMore = false, onLoadMore, total,
+  entityId: controlledEntityId, onEntityChange }: {
   styles: readonly GalleryStyle[]; organized: boolean; query: string; enabledTypes: ReadonlySet<GalleryAssetType>
   selectedImageIds: ReadonlySet<string>; imageUrl: (id: string) => string
   onOpen: (style: GalleryStyle) => Promise<void>; onSelect: (style: GalleryStyle, checked: boolean) => Promise<void>
@@ -23,8 +24,15 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
   loadingMore?: boolean
   onLoadMore?: () => Promise<void> | void
   total?: number
+  entityId?: string | null
+  onEntityChange?: (entityId: string | null) => void
 }) {
-  const [entityId, setEntityId] = React.useState<string | null>(null)
+  const [localEntityId, setLocalEntityId] = React.useState<string | null>(null)
+  const entityId = onEntityChange ? controlledEntityId ?? null : localEntityId
+  const setEntityId = React.useCallback((next: string | null) => {
+    if (onEntityChange) onEntityChange(next)
+    else setLocalEntityId(next)
+  }, [onEntityChange])
   const [limit, setLimit] = React.useState(48)
   const [error, setError] = React.useState("")
   const [emptyStyle, setEmptyStyle] = React.useState<GalleryStyle | null>(null)
@@ -33,7 +41,11 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
   const filter = query.trim().toLocaleLowerCase()
   const visible = styles.filter((style) => enabledTypes.has(style.assetType)
     && `${style.entity.name} ${style.name} ${style.assetId ?? ""}`.toLocaleLowerCase().includes(filter))
-  React.useEffect(() => { setEntityId(null); setLimit(48); anchor.current = null }, [organized, query, enabledTypes])
+  React.useEffect(() => {
+    if (!onEntityChange) setLocalEntityId(null)
+    setLimit(48)
+    anchor.current = null
+  }, [organized, query, enabledTypes, onEntityChange])
   const groups = new Map<string, GalleryStyle[]>()
   for (const style of visible) groups.set(style.entityId, [...(groups.get(style.entityId) ?? []), style])
   const members = organized && entityId ? groups.get(entityId) ?? [] : visible
@@ -66,7 +78,9 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
       {cards.slice(0, visibleCardLimit).map((group) => {
         const collected = organized && !entityId
         const style = group[0]!
-        const entityStyles = collected ? styles.filter((item) => item.entityId === style.entityId) : [style]
+        const entityStyles = collected && style.entityStyleCount == null
+          ? styles.filter((item) => item.entityId === style.entityId)
+          : [style]
         const defaultStyle = entityStyles.find((item) => item.galleryStyleId === style.entity.defaultStyleId)
         const hasImage = (item: GalleryStyle | undefined) => Boolean(item?.currentImageId || item?.coverImageId)
         const cover = collected ? (hasImage(defaultStyle) ? defaultStyle : entityStyles.find(hasImage)) : style
@@ -88,7 +102,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
                 : <span className="grid justify-items-center gap-2 p-3 text-center text-xs text-muted-foreground"><ImageOff />{collected && !style.entity.defaultStyleId ? style.entity.defaultReason : "尚无主图"}</span>}
             </span>
             <span className="block truncate px-3 pt-3 text-sm font-semibold" title={title}>{title}</span>
-            <span className="block truncate px-3 pb-3 pt-1 text-xs text-muted-foreground">{collected ? `${group.length} 个造型` : style.assetId ?? (style.assetType === "external" ? "外部导入" : "未绑定资产")}</span>
+            <span className="block truncate px-3 pb-3 pt-1 text-xs text-muted-foreground">{collected ? `${style.entityStyleCount ?? group.length} 个造型` : style.assetId ?? (style.assetType === "external" ? "外部导入" : "未绑定资产")}</span>
           </button>
           {!collected && (renderActions ? <div className="border-t p-2">{renderActions(style)}</div>
             : style.currentImageId && <div className="absolute left-3 top-3">

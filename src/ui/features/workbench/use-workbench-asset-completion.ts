@@ -1,6 +1,6 @@
 import * as React from "react"
 
-import type { GalleryAdapterLike, GalleryState } from "@/features/gallery/gallery-types"
+import type { GalleryAdapterLike } from "@/features/gallery/gallery-types"
 import type { JsonRecord } from "@/lib/app-types"
 import { createLatestRequestGate } from "@/services/latest-request-gate.mjs"
 import {
@@ -98,21 +98,6 @@ export function useWorkbenchAssetCompletion({
     }
   }, [adapter, enabled, projectId])
 
-  const adoptGalleryState = React.useCallback((galleryState: GalleryState | null) => {
-    if (!enabled || !projectId || !galleryState || galleryState.projectId !== projectId) return
-    gate.current.invalidate()
-    const targets = formalTargetsRef.current
-    if (!targets || targets.projectId !== projectId) {
-      void refresh()
-      return
-    }
-    setState({
-      resolvedProjectId: projectId,
-      status: "ready",
-      value: deriveWorkbenchAssetCompletion(galleryState, targets.value) as AssetCompletion,
-    })
-  }, [enabled, projectId, refresh])
-
   const semanticCompletionSources = completionSourceFingerprint(snapshot)
   React.useEffect(() => {
     if (formalTargetsRef.current?.projectId !== projectId) formalTargetsRef.current = null
@@ -127,7 +112,6 @@ export function useWorkbenchAssetCompletion({
 
   return {
     ...state,
-    adoptGalleryState,
     refresh,
   }
 }

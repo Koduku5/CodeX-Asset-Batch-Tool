@@ -28,6 +28,7 @@ const itemStyle = (item: GalleryBrowseItem): GalleryStyle => ({
   imageAssetId: item.imageAssetId,
   currentImageId: item.currentImageId,
   coverImageId: item.coverImageId,
+  entityStyleCount: item.entityStyleCount,
   ...(item.source.creationProjectId ? {
     creationSource: {
       projectId: item.source.creationProjectId,
@@ -54,6 +55,8 @@ export function useGalleryBrowse({
   open,
   projectId,
   query,
+  view,
+  entityId,
 }: {
   adapter: GalleryAdapterLike
   enabled: boolean
@@ -61,6 +64,8 @@ export function useGalleryBrowse({
   open: boolean
   projectId: string | null
   query: string
+  view: "styles" | "entities"
+  entityId: string | null
 }) {
   const [items, setItems] = React.useState<readonly GalleryBrowseItem[]>([])
   const [generation, setGeneration] = React.useState<string | null>(null)
@@ -78,7 +83,7 @@ export function useGalleryBrowse({
   generationRef.current = generation
   const nextOffsetRef = React.useRef<number | null>(null)
   nextOffsetRef.current = nextOffset
-  const filterKey = `${query.trim()}\0${ALL_GALLERY_ASSET_TYPES.filter((type) => (
+  const filterKey = `${view}\0${entityId ?? ""}\0${query.trim()}\0${ALL_GALLERY_ASSET_TYPES.filter((type) => (
     enabledTypes.has(type)
   )).join(",")}`
   const activeContext = React.useRef({ projectId, filterKey })
@@ -110,6 +115,8 @@ export function useGalleryBrowse({
         query: query.trim(),
         limit: PAGE_SIZE,
         offset: offset ?? 0,
+        view,
+        entityId,
         expectedGeneration,
         interactionId,
       })
@@ -162,7 +169,7 @@ export function useGalleryBrowse({
         setRefreshing(false)
       }
     }
-  }, [adapter, enabled, enabledTypes, filterKey, open, projectId, query])
+  }, [adapter, enabled, enabledTypes, entityId, filterKey, open, projectId, query, view])
 
   React.useEffect(() => {
     requestVersion.current += 1
@@ -175,7 +182,7 @@ export function useGalleryBrowse({
     setLoading(false)
     setLoadingMore(false)
     setRefreshing(false)
-  }, [enabled, open, projectId])
+  }, [enabled, entityId, open, projectId, view])
 
   React.useEffect(() => {
     if (!enabled || !open || !projectId) return

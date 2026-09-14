@@ -1,7 +1,6 @@
 import * as React from "react"
 
 import { GalleryLauncher } from "@/features/gallery/gallery-launcher"
-import type { GalleryState } from "@/features/gallery/gallery-types"
 import {
   LazyPromptStudioDrawer,
   PromptStudioErrorBoundary,
@@ -23,7 +22,6 @@ export function WorkbenchDestinationSurfaces({
   galleryOpen,
   galleryReturnFocusRef,
   notify,
-  onGalleryStateChange,
   onGalleryStateInvalidated,
   onPromptClose,
   promptStudioClassName,
@@ -45,7 +43,6 @@ export function WorkbenchDestinationSurfaces({
   galleryOpen: boolean
   galleryReturnFocusRef: React.RefObject<HTMLButtonElement | null>
   notify: Notify
-  onGalleryStateChange: (state: GalleryState | null) => void
   onGalleryStateInvalidated: () => void | Promise<unknown>
   onPromptClose: () => void
   promptStudioClassName: string
@@ -71,7 +68,6 @@ export function WorkbenchDestinationSurfaces({
       initialSurface={destination === "trash" ? "trash" : "gallery"}
       returnFocusRef={galleryReturnFocusRef}
       showTrigger={false}
-      onStateChange={onGalleryStateChange}
       onStateInvalidated={onGalleryStateInvalidated}
       presentation="workspace"
       imageImportRequest={imageImportRequest}
