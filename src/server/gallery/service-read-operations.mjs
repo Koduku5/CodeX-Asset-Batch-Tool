@@ -35,13 +35,33 @@ const versionDto = (receipt, index, groupId) => ({
   parentImageId: receipt.parentImageId,
   ...(receipt.sourceReference ? { sourceImageId: receipt.sourceReference.imageId } : {}),
   createdAt: receipt.createdAt,
+  backend: receipt.backend,
+  originKind: receipt.originKind,
+  sourceName: receipt.sourceName ?? null,
+  importId: receipt.importId ?? null,
+  storageAssetId: receipt.storageAssetId ?? receipt.assetId,
+  storageAssetType: receipt.storageAssetType ?? receipt.assetType,
+  ...(receipt.binding ? { binding: receipt.binding } : {}),
+  promptSource: receipt.promptSource,
+  promptAvailable: receipt.promptAvailable,
+  revisionInstruction: null,
   reviewStatus: index.currentByGroup[groupId] === receipt.imageId
     ? 'current'
     : (receipt.imageOwner || receipt.outputPurpose === 'primary')
       && receipt.storedStatus === 'pending'
       && !index.approvedImageIds.includes(receipt.imageId)
       ? 'pending'
-      : 'history'
+      : 'history',
+  width: receipt.source.width ?? null,
+  height: receipt.source.height ?? null,
+  integrityStatus: receipt.integrityStatus,
+  lineageStatus: receipt.lineageStatus,
+  ...(receipt.outputPurpose !== 'primary' ? { outputPurpose: receipt.outputPurpose } : {}),
+  ...(receipt.derivation ? {
+    derivationPresetId: receipt.derivation.presetId,
+    derivationPresetVersion: receipt.derivation.presetVersion,
+    derivationTitle: receipt.derivation.presetTitle
+  } : {})
 });
 
 const imageGroupsForAsset = (index, assetId) => {
@@ -290,7 +310,7 @@ export function createGalleryReadOperations({
     return withCachedIndex(projectId, ({ id, index }) => {
       const groups = imageGroupsForAsset(index, requestedAssetId);
       return {
-        version: groups.some((group) => group.versions.some((item) => item.imageOwner)) ? 2 : 1,
+        version: 3,
         projectId: id,
         assetId: requestedAssetId,
         groups: groups.map((group) => groupSummary(group, index))
@@ -307,7 +327,7 @@ export function createGalleryReadOperations({
         .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt)
           || right.imageId.localeCompare(left.imageId));
       return {
-        version: group.versions.some((item) => item.imageOwner) ? 2 : 1,
+        version: 3,
         projectId: id,
         groupId: group.groupId,
         groupType: group.purpose === 'primary' ? 'primary' : 'derived',
@@ -327,7 +347,7 @@ export function createGalleryReadOperations({
     ({ id, index }) => {
       const group = imageGroupById(index, groupId);
       return {
-        version: group.versions.some((item) => item.imageOwner) ? 2 : 1,
+        version: 3,
         projectId: id,
         groupId: group.groupId,
         purpose: group.purpose,

@@ -2,31 +2,62 @@ export const IMAGE_GROUP_ID = /^grp-[a-f0-9]{64}$/u;
 
 export const createGalleryImageGroupValidators = ({
   exactKeys, projectId, responseId, boundedText, count, enumValue, fail, imageIdPattern,
-  assetTypes
+  assetTypes, validateVersion
 }) => {
-  const validateGroupVersion = (value, label) => {
-    if (!exactKeys(value, [
+  const validateGroupVersion = (value, label, purpose, requireRich = false) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)
+      || !Object.hasOwn(value, 'groupId') || !Object.hasOwn(value, 'assetId')) {
+      fail('INVALID_RESPONSE', `${label}字段无效`);
+    }
+    const legacyKeys = [
       'imageId', 'groupId', 'assetId', 'parentImageId', 'createdAt', 'reviewStatus',
       ...(Object.hasOwn(value, 'sourceImageId') ? ['sourceImageId'] : [])
-    ])) fail('INVALID_RESPONSE', `${label}字段无效`);
-    const createdAt = boundedText(value.createdAt, `${label}.createdAt`, { max: 64 });
-    if (!Number.isFinite(Date.parse(createdAt))) fail('INVALID_RESPONSE', `${label}.createdAt无效`);
-    return Object.freeze({
+    ];
+    const legacy = exactKeys(value, legacyKeys);
+    if (legacy && requireRich) fail('INVALID_RESPONSE', `${label}缺少当前版本元数据`);
+    const version = legacy ? {
       imageId: responseId(value.imageId, `${label}.imageId`, imageIdPattern),
-      groupId: responseId(value.groupId, `${label}.groupId`, IMAGE_GROUP_ID),
-      assetId: boundedText(value.assetId, `${label}.assetId`, { max: 128 }),
+      ...(value.sourceImageId === undefined ? {} : {
+        sourceImageId: responseId(value.sourceImageId, `${label}.sourceImageId`, imageIdPattern)
+      }),
       parentImageId: value.parentImageId === null
         ? null
         : responseId(value.parentImageId, `${label}.parentImageId`, imageIdPattern),
-      ...(value.sourceImageId === undefined ? {} : { sourceImageId: responseId(value.sourceImageId, `${label}.sourceImageId`, imageIdPattern) }),
-      createdAt,
-      reviewStatus: enumValue(
-        value.reviewStatus, new Set(['current', 'pending', 'history']), `${label}.reviewStatus`
-      )
+      createdAt: boundedText(value.createdAt, `${label}.createdAt`, { max: 64 }),
+      backend: 'other',
+      originKind: 'other',
+      sourceName: null,
+      importId: null,
+      storageAssetId: null,
+      storageAssetType: null,
+      binding: null,
+      promptSource: 'unavailable',
+      promptAvailable: false,
+      promptPreview: null,
+      revisionInstruction: null,
+      reviewStatus: enumValue(value.reviewStatus, new Set(['current', 'pending', 'history']), `${label}.reviewStatus`),
+      width: null,
+      height: null,
+      integrityStatus: 'available',
+      lineageStatus: value.parentImageId === null ? 'root' : 'ok',
+      outputPurpose: purpose,
+      derivationPresetId: null,
+      derivationPresetVersion: null,
+      derivationTitle: null
+    } : validateVersion(Object.fromEntries(
+      Object.entries(value).filter(([key]) => !['groupId', 'assetId'].includes(key))
+    ), label);
+    if (!Number.isFinite(Date.parse(version.createdAt)) || version.outputPurpose !== purpose) {
+      fail('INVALID_RESPONSE', `${label}用途或时间无效`);
+    }
+    return Object.freeze({
+      ...version,
+      groupId: responseId(value.groupId, `${label}.groupId`, IMAGE_GROUP_ID),
+      assetId: boundedText(value.assetId, `${label}.assetId`, { max: 128 })
     });
   };
 
-  const validateGroupSummary = (value, label) => {
+  const validateGroupSummary = (value, label, requireRich = false) => {
     const groupType = value?.groupType;
     const purpose = boundedText(value?.purpose, `${label}.purpose`, { max: 64 });
     if (!exactKeys(value, [
@@ -41,7 +72,9 @@ export const createGalleryImageGroupValidators = ({
     const currentVersionId = responseId(
       value.currentVersionId, `${label}.currentVersionId`, imageIdPattern
     );
-    const currentVersion = validateGroupVersion(value.currentVersion, `${label}.currentVersion`);
+    const currentVersion = validateGroupVersion(
+      value.currentVersion, `${label}.currentVersion`, purpose, requireRich
+    );
     const versionCount = count(value.versionCount, `${label}.versionCount`);
     const historyVersionCount = count(value.historyVersionCount, `${label}.historyVersionCount`);
     if (currentVersion.groupId !== groupId || currentVersion.assetId !== assetId
@@ -65,12 +98,12 @@ export const createGalleryImageGroupValidators = ({
 
   const validateImageGroupList = (value) => {
     if (!exactKeys(value, ['version', 'projectId', 'assetId', 'groups'])
-      || ![1, 2].includes(value.version) || !Array.isArray(value.groups)) {
+      || ![1, 2, 3].includes(value.version) || !Array.isArray(value.groups)) {
       fail('INVALID_RESPONSE', '图片组列表响应无效');
     }
     const assetId = boundedText(value.assetId, 'assetId', { max: 128 });
     const groups = value.groups.map((group, index) => (
-      validateGroupSummary(group, `图片组 ${index + 1}`)
+      validateGroupSummary(group, `图片组 ${index + 1}`, value.version === 3)
     ));
     if ((value.version === 1 ? groups.filter((group) => group.groupType === 'primary').length !== 1 : groups.filter((group) => group.groupType === 'primary').length > 1)
       || groups.some((group) => group.assetId !== assetId)
@@ -92,7 +125,7 @@ export const createGalleryImageGroupValidators = ({
     if (!exactKeys(value, [
       'version', 'projectId', 'groupId', 'groupType', 'purpose', 'assetId',
       'assetName', 'assetType', 'currentVersionId', 'currentVersion', 'historyVersions'
-    ]) || ![1, 2].includes(value.version) || !['primary', 'derived'].includes(groupType)
+    ]) || ![1, 2, 3].includes(value.version) || !['primary', 'derived'].includes(groupType)
       || (groupType === 'primary') !== (purpose === 'primary')
       || !Array.isArray(value.historyVersions)) {
       fail('INVALID_RESPONSE', '图片组详情响应无效');
@@ -100,9 +133,11 @@ export const createGalleryImageGroupValidators = ({
     const groupId = responseId(value.groupId, 'groupId', IMAGE_GROUP_ID);
     const assetId = boundedText(value.assetId, 'assetId', { max: 128 });
     const currentVersionId = responseId(value.currentVersionId, 'currentVersionId', imageIdPattern);
-    const currentVersion = validateGroupVersion(value.currentVersion, 'currentVersion');
+    const currentVersion = validateGroupVersion(
+      value.currentVersion, 'currentVersion', purpose, value.version === 3
+    );
     const historyVersions = value.historyVersions.map((version, index) => (
-      validateGroupVersion(version, `historyVersions[${index}]`)
+      validateGroupVersion(version, `historyVersions[${index}]`, purpose, value.version === 3)
     ));
     const versions = [currentVersion, ...historyVersions];
     if (currentVersion.imageId !== currentVersionId || currentVersion.reviewStatus !== 'current'
@@ -130,12 +165,14 @@ export const createGalleryImageGroupValidators = ({
     const purpose = boundedText(value?.purpose, 'purpose', { max: 64 });
     if (!exactKeys(value, [
       'version', 'projectId', 'groupId', 'purpose', 'currentVersionId', 'currentVersion'
-    ]) || ![1, 2].includes(value.version)) {
+    ]) || ![1, 2, 3].includes(value.version)) {
       fail('INVALID_RESPONSE', '图片组当前版本响应无效');
     }
     const groupId = responseId(value.groupId, 'groupId', IMAGE_GROUP_ID);
     const currentVersionId = responseId(value.currentVersionId, 'currentVersionId', imageIdPattern);
-    const currentVersion = validateGroupVersion(value.currentVersion, 'currentVersion');
+    const currentVersion = validateGroupVersion(
+      value.currentVersion, 'currentVersion', purpose, value.version === 3
+    );
     if (currentVersion.groupId !== groupId || currentVersion.imageId !== currentVersionId
       || currentVersion.reviewStatus !== 'current') {
       fail('INVALID_RESPONSE', '图片组当前版本指针无效');

@@ -111,14 +111,9 @@ export type GalleryState = {
   readonly assets: readonly GalleryAsset[]
 }
 
-export type GalleryImageGroupVersion = {
-  readonly imageId: string
+export type GalleryImageGroupVersion = GalleryVersion & {
   readonly groupId: string
   readonly assetId: string
-  readonly parentImageId: string | null
-  readonly sourceImageId?: string
-  readonly createdAt: string
-  readonly reviewStatus: GalleryReviewStatus
 }
 
 export type GalleryImageGroupSummary = {
@@ -135,7 +130,7 @@ export type GalleryImageGroupSummary = {
 }
 
 export type GalleryImageGroupList = {
-  readonly version: 1 | 2
+  readonly version: 1 | 2 | 3
   readonly projectId: string
   readonly assetId: string
   readonly groups: readonly GalleryImageGroupSummary[]
@@ -145,13 +140,13 @@ export type GalleryImageGroupDetail = Omit<
   GalleryImageGroupSummary,
   "versionCount" | "historyVersionCount"
 > & {
-  readonly version: 1 | 2
+  readonly version: 1 | 2 | 3
   readonly projectId: string
   readonly historyVersions: readonly GalleryImageGroupVersion[]
 }
 
 export type GalleryImageGroupCurrentVersion = {
-  readonly version: 1 | 2
+  readonly version: 1 | 2 | 3
   readonly projectId: string
   readonly groupId: string
   readonly purpose: string

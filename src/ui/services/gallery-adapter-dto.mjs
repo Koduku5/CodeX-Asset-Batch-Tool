@@ -520,6 +520,7 @@ export const createGalleryDtoValidators = ({
     validateRevisionReceipt,
     validateRevisionReference,
     validateState,
+    validateVersion,
     validateVersionPage
   });
 };

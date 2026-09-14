@@ -489,11 +489,12 @@ test('image group list keeps a non-current ordinary generation in primary histor
     projectId: 'project-a', assetId: 'CHAR-001-EP1'
   });
 
-  assert.equal(result.version, 1);
+  assert.equal(result.version, 3);
   assert.equal(result.projectId, 'project-a');
   assert.equal(result.assetId, 'CHAR-001-EP1');
   assert.equal(result.groups.length, 1);
-  assert.deepEqual(result.groups[0], {
+  const { currentVersion, ...groupSummary } = result.groups[0];
+  assert.deepEqual(groupSummary, {
     groupId: registration.groupId,
     groupType: 'primary',
     purpose: 'primary',
@@ -501,17 +502,18 @@ test('image group list keeps a non-current ordinary generation in primary histor
     assetName: '赵婉',
     assetType: 'characters',
     currentVersionId: currentImageId,
-    currentVersion: {
-      imageId: currentImageId,
-      groupId: registration.groupId,
-      assetId: 'CHAR-001-EP1',
-      parentImageId: null,
-      createdAt: before.assets[0].versions.find((item) => item.imageId === currentImageId).createdAt,
-      reviewStatus: 'current'
-    },
     versionCount: 2,
     historyVersionCount: 1
   });
+  const { promptPreview: _promptPreview, ...expectedCurrent } = before.assets[0].versions
+    .find((item) => item.imageId === currentImageId);
+  assert.deepEqual(currentVersion, {
+    ...expectedCurrent,
+    groupId: registration.groupId,
+    assetId: 'CHAR-001-EP1'
+  });
+  assert.equal(Object.hasOwn(currentVersion, 'promptPreview'), false);
+  assert.equal(JSON.stringify(result).includes(fixture.longPrompt), false);
 });
 
 test('image group detail separates the explicit current version from primary history', async (t) => {
@@ -570,7 +572,7 @@ test('image group current-version read returns the pointer without loading group
   });
 
   assert.deepEqual(current, {
-    version: 1,
+    version: 3,
     projectId: 'project-a',
     groupId: group.groupId,
     purpose: 'primary',

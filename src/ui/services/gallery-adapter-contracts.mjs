@@ -96,6 +96,7 @@ export const {
   validateRevisionReceipt,
   validateRevisionReference,
   validateState,
+  validateVersion,
   validateVersionPage
 } = createGalleryDtoValidators({
   exactKeys,
@@ -123,7 +124,8 @@ export const {
   enumValue,
   fail,
   imageIdPattern: IMAGE_ID,
-  assetTypes: ASSET_TYPES
+  assetTypes: ASSET_TYPES,
+  validateVersion
 });
 
 export const envelope = (payload, validator, label) => {

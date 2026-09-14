@@ -175,6 +175,10 @@ export function GalleryDialog({
     (imageId: string) => projectId ? adapter.imageUrl({ projectId, imageId }) : "",
     [adapter, projectId],
   )
+  const previewUrl = React.useCallback(
+    (imageId: string) => projectId ? adapter.previewUrl({ projectId, imageId }) : "",
+    [adapter, projectId],
+  )
 
   React.useEffect(() => {
     setRevisionOpen(false)
@@ -401,8 +405,7 @@ export function GalleryDialog({
                 selectedImageIds={gallery.selectedImageIds}
                 onOpen={async (style) => {
                   const imageAssetId = style.assetId ?? style.imageAssetId ?? style.galleryStyleId
-                  await gallery.ensureAsset(imageAssetId)
-                  gallery.openLightbox(imageAssetId)
+                  gallery.openLightbox(imageAssetId, style.currentImageId ?? style.coverImageId ?? null)
                 }}
                 onSelect={async (style, checked) => {
                   if (!style.currentImageId) return
@@ -447,10 +450,12 @@ export function GalleryDialog({
       </Dialog>
 
       <GalleryLightbox
-        style={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === gallery.lightboxAsset?.assetId)}
-        open={open && Boolean(gallery.lightboxAsset)}
+        style={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === gallery.lightboxAssetId)}
+        open={open && Boolean(gallery.lightboxAssetId)}
         onOpenChange={gallery.setLightboxOpen}
         asset={gallery.lightboxAsset}
+        bootstrapName={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === gallery.lightboxAssetId)?.name ?? "图库图片"}
+        initialImageId={gallery.lightboxInitialImageId}
         primaryGroup={gallery.lightboxPrimaryGroup}
         imageGroups={gallery.lightboxGroups}
         organized={organized}
@@ -458,7 +463,11 @@ export function GalleryDialog({
         imageGroupError={gallery.lightboxImageGroupError}
         retryImageGroup={gallery.retryLightboxImageGroup}
         imageUrl={imageUrl}
+        previewUrl={previewUrl}
         thumbnailUrl={thumbnailUrl}
+        groupDetailLoadingIds={gallery.lightboxGroupDetailLoadingIds}
+        groupDetailErrors={gallery.lightboxGroupDetailErrors}
+        loadImageGroupDetail={gallery.loadLightboxGroupDetail}
         hasMoreVersions={gallery.hasMoreVersions}
         versionsLoading={gallery.lightboxVersionsLoading}
         versionError={gallery.lightboxVersionError}

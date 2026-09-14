@@ -1,14 +1,14 @@
-import type { GalleryImageGroupDetail, GalleryVersion } from "./gallery-types"
+import type { GalleryImageGroupDetail, GalleryImageGroupSummary, GalleryVersion } from "./gallery-types"
 
 export type VersionGroup = {
   id: string; label: string; versions: GalleryVersion[]; currentVersionId: string
   sourceImageId: string | null
 }
 
-export const galleryVersionGroups = (versions: readonly GalleryVersion[], details: readonly GalleryImageGroupDetail[]): VersionGroup[] => {
+export const galleryVersionGroups = (versions: readonly GalleryVersion[], details: readonly (GalleryImageGroupDetail | GalleryImageGroupSummary)[]): VersionGroup[] => {
   const byId = new Map(versions.map((version) => [version.imageId, version]))
   return details.map((detail) => {
-    const members = [detail.currentVersion, ...detail.historyVersions]
+    const members = [detail.currentVersion, ...('historyVersions' in detail ? detail.historyVersions : [])]
     const memberIds = new Set(members.map((version) => version.imageId))
     const byMemberId = new Map(members.map((version) => [version.imageId, version]))
     let root = detail.currentVersion
@@ -19,7 +19,7 @@ export const galleryVersionGroups = (versions: readonly GalleryVersion[], detail
     }
     return { id: detail.groupId, label: detail.groupType === "primary" ? "造型主图"
       : byId.get(detail.currentVersionId)?.derivationTitle ?? (detail.purpose === "turnaround" ? "三视图" : detail.purpose === "supplementary" ? "补充产物" : detail.purpose),
-      versions: members.flatMap((member) => byId.has(member.imageId) ? [{ ...byId.get(member.imageId)!, reviewStatus: member.reviewStatus, sourceImageId: member.sourceImageId }] : []),
+      versions: members.map((member) => ({ ...member, ...byId.get(member.imageId), reviewStatus: member.reviewStatus, sourceImageId: member.sourceImageId })),
       currentVersionId: detail.currentVersionId,
       sourceImageId: detail.groupType === "primary" ? null : root.sourceImageId ?? root.parentImageId }
   })

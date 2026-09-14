@@ -34,10 +34,12 @@ import type {
   GalleryAsset,
   GalleryImageDetail,
   GalleryImageGroupDetail,
+  GalleryImageGroupSummary,
   GalleryNotify,
   GalleryVersion,
 } from "@/features/gallery/gallery-types"
 import { GalleryProductGrid, galleryVersionGroups } from "./gallery-product-grid"
+import { GalleryProgressiveImage } from "./gallery-progressive-image"
 import { cn } from "@/lib/utils"
 
 const formatDateTime = (value: string) => new Intl.DateTimeFormat("zh-CN", {
@@ -76,6 +78,8 @@ export function GalleryLightbox({
   open,
   onOpenChange,
   asset,
+  bootstrapName,
+  initialImageId,
   primaryGroup,
   imageGroups,
   organized,
@@ -83,7 +87,11 @@ export function GalleryLightbox({
   imageGroupError,
   retryImageGroup,
   imageUrl,
+  previewUrl,
   thumbnailUrl,
+  groupDetailLoadingIds,
+  groupDetailErrors,
+  loadImageGroupDetail,
   hasMoreVersions,
   versionsLoading,
   versionError,
@@ -107,14 +115,20 @@ export function GalleryLightbox({
   open: boolean
   onOpenChange: (open: boolean) => void
   asset: GalleryAsset | null
-  primaryGroup: GalleryImageGroupDetail | null
-  imageGroups: readonly GalleryImageGroupDetail[]
+  bootstrapName: string
+  initialImageId: string | null
+  primaryGroup: GalleryImageGroupDetail | GalleryImageGroupSummary | null
+  imageGroups: readonly (GalleryImageGroupDetail | GalleryImageGroupSummary)[]
   organized: boolean
   imageGroupLoading: boolean
   imageGroupError: string
   retryImageGroup: () => void | Promise<unknown>
   imageUrl: (imageId: string) => string
+  previewUrl: (imageId: string) => string
   thumbnailUrl: (imageId: string) => string
+  groupDetailLoadingIds: ReadonlySet<string>
+  groupDetailErrors: ReadonlyMap<string, string>
+  loadImageGroupDetail: (groupId: string) => void | Promise<unknown>
   hasMoreVersions: boolean
   versionsLoading: boolean
   versionError: string
@@ -146,10 +160,11 @@ export function GalleryLightbox({
     returnFocusRef.current = null
     if (target?.isConnected) target.focus()
   }
-  const [view, setView] = React.useState<"group" | "detail">("group")
-  const [selectedImageId, setSelectedImageId] = React.useState<string | null>(null)
+  const [view, setView] = React.useState<"group" | "detail">(
+    initialImageId ? "detail" : "group",
+  )
+  const [selectedImageId, setSelectedImageId] = React.useState<string | null>(initialImageId)
   const [referenceImageId, setReferenceImageId] = React.useState<string | null>(null)
-  const [imageFailed, setImageFailed] = React.useState(false)
   const versions = React.useMemo(() => [...(asset?.versions ?? [])], [asset?.versions])
   const groups = React.useMemo(
     () => primaryGroup ? galleryVersionGroups(versions, imageGroups).map((group) => ({ ...group,
@@ -168,14 +183,14 @@ export function GalleryLightbox({
 
   React.useEffect(() => {
     if (open && asset && primaryGroup) {
-      setView("group")
-      setSelectedImageId(primaryGroup.currentVersionId)
+      setView(initialImageId ? "detail" : "group")
+      setSelectedImageId(initialImageId ?? primaryGroup.currentVersionId)
     }
     else {
       setView("group")
       setSelectedImageId(null)
     }
-  }, [asset?.assetId, open, Boolean(primaryGroup)])
+  }, [asset?.assetId, initialImageId, open, Boolean(primaryGroup)])
 
   React.useEffect(() => {
     if (!open) return
@@ -188,11 +203,6 @@ export function GalleryLightbox({
     })
     return () => window.cancelAnimationFrame(frame)
   }, [open, view, Boolean(primaryGroup)])
-
-  React.useEffect(() => {
-    setImageFailed(false)
-    if (selectedVersion) void loadImageDetail(selectedVersion.imageId)
-  }, [loadImageDetail, selectedVersion?.imageId])
 
   const moveVersion = React.useCallback((offset: number) => {
     if (!activeGroup?.versions.length) return
@@ -212,6 +222,27 @@ export function GalleryLightbox({
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [activeGroup?.versions.length, moveVersion, open, referenceImageId, view])
 
+  if (!asset && initialImageId) {
+    return <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent ref={detailContentRef} onOpenAutoFocus={rememberFocus} onCloseAutoFocus={restoreFocus} className="studio-control-theme studio-workspace-theme dark grid h-[min(96dvh,64rem)] max-w-[min(98vw,96rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:p-0">
+        <DialogHeader className="border-b px-4 py-3 sm:px-5">
+          <DialogTitle className="min-w-0 break-words text-base">{bootstrapName}</DialogTitle>
+          <DialogDescription className="sr-only">正在读取图片组摘要与当前版本。</DialogDescription>
+        </DialogHeader>
+        <div className="relative min-h-0 bg-neutral-950 p-4">
+          <GalleryProgressiveImage
+            key={initialImageId}
+            imageId={initialImageId}
+            alt={`${bootstrapName} 当前图片`}
+            thumbnailUrl={thumbnailUrl(initialImageId)}
+            previewUrl={previewUrl(initialImageId)}
+            originalUrl={imageUrl(initialImageId)}
+          />
+          {imageGroupError && <p role="alert" className="absolute right-4 bottom-4 rounded bg-black/80 px-3 py-2 text-xs text-red-200">{imageGroupError}</p>}
+        </div>
+      </DialogContent>
+    </Dialog>
+  }
   if (!asset) return null
   if (!primaryGroup || !selectedVersion || !activeGroup) {
     return (
@@ -247,7 +278,7 @@ export function GalleryLightbox({
   const isCurrent = selectedVersion.imageId === activeGroup.currentVersionId
   const sourceId = selectedVersion.sourceImageId ?? activeGroup.sourceImageId
   const sourceVersion = versions.find((version) => version.imageId === sourceId)
-  const canUseImage = !hasIntegrityFailure && !imageFailed
+  const canUseImage = !hasIntegrityFailure
 
   if (view === "group") {
     return (
@@ -300,13 +331,21 @@ export function GalleryLightbox({
         <div className="grid min-h-0 grid-rows-[minmax(12rem,55%)_minmax(0,45%)] overflow-hidden md:grid-cols-[minmax(0,1fr)_19rem] md:grid-rows-1 xl:grid-cols-[minmax(0,1fr)_23rem]">
           <section className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto_auto] bg-neutral-950" aria-label="大图与历史版本">
             <div className="relative min-h-0 overflow-hidden">
-              {hasIntegrityFailure || imageFailed ? (
+              {hasIntegrityFailure ? (
                 <div className="absolute inset-4 grid place-items-center text-center text-sm text-neutral-400">
-                  <div><ImageOff className="mx-auto mb-2 size-10" />{hasIntegrityFailure ? GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus] : "图片读取失败"}</div>
+                  <div><ImageOff className="mx-auto mb-2 size-10" />{GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]}</div>
                 </div>
               ) : (
                 <div className="absolute inset-4">
-                  <img key={selectedVersion.imageId} src={imageUrl(selectedVersion.imageId)} alt={`${asset.assetName}，${activeGroup.label}版本`} loading="eager" decoding="async" className="size-full object-contain drop-shadow-2xl" onError={() => setImageFailed(true)} />
+                  <GalleryProgressiveImage
+                    key={selectedVersion.imageId}
+                    imageId={selectedVersion.imageId}
+                    alt={`${asset.assetName}，${activeGroup.label}版本`}
+                    thumbnailUrl={thumbnailUrl(selectedVersion.imageId)}
+                    previewUrl={previewUrl(selectedVersion.imageId)}
+                    originalUrl={imageUrl(selectedVersion.imageId)}
+                    onThumbnailReady={() => void loadImageGroupDetail(activeGroup.id)}
+                  />
                 </div>
               )}
             </div>
@@ -330,9 +369,9 @@ export function GalleryLightbox({
                     </button>
                   </li>
                 ))}
-                {(hasMoreVersions || versionsLoading) && <li className="grid h-16 w-24 place-items-center"><Button variant="secondary" size="sm" disabled={versionsLoading} onClick={() => void loadMoreVersions()}>{versionsLoading && <LoaderCircle className="animate-spin" />}加载更早版本</Button></li>}
+                {(hasMoreVersions || versionsLoading || groupDetailLoadingIds.has(activeGroup.id)) && <li className="grid h-16 w-24 place-items-center"><Button variant="secondary" size="sm" disabled={versionsLoading || groupDetailLoadingIds.has(activeGroup.id)} onClick={() => void loadMoreVersions()}>{(versionsLoading || groupDetailLoadingIds.has(activeGroup.id)) && <LoaderCircle className="animate-spin" />}{groupDetailLoadingIds.has(activeGroup.id) ? "读取历史…" : "加载更早版本"}</Button></li>}
               </ol>
-              {versionError && <p role="alert" className="mt-1 text-[10px] text-red-300">{versionError}</p>}
+              {(versionError || groupDetailErrors.get(activeGroup.id)) && <p role="alert" className="mt-1 text-[10px] text-red-300">{versionError || groupDetailErrors.get(activeGroup.id)}</p>}
             </div>
           </section>
 
@@ -354,7 +393,7 @@ export function GalleryLightbox({
             </div>
             <ScrollArea className="min-h-0 flex-1">
               <div className="space-y-3 p-3 sm:p-4">
-                {(hasIntegrityFailure || imageFailed) && <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-xs text-destructive">{hasIntegrityFailure ? GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus] : "图片读取失败"}，暂时无法采用或返修。可以重新导入有效图片。</p>}
+                {hasIntegrityFailure && <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-xs text-destructive">{GALLERY_INTEGRITY_LABELS[selectedVersion.integrityStatus]}，暂时无法采用或返修。可以重新导入有效图片。</p>}
                 {hasLineageFailure && <p role="alert" className="rounded-lg border border-warning/30 p-3 text-xs text-muted-foreground">这张图片的来源记录不完整或存在关联异常。可查看有效图片；删除后续返修时请核对删除范围。</p>}
                 {selectedVersion.outputPurpose !== "primary" && <p className="text-[11px] leading-relaxed text-muted-foreground">采用仅更新这份{activeGroup.label}，不会替换造型主图。</p>}
                 {detail?.revisionInstruction && <details className="rounded-xl border bg-muted/10 text-xs"><summary className="cursor-pointer p-3 font-medium">本次修改意见</summary><p className="whitespace-pre-wrap border-t p-3 leading-relaxed">{detail.revisionInstruction}</p></details>}

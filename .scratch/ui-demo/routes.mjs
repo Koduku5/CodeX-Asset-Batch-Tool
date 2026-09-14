@@ -8,21 +8,26 @@ import * as http from '../../src/server/server-http.mjs';
 import { createDemoGallery } from './gallery-fixture.mjs';
 
 export async function createDemoRoutes(repositoryRoot, root) {
-  const fixture = await createWorkbenchFixture(join(root, 'review'), { ambiguous: true });
-  await fixture.supervisor.startReview({ projectId: fixture.project.projectId });
-  const initial = await readProductionWorkbench(fixture.project);
-  const content = initialProductionContent(initial);
-  content.world = { genre: '悬疑', text: '示例世界观：校园中的身份线索由密函、银线与各集出场事实核对。\n黑帽男子与小明的身份尚待人工确认。此处为预写示例，可编辑保存。' };
-  for (const asset of initial.assets.filter((asset) => !asset.isReuse)) content.notes[asset.key] = {
-    ...noteBinding(asset), text: `${asset.assetName}：保留剧本中的衣料、领口与身份线索。银线应清楚、连续，便于与出场事实核对。\n预写演示制作说明，可修改。`, manual: true,
-  };
-  await writeProductionContent(fixture.project.projectRoot, content);
-  const workspace = { ...fixture.workspace, getProject: async (id) => {
-    if (id !== 'review-fixture' && id !== fixture.project.projectId) throw new http.HttpError(404, 'NOT_FOUND', '演示项目不存在');
-    return fixture.project;
-  } };
   const galleryServices = await createDemoGallery(repositoryRoot, join(root, 'gallery'));
   const galleryHandler = createGalleryApiRouteHandler(http);
+  let workbenchFixture;
+  const loadWorkbenchFixture = async () => {
+    if (workbenchFixture) return workbenchFixture;
+    const fixture = await createWorkbenchFixture(join(root, 'review'), { ambiguous: true });
+    const initial = await readProductionWorkbench(fixture.project);
+    const content = initialProductionContent(initial);
+    content.world = { genre: '悬疑', text: '示例世界观：校园中的身份线索由密函、银线与各集出场事实核对。\n黑帽男子与小明的身份尚待人工确认。此处为预写示例，可编辑保存。' };
+    for (const asset of initial.assets.filter((asset) => !asset.isReuse)) content.notes[asset.key] = {
+      ...noteBinding(asset), text: `${asset.assetName}：保留剧本中的衣料、领口与身份线索。银线应清楚、连续，便于与出场事实核对。\n预写演示制作说明，可修改。`, manual: true,
+    };
+    await writeProductionContent(fixture.project.projectRoot, content);
+    const workspace = { ...fixture.workspace, getProject: async (id) => {
+      if (id !== 'review-fixture' && id !== fixture.project.projectId) throw new http.HttpError(404, 'NOT_FOUND', '演示项目不存在');
+      return fixture.project;
+    } };
+    workbenchFixture = { fixture, workspace };
+    return workbenchFixture;
+  };
   return async (request, response, url) => {
     const pathname = url.pathname.slice('/__demo'.length);
     // Route parsers may inspect request.url; only this demo request is rebased.
@@ -33,6 +38,7 @@ export async function createDemoRoutes(repositoryRoot, root) {
     });
     if (pathname.includes('/production/generate')) throw new http.HttpError(409, 'DEMO_PREWRITTEN', '演示已提供预写世界观与制作说明，不启动模型。可直接编辑、核对。');
     if (pathname.startsWith('/api/projects/review-fixture/')) {
+      const { fixture, workspace } = await loadWorkbenchFixture();
       if (await handleProductionWorkbenchApiRoute({ request, response, pathname, context: http, services: {
         ensureReady: async () => {}, softwareWorkspace: workspace,
         screenplayPipelineSupervisor: fixture.supervisor, screenplayPipelineDeliveryService: {},

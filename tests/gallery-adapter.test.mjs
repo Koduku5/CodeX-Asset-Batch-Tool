@@ -32,6 +32,17 @@ const originalVersion = {
   width: 1024,
   height: 1536
 };
+const groupVersion = ({ imageId, groupId, parentImageId, purpose = 'primary' }) => {
+  const { promptPreview: _promptPreview, ...version } = originalVersion;
+  return {
+    ...version,
+    imageId,
+    groupId,
+    assetId: 'CHAR-001-EP1',
+    parentImageId,
+    ...(purpose === 'primary' ? {} : { outputPurpose: purpose })
+  };
+};
 const revisionVersion = {
   imageId: revisionImageId,
   parentImageId: originalImageId,
@@ -139,7 +150,7 @@ test('gallery adapter lists one primary group and independent derived-purpose gr
     fetchImpl: async (url, init) => {
       calls.push([url, init.method]);
       return response({ ok: true, data: {
-        version: 2,
+        version: 3,
         projectId: 'project-a',
         assetId: 'CHAR-001-EP1',
         groups: [{
@@ -150,14 +161,9 @@ test('gallery adapter lists one primary group and independent derived-purpose gr
           assetName: '赵媛',
           assetType: 'characters',
           currentVersionId: originalImageId,
-          currentVersion: {
-            imageId: originalImageId,
-            groupId: primaryGroupId,
-            assetId: 'CHAR-001-EP1',
-            parentImageId: null,
-            createdAt: '2026-08-09T12:00:00.000Z',
-            reviewStatus: 'current'
-          },
+          currentVersion: groupVersion({
+            imageId: originalImageId, groupId: primaryGroupId, parentImageId: null
+          }),
           versionCount: 2,
           historyVersionCount: 1
         }, {
@@ -168,14 +174,12 @@ test('gallery adapter lists one primary group and independent derived-purpose gr
           assetName: '赵媛',
           assetType: 'characters',
           currentVersionId: childImageId,
-          currentVersion: {
+          currentVersion: groupVersion({
             imageId: childImageId,
             groupId: derivedGroupId,
-            assetId: 'CHAR-001-EP1',
             parentImageId: originalImageId,
-            createdAt: '2026-08-09T14:00:00.000Z',
-            reviewStatus: 'current'
-          },
+            purpose: 'turnaround'
+          }),
           versionCount: 1,
           historyVersionCount: 0
         }, {
@@ -186,14 +190,12 @@ test('gallery adapter lists one primary group and independent derived-purpose gr
           assetName: '赵媛',
           assetType: 'characters',
           currentVersionId: secondDerivedImageId,
-          currentVersion: {
+          currentVersion: groupVersion({
             imageId: secondDerivedImageId,
             groupId: secondDerivedGroupId,
-            assetId: 'CHAR-001-EP1',
             parentImageId: originalImageId,
-            createdAt: '2026-08-09T15:00:00.000Z',
-            reviewStatus: 'current'
-          },
+            purpose: 'expression-sheet'
+          }),
           versionCount: 1,
           historyVersionCount: 0
         }]
