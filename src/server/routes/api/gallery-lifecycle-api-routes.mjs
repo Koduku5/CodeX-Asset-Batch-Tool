@@ -149,7 +149,7 @@ export const createGalleryLifecycleApiRouteHandler = (context) => {
       new RegExp(`^trash\/(${DELETION_ID})\/(${IMAGE_ID})\/content$`, 'u')
     );
     if (trashContentMatch) {
-      requireMethod(request, 'GET');
+      requireMethod(request, 'GET', 'HEAD');
       await requireEmptyBody(request);
       try {
         sendImmutablePng(request, response, await services.galleryService.readTrashImage({

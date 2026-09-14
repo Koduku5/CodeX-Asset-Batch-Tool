@@ -153,7 +153,7 @@ export const createGalleryApiRouteHandler = (context) => {
 
     const revisionReferenceContentMatch = resource.match(new RegExp(`^revision-references\/(${IMAGE_ID})\/content$`, 'u'));
     if (revisionReferenceContentMatch) {
-      requireMethod(request, 'GET');
+      requireMethod(request, 'GET', 'HEAD');
       await requireEmptyBody(request);
       if (!services.galleryRevisionReferenceStore) {
         throw new HttpError(503, 'GALLERY_REVISION_REFERENCE_UNAVAILABLE', '图库返修参考图服务尚未启用');

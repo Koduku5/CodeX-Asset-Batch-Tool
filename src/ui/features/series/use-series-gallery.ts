@@ -1,6 +1,7 @@
 import * as React from 'react'
 import type { GalleryStyle } from '@/features/gallery/gallery-style-types'
 import { controlAdapter } from '@/services/application-adapters'
+import { browserApiResourceUrl } from '@/services/browser-api-fetch.mjs'
 import { validateSeriesStyleCatalog } from '@/services/gallery-style-contract.mjs'
 
 export type SharedStyle = GalleryStyle & { localStyleId: string | null; localImageId: string | null;
@@ -56,7 +57,9 @@ export function useSeriesGallery({ projectId, enabled, onChanged, request = requ
   }
   const imageUrl = (imageId: string) => {
     const style = styles.find((entry) => entry.currentImageId === imageId)
-    return style?.sharedImageId ? `/api/projects/${encodeURIComponent(projectId ?? '')}/series-assets/images/${style.sharedImageId}/content` : ''
+    return style?.sharedImageId ? browserApiResourceUrl(
+      `/api/projects/${encodeURIComponent(projectId ?? '')}/series-assets/images/${style.sharedImageId}/content`
+    ) : ''
   }
   return { projectId, styles, loading, error, load, mutate, imageUrl }
 }

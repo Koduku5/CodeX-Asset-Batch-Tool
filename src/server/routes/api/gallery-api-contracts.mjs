@@ -68,7 +68,7 @@ export const sendImmutablePng = (request, response, image) => {
     'x-content-type-options': 'nosniff',
     'content-disposition': 'inline'
   });
-  response.end(image.bytes);
+  response.end(request.method === 'HEAD' ? undefined : image.bytes);
 };
 
 export const parseVersionPageQuery = (request, pathname, HttpError) => {

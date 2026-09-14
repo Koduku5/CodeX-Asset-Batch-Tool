@@ -33,7 +33,7 @@ export const handleSeriesAssetsApiRoute = async ({ request, response, pathname, 
   }
   const seriesImageMatch = pathname.match(/^\/api\/projects\/([^/]+)\/series-assets\/images\/(image-[a-f0-9]{64})\/content$/u);
   if (seriesImageMatch) {
-    requireMethod(request, 'GET');
+    requireMethod(request, 'GET', 'HEAD');
     await services.ensureReady();
     const project = await services.softwareWorkspace.getProject(seriesImageMatch[1]);
     if (!project.seriesAssets?.enabled) throw new HttpError(409, 'SERIES_DISABLED', '当前项目未开启跨季管理');
@@ -42,7 +42,7 @@ export const handleSeriesAssetsApiRoute = async ({ request, response, pathname, 
     catch (error) { throw serviceHttpError(error); }
     response.writeHead(200, { 'content-type': 'image/png', 'content-length': bytes.length,
       'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-    response.end(bytes);
+    response.end(request.method === 'HEAD' ? undefined : bytes);
     return true;
   }
   const seriesMatch = pathname.match(/^\/api\/projects\/([^/]+)\/series-assets(?:\/(catalog|usage|images))?$/u);

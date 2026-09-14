@@ -28,6 +28,16 @@ test('browser API fetch adds the per-process capability only from the served doc
       browserApiResourceUrl(`/api/projects/project-1/gallery/img-${'b'.repeat(64)}/content`),
       `/api/projects/project-1/gallery/img-${'b'.repeat(64)}/content?_ka_browser_token=${'a'.repeat(64)}`
     );
+    for (const resource of [
+      `/api/projects/project-1/series-assets/images/image-${'c'.repeat(64)}/content`,
+      `/api/projects/project-1/gallery/trash/gallery-delete-${'d'.repeat(32)}/img-${'e'.repeat(64)}/content`,
+      `/api/projects/project-1/gallery/revision-references/img-${'f'.repeat(64)}/content`
+    ]) {
+      assert.equal(
+        browserApiResourceUrl(resource),
+        `${resource}?_ka_browser_token=${'a'.repeat(64)}`
+      );
+    }
     assert.equal(browserApiResourceUrl('https://example.invalid/image.png'), 'https://example.invalid/image.png');
   } finally {
     globalThis.fetch = originalFetch;

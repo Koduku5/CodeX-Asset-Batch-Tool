@@ -243,6 +243,42 @@ test('gallery revision reference upload is isolated from ordinary gallery and Pr
   assert.equal(calls[0].filename, 'supplement.png');
 });
 
+test('trash and revision-reference media support bodyless HEAD without widening write routes', async () => {
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const referenceId = `img-${'e'.repeat(64)}`;
+  const calls = [];
+  const image = { bytes, etag: '"protected-media"' };
+  const services = {
+    galleryService: {
+      readTrashImage: async (input) => { calls.push(['trash', input]); return image; }
+    },
+    galleryRevisionReferenceStore: {
+      readImage: async (input) => { calls.push(['reference', input]); return image; }
+    }
+  };
+  const handler = createHandler();
+  const trashHead = createResponse();
+  await handler(createRequest({ method: 'HEAD' }), trashHead,
+    `/api/projects/${PROJECT_ID}/gallery/trash/${DELETION_ID}/${IMAGE_ID}/content`, services);
+  const referenceHead = createResponse();
+  await handler(createRequest({ method: 'HEAD' }), referenceHead,
+    `/api/projects/${PROJECT_ID}/gallery/revision-references/${referenceId}/content`, services);
+
+  for (const response of [trashHead, referenceHead]) {
+    assert.equal(response.result.status, 200);
+    assert.equal(response.result.headers['content-type'], 'image/png');
+    assert.equal(response.result.headers['content-length'], bytes.length);
+    assert.equal(response.result.bytes.length, 0);
+  }
+  assert.deepEqual(calls, [
+    ['trash', { projectId: PROJECT_ID, deletionId: DELETION_ID, imageId: IMAGE_ID }],
+    ['reference', { projectId: PROJECT_ID, referenceId }]
+  ]);
+  await assert.rejects(handler(createRequest({ method: 'POST' }), createResponse(),
+    `/api/projects/${PROJECT_ID}/gallery/trash/${DELETION_ID}/${IMAGE_ID}/content`, services),
+  (error) => error.code === 'METHOD_NOT_ALLOWED');
+});
+
 test('gallery import, binding, deletion and project trash routes preserve their binary and mutation contracts', async () => {
   const calls = [];
   const admissions = [];
