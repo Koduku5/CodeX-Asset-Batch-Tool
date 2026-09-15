@@ -3,33 +3,26 @@ import { installGalleryBlob } from './blob-store.mjs';
 import { storeImmutableReceipt } from './gallery-index.mjs';
 import { restoreStorageIdentity } from './lifecycle-state.mjs';
 import { normalizeReceipt, receiptSourcePath } from './receipt-contracts.mjs';
-import { assertProjectId, normalizeClock, findReceipt, imageGroupIdForReceipt, reviewStatus } from './service-contracts.mjs';
+import { normalizeClock, findReceipt, imageGroupIdForReceipt, reviewStatus } from './service-contracts.mjs';
 
 export const createGalleryReceiptRegistration = ({
-  serializeWithCacheSafety,
-  runWithRootCheckpoint,
-  invalidateChangedRoot,
+  projectOperations,
   readVerifiedPngImpl,
-  assertRootIdentityUnchanged,
-  reconcileAndCache,
   rebuildAndCache,
   clock,
   registrationFault
 }) => {
   const registerReceipt = async ({ projectId, receipt } = {}) => {
-    const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async (prepared) => {
-      return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
-        invalidateChangedRoot(id, prepared);
+    return projectOperations.change(projectId, async ({ id, projectRoot, checkpoint, reconcile }) => {
         const verified = await readVerifiedPngImpl(projectRoot, receiptSourcePath(receipt));
-        await assertRootIdentityUnchanged(prepared);
+        await checkpoint();
         const normalized = normalizeReceipt(receipt, {
           snapshot: verified.snapshot,
           fallbackCreatedAt: normalizeClock(clock)
         });
-        const context = await reconcileAndCache(prepared,
+        const context = await reconcile(
           { allowStored: true, rejectPurgedImageId: normalized.imageId, registeringSourcePath: normalized.source.path });
-        await assertRootIdentityUnchanged(context);
+        await checkpoint(context);
         context.purgeTombstones.assertMutable(normalized.imageId);
         if (normalized.parentImageId) {
           const parent = findReceipt(context.index, normalized.parentImageId);
@@ -43,23 +36,23 @@ export const createGalleryReceiptRegistration = ({
             });
           }
         }
-        const checkpoint = () => assertRootIdentityUnchanged(context);
-        await checkpoint();
+        const commitCheckpoint = () => checkpoint(context);
+        await commitCheckpoint();
         await installGalleryBlob(
           projectRoot,
           normalized.source.path,
           normalized.source,
-          { beforeWrite: checkpoint }
+          { beforeWrite: commitCheckpoint }
         );
-        await checkpoint();
+        await commitCheckpoint();
         await registrationFault('after_blob_install');
         const stored = await storeImmutableReceipt(
           projectRoot,
           context.paths,
           normalized,
-          { beforeWrite: checkpoint }
+          { beforeWrite: commitCheckpoint }
         );
-        await checkpoint();
+        await commitCheckpoint();
         await registrationFault('after_receipt_store');
         const receipts = new Map(context.index.receipts.map((item) => [
           item.imageId, restoreStorageIdentity(item)
@@ -82,8 +75,7 @@ export const createGalleryReceiptRegistration = ({
           currentImageId: next.index.currentByAsset[normalized.assetKey],
           reviewStatus: reviewStatus(normalized, next.index)
         };
-      });
-    }, { invalidateOnError: true });
+    });
   };
 
   return { registerReceipt };

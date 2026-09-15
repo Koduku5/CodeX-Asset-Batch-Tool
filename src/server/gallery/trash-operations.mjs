@@ -47,15 +47,10 @@ const assertDeletionId = (value) => {
 };
 
 export const createGalleryTrashOperations = ({
-  serializeWithCacheSafety,
-  prepare,
-  invalidateChangedRoot,
-  reconcileAndCache,
-  runWithRootCheckpoint,
+  projectOperations,
   assertImagesNotReferencedByActiveWork,
   loadAllRawReceipts,
   clock,
-  assertRootIdentityUnchanged,
   contextWithLifecycle,
   rebuildAndCache,
   replaceOutputMirrorFromBlob,
@@ -63,10 +58,10 @@ export const createGalleryTrashOperations = ({
   captureOwnedPng,
   removeOwnedPng,
   readVerifiedPng,
-  withCachedIndex,
   readStoredReceipt,
   lifecycleFault
 }) => {
+  const { read: readProject, change: changeProject } = projectOperations;
   const { captureDurableOwnership, classifyDelivery } = createTrashDeliveryInspector({
     captureOwnedPng
   });
@@ -75,10 +70,9 @@ export const createGalleryTrashOperations = ({
     const id = assertProjectId(projectId);
     const selectedImageId = assertImageId(imageId);
     if (!['single', 'branch', 'asset'].includes(scope)) fail('INVALID_GALLERY_DELETION', '图库删除范围无效');
-    return serializeWithCacheSafety(id, async (prepared) => {
-      invalidateChangedRoot(id, prepared);
-      let context = await reconcileAndCache(prepared, { allowStored: true });
-      return runWithRootCheckpoint(context, async () => {
+    return changeProject(id, async ({ reconcile, checkpoint }) => {
+        let context = await reconcile({ allowStored: true });
+        const commitCheckpoint = () => checkpoint(context);
         const selected = findReceipt(context.index, selectedImageId);
         const selectedImageIds = deletionClosure(context.index, selectedImageId, scope);
         await assertImagesNotReferencedByActiveWork(context, selectedImageIds);
@@ -143,7 +137,7 @@ export const createGalleryTrashOperations = ({
           operation: 'delete',
           deletionId,
           outputOwnershipByGroup
-        }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
+        }, { beforeWrite: commitCheckpoint });
         const trash = await writeTrashState(context.projectRoot, context.paths, {
           version: 1,
           updatedAt: now.toISOString(),
@@ -169,7 +163,7 @@ export const createGalleryTrashOperations = ({
             deletedAt: now.toISOString(),
             purgeAt
           }]
-        }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
+        }, { beforeWrite: commitCheckpoint });
         context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, trash }));
         await lifecycleFault('after_trash_persist');
         context = await rebuildAndCache(context, rawReceipts, now.toISOString());
@@ -191,14 +185,14 @@ export const createGalleryTrashOperations = ({
         await acknowledgeLifecycleOutputPublication({
           context,
           deletionId,
-          beforeWrite: () => assertRootIdentityUnchanged(context)
+          beforeWrite: commitCheckpoint
         });
         await lifecycleFault('after_output_publication');
         await cleanupDeletedSources({
           context,
           receipts: rawReceipts,
           entry: context.lifecycle.trash.entries.find((item) => item.deletionId === deletionId),
-          checkpoint: () => assertRootIdentityUnchanged(context),
+          checkpoint: commitCheckpoint,
           removeOwnedPng
         });
         await lifecycleFault('after_source_cleanup');
@@ -206,7 +200,7 @@ export const createGalleryTrashOperations = ({
           context.projectRoot,
           context.paths,
           deletionId,
-          { beforeWrite: () => assertRootIdentityUnchanged(context) }
+          { beforeWrite: commitCheckpoint }
         );
         return Object.freeze({
           version: 1,
@@ -224,24 +218,19 @@ export const createGalleryTrashOperations = ({
             assetType: selected.assetType
           })
         });
-      });
-    }, { invalidateOnError: true });
+    });
   };
 
   const permanentlyDeleteTrash = createTrashPurgeOperation({
-    serializeWithCacheSafety,
-    invalidateChangedRoot,
-    reconcileAndCache,
-    runWithRootCheckpoint,
+    projectOperations,
     loadAllRawReceipts,
     clock,
-    assertRootIdentityUnchanged,
     lifecycleFault
   });
 
   const listTrash = async ({ projectId } = {}) => {
     const id = assertProjectId(projectId);
-    const expired = await withCachedIndex(id, async (context) => {
+    const expired = await readProject(id, async (context) => {
       const nowMs = new Date(normalizeClock(clock)).getTime();
       return context.lifecycle.trash.entries
         .filter((entry) => Date.parse(entry.purgeAt) <= nowMs)
@@ -252,7 +241,7 @@ export const createGalleryTrashOperations = ({
         if (error?.code !== 'GALLERY_TRASH_NOT_FOUND') throw error;
       });
     }
-    return withCachedIndex(id, async (context) => {
+    return readProject(id, async (context) => {
       const rawReceipts = await loadAllRawReceipts(context);
       return Object.freeze({
         version: 1,
@@ -267,10 +256,9 @@ export const createGalleryTrashOperations = ({
   const restoreTrash = async ({ projectId, deletionId } = {}) => {
     const id = assertProjectId(projectId);
     assertDeletionId(deletionId);
-    return serializeWithCacheSafety(id, async (prepared) => {
-      invalidateChangedRoot(id, prepared);
-      let context = await reconcileAndCache(prepared, { allowStored: true });
-      return runWithRootCheckpoint(context, async () => {
+    return changeProject(id, async ({ reconcile, checkpoint }) => {
+        let context = await reconcile({ allowStored: true });
+        const commitCheckpoint = () => checkpoint(context);
         const entry = context.lifecycle.trash.entries.find((item) => item.deletionId === deletionId);
         if (!entry) fail('GALLERY_TRASH_NOT_FOUND', '回收站项目不存在', { status: 404 });
         if (entry.versions.length !== entry.imageIds.length - entry.coveredAliasImageIds.length) {
@@ -341,12 +329,12 @@ export const createGalleryTrashOperations = ({
             unownedSourceImageIds: restoreUnownedSourceImageIds,
             approvedImageIds: restoreApprovedImageIds
           }
-        }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
+        }, { beforeWrite: commitCheckpoint });
         const trash = await writeTrashState(
           context.projectRoot,
           context.paths,
           nextTrashValue,
-          { beforeWrite: () => assertRootIdentityUnchanged(context) }
+          { beforeWrite: commitCheckpoint }
         );
         context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, trash }));
         await lifecycleFault('after_restore_trash_persist');
@@ -418,7 +406,7 @@ export const createGalleryTrashOperations = ({
               unownedOutputByGroup: restoreUnownedOutputByGroup,
               missingOutputByGroup: restoreMissingOutputByGroup
             },
-            { beforeWrite: () => assertRootIdentityUnchanged(context) }
+            { beforeWrite: commitCheckpoint }
           );
         }
         }
@@ -437,14 +425,14 @@ export const createGalleryTrashOperations = ({
         await acknowledgeLifecycleOutputPublication({
           context,
           deletionId,
-          beforeWrite: () => assertRootIdentityUnchanged(context)
+          beforeWrite: commitCheckpoint
         });
         await lifecycleFault('after_restore_output_publication');
         await completeLifecyclePublication(
           context.projectRoot,
           context.paths,
           deletionId,
-          { beforeWrite: () => assertRootIdentityUnchanged(context) }
+          { beforeWrite: commitCheckpoint }
         );
         return Object.freeze({
           version: 1,
@@ -453,13 +441,12 @@ export const createGalleryTrashOperations = ({
           restoredImageIds: entry.versions.map((version) => version.imageId),
           restoredCount: entry.versions.length
         });
-      });
-    }, { invalidateOnError: true });
+    });
   };
 
   const readTrashImage = async ({ projectId, deletionId, imageId } = {}) => {
     const selectedImageId = assertImageId(imageId);
-    return withCachedIndex(projectId, async (context) => {
+    return readProject(projectId, async (context) => {
       const entry = context.lifecycle.trash.entries.find((item) => item.deletionId === deletionId);
       if (!entry || !entry.versions.some((version) => version.imageId === selectedImageId)) {
         fail('GALLERY_TRASH_NOT_FOUND', '回收站图片不存在', { status: 404 });

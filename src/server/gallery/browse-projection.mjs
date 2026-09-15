@@ -406,8 +406,7 @@ const traceHeaders = (trace) => Object.freeze({
 
 export const createGalleryBrowseOperations = ({
   resolveProjectRoot,
-  withReconciledIndex,
-  withProjectionIndex,
+  projectOperations,
   assertRootIdentityUnchanged,
   clock,
   onTrace = () => {},
@@ -612,14 +611,14 @@ export const createGalleryBrowseOperations = ({
     const id = assertProjectId(projectId);
     if (interactionId !== null) assertInteractionId(interactionId);
     if (typeof onProgress !== 'function') throw new TypeError('gallery progress callback is required');
-    return withReconciledIndex(id, async (context) => {
+    return projectOperations.read(id, async (context) => {
       onProgress({
         phase: 'calibrating',
         processed: context.index.receipts.length,
         total: context.index.receipts.length
       });
       return publishProjection(context, onProgress);
-    }, { allowStored: true });
+    }, { freshness: 'reconciled' });
   };
 
   // Mutations have already rebuilt and cached their authoritative index. This
@@ -630,7 +629,7 @@ export const createGalleryBrowseOperations = ({
     affectedAssetKeys = null,
     affectedStyleIds = null,
     styleUpdates = []
-  } = {}) => withProjectionIndex(
+  } = {}) => projectOperations.read(
     assertProjectId(projectId),
     async (context) => {
       const raw = await readSafeJson(
@@ -658,8 +657,9 @@ export const createGalleryBrowseOperations = ({
         generation: projection.generation,
         itemCount: projection.items.length
       });
-    }
-  );
+    }, { freshness: 'existing', onMissing: () => fail(
+      'GALLERY_BROWSE_PROJECTION_DEFERRED', '图库权威索引尚待恢复，浏览投影稍后同步', { status: 409 }
+    ) });
 
   return Object.freeze({
     listBrowse: async (input) => (await listBrowseWithTrace(input)).page,

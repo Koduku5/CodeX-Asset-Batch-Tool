@@ -3,7 +3,6 @@ import { makeCurrentState, readCurrentState } from './gallery-index.mjs';
 import { restoreStorageIdentity } from './lifecycle-state.mjs';
 import {
   assertImageId,
-  assertProjectId,
   findReceipt,
   makePrimaryImageGroupId,
   normalizeClock
@@ -27,12 +26,7 @@ const readMatchingReplay = async (projectRoot, paths, operationId, imageId) => {
 };
 
 export const createGalleryCurrentOperations = ({
-  serializeWithCacheSafety,
-  prepare,
-  runWithRootCheckpoint,
-  invalidateChangedRoot,
-  reconcileAndCache,
-  assertRootIdentityUnchanged,
+  projectOperations,
   assertImagesNotReferencedByActiveWork,
   rebuildAndCache,
   clock,
@@ -41,14 +35,13 @@ export const createGalleryCurrentOperations = ({
   const setCurrent = async ({ projectId, imageId, operationId } = {}) => {
     const imageIdValue = assertImageId(imageId);
     const operationIdValue = assertCurrentOperationId(operationId);
-    const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async (prepared) => {
-      return runWithRootCheckpoint(prepared, async ({ projectRoot }) => {
+    return projectOperations.change(projectId, async ({
+      id, projectRoot, reconcile, checkpoint
+    }) => {
         if ((await readLegacySeriesReferences(projectRoot)).has(imageIdValue)) {
           fail('GALLERY_REFERENCE_ONLY', '这张图片是旧流程的参考底图，请先完成目标造型衍生', { status: 409 });
         }
-        invalidateChangedRoot(id, prepared);
-        const context = await reconcileAndCache(prepared, { allowStored: true });
+        const context = await reconcile({ allowStored: true });
         // Reconciliation may have completed a pointer-persisted crash and
         // materialized the idempotency record. Re-read before applying history
         // eligibility so the very first retry after restart returns its receipt.
@@ -56,8 +49,8 @@ export const createGalleryCurrentOperations = ({
           projectRoot, context.paths, operationIdValue, imageIdValue
         );
         if (recoveredReplay) return recoveredReplay;
-        const checkpoint = () => assertRootIdentityUnchanged(context);
-        await checkpoint();
+        const commitCheckpoint = () => checkpoint(context);
+        await commitCheckpoint();
         const receipt = findReceipt(context.index, imageIdValue);
         if (receipt.integrityStatus !== 'available'
           || !['root', 'ok'].includes(receipt.lineageStatus)) {
@@ -123,10 +116,10 @@ export const createGalleryCurrentOperations = ({
           result,
           allowExistingNextOutput: context.index.legacyUnsyncedOutputByGroup?.[groupId]
             === previousCurrent.imageId,
-          beforeWrite: checkpoint,
+          beforeWrite: commitCheckpoint,
           maybeFault: currentVersionFault
         });
-        await checkpoint();
+        await commitCheckpoint();
         const committedCurrentState = await readCurrentState(projectRoot, context.paths);
         if (committedCurrentState?.currentByGroup?.[groupId] !== receipt.imageId
           || !committedCurrentState.outputIdentityByGroup?.[groupId]) {
@@ -152,8 +145,7 @@ export const createGalleryCurrentOperations = ({
           // A later read repairs the derived index from those sources of truth.
         }
         return result;
-      });
-    }, { invalidateOnError: true });
+    });
   };
 
   return Object.freeze({ setCurrent });

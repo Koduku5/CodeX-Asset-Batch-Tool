@@ -83,14 +83,17 @@ export const buildGalleryStyleCatalog = async (snapshot) => {
   return { context, styles };
 };
 
-export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootIdentityUnchanged, clock }) => {
+export const createGalleryStyleOperations = ({ projectOperations, assertRootIdentityUnchanged, clock }) => {
+  const readProject = (projectId, operation) => projectOperations.read(
+    projectId, operation, { freshness: 'reconciled' }
+  );
   const save = (context, styles) => writeJsonAtomic(context.projectRoot, catalogPath(context.projectRoot), {
     version: 1, styles: styles.filter((style) => !context.importedStyleIds?.has(style.galleryStyleId))
   }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
   // Style reads also depend on the legacy series reference ledger. Revalidate
   // the stored index snapshot so an externally-written transition cannot leave
   // a discontinued temporary image exposed as the current deliverable.
-  const listStyles = async ({ projectId } = {}) => withReconciledIndex(projectId, async (snapshot) => {
+  const listStyles = async ({ projectId } = {}) => readProject(projectId, async (snapshot) => {
     const catalog = await buildGalleryStyleCatalog(snapshot);
     return { version: 1, projectId: catalog.context.id, styles: catalog.styles };
   });
@@ -101,12 +104,12 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
     if (!style) fail('GALLERY_STYLE_NOT_FOUND', '图库造型不存在', { status: 404 });
     return style;
   };
-  const migrateStyleCatalog = async ({ projectId } = {}) => withReconciledIndex(projectId, async (snapshot) => {
+  const migrateStyleCatalog = async ({ projectId } = {}) => readProject(projectId, async (snapshot) => {
     const state = await readGalleryStyleState(snapshot);
     if (state.compatibilityWriteRequired) await save(state.context, state.styles);
     return { version: 1, projectId: state.context.id, changed: state.compatibilityWriteRequired };
   });
-  const register = async ({ projectId, style } = {}, shared = false) => withReconciledIndex(projectId, async (snapshot) => {
+  const register = async ({ projectId, style } = {}, shared = false) => readProject(projectId, async (snapshot) => {
     const state = await readGalleryStyleState(snapshot);
     const { context, styles, receiptsByKey } = state;
     const receiptIndex = indexStyleReceipts(context.index.receipts);
@@ -149,7 +152,7 @@ export const createGalleryStyleOperations = ({ withReconciledIndex, assertRootId
     if (!existing) await save(context, [...styles, normalized]);
     return styleDto(normalized, context, receiptsByKey, receiptIndex);
   });
-  const attachSharedSource = ({ projectId, galleryStyleId, source }) => withReconciledIndex(projectId, async (snapshot) => {
+  const attachSharedSource = ({ projectId, galleryStyleId, source }) => readProject(projectId, async (snapshot) => {
     const state = await readGalleryStyleState(snapshot);
     const { context, styles, receiptsByKey } = state;
     const style = styles.find((item) => item.galleryStyleId === assertStyleId(galleryStyleId));

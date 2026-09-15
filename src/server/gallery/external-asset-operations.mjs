@@ -9,7 +9,7 @@ import {
 import { activeTrashedImageIds } from './lifecycle-state.mjs';
 import { commitGalleryBindings } from './binding-publication.mjs';
 import { makeAssetKey, makeImportedImageId, normalizeReceipt } from './receipt-contracts.mjs';
-import { assertProjectId, findReceipt, normalizeClock } from './service-contracts.mjs';
+import { findReceipt, normalizeClock } from './service-contracts.mjs';
 import { readGalleryOutputLayout } from '../../../engine/scripts/lib/gallery-output-layout.mjs';
 
 const assertExternalAssetNotTrashed = (context, rawReceipts, assetKey) => {
@@ -22,12 +22,7 @@ const assertExternalAssetNotTrashed = (context, rawReceipts, assetKey) => {
 };
 
 export const createGalleryExternalAssetOperations = ({
-  serializeWithCacheSafety,
-  prepare,
-  runWithRootCheckpoint,
-  invalidateChangedRoot,
-  reconcileAndCache,
-  assertRootIdentityUnchanged,
+  projectOperations,
   readVerifiedPng,
   loadAllRawReceipts,
   clock,
@@ -48,7 +43,6 @@ export const createGalleryExternalAssetOperations = ({
     normalizedSourcePath,
     target = null
   } = {}) => {
-    const id = assertProjectId(projectId);
     if (typeof importId !== 'string' || !/^[a-f0-9]{32}$/u.test(importId)) {
       fail('INVALID_GALLERY_IMPORT_ID', 'importId 无效');
     }
@@ -56,13 +50,11 @@ export const createGalleryExternalAssetOperations = ({
     if (!normalizedName || normalizedName.length > 255 || /[\u0000-\u001f\u007f]/u.test(normalizedName)) {
       fail('INVALID_GALLERY_IMPORT_NAME', '导入图片原始文件名无效');
     }
-    return serializeWithCacheSafety(id, async (prepared) => {
-      return runWithRootCheckpoint(prepared, async () => {
-        invalidateChangedRoot(id, prepared);
-        let context = await reconcileAndCache(prepared, { allowStored: true });
-        const checkpoint = () => assertRootIdentityUnchanged(context);
+    return projectOperations.change(projectId, async ({ id, reconcile, checkpoint }) => {
+        let context = await reconcile({ allowStored: true });
+        const commitCheckpoint = () => checkpoint(context);
         const staged = await readVerifiedPng(context.projectRoot, normalizedSourcePath);
-        await checkpoint();
+        await commitCheckpoint();
         const externalAssetId = `external-${importId}`;
         const assetKey = makeAssetKey('external', externalAssetId);
         const rawReceipts = await loadAllRawReceipts(context);
@@ -89,7 +81,7 @@ export const createGalleryExternalAssetOperations = ({
                 boundAt: nowIso,
                 updatedAt: nowIso
               }]
-            }, { beforeWrite: checkpoint });
+            }, { beforeWrite: commitCheckpoint });
             context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, bindings }));
             context = await rebuildAndCache(context, rawReceipts, nowIso);
           }
@@ -130,7 +122,7 @@ export const createGalleryExternalAssetOperations = ({
           context.projectRoot,
           targetRelative,
           published.snapshot,
-          { beforeWrite: checkpoint }
+          { beforeWrite: commitCheckpoint }
         );
         const createdAt = normalizeClock(clock);
         const targetAlreadyHasImage = Boolean(target && context.index.receipts.some(
@@ -155,7 +147,7 @@ export const createGalleryExternalAssetOperations = ({
           createdAt
         }, { snapshot: published.snapshot, fallbackCreatedAt: createdAt });
         await storeImmutableReceipt(context.projectRoot, context.paths, rawReceipt, {
-          beforeWrite: checkpoint
+          beforeWrite: commitCheckpoint
         });
         rawReceipts.set(rawReceipt.imageId, rawReceipt);
 
@@ -174,7 +166,7 @@ export const createGalleryExternalAssetOperations = ({
               boundAt: createdAt,
               updatedAt: createdAt
             }]
-          }, { beforeWrite: checkpoint });
+          }, { beforeWrite: commitCheckpoint });
           context = contextWithLifecycle(context, Object.freeze({
             ...context.lifecycle,
             bindings
@@ -201,21 +193,17 @@ export const createGalleryExternalAssetOperations = ({
           idempotent: false,
           binding: projected.binding ?? null
         });
-      });
-    }, { invalidateOnError: true });
+    });
   };
 
   const bindExternalAsset = async ({ projectId, externalAssetId, target } = {}) => {
-    const id = assertProjectId(projectId);
     const externalId = typeof externalAssetId === 'string' ? externalAssetId.trim() : '';
     if (!/^external-[a-f0-9]{32}$/u.test(externalId)
       || !target || typeof target.assetKey !== 'string') {
       fail('INVALID_GALLERY_BINDING', '外部资产或绑定目标无效');
     }
-    return serializeWithCacheSafety(id, async (prepared) => {
-      invalidateChangedRoot(id, prepared);
-      let context = await reconcileAndCache(prepared, { allowStored: true });
-      return runWithRootCheckpoint(context, async () => {
+    return projectOperations.change(projectId, async ({ id, reconcile, checkpoint }) => {
+        let context = await reconcile({ allowStored: true });
         const assetKey = makeAssetKey('external', externalId);
         const rawReceipts = await loadAllRawReceipts(context);
         const source = [...rawReceipts.values()].find((receipt) => receipt.assetKey === assetKey);
@@ -250,25 +238,21 @@ export const createGalleryExternalAssetOperations = ({
               updatedAt: nowIso
             }
           ]
-        }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
+        }, { beforeWrite: () => checkpoint(context) });
         context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, bindings }));
         context = await rebuildAndCache(context, rawReceipts, nowIso);
         const projected = findReceipt(context.index, source.imageId);
         return publicMutationResult(context, projected, { binding: projected.binding, idempotent: false });
-      });
-    }, { invalidateOnError: true });
+    });
   };
 
   const unbindExternalAsset = async ({ projectId, externalAssetId } = {}) => {
-    const id = assertProjectId(projectId);
     const externalId = typeof externalAssetId === 'string' ? externalAssetId.trim() : '';
     if (!/^external-[a-f0-9]{32}$/u.test(externalId)) {
       fail('INVALID_GALLERY_BINDING', '外部资产编号无效');
     }
-    return serializeWithCacheSafety(id, async (prepared) => {
-      invalidateChangedRoot(id, prepared);
-      let context = await reconcileAndCache(prepared, { allowStored: true });
-      return runWithRootCheckpoint(context, async () => {
+    return projectOperations.change(projectId, async ({ id, reconcile, checkpoint }) => {
+        let context = await reconcile({ allowStored: true });
         const assetKey = makeAssetKey('external', externalId);
         const existing = context.lifecycle.bindings.bindings.find(
           (binding) => binding.externalAssetKey === assetKey
@@ -294,7 +278,7 @@ export const createGalleryExternalAssetOperations = ({
           bindings: context.lifecycle.bindings.bindings.filter(
             (binding) => binding.externalAssetKey !== assetKey
           )
-        }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
+        }, { beforeWrite: () => checkpoint(context) });
         context = contextWithLifecycle(context, Object.freeze({ ...context.lifecycle, bindings }));
         context = await rebuildAndCache(context, rawReceipts, nowIso);
         return Object.freeze({
@@ -303,8 +287,7 @@ export const createGalleryExternalAssetOperations = ({
           externalAssetId: externalId,
           idempotent: false
         });
-      });
-    }, { invalidateOnError: true });
+    });
   };
 
   return Object.freeze({ importExternalImage, bindExternalAsset, unbindExternalAsset });

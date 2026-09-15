@@ -248,14 +248,14 @@ const groupSummary = (group, index) => ({
 });
 
 export function createGalleryReadOperations({
-  withReconciledIndex,
-  withCachedIndex,
+  projectOperations,
   readStoredReceipt,
   readVerifiedPng,
   generateThumbnail,
   generatePreview,
   assertRootIdentityUnchanged
 }) {
+  const { read: readProject } = projectOperations;
   const listContext = async (context, {
     selectedTypes, search, page, expectedGeneration = null
   }) => buildGalleryList({
@@ -273,10 +273,10 @@ export function createGalleryReadOperations({
     )
   });
 
-  const reconcile = async ({ projectId } = {}) => withReconciledIndex(
+  const reconcile = async ({ projectId } = {}) => readProject(
     projectId,
     (context) => listContext(context, { selectedTypes: null, search: '', page: null }),
-    { allowStored: false }
+    { freshness: 'source' }
   );
 
   const list = async ({
@@ -290,16 +290,16 @@ export function createGalleryReadOperations({
     };
     const operation = (context) => listContext(context, request);
     if (!request.page) {
-      return withReconciledIndex(projectId, operation, { allowStored: true });
+      return readProject(projectId, operation, { freshness: 'reconciled' });
     }
     return refresh
-      ? withReconciledIndex(projectId, operation, { allowStored: false })
-      : withCachedIndex(projectId, operation);
+      ? readProject(projectId, operation, { freshness: 'source' })
+      : readProject(projectId, operation);
   };
 
   const getImage = async ({ projectId, imageId } = {}) => {
     const idValue = assertImageId(imageId);
-    return withCachedIndex(projectId, async ({ id, projectRoot, paths, index }) => {
+    return readProject(projectId, async ({ id, projectRoot, paths, index }) => {
       const indexed = findReceipt(index, idValue);
       const receipt = await readStoredReceipt(projectRoot, paths, idValue, { expected: indexed });
       await readVerifiedPng(projectRoot, receipt.blobPath, { expected: receipt.source });
@@ -318,7 +318,7 @@ export function createGalleryReadOperations({
 
   const readImage = async ({ projectId, imageId } = {}) => {
     const idValue = assertImageId(imageId);
-    return withCachedIndex(projectId, async ({ projectRoot, paths, index }) => {
+    return readProject(projectId, async ({ projectRoot, paths, index }) => {
       const indexed = findReceipt(index, idValue);
       const receipt = await readStoredReceipt(projectRoot, paths, idValue, { expected: indexed });
       const verified = await readVerifiedPng(projectRoot, receipt.blobPath, {
@@ -336,7 +336,7 @@ export function createGalleryReadOperations({
     projectId, assetId, limit = 50, offset = 0, expectedGeneration = null
   } = {}) => {
     const page = normalizeGalleryPage({ limit, offset });
-    return withCachedIndex(projectId, ({ id, index }) => buildGalleryVersionPage({
+    return readProject(projectId, ({ id, index }) => buildGalleryVersionPage({
       projectId: id,
       index,
       assetId,
@@ -351,7 +351,7 @@ export function createGalleryReadOperations({
     const selectedTypes = normalizeGalleryTypes(types);
     const search = normalizeGalleryQuery(query);
     const page = normalizeGalleryPage({ limit, offset });
-    return withCachedIndex(projectId, ({ id, index }) => buildGalleryRevisionHistoryPage({
+    return readProject(projectId, ({ id, index }) => buildGalleryRevisionHistoryPage({
       projectId: id,
       index,
       selectedTypes,
@@ -363,7 +363,7 @@ export function createGalleryReadOperations({
 
   const listImageGroups = async ({ projectId, assetId } = {}) => {
     const requestedAssetId = assertAssetId(assetId);
-    return withCachedIndex(projectId, ({ id, index }) => {
+    return readProject(projectId, ({ id, index }) => {
       const groups = imageGroupsForAsset(index, requestedAssetId);
       return {
         version: 3,
@@ -374,7 +374,7 @@ export function createGalleryReadOperations({
     });
   };
 
-  const getImageGroup = async ({ projectId, groupId } = {}) => withCachedIndex(
+  const getImageGroup = async ({ projectId, groupId } = {}) => readProject(
     projectId,
     ({ id, index }) => {
       const group = imageGroupById(index, groupId);
@@ -398,7 +398,7 @@ export function createGalleryReadOperations({
     }
   );
 
-  const getImageGroupCurrentVersion = async ({ projectId, groupId } = {}) => withCachedIndex(
+  const getImageGroupCurrentVersion = async ({ projectId, groupId } = {}) => readProject(
     projectId,
     ({ id, index }) => {
       const group = imageGroupById(index, groupId);
@@ -428,7 +428,7 @@ export function createGalleryReadOperations({
     if (page.offset > 0 && expectedGeneration === null) {
       fail('INVALID_GALLERY_PAGE', '后续图片组历史分页必须绑定 generation');
     }
-    return withCachedIndex(projectId, ({ id, index }) => buildImageGroupHistoryPage({
+    return readProject(projectId, ({ id, index }) => buildImageGroupHistoryPage({
       projectId: id,
       index,
       groupId,
@@ -439,7 +439,7 @@ export function createGalleryReadOperations({
 
   const readThumbnail = async ({ projectId, imageId } = {}) => {
     const idValue = assertImageId(imageId);
-    const source = await withCachedIndex(projectId, async ({
+    const source = await readProject(projectId, async ({
       id, projectRoot, rootIdentity, paths, index
     }) => {
       const indexed = findReceipt(index, idValue);
@@ -459,7 +459,7 @@ export function createGalleryReadOperations({
 
   const readPreview = async ({ projectId, imageId } = {}) => {
     const idValue = assertImageId(imageId);
-    const source = await withCachedIndex(projectId, async ({
+    const source = await readProject(projectId, async ({
       id, projectRoot, rootIdentity, paths, index
     }) => {
       const indexed = findReceipt(index, idValue);
@@ -479,7 +479,7 @@ export function createGalleryReadOperations({
 
   const getRevisionSources = async ({ projectId, imageIds } = {}) => {
     const idValues = normalizeImageIds(imageIds);
-    return withCachedIndex(projectId, async ({
+    return readProject(projectId, async ({
       projectRoot, rootIdentity, paths, index
     }) => mapWithConcurrency(idValues, 8, async (idValue) => {
       const indexed = findReceipt(index, idValue);

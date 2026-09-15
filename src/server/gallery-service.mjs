@@ -21,6 +21,7 @@ import { loadGalleryLifecycleState, projectGalleryReceipts } from './gallery/lif
 import { identifyCanonicalProjectRoot, readVerifiedPng, rootFromResolution, readSafeJson } from './gallery/path-safety.mjs';
 import { assertProjectId, generationCoverage, imageGroupIdForReceipt, makePrimaryImageGroupId, normalizeClock, sourceCoverageKey } from './gallery/service-contracts.mjs';
 import { createGalleryReadOperations } from './gallery/service-read-operations.mjs';
+import { createGalleryProjectOperations } from './gallery/project-operations.mjs';
 import { createGalleryMutationGuard } from './gallery/mutation-guards.mjs';
 import { createGalleryOutputMutations } from './gallery/output-mutations.mjs';
 import { createGalleryExternalAssetOperations } from './gallery/external-asset-operations.mjs';
@@ -236,51 +237,6 @@ export function createGalleryService({
     return context;
   };
 
-  const cacheContext = (context) => {
-    const cached = Object.freeze(context);
-    indexCache.set(context.id, cached);
-    return cached;
-  };
-
-  const reconcileAndCache = async (prepared, options) => cacheContext(
-    await reconcileInternal(prepared, options)
-  );
-
-  const sameRootIdentity = (cached, prepared) => Boolean(
-    prepared.rootIdentity
-      && cached?.projectRoot === prepared.projectRoot
-      && cached.rootIdentity === prepared.rootIdentity
-  );
-
-  const invalidateChangedRoot = (id, prepared) => {
-    const cached = indexCache.get(id);
-    if (cached && !sameRootIdentity(cached, prepared)) {
-      indexCache.delete(id);
-      preparedLayouts.delete(cached.projectRoot);
-    }
-    return cached && sameRootIdentity(cached, prepared) ? cached : null;
-  };
-
-  const assertRootIdentityUnchanged = async (context) => {
-    if (!context.rootIdentity) return;
-    const current = await prepare(context.id);
-    if (!sameRootIdentity(context, current)) {
-      fail('PROJECT_ROOT_CHANGED', '项目运行目录在图库操作期间发生变化', { status: 409 });
-    }
-  };
-
-  const runWithRootCheckpoint = async (context, operation) => {
-    let result;
-    try {
-      result = await operation(context);
-    } catch (error) {
-      await assertRootIdentityUnchanged(context);
-      throw error;
-    }
-    await assertRootIdentityUnchanged(context);
-    return result;
-  };
-
   const serializeWithCacheSafety = createGalleryMutationSerializer({
     serialize,
     prepare,
@@ -291,6 +247,19 @@ export function createGalleryService({
     },
     invalidateCache: (id) => indexCache.delete(id)
   });
+
+  const projectOperations = createGalleryProjectOperations({
+    assertProjectId,
+    prepare,
+    indexCache,
+    preparedLayouts,
+    reconcileInternal,
+    serializeWithCacheSafety
+  });
+  const {
+    cacheContext,
+    assertRootIdentityUnchanged
+  } = projectOperations;
 
   const rebuildAndCache = async (context, receipts, nowIso, buildOptions = {}) => {
     try {
@@ -348,46 +317,9 @@ export function createGalleryService({
   replaceOutputMirrorFromBlob = outputMutations.replaceOutputMirrorFromBlob;
   removeOutputMirrorIfOwned = outputMutations.removeOutputMirrorIfOwned;
 
-  const prepareCached = async (id, lockedRoot = null) => {
-    const prepared = lockedRoot ?? await prepare(id);
-    const cached = invalidateChangedRoot(id, prepared);
-    if (cached) return cached;
-    return reconcileAndCache(prepared);
-  };
-
-  const withReconciledIndex = async (projectId, operation, { allowStored = true } = {}) => {
-    const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async (prepared) => {
-      invalidateChangedRoot(id, prepared);
-      const context = await reconcileAndCache(prepared, { allowStored });
-      return runWithRootCheckpoint(context, operation);
-    }, { invalidateOnError: true });
-  };
-
-  const withCachedIndex = async (projectId, operation) => {
-    const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async (prepared) => {
-      const context = await prepareCached(id, prepared);
-      return runWithRootCheckpoint(context, operation);
-    });
-  };
-
-  const withProjectionIndex = async (projectId, operation) => {
-    const id = assertProjectId(projectId);
-    return serializeWithCacheSafety(id, async (prepared) => {
-      const context = invalidateChangedRoot(id, prepared);
-      if (!context) {
-        fail('GALLERY_BROWSE_PROJECTION_DEFERRED', '图库权威索引尚待恢复，浏览投影稍后同步', {
-          status: 409
-        });
-      }
-      return runWithRootCheckpoint(context, operation);
-    });
-  };
 
   const galleryReads = createGalleryReadOperations({
-    withReconciledIndex,
-    withCachedIndex,
+    projectOperations,
     readStoredReceipt: readStoredReceiptImpl,
     readVerifiedPng: readVerifiedPngImpl,
     generateThumbnail: generateThumbnailImpl,
@@ -396,24 +328,15 @@ export function createGalleryService({
   });
 
   const { registerReceipt } = createGalleryReceiptRegistration({
-    serializeWithCacheSafety,
-    runWithRootCheckpoint,
-    invalidateChangedRoot,
+    projectOperations,
     readVerifiedPngImpl,
-    assertRootIdentityUnchanged,
-    reconcileAndCache,
     rebuildAndCache,
     clock,
     registrationFault
   });
 
   const { setCurrent } = createGalleryCurrentOperations({
-    serializeWithCacheSafety,
-    prepare,
-    runWithRootCheckpoint,
-    invalidateChangedRoot,
-    reconcileAndCache,
-    assertRootIdentityUnchanged,
+    projectOperations,
     assertImagesNotReferencedByActiveWork,
     rebuildAndCache,
     clock,
@@ -421,12 +344,7 @@ export function createGalleryService({
   });
 
   const lifecycleRuntime = {
-    serializeWithCacheSafety,
-    prepare,
-    runWithRootCheckpoint,
-    invalidateChangedRoot,
-    reconcileAndCache,
-    assertRootIdentityUnchanged,
+    projectOperations,
     readVerifiedPng: readVerifiedPngImpl,
     loadAllRawReceipts,
     clock,
@@ -448,21 +366,18 @@ export function createGalleryService({
       removeOutputMirrorIfOwned,
       captureOwnedPng,
       removeOwnedPng,
-      withCachedIndex,
       readStoredReceipt: readStoredReceiptImpl,
       lifecycleFault
     });
   const styleOperations = createGalleryStyleOperations({
-    withReconciledIndex,
-    withCachedIndex,
+    projectOperations,
     assertRootIdentityUnchanged,
     clock
   });
   let projectionInvalidation = null;
   const browseOperations = createGalleryBrowseOperations({
     resolveProjectRoot,
-    withReconciledIndex,
-    withProjectionIndex,
+    projectOperations,
     assertRootIdentityUnchanged,
     clock,
     onTrace: onBrowseTrace,

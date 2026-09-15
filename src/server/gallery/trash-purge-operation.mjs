@@ -75,21 +75,16 @@ export const assertTrashPurgeOwnershipUnchanged = async ({
 };
 
 export const createTrashPurgeOperation = ({
-  serializeWithCacheSafety,
-  invalidateChangedRoot,
-  reconcileAndCache,
-  runWithRootCheckpoint,
+  projectOperations,
   loadAllRawReceipts,
   clock,
-  assertRootIdentityUnchanged,
   lifecycleFault
 }) => async ({ projectId, deletionId } = {}) => {
   const id = assertProjectId(projectId);
   assertDeletionId(deletionId);
-  return serializeWithCacheSafety(id, async (prepared) => {
-    invalidateChangedRoot(id, prepared);
-    const context = await reconcileAndCache(prepared, { allowStored: true });
-    return runWithRootCheckpoint(context, async () => {
+  return projectOperations.change(id, async ({ reconcile, checkpoint }) => {
+      const context = await reconcile({ allowStored: true });
+      const commitCheckpoint = () => checkpoint(context);
       const entry = context.lifecycle.trash.entries.find((item) => (
         item.deletionId === deletionId
       ));
@@ -166,20 +161,19 @@ export const createTrashPurgeOperation = ({
         sourceTargets,
         nextBindings,
         nextTrash
-      }, { beforeWrite: () => assertRootIdentityUnchanged(context) });
+      }, { beforeWrite: commitCheckpoint });
       await recoverTrashPurge({
         projectRoot: context.projectRoot,
         paths: context.paths,
-        beforeWrite: () => assertRootIdentityUnchanged(context),
+        beforeWrite: commitCheckpoint,
         lifecycleFault
       });
-      await reconcileAndCache(prepared, { allowStored: false });
+      await reconcile({ allowStored: false });
       return Object.freeze({
         version: 1,
         projectId: id,
         deletionId,
         purgedCount: entry.imageIds.length
       });
-    });
-  }, { invalidateOnError: true });
+  });
 };
