@@ -95,7 +95,7 @@ test('the real screenplay port sends only semantic fields and returns the bound 
     workingDirectory: process.cwd()
   });
   const identity = { episodeIndex: 30, category: 'people', sourceFingerprint: 'a'.repeat(64) };
-  const result = await ports.runMergeTurn({
+  const result = await ports.runIdentityTurn({
     ...identity, episode: { text: '本集原文' }, prompt: '提取角色',
     outputSchema: episodeCandidateOutputSchema({ ...identity, version: 12 })
   });

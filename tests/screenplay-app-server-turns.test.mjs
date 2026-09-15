@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createScreenplayCodexTurnPorts } from '../src/server/screenplay-codex-turn-ports.mjs';
 
-test('a matching packet runs through App Server with exact identity and complete input', async () => {
+test('an identity packet runs through App Server with exact identity and complete input', async () => {
   const calls = [];
   const recorded = [];
   const client = {
@@ -18,7 +18,7 @@ test('a matching packet runs through App Server with exact identity and complete
     withAppServerClient: operation => operation(client),
     readRuntimeConfig: async () => ({ model: 'configured-model', reasoningEffort: 'high' }) });
   const original = '完整原文'.repeat(20000);
-  const output = await ports.runMergeTurn({ prompt: 'editable matching instruction', texts: { original },
+  const output = await ports.runIdentityTurn({ prompt: 'editable identity instruction', texts: { original },
     outputSchema: { type: 'object', properties: { operations: { type: 'array', items: { type: 'string' } } }, required: ['operations'], additionalProperties: false }
   }, { projectId: 'project', recordInvocationIdentity: identity => recorded.push(identity) });
   assert.deepEqual(output, { operations: [] });

@@ -25,11 +25,11 @@ for (const mode of ['resolved', 'unresolved', 'invalid', 'source', 'conflict', '
   if (mode === 'source') findings[1] = finding('visual', '/entities/0/visualForms/0/visualDescription', '红衣');
   if (mode === 'conflict') findings[1] = finding('visual', '/entities/0/name', '别的名字');
   if (mode === 'append_resume') findings.push({ ...finding('hall', '/entities/-', {
-    name: '大厅', category: 'scenes', existingEntityId: null, revision: null, aliases: [], evidence: [quote],
+    name: '大厅', existingEntityId: null, revision: null, aliases: [], evidence: [quote],
     visualForms: [{ proposedName: '大厅【内景】', existingVisualId: null, scriptSetting: '', visualDescription: '',
       scriptSettingEvidence: [], evidence: [], occurrenceFacts: [quote],
       visualScope: { basis: 'observation', appliesTo: [quote], temporaryStates: [] } }]
-  }), category: 'scene_props' });
+  }), category: 'scenes' });
   const phases = [], directed = [];
   const fixture = linkedEpisodeSessionFixture(task => ({ entities: task.category === 'people' ? [{
     name: '沈恒', category: 'characters', subjectKind: 'individual', existingEntityId: null, revision: null,
@@ -72,7 +72,7 @@ test('new host review calls require an explicit inline decision and preserve the
   const requests = {};
   let calls = 0;
   const invocation = { phase: 'review', session: { requests }, reviewAttempt: 1, prompt: '查漏并修正', episode: { text: '原文' },
-    retainedResults: [], outputSchema: episodeReviewCorrectionSchema(['people', 'scene_props', 'creatures']),
+    retainedResults: [], outputSchema: episodeReviewCorrectionSchema(['people', 'scenes', 'props', 'creatures']),
     authorizeDispatch: async () => {}, recordInvocationIdentity: async () => {},
     recordRequest: async (key, value) => { requests[key] = structuredClone(value); } };
   const runTurn = async ({ outputSchema }) => {

@@ -30,7 +30,7 @@ test('merge output contract uses the supported Structured Outputs array subset',
   assert.equal(Object.hasOwn(operation.properties.reviewReasons, 'uniqueItems'), false);
 });
 
-test('invalid or unsupported output schema is rejected locally before a merge Agent turn starts', async () => {
+test('invalid or unsupported output schema is rejected locally before an identity Agent turn starts', async () => {
   let startThreadCalls = 0;
   const ports = createScreenplayCodexTurnPorts({
     withAppServerClient: async operation => operation({
@@ -43,7 +43,7 @@ test('invalid or unsupported output schema is rejected locally before a merge Ag
     workingDirectory: process.cwd()
   });
 
-  await assert.rejects(ports.runMergeTurn({
+  await assert.rejects(ports.runIdentityTurn({
     prompt: '归并输出合同预检',
     outputSchema: {
       type: 'object',
@@ -53,7 +53,7 @@ test('invalid or unsupported output schema is rejected locally before a merge Ag
     }
   }), (error) => error?.code === 'CODEX_OUTPUT_SCHEMA_INVALID'
     && error?.outcomeUnknown === false);
-  await assert.rejects(ports.runMergeTurn({
+  await assert.rejects(ports.runIdentityTurn({
     prompt: '归并输出合同关键字预检',
     outputSchema: {
       type: 'array',
@@ -65,7 +65,7 @@ test('invalid or unsupported output schema is rejected locally before a merge Ag
   assert.equal(startThreadCalls, 0);
 });
 
-test('a confirmed remote JSON-schema rejection retains its error code for the merge retry policy', async () => {
+test('a confirmed remote JSON-schema rejection retains its error code for the identity retry policy', async () => {
   const turn = { id: 'merge-schema-turn', status: 'failed', items: [], error: { message: JSON.stringify({
     error: { code: 'invalid_json_schema', message: "Invalid schema: 'uniqueItems' is not permitted" }, status: 400
   }) } };
@@ -74,6 +74,6 @@ test('a confirmed remote JSON-schema rejection retains its error code for the me
     startTurn: async () => ({ turn }), subscribeNotifications: () => () => {},
     readThread: async id => ({ thread: { id, turns: [turn] } })
   }) });
-  await assert.rejects(ports.runMergeTurn({ prompt: '归并远端 Schema 拒绝', outputSchema: { type: 'object' } }),
+  await assert.rejects(ports.runIdentityTurn({ prompt: '身份分析远端 Schema 拒绝', outputSchema: { type: 'object' } }),
     e => e.code === 'invalid_json_schema' && e.outcomeUnknown === false && e.threadId === 'merge-schema-thread' && e.turnId === 'merge-schema-turn');
 });
