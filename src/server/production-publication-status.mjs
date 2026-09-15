@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { readStableFileSnapshot } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { currentScreenplayStoragePaths, projectOwnerPath } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { productionDigest, productionRoot, readProductionContent } from './production-workbench-storage.mjs';
-import { readProductionWorkbench } from './production-workbench-service.mjs';
+import { readProductionWorkbenchStatus } from './production-workbench-status.mjs';
 
 // This is a read-only presentation of the current publication. Agent lifecycle
 // and recovery receipts are never modified to make delivery appear complete.
@@ -14,8 +14,9 @@ export async function readProductionPublicationStatus(project, { workspaceRoot }
     result: null, error: saved.lock.error ?? null };
   if (['failed', 'publishing'].includes(base.state)) return base;
   try {
-    const workbench = await readProductionWorkbench(project, { workspaceRoot });
-    const lock = workbench.production.lock;
+    const workbench = await readProductionWorkbenchStatus(project);
+    const lock = workbench?.production?.lock;
+    if (!lock) throw new Error('当前制作队列状态缺失，请在工作台核对');
     if (lock.state !== 'published') return { ...base, state: lock.state, error: lock.error };
     const receipt = JSON.parse(await readFile(join(productionRoot(project.projectRoot), 'publications',
       productionDigest(lock.operationId), 'receipt.json'), 'utf8'));

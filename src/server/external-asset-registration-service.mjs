@@ -19,6 +19,7 @@ import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage
 import { assertGalleryEmptyForExternalAssetImport } from './external-asset-gallery-admission.mjs';
 import { readIdentityJson, createAssetIdentityOperations } from './asset-identity-storage.mjs';
 import { assertProductionPublicationReady } from '../../engine/scripts/lib/production-publication-guard.mjs';
+import { invalidateProductionWorkbenchStatus } from './production-workbench-status.mjs';
 import { withIdentityReviewOwner } from './screenplay-pipeline/merge-lock-execution.mjs';
 import { buildImportedIdentity, validateIdentityLedger } from './asset-identity-ledger.mjs';
 
@@ -309,6 +310,7 @@ export const createExternalAssetRegistrationService = ({
       const storedRegistration = storedRegistrationFor(registration);
       const identity = buildImportedIdentity({ projectId: id, registration, formal: formalAssets, previous: previousIdentity.value });
       validateIdentityLedger(identity, { projectId: id, formal: formalAssets, registration: storedRegistration });
+      await invalidateProductionWorkbenchStatus(projectRoot);
       await withIdentityReviewOwner(projectRoot, `external-import:${registration.sha256}`, async () => {
         await assertProductionPublicationReady(projectRoot);
         try {

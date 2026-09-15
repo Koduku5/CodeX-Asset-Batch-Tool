@@ -29,7 +29,8 @@ function ReviewFinding({ finding, disabled, submit }: { finding: JsonRecord, dis
 
 function ProtagonistSelection({ controller }: { controller: ScreenplayPipelineController }) {
   const selection = record(record(controller.status?.directoryImportance)?.selection)
-  const currentAssets = controller.productionWorkbench?.assets
+  const currentAssets = controller.productionWorkbench && "assets" in controller.productionWorkbench
+    ? controller.productionWorkbench.assets : undefined
   const entities = currentAssets?.length ? [...new Map(currentAssets.filter(asset => ["characters", "extras"].includes(asset.category))
     .map(asset => [asset.entityId, { entityId: asset.entityId, name: asset.entityName }])).values()]
     : records(record(controller.status?.assetDirectory)?.entities).filter(entity => !entity.redirectTo && ["characters", "extras"].includes(String(entity.category)))

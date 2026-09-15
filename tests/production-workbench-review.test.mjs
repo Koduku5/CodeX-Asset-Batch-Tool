@@ -8,6 +8,7 @@ import { readProductionWorkbench } from '../src/server/production-workbench-serv
 import { applyIdentityReviewCommand } from '../src/server/screenplay-pipeline/identity-review-service.mjs';
 import { readScreenplayPipelineState } from '../src/server/screenplay-pipeline/state-store.mjs';
 import { reviewedFormalReference } from '../src/server/gallery/modern-formal-identity.mjs';
+import { readProductionWorkbenchChangeSetReceipt } from '../src/server/production-workbench-change-set.mjs';
 
 test('review persists actual comparison targets and edits entity/form relationships with atomic undo and immutable sources', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-workbench-review-'));
@@ -18,7 +19,7 @@ test('review persists actual comparison targets and edits entity/form relationsh
   const before = await read();
   assert.equal(before.review.canInitialize, true);
   assert.equal(before.review.canEdit, false);
-  assert.equal(before.assets.length, 4);
+  assert.equal(before.assets.length, 7);
   const initialCase = before.review.cases.find((item) => item.sides.some((side) => side.assetName.includes('黑帽')));
   assert.equal(initialCase.sides.length, 1);
 
@@ -56,7 +57,7 @@ test('review persists actual comparison targets and edits entity/form relationsh
     independent.assets.find((asset) => asset.key === black.key).entityId);
   assert.equal(independent.review.cases.length, 0);
   const assigned = await apply({ type: 'assign_entity', draftAssetId: hat.draftAssetId, targetDraftAssetId: white.draftAssetId });
-  assert.equal(assigned.assets.length, 4, 'same entity never merges visual forms');
+  assert.equal(assigned.assets.length, 7, 'same entity never merges visual forms');
   assert.equal(assigned.assets.find((asset) => asset.key === hat.key).entityId, assigned.assets.find((asset) => asset.key === white.key).entityId);
   const detachedAnchor = await apply({ type: 'detach_entity', draftAssetId: black.draftAssetId });
   assert.notEqual(detachedAnchor.assets.find((asset) => asset.key === black.key).entityId, detachedAnchor.assets.find((asset) => asset.key === white.key).entityId);
@@ -64,8 +65,25 @@ test('review persists actual comparison targets and edits entity/form relationsh
   const restoredAnchor = await undo();
   assert.deepEqual(restoredAnchor.assets, assigned.assets, 'undo restores collateral representative changes');
 
-  const merged = await apply({ type: 'merge_duplicate', draftAssetIds: [hat.draftAssetId, black.draftAssetId], keepDraftAssetId: black.draftAssetId });
-  assert.equal(merged.assets.length, 3);
+  const mergeSourceRevision = revision;
+  const mergeOperationId = `relationship-${++operation}`;
+  const mergeCommand = { type: 'merge_duplicate', draftAssetIds: [hat.draftAssetId, black.draftAssetId], keepDraftAssetId: black.draftAssetId };
+  const mergeResult = await supervisor.applyReviewCommand({ projectId: project.projectId,
+    sourceRevision: mergeSourceRevision, operationId: mergeOperationId, command: mergeCommand });
+  revision = mergeResult.draft.reference;
+  assert.equal(mergeResult.workbenchChangeSet.operationId, mergeOperationId);
+  assert.deepEqual(mergeResult.workbenchChangeSet.index.removedKeys, [hat.key]);
+  assert.ok(mergeResult.workbenchChangeSet.index.upserts.some(item => item.key === black.key));
+  assert.ok(mergeResult.workbenchChangeSet.review.entityTargets.length,
+    'the authoritative change set carries current entity targets without a legacy workbench payload');
+  assert.equal(mergeResult.workbenchChangeSet.keyMappings.find(item => item.fromKey === hat.key).toKey, black.key);
+  assert.deepEqual(await readProductionWorkbenchChangeSetReceipt(project, mergeOperationId), mergeResult.workbenchChangeSet);
+  const replay = await supervisor.applyReviewCommand({ projectId: project.projectId,
+    sourceRevision: mergeSourceRevision, operationId: mergeOperationId, command: mergeCommand });
+  assert.deepEqual(replay.workbenchChangeSet, mergeResult.workbenchChangeSet,
+    'an unknown response can reconcile by replaying the original immutable operation');
+  const merged = await read();
+  assert.equal(merged.assets.length, 6);
   const combined = merged.assets.find((asset) => asset.key === black.key);
   assert.equal(combined.assetName, black.assetName);
   assert.equal(combined.scriptSetting, black.scriptSetting, 'user-selected definition is retained, not redesigned');
@@ -76,7 +94,7 @@ test('review persists actual comparison targets and edits entity/form relationsh
     { assetName: black.assetName, category: black.category, candidateIds: black.candidateIds },
     { assetName: hat.assetName, category: hat.category, candidateIds: hat.candidateIds }
   ] });
-  assert.equal(split.assets.length, 4);
+  assert.equal(split.assets.length, 7);
   const splitRows = split.assets.filter((asset) => [black.assetName, hat.assetName].includes(asset.assetName));
   assert.equal(splitRows[0].entityId, splitRows[1].entityId);
   assert.equal(splitRows.reduce((count, asset) => count + asset.occurrences.length, 0), 3);

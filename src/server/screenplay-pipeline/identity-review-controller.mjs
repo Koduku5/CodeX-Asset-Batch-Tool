@@ -13,6 +13,7 @@ import {
   withScreenplayCallCommit,
   withScreenplayCallSettlement
 } from './run-control.mjs';
+import { invalidateProductionWorkbenchStatus } from '../production-workbench-status.mjs';
 
 export const createScreenplayIdentityReviewController = ({
   withFrozenProjectSource,
@@ -22,7 +23,8 @@ export const createScreenplayIdentityReviewController = ({
   afterSeal = async () => {},
   beforeSeal = async () => {},
   withSeal = (_project, operation) => operation(),
-  refreshSeries = async () => {}
+  refreshSeries = async () => {},
+  projectWorkbenchChangeSet = async () => null
 }) => {
   const runReviewMutation = async ({ projectId, operationId = null }, operation) => {
     if (typeof operation !== 'function') throw new TypeError('review operation must be a function');
@@ -45,6 +47,7 @@ export const createScreenplayIdentityReviewController = ({
             blocks,
             admission,
             async () => {
+              await invalidateProductionWorkbenchStatus(project.projectRoot);
               const result = await operation({ project, document });
               return result?.draft ? { ...result, seriesChoices: await readSeriesChoices(project) } : result;
             }
@@ -76,7 +79,7 @@ export const createScreenplayIdentityReviewController = ({
       return startIdentityReview({ projectRoot: project.projectRoot, document });
     }
     if (command?.type === 'set_identity') await validateSeriesIdentity(project, command.identity);
-    return applyIdentityReviewCommand({
+    const result = await applyIdentityReviewCommand({
       projectRoot: project.projectRoot,
       document,
       sourceRevision,
@@ -84,19 +87,25 @@ export const createScreenplayIdentityReviewController = ({
       command,
       maybeFault: reviewMaybeFault ?? undefined
     });
+    let workbenchChangeSet = null;
+    try { workbenchChangeSet = await projectWorkbenchChangeSet(project, result); } catch { /* review commit remains authoritative */ }
+    return { ...result, workbenchChangeSet };
   });
 
   const undoReview = async ({
     projectId, sourceRevision, operationId
-  } = {}) => runReviewMutation({ projectId, operationId }, ({ project, document }) => (
-    undoIdentityReview({
+  } = {}) => runReviewMutation({ projectId, operationId }, async ({ project, document }) => {
+    const result = await undoIdentityReview({
       projectRoot: project.projectRoot,
       document,
       sourceRevision,
       operationId,
       maybeFault: reviewMaybeFault ?? undefined
-    })
-  ));
+    });
+    let workbenchChangeSet = null;
+    try { workbenchChangeSet = await projectWorkbenchChangeSet(project, result); } catch { /* review commit remains authoritative */ }
+    return { ...result, workbenchChangeSet };
+  });
 
   const sealReview = async (request = {}) => {
     const allowed = ['operationId', 'projectId', 'sourceRevision'];

@@ -7,11 +7,12 @@ import { categories, type ProductionWorkbenchAsset, type ProductionReview, type 
 
 type Action = "assign" | "detach" | "independent" | "merge" | "split" | "delete" | "rename" | "category" | "reuse" | "reference"
 export type ReviewEditorAction = "detach" | "merge" | "split" | "reference" | "independent" | "delete" | "reuse"
+export type QueuePairAsset = Pick<ProductionWorkbenchAsset, "key" | "draftAssetId" | "assetName" | "entityName" | "category" | "isReuse" | "identity" | "productionNotes">
 const actionNames: Record<Action, string> = { assign: "归入已有实体", detach: "从当前实体剥离", independent: "保持独立", merge: "合并重复造型", split: "拆分误合并", delete: "不纳入本季", rename: "修改资产名称", category: "修改类别", reuse: "重新选择复用造型", reference: "选择新造型的参考" }
 const selectClass = "min-h-10 w-full min-w-0 rounded-lg border bg-background px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring"
 
 export function QueuePairRelationDialog({ assets, busy, mutationError, mutate, onClose, onEditAsset }: {
-  assets: [ProductionWorkbenchAsset, ProductionWorkbenchAsset]; busy: boolean; mutationError: string; mutate: ReviewMutation; onClose: () => void; onEditAsset?: (asset: ProductionWorkbenchAsset) => void
+  assets: [QueuePairAsset, QueuePairAsset]; busy: boolean; mutationError: string; mutate: ReviewMutation; onClose: () => void; onEditAsset?: (asset: QueuePairAsset) => void
 }) {
   const [action, setAction] = React.useState<"assign" | "merge">("assign")
   const [targetKey, setTargetKey] = React.useState(assets[1].key)

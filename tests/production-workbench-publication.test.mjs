@@ -15,6 +15,7 @@ import { createExternalAssetRegistrationService } from '../src/server/external-a
 import { loadArtifactTool } from '../engine/scripts/lib/load_artifact_tool.mjs';
 import { assertProductionPublicationReady } from '../engine/scripts/lib/production-publication-guard.mjs';
 import { currentScreenplayStoragePaths, projectOwnerPath } from '../engine/scripts/lib/project-storage-layout.mjs';
+import { readProductionWorkbenchStatus } from '../src/server/production-workbench-status.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 async function fixture(t) {
@@ -43,6 +44,7 @@ test('final lock publishes actual reviewed Excel, formal IDs and evidence once; 
   const operations = f.makeOperations();
   data = await operations.lock(request);
   assert.equal(data.production.lock.state, 'published');
+  assert.equal((await readProductionWorkbenchStatus(f.project)).production.lock.state, 'published');
   assert.equal(data.production.lock.canLock, false);
   const formal = await readCurrentFormalAssets(f.project.projectRoot);
   const seal = await new IdentitySealStore(f.project.projectRoot).readCurrent();
@@ -50,8 +52,13 @@ test('final lock publishes actual reviewed Excel, formal IDs and evidence once; 
   assert.equal(data.production.lock.result.formalAssetsSha256, formal.sha256);
   const { FileBlob, SpreadsheetFile } = await loadArtifactTool();
   const workbook = await SpreadsheetFile.importXlsx(await FileBlob.load(data.production.lock.result.workbookPath));
-  const rows = workbook.worksheets.getItem('角色').getUsedRange(true).values.slice(1);
-  assert.deepEqual(rows.map((r) => r.slice(0, 3)), formal.document.assets.map((a) => [a.assetId, a.assetName, a.productionNotes]));
+  const rows = ['角色', '生物', '群演', '场景', '道具'].flatMap((sheetName) =>
+    workbook.worksheets.getItem(sheetName).getUsedRange(true).values.slice(1));
+  const rowsById = new Map(rows.map((row) => [row[0], row]));
+  assert.deepEqual(formal.document.assets.map((asset) => {
+    const row = rowsById.get(asset.assetId);
+    return [row[0], row[1], row[3]];
+  }), formal.document.assets.map((a) => [a.assetId, a.assetName, a.productionNotes]));
   assert.equal(workbook.worksheets.getItem('剧本解析').getRange('B3').values[0][0], '人工最终世界观：银线验证身份，全文保留。');
   const occurrence = JSON.parse(await readFile(f.storage.occurrenceFacts, 'utf8'));
   assert.ok(JSON.stringify(occurrence).includes(formal.document.assets[0].assetId));
@@ -68,6 +75,7 @@ test('final lock publishes actual reviewed Excel, formal IDs and evidence once; 
   data = await operations.saveAsset({ projectId, operationId: 'edit-next', expectedRevision: data.production.revision,
     assetKey: target.key, text: '下一批使用的新说明；旧图片及已准备输入不动。' });
   assert.equal(data.production.lock.state, 'idle');
+  assert.equal((await readProductionWorkbenchStatus(f.project)).production.lock.state, 'idle');
   assert.equal((await readCurrentFormalAssets(f.project.projectRoot)).sha256, formal.sha256);
   await assert.rejects(operations.lock(request), { code: 'PRODUCTION_PUBLICATION_SUPERSEDED' });
   data = await operations.lock({ projectId, operationId: 'lock-next', expectedRevision: data.production.revision });
@@ -88,6 +96,7 @@ test('failed render and response loss preserve a recoverable operation; new cons
     'failed local publication never exposes incomplete new visuals to another season');
   data = await f.read();
   assert.equal(data.production.lock.state, 'failed');
+  assert.equal((await readProductionWorkbenchStatus(f.project)).production.lock.state, 'failed');
   assert.equal(data.production.lock.canLock, true);
   assert.equal(data.production.world.canEdit, false);
   assert.equal(data.production.lock.retryExpectedRevision, request.expectedRevision);
@@ -123,6 +132,10 @@ test('external workbook authority retains imported IDs and manual prose through 
   let data = await f.read();
   assert.equal(data.sourceKind, 'external');
   assert.equal(data.production.lock.state, 'idle');
+  const externalStatus = await readProductionWorkbenchStatus(f.project);
+  assert.equal(externalStatus.sourceKind, 'external');
+  assert.equal(externalStatus.review.available, false);
+  assert.equal(externalStatus.assetCount, 1);
   assert.deepEqual(data.assets[0].scriptEvidence, []);
   await assert.rejects(assertProductionPublicationReady(f.project.projectRoot, { requireExternalReview: true }), { code: 'PRODUCTION_REVIEW_REQUIRED' });
   const operations = f.makeOperations();

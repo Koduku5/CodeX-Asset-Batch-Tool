@@ -53,10 +53,10 @@ test('explicit generation leaves review editable, skips reuse, persists manual c
   data = generated.data;
   assert.equal(data.production.phase, 'editing');
   assert.equal(data.production.error, null);
-  assert.equal(data.production.progress.completed, 4);
+  assert.equal(data.production.progress.completed, 7);
   assert.equal(data.review.canEdit, true);
   assert.equal(f.calls.world, 1);
-  assert.equal(f.noteCalls.length, 2);
+  assert.equal(f.noteCalls.length, 5);
   for (const call of f.noteCalls) {
     const asset = data.assets.find((item) => item.key === call.assetId);
     assert.equal(call.scriptSetting, asset.visualDescription,
@@ -82,7 +82,7 @@ test('explicit generation leaves review editable, skips reuse, persists manual c
   data = await f.operations.saveWorld({ projectId, operationId: 'manual-world', expectedRevision: data.production.revision,
     genre: '悬疑', text: '人工补充世界观，现有说明不自动联动。' });
   assert.equal(f.calls.world, 1);
-  assert.equal(f.noteCalls.length, 2);
+  assert.equal(f.noteCalls.length, 5);
   assert.deepEqual(await dispatchStore.readCurrent(), originalDispatch, 'manual changes do not rewrite frozen agent results');
   assert.equal((await f.read()).worldOverview.text, '人工补充世界观，现有说明不自动联动。');
   assert.equal((await f.makeOperations().saveWorld({ projectId, operationId: 'manual-world', expectedRevision: staleRevision,
@@ -91,10 +91,10 @@ test('explicit generation leaves review editable, skips reuse, persists manual c
   await f.supervisor.applyReviewCommand({ projectId, operationId: 'keep-existing-design', sourceRevision: data.review.sourceRevision,
     command: { type: 'merge_duplicate', draftAssetIds: [black.key, white.key], keepDraftAssetId: black.key } });
   data = await f.read();
-  assert.equal(data.assets.length, 2);
+  assert.equal(data.assets.length, 5);
   assert.equal(data.assets.find((asset) => asset.key === black.key).productionNotes, '人工核对：校服袖口保留完整银线。');
   assert.equal(data.production.assetsByKey[black.key].state, 'ready');
-  assert.equal(f.noteCalls.length, 2, 'choosing an existing duplicate never calls a redesign agent');
+  assert.equal(f.noteCalls.length, 5, 'choosing an existing duplicate never calls a redesign agent');
   await f.supervisor.undoReview({ projectId, operationId: 'undo-merge', sourceRevision: data.review.sourceRevision });
   data = await f.read();
   assert.match(data.assets.find((asset) => asset.key === white.key).productionNotes, /白色礼服/);
@@ -107,7 +107,7 @@ test('explicit generation leaves review editable, skips reuse, persists manual c
   const filled = await f.generate('fill-new-styles');
   assert.equal(filled.data.production.progress.completed, filled.data.production.progress.total);
   assert.equal(f.calls.world, 1, 'saved world is reused for newly added styles');
-  assert.equal(f.noteCalls.length, 4);
+  assert.equal(f.noteCalls.length, 7);
   assert.equal(await readCurrentFormalAssets(f.project.projectRoot), null);
 });
 
@@ -119,7 +119,8 @@ test('unresolved identities block generation; partial failure reopens and retrie
   let data = await f.read();
   await assert.rejects(f.operations.generate({ projectId, operationId: 'too-early', expectedRevision: data.production.revision }),
     { code: 'PRODUCTION_GENERATION_BLOCKED' });
-  const pending = data.assets.find((asset) => asset.identity?.decision === 'pending');
+  const pending = data.assets.find((asset) => data.review.cases.some(reviewCase =>
+    reviewCase.sides.some(side => side.draftAssetId === asset.key)));
   await f.supervisor.applyReviewCommand({ projectId, operationId: 'independent', sourceRevision: data.review.sourceRevision,
     command: { type: 'keep_independent', draftAssetIds: [pending.key] } });
   data = (await f.generate('partial-generation')).data;
@@ -218,7 +219,7 @@ test('a saved manual world never bypasses an unsettled original world turn', asy
   data = (await f.generate('reconcile-completed')).data;
   assert.equal(reconciliations, 2);
   assert.equal(worldCalls, 1);
-  assert.equal(f.noteCalls.length, 2);
+  assert.equal(f.noteCalls.length, 5);
   assert.ok(f.noteCalls.every((call) => call.content === '人工世界观正文仍然优先。'));
   assert.equal(data.worldOverview.text, '人工世界观正文仍然优先。');
   assert.equal(data.production.error, null);

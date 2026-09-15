@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { readProductionWorkbenchSource } from './production-workbench-service.mjs';
+import { readProductionWorkbenchSource, writeProductionWorkbenchReadModelDelta,
+  writeProductionWorkbenchReadModels } from './production-workbench-service.mjs';
+import { readProductionWorkbenchPageCache } from './production-workbench-page-cache.mjs';
 import { activeProductionRuns, readProductionContentView, productionJobIsRunning } from './production-workbench-content.mjs';
 import { assertProductionOperation, initialProductionContent, noteBinding, productionAuthority,
   productionBasisRoot, productionDigest, productionError, readProductionBasis, readProductionContent,
@@ -9,6 +11,8 @@ import { ProductionNoteDraftStore } from './screenplay-pipeline/production-note-
 import { WorldOverviewStore } from './screenplay-pipeline/world-overview-store.mjs';
 import { withSeriesSeal } from './screenplay-pipeline/series-run.mjs';
 import { activeProductionPublications, productionContentFingerprint, publishReviewedProduction, synchronizeReviewedPublication } from './production-workbench-publication.mjs';
+import { projectProductionWorkbenchWorkspace } from './production-workbench-workspace.mjs';
+import { projectProductionWorkbenchIndex } from './production-workbench-index.mjs';
 
 const active = new Map();
 const unknownOutcome = (error) => error?.outcomeUnknown === true
@@ -22,15 +26,49 @@ const requiredText = (value, label) => {
 };
 
 export function createProductionWorkbenchOperations({ workspace, supervisor, delivery, publicationOptions = {} }) {
-  const inspect = async (project) => readProductionContentView(project,
+  const inspectSource = async (project, source, { writeReadModels = false } = {}) => {
+    const view = await readProductionContentView(project, source);
+    if (writeReadModels) await writeProductionWorkbenchReadModels(project, view.data, view.state);
+    return { ...view, source };
+  };
+  const inspect = async (project) => inspectSource(project,
     await readProductionWorkbenchSource(project, { workspaceRoot: workspace.workspaceRoot }));
-  const mutate = async (projectId, request, action, onCommitted = null) => {
+  const productionDelta = (view, kind, assetKey = null) => {
+    const production = view.data.production;
+    const summary = { phase: production.phase, revision: production.revision,
+      canGenerate: production.canGenerate, canRetry: production.canRetry,
+      blockedReason: production.blockedReason, progress: structuredClone(production.progress),
+      error: production.error, lock: structuredClone(production.lock) };
+    if (kind === 'world') return { schemaVersion: 1, projectId: view.data.projectId, kind,
+      production: { ...summary, world: structuredClone(production.world) } };
+    const asset = view.data.assets.find(item => item.key === assetKey);
+    return { schemaVersion: 1, projectId: view.data.projectId, kind,
+      production: summary, workspace: asset ? projectProductionWorkbenchWorkspace(view.data, asset) : null };
+  };
+  const lockDelta = (view, snapshot, operationId) => {
+    const index = projectProductionWorkbenchIndex(view.data, view.state);
+    const keyMappings = snapshot.assets.map(asset => {
+      const candidateIds = new Set(asset.candidateIds ?? []);
+      const targets = view.data.assets.filter(next => next.assetId && (next.assetId === asset.assetId
+        || candidateIds.size && next.candidateIds?.some(candidateId => candidateIds.has(candidateId))));
+      const toKeys = [...new Set(targets.map(target => target.key))].sort();
+      return { fromKey: asset.key, toKey: toKeys.length === 1 ? toKeys[0] : null,
+        ambiguous: toKeys.length > 1, toKeys };
+    });
+    return { schemaVersion: 1, projectId: view.data.projectId, kind: 'lock', operationId,
+      index, world: { schemaVersion: 1, projectId: view.data.projectId,
+        revision: view.data.production.revision, world: view.data.production.world,
+        worldOverview: view.data.worldOverview }, lock: view.data.production.lock, keyMappings,
+      invalidatedKeys: [...new Set([...snapshot.assets.map(asset => asset.key), ...view.data.assets.map(asset => asset.key)])] };
+  };
+  const mutate = async (projectId, request, action, onCommitted = null, responseKind = null, assetKey = null) => {
     const project = await workspace.getProject(projectId);
     return withIdentityReviewOwner(project.projectRoot, request.operationId, async () => {
       const view = await inspect(project);
+      const baseManifest = responseKind ? await readProductionWorkbenchPageCache(project) : null;
       const state = view.state ?? initialProductionContent(view.data);
       const operation = assertProductionOperation(state, request.operationId, request);
-      if (operation.repeated) return view.data;
+      if (operation.repeated) return responseKind ? productionDelta(view, responseKind, assetKey) : view.data;
       if (request.expectedRevision !== view.data.production.revision) {
         throw productionError('PRODUCTION_CONTENT_CONFLICT', '内容或资产关系已经变化，请核对最新内容后重新保存');
       }
@@ -42,11 +80,15 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
       next.operations[operation.key] = operation.fingerprint;
       await writeProductionContent(project.projectRoot, next);
       onCommitted?.();
-      return (await inspect(project)).data;
+      const updated = responseKind ? await inspectSource(project, view.source) : await inspect(project);
+      if (responseKind) await writeProductionWorkbenchReadModelDelta(project, updated.data, updated.state,
+        { baseManifest, changedWorkspaceKeys: assetKey ? [assetKey] : [] });
+      else await writeProductionWorkbenchReadModels(project, updated.data, updated.state);
+      return responseKind ? productionDelta(updated, responseKind, assetKey) : updated.data;
     });
   };
 
-  const lock = async ({ projectId, ...request }) => {
+  const lock = async ({ projectId, responseMode = 'full', ...request }) => {
     const project = await workspace.getProject(projectId);
     assertProductionOperation(null, request.operationId, request);
     return withIdentityReviewOwner(project.projectRoot, request.operationId, async () => {
@@ -63,10 +105,12 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         if (view.data.production.lock.state !== 'published') {
           throw productionError('PRODUCTION_PUBLICATION_SUPERSEDED', '内容已继续修改，请核对后重新锁定');
         }
-        return view.data;
+        await writeProductionWorkbenchReadModels(project, view.data, view.state);
+        return responseMode === 'delta' ? lockDelta(view, previous.snapshot, request.operationId) : view.data;
       }
       if (!retry) {
-        const view = await inspect(project);
+        const view = await inspectSource(project,
+          await readProductionWorkbenchSource(project, { workspaceRoot: workspace.workspaceRoot }), { writeReadModels: true });
         if (request.expectedRevision !== view.data.production.revision) {
           throw productionError('PRODUCTION_CONTENT_CONFLICT', '内容或资产关系已改变，请核对最新内容后锁定');
         }
@@ -91,7 +135,9 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
           ...state.lock.snapshot, formalRevision: result.formalAssetsSha256 });
         state.lock = { ...state.lock, state: 'published', ownerPid: null, result };
         await writeProductionContent(project.projectRoot, state);
-        return (await inspect(project)).data;
+        const view = await inspect(project);
+        await writeProductionWorkbenchReadModels(project, view.data, view.state);
+        return responseMode === 'delta' ? lockDelta(view, state.lock.snapshot, request.operationId) : view.data;
       } catch (error) {
         if (['EPERM', 'EBUSY', 'EACCES'].includes(error.code) && [error.path, error.dest]
           .some(target => typeof target === 'string' && target.endsWith('剧本资产制表.xlsx'))) {
@@ -100,24 +146,28 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         }
         state.lock = { ...state.lock, state: 'failed', ownerPid: null, error: error.message };
         await writeProductionContent(project.projectRoot, state);
+        try {
+          const view = await inspect(project);
+          await writeProductionWorkbenchReadModels(project, view.data, view.state);
+        } catch { /* the publication error remains the authoritative failure */ }
         throw error;
       } finally { activeProductionPublications.delete(request.operationId); }
     });
   };
 
-  const saveWorld = ({ projectId, ...request }) => mutate(projectId, request, async ({ view, state }) => {
+  const saveWorld = ({ projectId, responseMode = 'full', ...request }) => mutate(projectId, request, async ({ view, state }) => {
     if (!view.data.production.world.canEdit) throw productionError('PRODUCTION_WORLD_READONLY', '当前世界观不可编辑');
     state.world = { text: requiredText(request.text, '世界观'), genre: requiredText(request.genre, '题材') };
     return state;
-  });
-  const saveAsset = ({ projectId, ...request }) => mutate(projectId, request, async ({ view, state }) => {
+  }, null, responseMode === 'delta' ? 'world' : null);
+  const saveAsset = ({ projectId, responseMode = 'full', ...request }) => mutate(projectId, request, async ({ view, state }) => {
     const asset = view.data.assets.find((item) => item.key === request.assetKey);
     if (!asset || !view.data.production.assetsByKey[asset.key]?.canEdit) {
       throw productionError('PRODUCTION_ASSET_READONLY', '复用来源说明只读，或当前条目已不在清单中');
     }
     state.notes[asset.key] = { ...noteBinding(asset), text: requiredText(request.text, '制作说明'), manual: true };
     return state;
-  });
+  }, null, responseMode === 'delta' ? 'asset' : null, request.assetKey);
 
   const run = async (project, job) => {
     const root = project.projectRoot;
@@ -163,6 +213,8 @@ export function createProductionWorkbenchOperations({ workspace, supervisor, del
         failures: Object.fromEntries((error?.failures ?? []).map((item) => [item.assetId, item.message])) };
       await writeProductionContent(root, current);
     });
+    await inspectSource(project,
+      await readProductionWorkbenchSource(project, { workspaceRoot: workspace.workspaceRoot }), { writeReadModels: true });
   };
 
   const generate = async ({ projectId, ...request }) => {

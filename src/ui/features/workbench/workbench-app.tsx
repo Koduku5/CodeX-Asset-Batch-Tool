@@ -338,7 +338,7 @@ export default function App() {
                   summaryProgress,
                   visualSpecsTask,
                   screenplayTaskControl: screenplayRuntime.controlsActive ? screenplayRuntime.taskControl ?? undefined : undefined,
-                  idleEntry: productionStatus.data?.assets.length && screenplayRuntime.progress?.source !== "screenplay-analysis" ? {
+                  idleEntry: productionStatus.data?.assetCount && screenplayRuntime.progress?.source !== "screenplay-analysis" ? {
                     label: productionStatus.data.production?.lock?.state === "published" ? "配置出图" : "出图队列检查编辑",
                     activate: () => {
                       if (productionStatus.data?.production?.lock?.state === "published") setGenerationDockOpen(true)

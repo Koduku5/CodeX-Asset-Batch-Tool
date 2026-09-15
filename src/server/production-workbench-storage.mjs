@@ -13,6 +13,7 @@ export const productionAuthority = (data) => data.sourceKind === 'external'
   ? `external:${data.formalRevision}:${data.externalRegistration?.registeredAt ?? ''}:${data.externalRegistration?.sha256 ?? ''}`
   : `screenplay:${data.sourceFingerprint ?? data.formalRevision ?? 'empty'}`;
 const statePath = (root) => join(productionRoot(root), 'current.json');
+const runtimeStatusPath = (root) => join(productionRoot(root), 'runtime-status.json');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 export const productionBasisRoot = (root, basisId) => {
@@ -39,6 +40,32 @@ export async function writeProductionContent(root, state) {
   await ensureSafeDirectory(root, productionRoot(root));
   await assertSafePath(root, statePath(root), { type: 'file', mayBeMissing: true });
   await writeJsonFileAtomic(statePath(root), { ...payload, hash: productionDigest(payload) });
+  // This compact runtime projection is disposable acceleration for status
+  // polling. A failed cache write must never turn a committed production
+  // mutation into an unknown business outcome.
+  const runtime = { version: 1, contentRevision: payload.revision, authority: payload.authority,
+    job: payload.job ? { status: payload.job.status, ownerPid: payload.job.ownerPid ?? null,
+      runId: payload.job.runId ?? null, basisId: payload.job.basisId, error: payload.job.error ?? null,
+      outcomeUnknown: payload.job.outcomeUnknown === true,
+      failureCount: Object.keys(payload.job.failures ?? {}).length } : null,
+    lock: payload.lock ? { state: payload.lock.state, ownerPid: payload.lock.ownerPid ?? null,
+      operationId: payload.lock.operationId ?? null, error: payload.lock.error ?? null,
+      result: payload.lock.result ? { assetCount: payload.lock.result.assetCount,
+        formalAssetsSha256: payload.lock.result.formalAssetsSha256,
+        workbookSha256: payload.lock.result.workbookSha256 } : null } : null };
+  try {
+    await assertSafePath(root, runtimeStatusPath(root), { type: 'file', mayBeMissing: true });
+    await writeJsonFileAtomic(runtimeStatusPath(root), { ...runtime, hash: productionDigest(runtime) });
+  } catch { /* status projection is rebuilt from authoritative state */ }
+  return payload;
+}
+
+export async function readProductionRuntimeStatus(root) {
+  const { value } = await readIdentityJson(root, runtimeStatusPath(root));
+  if (!value) return null;
+  const { hash, ...payload } = value;
+  if (payload.version !== 1 || typeof payload.contentRevision !== 'string'
+    || typeof payload.authority !== 'string' || hash !== productionDigest(payload)) return null;
   return payload;
 }
 

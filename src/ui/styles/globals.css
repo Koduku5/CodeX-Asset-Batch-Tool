@@ -2105,7 +2105,7 @@ html[data-motion-level="vivid"] { --command-stage-ring-duration: 460ms; --comman
 .studio-workspace-theme [data-slot="alert-dialog-cancel"] { background: #f6f7fb; color: #181c29; border-color: #d5d7e0; border-radius: 999px; }
 
 /* Full-screen review uses the same floating shell and solid work surfaces. */
-.production-review-workspace { padding: 12px !important; gap: 12px; }
+.production-review-workspace { padding: 12px !important; gap: 12px; animation-duration: 1ms !important; }
 .production-review-workspace > header { border: 1px solid rgb(255 255 255 / 13%); border-radius: 18px; }
 .production-queue-layout { gap: 12px; }
 .production-queue-layout > aside,

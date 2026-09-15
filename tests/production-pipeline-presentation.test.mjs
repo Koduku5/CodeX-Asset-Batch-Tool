@@ -81,6 +81,20 @@ test('monitor uses current review groups and follows background content generati
   assert.equal(presentation.productionCurrentBatch(data('idle', 'external')), null);
 });
 
+test('monitor and stages accept the lightweight status envelope without asset or evidence payloads', () => {
+  const status = { sourceKind: 'draft', assetCount: 477,
+    review: { available: true, sourceRevision: { revisionId: 'current' }, unresolvedCount: 3 },
+    production: { phase: 'generating', progress: { total: 478, completed: 211, failed: 0 }, error: null,
+      world: { state: 'ready' }, notes: { total: 477, ready: 210, generating: 267, failed: 0, stale: 0, missing: 0 },
+      lock: { state: 'idle' } } };
+  const shown = productionPipelineStages(stages, status);
+  assert.equal(shown.find((stage) => stage.id === 'world-overview').state, 'complete');
+  assert.equal(shown.find((stage) => stage.id === 'asset-visual-specs').state, 'active');
+  assert.match(presentation.productionCurrentBatch(status).message, /211 \/ 478/u);
+  status.production.phase = 'review';
+  assert.match(presentation.productionCurrentBatch(status).message, /3.*待确认/u);
+});
+
 test('active screenplay analysis owns the monitor title even when an older review is published', () => {
   const old = data('published', 'draft');
   old.review = { sourceRevision: { revisionId: 'old' }, cases: [] };

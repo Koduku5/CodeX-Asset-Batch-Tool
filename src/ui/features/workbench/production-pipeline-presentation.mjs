@@ -33,8 +33,12 @@ export function productionPipelineStages(stages, workbench, { unavailable = fals
       stage.description = '先在出图队列检查编辑中完成人工核对，再生成世界观及制作说明。';
     }
     if (production && stage.id === 'asset-visual-specs') {
-      const notes = Object.values(production.assetsByKey);
-      stage.state = notes.length && notes.every((note) => note.state === 'ready') ? 'complete'
+      const notes = Object.values(production.assetsByKey ?? {});
+      const summary = production.notes;
+      stage.state = summary ? summary.total > 0 && summary.ready === summary.total ? 'complete'
+        : summary.failed > 0 || summary.stale > 0 ? 'warning'
+          : production.phase === 'generating' ? 'active' : 'waiting'
+        : notes.length && notes.every((note) => note.state === 'ready') ? 'complete'
         : notes.some((note) => ['failed', 'stale'].includes(note.state)) ? 'warning'
           : production.phase === 'generating' ? 'active' : 'waiting';
       stage.description = '生成后可以继续查看和修改制作说明，锁定前不会开始出图。';
@@ -149,7 +153,7 @@ export function productionCurrentBatch(workbench) {
   if (!production || workbench.sourceKind === 'external'
     || (!workbench.review?.canInitialize && !workbench.review?.sourceRevision)) return null;
   const { completed = 0, failed = 0, total = 0 } = production.progress ?? {};
-  const count = workbench.review?.cases.length ?? 0;
+  const count = workbench.review?.unresolvedCount ?? workbench.review?.cases?.length ?? 0;
   const lock = production.lock;
   const base = { completed, failed, progress: { mode: 'none' } };
   if (lock?.state === 'published') return { ...base, source: 'screenplay-production', phase: 'completed', state: 'complete',

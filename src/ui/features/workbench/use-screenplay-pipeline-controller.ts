@@ -18,11 +18,11 @@ import { deriveScreenplayTaskControl } from "@/features/workbench/screenplay-tas
 import { deriveScreenplayDeliveryStatus } from "./screenplay-delivery-status.mjs"
 import { safeMessage } from "@/features/workbench/workbench-utils"
 import type { JsonRecord } from "@/features/workbench/workbench-types"
-import type { ProductionWorkbenchData } from "./production-workbench-types"
+import type { ProductionWorkbenchMonitorData } from "./production-workbench-types"
 
 type ControllerOptions = {
   projectId: string | null
-  productionWorkbench?: ProductionWorkbenchData | null
+  productionWorkbench?: ProductionWorkbenchMonitorData | null
   screenplayAvailable: boolean
   stages: JsonRecord[]
   notify: Notify
@@ -263,9 +263,14 @@ export function useScreenplayPipelineController({
     openProductionWorkbench()
   }, [cases.length, review, openProductionWorkbench])
 
+  const monitorReview = productionWorkbench?.review
+  const monitorReviewCount = monitorReview
+    ? "unresolvedCount" in monitorReview ? monitorReview.unresolvedCount : monitorReview.cases.length
+    : cases.length
+
   return {
     projectId, screenplayAvailable, notify, onProjectRefresh,
-    productionWorkbench, monitorReviewCount: productionWorkbench?.review?.cases.length ?? cases.length,
+    productionWorkbench, monitorReviewCount,
     status, setStatus, review, loading, setLoading, scheduling, setScheduling,
     reviewBusy, stageBusy, setStageBusy, reviewApproved,
     selectedAssetIds, setSelectedAssetIds, mergeName, setMergeName,

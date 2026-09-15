@@ -134,6 +134,41 @@ const publicReview = (revision, directorySource, candidateById) => Object.freeze
   })])
 });
 
+const reviewAssetShape = (asset) => ({
+  draftAssetId: asset.draftAssetId,
+  category: asset.category,
+  candidateIds: [...asset.candidateIds].sort(),
+  assetName: asset.assetName,
+  identity: asset.identity ?? null,
+  comparisonCandidateIds: [...(asset.comparisonCandidateIds ?? [])].sort()
+});
+
+const reviewMutation = (before, after, operationId) => {
+  const beforeByKey = new Map(before.assets.map(asset => [asset.draftAssetId, asset]));
+  const afterByKey = new Map(after.assets.map(asset => [asset.draftAssetId, asset]));
+  const addedKeys = [...afterByKey.keys()].filter(key => !beforeByKey.has(key));
+  const removedKeys = [...beforeByKey.keys()].filter(key => !afterByKey.has(key));
+  const changedKeys = [...afterByKey].flatMap(([key, asset]) => {
+    const previous = beforeByKey.get(key);
+    return !previous || !sameJson(reviewAssetShape(previous), reviewAssetShape(asset)) ? [key] : [];
+  });
+  const keyMappings = [...beforeByKey].map(([fromKey, asset]) => {
+    const direct = afterByKey.has(fromKey) ? [fromKey] : [];
+    const candidateIds = new Set(asset.candidateIds);
+    const overlaps = direct.length ? direct : [...afterByKey.values()]
+      .filter(next => next.candidateIds.some(candidateId => candidateIds.has(candidateId)))
+      .map(next => next.draftAssetId);
+    const toKeys = [...new Set(overlaps)].sort();
+    return { fromKey, toKey: toKeys.length === 1 ? toKeys[0] : null,
+      ambiguous: toKeys.length > 1, toKeys };
+  });
+  return Object.freeze({ schemaVersion: 1, operationId,
+    sourceRevision: Object.freeze({ revisionId: before.revisionId, draftHash: before.draftHash }),
+    targetRevision: Object.freeze({ revisionId: after.revisionId, draftHash: after.draftHash }),
+    addedKeys: Object.freeze(addedKeys.sort()), removedKeys: Object.freeze(removedKeys.sort()),
+    changedKeys: Object.freeze(changedKeys.sort()), keyMappings: Object.freeze(keyMappings) });
+};
+
 const loadReviewAuthority = async ({ projectRoot, document, maybeFault }) => {
   const candidateResults = await readEpisodeCandidateResults(projectRoot, document);
   const directory = candidateResults.at(-1)?.directory;
@@ -423,7 +458,8 @@ export const applyIdentityReviewCommand = async ({
       localConflicts: saved.localConflicts,
       resolvedConflictIds: [...resolvedConflictIds].sort()
     });
-    return publicReview(revision, authority.directorySource, authority.candidateById);
+    return Object.freeze({ ...publicReview(revision, authority.directorySource, authority.candidateById),
+      workbenchMutation: reviewMutation(source, revision, operationId) });
   });
 };
 
@@ -463,7 +499,8 @@ export const undoIdentityReview = async ({
       resolvedConflictIds: parent.resolvedConflictIds
       , localConflicts: parent.localConflicts
     });
-    return publicReview(revision, authority.directorySource, authority.candidateById);
+    return Object.freeze({ ...publicReview(revision, authority.directorySource, authority.candidateById),
+      workbenchMutation: reviewMutation(source, revision, operationId) });
   });
 };
 

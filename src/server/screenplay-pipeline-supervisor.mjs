@@ -52,6 +52,7 @@ import {
 import {
   createScreenplayIdentityReviewController
 } from './screenplay-pipeline/identity-review-controller.mjs';
+import { buildProductionWorkbenchChangeSet } from './production-workbench-change-set.mjs';
 import {
   createScreenplayAdmittedStageController
 } from './screenplay-pipeline/admitted-stage-controller.mjs';
@@ -225,7 +226,9 @@ export const createScreenplayPipelineSupervisor = ({
     beforeSeal: (project, sourceRevision) => preflightSeriesSeal(workspace, project, sourceRevision),
     withSeal: (project, operation) => withSeriesSeal(workspace, project, operation),
     refreshSeries: (project) => refreshSeriesReviewSnapshot(workspace, project),
-    afterSeal: ({ project, document }) => publishSeriesSeal({ workspace, project, document })
+    afterSeal: ({ project, document }) => publishSeriesSeal({ workspace, project, document }),
+    projectWorkbenchChangeSet: (project, result) => buildProductionWorkbenchChangeSet(project, result,
+      { workspaceRoot: workspace.workspaceRoot })
   });
   const coordinateProjectDeletion = createScreenplayProjectDeletionCoordinator({
     workspace,

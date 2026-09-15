@@ -139,6 +139,7 @@ test('interrupted owner cannot change review and retry preserves the generation 
 test('a final response projection read error does not prevent a committed generation from starting or duplicate it on replay', async (t) => {
   const f = await setup(t);
   const data = await f.read();
+  const expectedNoteCalls = data.assets.filter(asset => !asset.isReuse && !asset.productionNotes.trim()).length;
   const request = { projectId: f.projectId, operationId: 'response-read-fault',
     expectedRevision: data.production.revision };
   const original = WorldOverviewStore.prototype.readCurrent;
@@ -164,10 +165,10 @@ test('a final response projection read error does not prevent a committed genera
   assert.equal((await readProductionContent(f.project.projectRoot)).job.status, 'completed');
   assert.equal(after.production.phase, 'editing');
   assert.equal(f.calls.world, 1);
-  assert.equal(f.noteCalls.length, 2);
+  assert.equal(f.noteCalls.length, expectedNoteCalls);
   const replay = await f.operations.generate(request);
   await f.operations.wait(f.projectId);
   assert.equal(replay.production.phase, 'editing');
   assert.equal(f.calls.world, 1);
-  assert.equal(f.noteCalls.length, 2);
+  assert.equal(f.noteCalls.length, expectedNoteCalls);
 });

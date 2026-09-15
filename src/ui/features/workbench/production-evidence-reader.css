@@ -24,3 +24,27 @@
 @media (max-width: 767px) {
   .evidence-reading-pane { width: 100%; }
 }
+.evidence-anchor-target::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(0 0 0 / 20%);
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+}
+.evidence-anchor-target.is-located::before {
+  animation: evidence-anchor-cue 1.2s ease-in-out both;
+}
+@keyframes evidence-anchor-cue {
+  0% { opacity: 0; }
+  12%, 82% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .evidence-anchor-target.is-located::before {
+    animation: none;
+    opacity: 1;
+  }
+}

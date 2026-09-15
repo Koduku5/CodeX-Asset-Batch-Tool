@@ -39,3 +39,37 @@ test('a content conflict stays a failed write with its status and message', asyn
     fetchImpl: async () => ({ ok: false, status: 409, json: async () => ({ error: { message: '内容已经变化' } }) }),
   }), { message: '内容已经变化', status: 409 });
 });
+
+test('an uncertain save checks the original operation before replaying the same request', async () => {
+  const requests = [];
+  let writes = 0;
+  const data = { kind: 'asset', production: { revision: 'confirmed-r2' }, workspace: { key: 'asset-a' } };
+  const result = await writeWorkbenchProduction('p', 'asset',
+    { expectedRevision: 'r1', assetKey: 'asset-a', text: '完整长文本' }, {
+      operationId: 'stable-save-id', fetchImpl: async (url, request) => {
+        requests.push({ url, method: request.method });
+        if (request.method === 'GET') return { ok: true, json: async () => ({ data: { completed: true } }) };
+        writes += 1;
+        if (writes === 1) throw new Error('connection lost after commit');
+        return { ok: true, json: async () => ({ data }) };
+      }
+    });
+  assert.equal(result, data);
+  assert.deepEqual(requests, [
+    { url: '/api/projects/p/production-workbench/production/asset', method: 'PUT' },
+    { url: '/api/projects/p/production-workbench/production/operations/stable-save-id', method: 'GET' },
+    { url: '/api/projects/p/production-workbench/production/asset', method: 'PUT' }
+  ]);
+});
+
+test('an unconfirmed save remains retryable with its original operation identity', async () => {
+  const error = await writeWorkbenchProduction('p', 'world',
+    { expectedRevision: 'r1', genre: '悬疑', text: '输入保留' }, {
+      operationId: 'unknown-save-id', fetchImpl: async (_url, request) => {
+        if (request.method === 'GET') return { ok: true, json: async () => ({ data: { completed: false } }) };
+        throw new Error('connection lost');
+      }
+    }).catch(cause => cause);
+  assert.equal(error.outcomeUnknown, true);
+  assert.equal(error.operationId, 'unknown-save-id');
+});

@@ -17,6 +17,14 @@ export function useProductionDrafts(projectId: string | null) {
       return { ...old, [key]: value }
     }),
     discard: (key?: string) => setDrafts((old) => { if (!key) return {}; const next = { ...old }; delete next[key]; return next }),
+    migrateAssetKey: (fromKey: string, toKey: string) => setDrafts((old) => {
+      const sourceKey = `asset:${fromKey}`
+      const targetKey = `asset:${toKey}`
+      if (sourceKey === targetKey || !old[sourceKey] || old[targetKey]) return old
+      const next = { ...old, [targetKey]: old[sourceKey] }
+      delete next[sourceKey]
+      return next
+    }),
   }
 }
 
@@ -26,11 +34,15 @@ export function ProductionContentEditor({ title, text, genre, status, draft, bus
   onChange: (change: Partial<ContentDraft>) => void; onSave: () => Promise<boolean>; onDiscard: () => void
 }) {
   const [saveError, setSaveError] = React.useState(false)
+  const [saving, setSaving] = React.useState(false)
   const currentText = draft?.text ?? text
   const currentGenre = draft?.genre ?? genre ?? ""
   const changedOnServer = Boolean(draft && (draft.baseText !== text || draft.baseGenre !== (genre ?? "")))
-  const save = async () => { setSaveError(false); if (!await onSave()) setSaveError(true) }
-  return <section className="studio-edit-surface space-y-3" aria-label={`${title}编辑区`}>
+  const save = async () => {
+    setSaveError(false); setSaving(true)
+    try { if (!await onSave()) setSaveError(true) } finally { setSaving(false) }
+  }
+  return <section className="studio-edit-surface space-y-3" aria-label={`${title}编辑区`} aria-busy={saving}>
     <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{title}</h3><Badge variant="outline">{productionContentStates[status.state]}</Badge>{draft && <span className="text-xs text-amber-300">未保存修改</span>}</div>
     {status.error && <p role="status" className="text-sm text-destructive">{status.error}</p>}
     {status.state === "stale" && <p className="text-xs leading-5 text-muted-foreground">关系或来源资料已变化，下方已有内容仅供核对。缺失内容需由你明确补充，完成状态以服务器为准。</p>}
@@ -44,7 +56,7 @@ export function ProductionContentEditor({ title, text, genre, status, draft, bus
       <Textarea aria-label={title} value={currentText} rows={genre !== undefined ? 10 : 12} className="min-h-52 resize-y rounded-xl text-sm leading-7" disabled={busy} onChange={(event) => onChange({ text: event.target.value, acknowledged: false })} />
       {changedOnServer && <div className="space-y-2 rounded-xl border border-amber-500/30 p-3 text-sm"><p>保存的正文已变化，你的输入仍保留。核对最新内容后再保存。</p><details><summary className="cursor-pointer">查看当前已保存内容</summary>{genre !== undefined && <p className="mt-2">类型：{genre}</p>}<p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap leading-7">{text}</p></details><label className="flex items-start gap-2"><input type="checkbox" checked={draft?.acknowledged ?? false} onChange={(event) => onChange({ acknowledged: event.target.checked })} /><span>已核对，保存我当前的输入</span></label></div>}
       {saveError && <p role="alert" className="text-sm text-destructive">未能保存，输入已保留。请根据上方错误核对最新资料后重试。</p>}
-      <div className="flex flex-wrap items-center justify-end gap-2"><Button variant="ghost" size="sm" disabled={busy || !draft} onClick={() => { setSaveError(false); onDiscard() }}>放弃修改</Button><Button variant="outline" size="sm" disabled={busy || !draft || (changedOnServer && !draft?.acknowledged)} onClick={() => void save()}><Save />保存{title}</Button></div>
+      <div className="flex flex-wrap items-center justify-end gap-2"><Button variant="ghost" size="sm" disabled={busy || saving || !draft} onClick={() => { setSaveError(false); onDiscard() }}>放弃修改</Button><Button variant="outline" size="sm" disabled={busy || saving || !draft || (changedOnServer && !draft?.acknowledged)} onClick={() => void save()}>{saving ? <LoaderCircle className="animate-spin" /> : <Save />}{saving ? "正在保存…" : `保存${title}`}</Button></div>
     </>}
   </section>
 }

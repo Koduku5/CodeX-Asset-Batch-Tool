@@ -20,6 +20,10 @@ import { workbenchEvidence, workbenchQuote } from './production-workbench-eviden
 import { projectWorkbenchReview, unavailableWorkbenchReview } from './production-workbench-review.mjs';
 import { reviewedFormalReference } from './gallery/modern-formal-identity.mjs';
 import { readProductionContentView } from './production-workbench-content.mjs';
+import { writeProductionWorkbenchStatus } from './production-workbench-status.mjs';
+import { projectProductionWorkbenchIndex } from './production-workbench-index.mjs';
+import { productionWorkbenchWorkspaceCacheEntries } from './production-workbench-workspace.mjs';
+import { writeProductionWorkbenchPageCache, writeProductionWorkbenchPageCacheDelta } from './production-workbench-page-cache.mjs';
 import { normalizeReviewAssets, normalizeReviewConflicts } from './screenplay-pipeline/review-asset-normalization.mjs';
 
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -178,6 +182,32 @@ export async function readProductionWorkbenchSource(inputProject, { workspaceRoo
 
 export async function readProductionWorkbench(project, options = {}) {
   const source = await readProductionWorkbenchSource(project, options);
-  return (await readProductionContentView(project, source)).data;
+  const view = await readProductionContentView(project, source);
+  // Page projections are disposable acceleration. A cache write failure cannot
+  // make an otherwise valid authoritative workbench unreadable.
+  if (options.writeReadModels !== false) await writeProductionWorkbenchReadModels(project, view.data, view.state);
+  return view.data;
+}
+
+export async function writeProductionWorkbenchReadModels(project, data, state = null) {
+  const index = projectProductionWorkbenchIndex(data, state);
+  const workspaces = productionWorkbenchWorkspaceCacheEntries(data, state);
+  const world = { schemaVersion: 1, projectId: data.projectId,
+    revision: data.production?.revision ?? data.revision,
+    world: data.production?.world ?? null, worldOverview: data.worldOverview ?? null };
+  await Promise.allSettled([writeProductionWorkbenchStatus(project.projectRoot, data, state),
+    writeProductionWorkbenchPageCache(project, { index, workspaces, world })]);
+}
+
+export async function writeProductionWorkbenchReadModelDelta(project, data, state = null,
+  { baseManifest, changedWorkspaceKeys = [] } = {}) {
+  const index = projectProductionWorkbenchIndex(data, state);
+  const workspaces = productionWorkbenchWorkspaceCacheEntries(data, state);
+  const world = { schemaVersion: 1, projectId: data.projectId,
+    revision: data.production?.revision ?? data.revision,
+    world: data.production?.world ?? null, worldOverview: data.worldOverview ?? null };
+  await Promise.allSettled([writeProductionWorkbenchStatus(project.projectRoot, data, state),
+    writeProductionWorkbenchPageCacheDelta(project, { index, workspaces, world },
+      { baseManifest, changedWorkspaceKeys })]);
 }
 import { projectWorkbenchPersonFacts } from './production-workbench-person-facts.mjs';

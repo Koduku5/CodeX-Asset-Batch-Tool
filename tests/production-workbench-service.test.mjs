@@ -15,6 +15,10 @@ const narrativeRoot = root => join(screenplayPipelinePaths(root).formalAssets, '
 import { createExternalAssetRegistrationService } from '../src/server/external-asset-registration-service.mjs';
 import { handleProductionWorkbenchApiRoute } from '../src/server/routes/api/production-workbench-api-route.mjs';
 import { ensureCurrentProjectLayoutV4 } from '../src/server/project-storage/current-project-layout.mjs';
+import { readProductionWorkbenchStatus } from '../src/server/production-workbench-status.mjs';
+import { readProductionWorkbenchIndex } from '../src/server/production-workbench-index.mjs';
+import { readProductionWorkbenchWorkspace } from '../src/server/production-workbench-workspace.mjs';
+import { readProductionWorkbenchEvidencePage, writeProductionWorkbenchEvidenceDataset } from '../src/server/production-workbench-evidence-pages.mjs';
 
 test('workbench reads complete merged/draft/seal/formal queues with verified repeated occurrences and source reuse', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-production-workbench-'));
@@ -25,12 +29,55 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
   const beforeCalls = { ...calls };
   const merged = await readProductionWorkbench(project);
   assert.equal(merged.sourceKind, 'draft');
-  assert.equal(merged.assets.length, 3);
+  assert.equal(merged.assets.length, 6);
   await assert.rejects(access(paths.identityReviewCurrent), { code: 'ENOENT' });
   await assert.rejects(access(paths.identitySealCurrent), { code: 'ENOENT' });
   assert.deepEqual(calls, beforeCalls);
+  const lightweight = await readProductionWorkbenchStatus(project);
+  assert.equal(lightweight.projectId, project.projectId);
+  assert.equal(lightweight.assetCount, 6);
+  assert.equal(lightweight.review.available, true);
+  assert.equal(lightweight.review.unresolvedCount, merged.review.cases.length);
+  assert.equal(lightweight.pollAfterMs, 5000);
+  assert.equal(Object.hasOwn(lightweight, 'assets'), false);
+  assert.equal(Object.hasOwn(lightweight, 'worldOverview'), false);
+  assert.deepEqual(Object.keys(lightweight.production.notes).sort(), ['failed', 'generating', 'missing', 'ready', 'stale', 'total']);
+  const reviewIndex = await readProductionWorkbenchIndex(project);
+  assert.equal(reviewIndex.assetCount, 6);
+  assert.deepEqual(reviewIndex.items.map(item => item.key), merged.assets.map(item => item.key));
+  assert.ok(reviewIndex.items.every(item => !Object.hasOwn(item, 'productionNotes')
+    && !Object.hasOwn(item, 'occurrences') && !Object.hasOwn(item, 'identityFacts')));
   const black = merged.assets.find((asset) => asset.assetName === '小明【黑色校服】');
   const white = merged.assets.find((asset) => asset.assetName === '小明【白色礼服】');
+  const draftWorkspace = await readProductionWorkbenchWorkspace(project, black.key);
+  assert.equal(draftWorkspace.workspace.key, black.key);
+  assert.equal(draftWorkspace.workspace.assetId, null, 'stable draft key works before a formal ID exists');
+  assert.equal(draftWorkspace.workspace.productionNotes, black.productionNotes);
+  assert.equal(draftWorkspace.workspace.occurrenceCount, black.occurrences.length);
+  assert.equal(draftWorkspace.workspace.evidenceCounts.script, black.scriptEvidence.length);
+  assert.equal(draftWorkspace.workspace.evidenceCounts.importance, black.importanceEvidence.length);
+  assert.equal(Object.hasOwn(draftWorkspace.workspace, 'occurrences'), false);
+  assert.equal(Object.hasOwn(draftWorkspace.workspace, 'scriptEvidence'), false);
+  await writeProductionWorkbenchEvidenceDataset(project.projectRoot, merged, black.key, 'occurrences');
+  const occurrencePage = await readProductionWorkbenchEvidencePage(project,
+    { key: black.key, kind: 'occurrences', limit: 2 });
+  assert.equal(occurrencePage.total, black.occurrences.length);
+  assert.equal(occurrencePage.items.length, 2);
+  assert.ok(occurrencePage.nextCursor);
+  const occurrenceRemainder = await readProductionWorkbenchEvidencePage(project,
+    { key: black.key, kind: 'occurrences', cursor: occurrencePage.nextCursor, limit: 2 });
+  assert.deepEqual([...occurrencePage.items, ...occurrenceRemainder.items].map(item => item.text),
+    black.occurrences.map(item => item.text));
+  assert.equal(new Set([...occurrencePage.items, ...occurrenceRemainder.items]
+    .map(item => item.locationKey)).size, black.occurrences.length);
+  const changedEvidence = structuredClone(merged);
+  changedEvidence.revision = `${merged.revision}:changed-for-cache-test`;
+  changedEvidence.assets.find(asset => asset.key === black.key).occurrences[0].text += '（变化）';
+  await writeProductionWorkbenchEvidenceDataset(project.projectRoot, changedEvidence, black.key, 'occurrences');
+  await assert.rejects(readProductionWorkbenchEvidencePage(project,
+    { key: black.key, kind: 'occurrences', cursor: occurrencePage.nextCursor, limit: 2 }),
+  { code: 'PRODUCTION_EVIDENCE_CURSOR_STALE' });
+  await writeProductionWorkbenchEvidenceDataset(project.projectRoot, merged, black.key, 'occurrences');
   assert.equal(black.entityId, white.entityId);
   assert.equal(black.occurrences.length, 3, 'two appearances in EP1 and one in EP3 stay separate');
   assert.deepEqual(black.occurrences.map((item) => item.episodeIndex), [1, 1, 3]);
@@ -49,7 +96,7 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
   const review = await supervisor.startReview({ projectId: project.projectId });
   assert.equal(review.unresolvedCases.length, 0);
   const draft = await readProductionWorkbench(project);
-  assert.equal(draft.assets.length, 3, 'no ambiguity is not an empty workbench');
+  assert.equal(draft.assets.length, 6, 'no ambiguity is not an empty workbench');
   await supervisor.sealReview({ projectId: project.projectId, operationId: 'fixture-seal', sourceRevision: review.draft.reference });
   const sealed = await readProductionWorkbench(project);
   assert.equal(sealed.sourceKind, 'seal');
@@ -89,7 +136,7 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
     await writeFile(path, JSON.stringify(corrupted));
     try {
       const changed = await readProductionWorkbench(project);
-      assert.equal(changed.assets.length, 3);
+      assert.equal(changed.assets.length, 6);
       assert.ok(changed.assets.every((asset) => asset.occurrences.length === 0 && asset.importanceEvidence.length === 0));
       assert.match(changed.assets[0].evidenceUnavailableReason, /校验失败/);
       assert.equal(changed.assets.find((asset) => asset.assetName.includes('已核对')).productionNotes,
@@ -126,7 +173,7 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
       await rm(externalPaths.formalAssets);
       await assert.rejects(readProductionWorkbench(externalProject), { code: 'FORMAL_ASSETS_STATE_INVALID' });
   });
-  await t.test('GET route returns the frozen envelope and rejects mutations without invoking pipeline actions', async () => {
+  await t.test('split GET routes retain the frozen contract and the legacy monolith is removed', async () => {
     const response = {};
     const services = { ensureReady: async () => {}, softwareWorkspace: { getProject: async (id) => {
       assert.equal(id, project.projectId); return project;
@@ -135,11 +182,33 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
       requireEmptyBody: async () => {}, serviceHttpError: (error) => error,
       sendJson: (res, status, body) => Object.assign(res, { status, body }) };
     const pathname = `/api/projects/${project.projectId}/production-workbench`;
-    assert.equal(await handleProductionWorkbenchApiRoute({ request: { method: 'GET' }, response, pathname, services, context }), true);
-    assert.equal(response.status, 200);
-    assert.equal(response.body.ok, true);
-    assert.equal(response.body.data.schemaVersion, 1);
-    assert.equal(response.body.data.assets.length, 3);
+    await assert.rejects(handleProductionWorkbenchApiRoute({ request: { method: 'GET' }, response, pathname, services, context }),
+      { code: 'PRODUCTION_WORKBENCH_MONOLITH_REMOVED', status: 404 });
+    const statusResponse = {};
+    assert.equal(await handleProductionWorkbenchApiRoute({ request: { method: 'GET' }, response: statusResponse,
+      pathname: `${pathname}/status`, services, context }), true);
+    assert.equal(statusResponse.status, 200);
+    assert.equal(statusResponse.body.data.assetCount, 6);
+    assert.equal(JSON.stringify(statusResponse.body).includes('occurrences'), false);
+    assert.equal(JSON.stringify(statusResponse.body).includes('productionNotes'), false);
+    const indexResponse = {};
+    assert.equal(await handleProductionWorkbenchApiRoute({ request: { method: 'GET' }, response: indexResponse,
+      pathname: `${pathname}/index`, services, context }), true);
+    assert.equal(indexResponse.status, 200);
+    assert.equal(indexResponse.body.data.items.length, 6);
+    assert.equal(JSON.stringify(indexResponse.body).includes('occurrences'), false);
+    const workspaceResponse = {};
+    assert.equal(await handleProductionWorkbenchApiRoute({ request: { method: 'GET' }, response: workspaceResponse,
+      pathname: `${pathname}/workspace/${encodeURIComponent(ready.assets[0].key)}`, services, context }), true);
+    assert.equal(workspaceResponse.status, 200);
+    assert.equal(workspaceResponse.body.data.workspace.key, ready.assets[0].key);
+    assert.equal(JSON.stringify(workspaceResponse.body).includes('scriptEvidence'), false);
+    const evidenceResponse = {};
+    assert.equal(await handleProductionWorkbenchApiRoute({ request: { method: 'GET', url: `${pathname}/evidence/${encodeURIComponent(ready.assets[0].key)}/occurrences?limit=2` }, response: evidenceResponse,
+      pathname: `${pathname}/evidence/${encodeURIComponent(ready.assets[0].key)}/occurrences`, services, context }), true);
+    assert.equal(evidenceResponse.status, 200);
+    assert.equal(evidenceResponse.body.data.assetKey, ready.assets[0].key);
+    assert.ok(evidenceResponse.body.data.items.every(item => item.locationKey && item.text));
     await assert.rejects(handleProductionWorkbenchApiRoute({ request: { method: 'POST' }, response, pathname, services, context }));
     assert.deepEqual(calls, callsAfterGeneration);
   });
