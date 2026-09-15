@@ -36,8 +36,7 @@ test('persistent scheduler activity remains visible while no project call is adm
         'scheduler-activity-operation',
         {
           operationId: 'scheduler-activity-operation',
-          maximumActiveEpisodes: 0,
-          maximumActiveMerges: 0
+          maximumActiveEpisodes: 0
         }
       );
     }
@@ -85,8 +84,7 @@ test('an orphaned global journal cannot make another project inherit the current
         'current-project-b-scheduler',
         {
           operationId: 'current-project-b-scheduler',
-          maximumActiveEpisodes: 0,
-          maximumActiveMerges: 0
+          maximumActiveEpisodes: 0
         }
       );
     }

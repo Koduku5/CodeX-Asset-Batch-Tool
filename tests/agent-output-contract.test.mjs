@@ -4,12 +4,11 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import { bindAgentOutput } from '../src/server/agent-output-contract.mjs';
 import { classificationModelOutput, referenceModelOutput } from '../src/server/prompt-branch-classification/model-output.mjs';
 import { episodeCandidateOutputSchema } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
-import { mergeAgentOutputSchema } from '../src/server/screenplay-pipeline/first-merge-contracts.mjs';
 import { createScreenplayCodexTurnPorts } from '../src/server/screenplay-codex-turn-ports.mjs';
 
 test('candidate answer binds to its dispatched episode; a forged binding cannot reach the result', () => {
   const schema = episodeCandidateOutputSchema({
-    episodeIndex: 30, category: 'characters', sourceFingerprint: 'a'.repeat(64), version: 8
+    episodeIndex: 30, category: 'people', sourceFingerprint: 'a'.repeat(64)
   });
   const output = bindAgentOutput(schema, {
     constantFields: ['episodeIndex', 'category', 'sourceFingerprint']
@@ -22,19 +21,6 @@ test('candidate answer binds to its dispatched episode; a forged binding cannot 
   assert.deepEqual(output.project(result), { entities: [] });
   assert.ok(schema.properties.episodeIndex, 'the durable schema is unchanged');
 });
-test('merge bindings are restored per operation while candidate selection remains model-owned', () => {
-  const invocation = { inputFingerprint: 'a'.repeat(64), rules: { fingerprint: 'b'.repeat(64) } };
-  const schema = mergeAgentOutputSchema({ invocation,
-    episodeCandidateResults: [{ candidates: [{ candidateId: 'candidate-1' }] }]
-  });
-  const output = bindAgentOutput(schema, { nestedConstantFields: ['inputFingerprint', 'rulesFingerprint'] });
-  const value = { operations: [{ type: 'group', category: 'characters', candidateIds: ['candidate-1'],
-    referenceCandidateId: 'candidate-1', reviewReasons: [] }] };
-  assert.equal(new Ajv2020().compile(schema)(output.restore(value)), true);
-  assert.deepEqual(output.schema.properties.operations.items.properties.candidateIds.items.enum, ['candidate-1']);
-  assert.throws(() => output.restore({ operations: [{ ...value.operations[0], rulesFingerprint: 'forged' }] }), /host-owned/);
-});
-
 test('fixed slots preserve repeated field/marker locations without relying on response order', () => {
   const item = { key: '角色:CHAR-001', candidates: [{ id: 'night' }],
     placeholderPlan: [
@@ -97,7 +83,7 @@ test('the real screenplay port sends only semantic fields and returns the bound 
   const identity = { episodeIndex: 30, category: 'people', sourceFingerprint: 'a'.repeat(64) };
   const result = await ports.runIdentityTurn({
     ...identity, episode: { text: '本集原文' }, prompt: '提取角色',
-    outputSchema: episodeCandidateOutputSchema({ ...identity, version: 12 })
+    outputSchema: episodeCandidateOutputSchema(identity)
   });
   assert.deepEqual(result, { ...identity, entities: [] });
 });

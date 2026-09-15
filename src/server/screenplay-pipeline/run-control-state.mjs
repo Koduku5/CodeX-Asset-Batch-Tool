@@ -9,13 +9,13 @@ import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
-import { sameJson } from './first-merge-contracts.mjs';
+import { sameJson } from './identity-contracts.mjs';
 import { createScreenplayRunControlLockExecutor } from './run-control-lock.mjs';
 
 const EXECUTION_ID = /^execution-[a-f0-9]{32}$/u;
 export const ADMISSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 export const CALL_KINDS = new Set([
-  'episode', 'merge', 'review', 'world', 'production_notes_stage', 'production_note', 'importance', 'excel'
+  'episode', 'review', 'world', 'production_notes_stage', 'production_note', 'importance', 'excel'
 ]);
 const LIFECYCLES = new Set(['running', 'pausing', 'paused', 'completed', 'cancelled']);
 const SHA256 = /^[a-f0-9]{64}$/u;
@@ -173,88 +173,6 @@ const planFingerprint = (document, blocks) => jsonSha256({
   blocks: (blocks ?? []).map(({ blockId, members, rules }) => ({ blockId, members, rules }))
 });
 
-const normalizeLegacyCall = (call) => {
-  const privateKeys = ['admissionId', 'key', 'kind', 'leaseToken', 'operationId', 'runFence'];
-  const publicKeys = ['admissionId', 'key', 'kind', 'operationId', 'runFence'];
-  if (exactKeys(call, privateKeys) || exactKeys(call, publicKeys)) {
-    return { ...call, turns: [] };
-  }
-  return structuredClone(call);
-};
-
-const normalizeLegacyOperation = (operation) => {
-  if (!operation || typeof operation !== 'object' || Array.isArray(operation)) {
-    return structuredClone(operation);
-  }
-  const result = operation.result;
-  if (!result || typeof result !== 'object' || Array.isArray(result)) {
-    return structuredClone(operation);
-  }
-  return {
-    ...structuredClone(operation),
-    result: {
-      ...structuredClone(result),
-      ...(Array.isArray(result.activeCalls) ? {
-        activeCalls: result.activeCalls.map(normalizeLegacyCall)
-      } : {}),
-      ...(Array.isArray(result.retiredCalls) ? {
-        retiredCalls: result.retiredCalls.map(normalizeLegacyCall)
-      } : {})
-    }
-  };
-};
-
-const normalizeLegacyState = (value) => {
-  const baseKeys = [
-    'activeCalls', 'lifecycle', 'operations', 'planFingerprint', 'protocolVersion',
-    'revision', 'runFence', 'runId', 'sourceFingerprint'
-  ];
-  const hasLegacyTopLevel = exactKeys(value, baseKeys);
-  const hasCompletion = exactKeys(value, [...baseKeys, 'completion']);
-  const hasCurrentTopLevel = exactKeys(value, [
-    ...baseKeys, 'completion', 'completionIntent'
-  ]);
-  if (!hasLegacyTopLevel && !hasCompletion && !hasCurrentTopLevel) return value;
-
-  const normalized = {
-    ...structuredClone(value),
-    completion: hasLegacyTopLevel ? null : structuredClone(value.completion),
-    completionIntent: hasCurrentTopLevel ? structuredClone(value.completionIntent) : null,
-    activeCalls: Array.isArray(value.activeCalls)
-      ? value.activeCalls.map(normalizeLegacyCall)
-      : structuredClone(value.activeCalls),
-    operations: Array.isArray(value.operations)
-      ? value.operations.map(normalizeLegacyOperation)
-      : structuredClone(value.operations)
-  };
-  if (normalized.completionIntent?.admission !== undefined) {
-    normalized.completionIntent.admission = normalizeLegacyCall(
-      normalized.completionIntent.admission
-    );
-  }
-
-  if (normalized.lifecycle === 'cancel_requested') {
-    const cancelOperations = normalized.operations.filter(({ action, result } = {}) => (
-      action === 'cancel' && result?.lifecycle === 'cancel_requested'
-    ));
-    if (cancelOperations.length !== 1) return normalized;
-    const [cancelOperation] = cancelOperations;
-    const retiredCalls = Array.isArray(cancelOperation.result.activeCalls)
-      ? cancelOperation.result.activeCalls.map(normalizeLegacyCall)
-      : cancelOperation.result.activeCalls;
-    normalized.lifecycle = 'cancelled';
-    normalized.activeCalls = [];
-    cancelOperation.result = {
-      lifecycle: 'cancelled',
-      runFence: structuredClone(cancelOperation.result.runFence),
-      activeCalls: [],
-      retiredCalls,
-      interruptions: []
-    };
-  }
-  return normalized;
-};
-
 const validateState = (value, document, blocks) => {
   const expectedPlanFingerprint = planFingerprint(document, blocks);
   if (!exactKeys(value, [
@@ -309,8 +227,7 @@ const validateState = (value, document, blocks) => {
     const isRepair = operation?.action === 'repair';
     const isRestart = operation?.action === 'restart';
     const cancelResultKeysValid = !isCancel
-      || exactKeys(operation.result, ['activeCalls', 'interruptions', 'lifecycle', 'retiredCalls', 'runFence'])
-      || exactKeys(operation.result, ['activeCalls', 'lifecycle', 'retiredCalls', 'runFence']);
+      || exactKeys(operation.result, ['activeCalls', 'interruptions', 'lifecycle', 'retiredCalls', 'runFence']);
     const completeResultKeysValid = !isComplete
       || exactKeys(operation.result, ['activeCalls', 'completion', 'lifecycle', 'runFence']);
     const repairResultValid = !isRepair || completionRepairResultIsValid(operation.result);
@@ -337,9 +254,8 @@ const validateState = (value, document, blocks) => {
         || operation.result.retiredCalls.some((call) => !callIsValid(
           call, value.runId, { privateLease: false }
         ))
-        || (operation.result.interruptions !== undefined
-          && (!Array.isArray(operation.result.interruptions)
-            || operation.result.interruptions.some((result) => !interruptionIsValid(result))))))
+        || !Array.isArray(operation.result.interruptions)
+        || operation.result.interruptions.some((result) => !interruptionIsValid(result))))
       || (operation.action === 'pause'
         && !['pausing', 'paused'].includes(operation.result.lifecycle))
       || (operation.action === 'continue' && operation.result.lifecycle !== 'running')
@@ -374,11 +290,7 @@ export const readState = async (projectRoot, document, blocks) => {
     if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_RUN_STATE_BYTES) {
       fail('SCREENPLAY_RUN_STATE_INVALID', '剧本 run authority 不是有界普通文件');
     }
-    return validateState(
-      normalizeLegacyState(JSON.parse(await readFile(target, 'utf8'))),
-      document,
-      blocks
-    );
+    return validateState(JSON.parse(await readFile(target, 'utf8')), document, blocks);
   } catch (error) {
     if (error?.code === 'ENOENT') return null;
     if (error?.code === 'SCREENPLAY_RUN_STATE_INVALID') throw error;

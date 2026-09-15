@@ -146,35 +146,6 @@ export const recordEpisodeTicketGrant = async (workspaceRoot, projectId) => (
   })
 );
 
-export const markMergeBlockReady = async (workspaceRoot, projectId, blockId) => (
-  withSchedulerStateMutation(workspaceRoot, async (state) => {
-    const project = state.projects.find((entry) => entry.projectId === projectId);
-    if (!project) fail('SCREENPLAY_SCHEDULER_PROJECT_NOT_ADMITTED', '项目尚未加入剧本调度');
-    if (!/^block-[0-9]{3,}$/u.test(blockId ?? '')) {
-      fail('MERGE_BLOCK_NOT_FOUND', '归并块 ID 无效');
-    }
-    if (project.mergeReady?.blockId === blockId) {
-      return { changed: false, value: Object.freeze({ ...project.mergeReady }) };
-    }
-    state.sequence += 1;
-    project.mergeReady = { blockId, readySequence: state.sequence };
-    return { changed: true, value: Object.freeze({ ...project.mergeReady }) };
-  })
-);
-
-export const clearMergeBlockReady = async (workspaceRoot, projectId, blockId = null) => (
-  withSchedulerStateMutation(workspaceRoot, async (state) => {
-    const project = state.projects.find((entry) => entry.projectId === projectId);
-    if (!project) fail('SCREENPLAY_SCHEDULER_PROJECT_NOT_ADMITTED', '项目尚未加入剧本调度');
-    if (project.mergeReady === null) return { changed: false, value: null };
-    if (blockId !== null && project.mergeReady.blockId !== blockId) {
-      fail('SCREENPLAY_SCHEDULER_MERGE_READY_CONFLICT', 'merge ready 状态属于其他归并块');
-    }
-    project.mergeReady = null;
-    return { changed: true, value: null };
-  })
-);
-
 export const beginScreenplaySchedulerOperation = async (
   workspaceRoot,
   { operationId, projectId = null }

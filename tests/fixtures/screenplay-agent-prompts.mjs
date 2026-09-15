@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const CANDIDATE_CATEGORIES = Object.freeze([
-  'people', 'scenes', 'props', 'creatures', 'scene_props'
+  'people', 'scenes', 'props', 'creatures'
 ]);
 
 export const SCREENPLAY_WORLD_PROMPT_FIXTURE = 'world test prompt\n';

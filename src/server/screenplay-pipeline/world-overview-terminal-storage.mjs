@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { publishJsonExclusive } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { syncDirectoryBestEffort } from '../../../engine/scripts/lib/pipeline-runtime/runtime-core.mjs';
 import { fail } from './contracts.mjs';
-import { sameJson } from './first-merge-contracts.mjs';
+import { sameJson } from './identity-contracts.mjs';
 import { readBoundedImmutableJson } from './immutable-json-store-support.mjs';
 import {
   createWorldTerminal,

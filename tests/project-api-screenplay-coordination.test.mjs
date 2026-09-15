@@ -238,18 +238,13 @@ test('screenplay pipeline routes expose only the new Supervisor commands', async
       async pause(input) { calls.push(['pause', input]); return { run: { state: 'paused' } }; },
       async continue(input) { calls.push(['continue', input]); return { run: { state: 'running' } }; },
       async restart(input) { calls.push(['restart', input]); return { run: { state: 'running' } }; },
+      async retryCategoryFailures(input) { calls.push(['retry-category', input]); return { episodes: [] }; },
       async cancel(input) { calls.push(['cancel', input]); return { run: { state: 'cancelled' } }; },
       async recover(input) { calls.push(['recover', input]); return { status: { projectId: input.projectId } }; },
       async startReview(input) { calls.push(['review', input]); return { draft: { assets: [] }, unresolvedCases: [] }; },
       async applyReviewCommand(input) { calls.push(['review-command', input]); return { draft: { assets: [] }, unresolvedCases: [] }; },
       async undoReview(input) { calls.push(['review-undo', input]); return { draft: { assets: [] }, unresolvedCases: [] }; },
-      async sealReview(input) { calls.push(['review-seal', input]); return { assets: [] }; },
-      async generateWorldOverview(input) { calls.push(['world', input]); return { genre: '悬疑', content: '都市。' }; }
-    },
-    screenplayPipelineDeliveryService: {
-      async generateProductionNotes(input) { calls.push(['production-notes', input]); return { completed: true, assetCount: 2 }; },
-      async generateExcel(input) { calls.push(['excel', input]); return { completed: true, assetCount: 2 }; },
-      async finish(input) { calls.push(['finish', input]); return { completed: true, projectId: input.projectId }; }
+      async sealReview(input) { calls.push(['review-seal', input]); return { assets: [] }; }
     }
   };
   const requests = [
@@ -259,16 +254,13 @@ test('screenplay pipeline routes expose only the new Supervisor commands', async
     [{ method: 'POST', body: { operationId: 'pause-1' } }, '/api/projects/project-a/screenplay-pipeline/pause'],
     [{ method: 'POST', body: { operationId: 'continue-1' } }, '/api/projects/project-a/screenplay-pipeline/continue'],
     [{ method: 'POST', body: { operationId: 'restart-1' } }, '/api/projects/project-a/screenplay-pipeline/restart'],
+    [{ method: 'POST', body: { operationId: 'retry-category-1' } }, '/api/projects/project-a/screenplay-pipeline/retry-category'],
     [{ method: 'DELETE', body: { operationId: 'cancel-1' } }, '/api/projects/project-a/screenplay-pipeline'],
     [{ method: 'POST' }, '/api/projects/project-a/screenplay-pipeline/recover'],
     [{ method: 'POST' }, '/api/projects/project-a/screenplay-pipeline/review'],
     [{ method: 'POST', body: { sourceRevision: { revisionId: 'r', draftHash: 'h' }, operationId: 'edit-1', command: { type: 'confirm', draftAssetId: 'draft-a' } } }, '/api/projects/project-a/screenplay-pipeline/review/command'],
     [{ method: 'POST', body: { sourceRevision: { revisionId: 'r2', draftHash: 'h2' }, operationId: 'undo-1' } }, '/api/projects/project-a/screenplay-pipeline/review/undo'],
-    [{ method: 'POST', body: { sourceRevision: { revisionId: 'r3', draftHash: 'h3' }, operationId: 'seal-1' } }, '/api/projects/project-a/screenplay-pipeline/review/seal'],
-    [{ method: 'POST', body: { operationId: 'world-1' } }, '/api/projects/project-a/screenplay-pipeline/world-overview']
-    ,[{ method: 'POST', body: { operationId: 'notes-1' } }, '/api/projects/project-a/screenplay-pipeline/production-notes']
-    ,[{ method: 'POST', body: { operationId: 'excel-1' } }, '/api/projects/project-a/screenplay-pipeline/excel']
-    ,[{ method: 'POST', body: { operationId: 'finish-1' } }, '/api/projects/project-a/screenplay-pipeline/finish']
+    [{ method: 'POST', body: { sourceRevision: { revisionId: 'r3', draftHash: 'h3' }, operationId: 'seal-1' } }, '/api/projects/project-a/screenplay-pipeline/review/seal']
   ];
 
   for (const [request, pathname] of requests) {
@@ -278,8 +270,8 @@ test('screenplay pipeline routes expose only the new Supervisor commands', async
     assert.equal(response.body.ok, true);
   }
   assert.deepEqual(calls.filter(([kind]) => !['ready', 'resolve'].includes(kind)).map(([kind]) => kind), [
-    'status', 'start', 'schedule', 'pause', 'continue', 'restart', 'cancel', 'recover', 'review',
-    'review-command', 'review-undo', 'review-seal', 'world', 'production-notes', 'excel', 'finish'
+    'status', 'start', 'schedule', 'pause', 'continue', 'restart', 'retry-category', 'cancel', 'recover', 'review',
+    'review-command', 'review-undo', 'review-seal'
   ]);
   assert.deepEqual(calls.find(([kind]) => kind === 'schedule'), [
     'schedule', { projectId: 'project-a', operationId: 'schedule-1' }

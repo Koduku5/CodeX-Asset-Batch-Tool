@@ -4,6 +4,5 @@ export function projectScreenplayStageAssets(status) {
   const directories = lanes.length ? lanes.map(lane => lane.directory).filter(Boolean)
     : status?.assetDirectory ? [status.assetDirectory] : [];
   return { visuals: directories.flatMap(directory => directory.visuals ?? []),
-    entities: directories.flatMap(directory => directory.entities ?? []),
-    reviewCases: directories.flatMap(directory => directory.reviewCases ?? []) };
+    entities: directories.flatMap(directory => directory.entities ?? []) };
 }

@@ -13,7 +13,7 @@ test('ambiguous source quotes identify all affected fields for local repair with
     occurrenceFacts:[bad],visualScope:{basis:'observation',appliesTo:[bad],temporaryStates:[]}
   }]}] };
   const original = structuredClone(output);
-  assert.throws(() => canonicalCandidates({output,category:'scene_props',episode:document.episodes[0],document}), error => {
+  assert.throws(() => canonicalCandidates({output,category:'scenes',episode:document.episodes[0],document}), error => {
     assert.equal(error.code, 'EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID');
     assert.deepEqual(new Set(error.repairPaths), new Set(['scriptSettingEvidence','evidence','occurrenceFacts','visualScope'].map(f=>`/entities/0/visualForms/0/${f}`)));
     assert.match(error.message, /荒原/u);
@@ -50,7 +50,7 @@ test('literal visual evidence reuses the same form quote without adding occurren
   const sofa = { sceneIndex: 1, text: '陆沉坐在沙发上。' };
   const form = { proposedName: '内景', scriptSetting: '茶几', scriptSettingEvidence: [tea], visualDescription: '茶几', evidence: [], occurrenceFacts: [sofa] };
   const entity = { name: '咖啡厅', category: 'scenes', aliases: [], evidence: [], identityFacts: [], relationships: [], visualForms: [form] };
-  const convert = entities => canonicalCandidates({ output: { entities }, category: 'scene_props', episode: document.episodes[0], document });
+  const convert = entities => canonicalCandidates({ output: { entities }, category: 'scenes', episode: document.episodes[0], document });
   const [result] = convert([entity]);
   assert.equal(result.keyEvidence.length, 1);
   assert.equal(result.keyEvidence[0].text, tea.text);

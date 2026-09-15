@@ -54,53 +54,19 @@ export const stageInteractionDisabled = (stage, { projectBusy, busyAction }) => 
     : Boolean(projectBusy || busyAction || ['complete', 'skipped', 'registered'].includes(stage.state))
 );
 
-const mergeBatchProgress = (progress, now) => {
-  const matching = progress?.matching;
-  const importance = progress?.phase === 'importance';
-  const stage = matching?.stage;
-  const label = importance ? '评估重要性中' : `正在消解：${{
-    coverage: '扫描跨集关联', resolution: '判断身份与造型', context: '补充原文依据', finalizing: '核对并整理结果'
-  }[stage] ?? '准备比较资料'}`;
-  const done = importance ? progress.completedForms : matching?.completedTasks;
-  const total = importance ? progress.totalForms : matching?.totalTasks;
-  const counted = (importance || ['coverage', 'resolution'].includes(stage))
-    && [done, total].every(value => Number.isSafeInteger(value) && value >= 0) && total > 0 && done <= total;
-  const detail = [];
-  if (matching?.finalReview) detail.push('剩余疑点最后核对（完整相关原文）');
-  else if (matching?.pass > 1) detail.push(`第 ${matching.pass} 轮比较`);
-  if (Number.isSafeInteger(matching?.activeRequests)) detail.push(`正在运行 ${matching.activeRequests} 个请求`);
-  if (matching?.retryingTasks > 0) detail.push(`${matching.retryingTasks} 项待重试`);
-  if (matching?.contextRequests > 0) detail.push(`${matching.contextRequests} 项需补充依据`);
-  const returnedAt = Date.parse(matching?.lastResultAt ?? '');
-  const silentSeconds = Number.isFinite(returnedAt) ? Math.max(0, Math.floor((now - returnedAt) / 1000)) : null;
-  if (silentSeconds !== null) {
-    detail.push(`最近返回 ${new Date(returnedAt).toLocaleTimeString('zh-CN', { hour12: false })}`);
-    if (silentSeconds >= 120) detail.push(`已 ${Math.floor(silentSeconds / 60)} 分钟无新返回，等待当前请求`);
-  } else if (counted && done > 0) detail.push('已恢复此前保存的结果');
-  else if (['coverage', 'resolution'].includes(stage)) detail.push('等待首个结果返回');
-  if (importance) detail.push('依据剧情评估资产重要性');
-  if (!importance && !matching) detail.push('等待子任务进度上报');
-  if (counted) detail.push('进度仅表示当前阶段');
-  return { label, message: detail.join(' · '),
-    statusLabel: matching?.retryingTasks > 0 ? '重试中' : silentSeconds >= 120 ? '等待返回' : '运行中',
-    progress: counted ? { mode: 'determinate', done, total, percent: Math.min(100, Math.round(done / total * 100)) }
-      : { mode: 'indeterminate' } };
-};
-
-export function analysisCurrentBatch(status, { now = Date.now() } = {}) {
+export function analysisCurrentBatch(status) {
   const run = status?.run;
   if (!run || run.lifecycle === 'completed') return null;
   const base = { completed: 0, failed: 0, progress: { mode: 'none' }, message: '' };
   if (run.lifecycle === 'cancelled') return { ...base, source: 'screenplay-analysis', phase: run.cancellationPending ? 'preparing' : 'cancelled', state: run.cancellationPending ? 'running' : 'cancelled',
     label: run.cancellationPending ? '正在取消分析' : '分析已取消', statusLabel: run.cancellationPending ? '核对终态中' : '已取消' };
-  const failure = status.episodeExtractions?.find((item) => item.status === 'waiting_user_disposition')
-    ?? status.mergeBlocks?.find((item) => item.status === 'blocked');
+  const failure = status.episodeExtractions?.find((item) => item.status === 'waiting_retry');
   if (['paused', 'pausing'].includes(run.lifecycle)) return { ...base, source: 'screenplay-analysis',
     phase: run.lifecycle, state: 'paused', label: run.lifecycle === 'pausing' ? '分析正在暂停' : '分析已暂停',
     statusLabel: run.lifecycle === 'pausing' ? '暂停中' : '已暂停',
     message: failure ? `${failure.episodeIndex ? `第 ${failure.episodeIndex} 集` : '分析'}有错误待处理，继续后重试失败部分。` : '' };
   if (status.categoryProgress?.length && run.activeCalls?.some(call => call.kind === 'episode' && call.key === 'category-pipelines')) {
-    const labels = { people: '人物与群演', scenes: '场景', props: '道具', scene_props: '场景与道具', creatures: '生物' };
+    const labels = { people: '人物与群演', scenes: '场景', props: '道具', creatures: '生物' };
     const done = status.categoryProgress.reduce((sum, lane) => sum + lane.completedEpisodes, 0);
     const total = status.categoryProgress.reduce((sum, lane) => sum + lane.totalEpisodes, 0);
     return { ...base, source: 'screenplay-analysis', phase: 'preparing', state: 'running',
@@ -132,9 +98,6 @@ export function analysisCurrentBatch(status, { now = Date.now() } = {}) {
       else ranges.push([index, index]);
     }
     label = `正在提取候选：${ranges.map(([first, last]) => first === last ? `${first}` : `${first}-${last}`).join('，')}集`;
-  } else if (calls.some((call) => call.kind === 'merge')) {
-    return { ...base, source: 'screenplay-analysis', phase: 'preparing', state: 'running',
-      ...mergeBatchProgress(status.analysisProgress, now) };
   }
   if (label) return { ...base, source: 'screenplay-analysis', phase: 'preparing', state: 'running', label,
     statusLabel: '运行中', progress: { mode: 'indeterminate' } };
@@ -142,7 +105,6 @@ export function analysisCurrentBatch(status, { now = Date.now() } = {}) {
   if (uncertain) return { ...base, source: 'screenplay-analysis', phase: 'attention-required', state: 'failed', failed: 1,
     label: '分析结果待核对', statusLabel: '待继续',
     message: String(uncertain.lastFailure?.message ?? '上次会话终态尚未确认，继续后先核对原会话。') };
-  if (status.mergeBlocks?.length && status.mergeBlocks.every((block) => block.status === 'committed')) return null;
   return { ...base, source: 'screenplay-analysis', phase: 'idle', state: 'idle', label: '等待分析调度', statusLabel: '等待开始' };
 }
 

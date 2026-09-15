@@ -26,7 +26,7 @@ test('character names do not repeat the entity name inside the visual suffix', (
     ['默认形态', '陆沉【默认形态】'], ['陆沉', '陆沉【默认形态】'], ['陆沉（厚重外套造型）', '陆沉【厚重外套】'],
     ['陆沉【陆沉【校服】】', '陆沉【校服】']]) {
     const directory = buildEpisodeAssetDirectory({ sourceFingerprint: 'screenplay', previousRevision: null, episodeIndex: 1,
-      candidates: [{ ...candidate('CAND-1', 1), proposedName }], checkpoints: [], directedResults: [] });
+      candidates: [{ ...candidate('CAND-1', 1), proposedName }], checkpoints: [] });
     assert.equal(directory.visuals[0].assetName, expected);
   }
 });
@@ -104,7 +104,7 @@ test('review projection collapses same entity and same visual name without rewri
   const directory = buildEpisodeAssetDirectory({
     sourceFingerprint: 'screenplay', previousRevision: null, episodeIndex: 1,
     candidates: [candidate('CAND-1', 1), candidate('CAND-2', 2)],
-    checkpoints: [], directedResults: []
+    checkpoints: []
   });
 
   assert.equal(directory.visuals.length, 2);

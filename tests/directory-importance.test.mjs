@@ -27,7 +27,7 @@ test('unknown relations stay unresolved and incomplete or small distributions ne
 test('final importance projection retains human deletions while adding later episode assets', () => {
   const candidate = (id, name) => ({ candidateId: id, scriptSetting: name });
   const makeDirectory = (revision, values) => ({ revision, sourceFingerprint: 'screenplay', committedEpisodes: values.length,
-    assertions: values.map(([id, name]) => candidate(id, name)), reviewCases: [],
+    assertions: values.map(([id, name]) => candidate(id, name)),
     entities: values.map(([id, name]) => ({ entityId: `entity-${id}`, name })),
     bindings: values.map(([id]) => ({ candidateId: id, entityId: `entity-${id}` })),
     visuals: values.map(([id, name]) => ({ visualId: `visual-${id}`, entityId: `entity-${id}`,

@@ -2,7 +2,6 @@ import Ajv2020 from 'ajv/dist/2020.js';
 
 import { fail } from './contracts.mjs';
 import { locateKeyEvidence } from './key-evidence.mjs';
-import { canonicalEpisodeNarrative } from './episode-narrative.mjs';
 import { canonicalPersonFacts } from './person-facts.mjs';
 import { isDistinctiveAlias } from '../../../engine/scripts/lib/person-fact-display.mjs';
 import { canonicalVisualScope, directoryVisualObservations } from './directory-visual-scope.mjs';
@@ -214,28 +213,6 @@ export const canonicalCandidates = ({ output, category, episode, document }) => 
   }); });
 };
 
-export const canonicalNarrativeEvents = ({ output, category, episode, document }) => {
-  const seen = new Set();
-  return output.narrativeEvents.map((event, index) => {
-    if (!event.summary.trim() || event.participants.some((participant) => (
-      !participant.role.trim() || participant.entityIndex > output.entities.length
-    ))) fail('NARRATIVE_EVENT_INVALID', '剧情事件描述或参与主体无效');
-    const fingerprint = jsonSha256(event);
-    if (seen.has(fingerprint)) fail('NARRATIVE_EVENT_INVALID', '剧情事件重复');
-    seen.add(fingerprint);
-    return {
-      eventId: `NARRATIVE-EP${episode.episodeIndex}-${category}-${index + 1}`,
-      summary: event.summary.trim(), episodeIndex: episode.episodeIndex,
-      sourceFingerprint: document.sourceFingerprint,
-      participants: event.participants.map((participant) => ({
-        localId: `ENTITY-EP${episode.episodeIndex}-${category}-${participant.entityIndex}`,
-        role: participant.role.trim()
-      })),
-      evidence: event.evidence.map((quote) => locateKeyEvidence({ quote, episode, document }))
-    };
-  });
-};
-
 const attemptIdentity = (value, category) => {
   const valid = (identity) => typeof identity === 'string' && identity.length > 0
     && identity.length <= 512 && !/[\u0000-\u001f\u007f-\u009f]/u.test(identity);
@@ -324,7 +301,6 @@ export const runEpisodeCategoryTurn = async ({
       `单集 ${category} response 不属于已持久化 exact thread/turn`);
   }
   let candidates;
-  let narrativeEvents;
   try {
     if (!response || typeof response !== 'object' || Array.isArray(response)
       || !Object.hasOwn(response, 'output') || !Array.isArray(response.toolCalls)) {
@@ -338,12 +314,7 @@ export const runEpisodeCategoryTurn = async ({
     if (!validate(response.output)) {
       fail('EPISODE_AGENT_OUTPUT_INVALID', `单集 ${category} Agent 输出不符合严格 schema`);
     }
-    candidates = category === 'narrative' ? [] : canonicalCandidates({ output: response.output, category, episode, document });
-    if (category === 'narrative') {
-      narrativeEvents = canonicalEpisodeNarrative({ output: response.output, episode, document });
-    } else if (schemaVersion >= 6 && schemaVersion < 8) {
-      narrativeEvents = canonicalNarrativeEvents({ output: response.output, category, episode, document });
-    }
+    candidates = canonicalCandidates({ output: response.output, category, episode, document });
   } catch (error) {
     error.failureKind = [
       'EPISODE_CANDIDATE_OCCURRENCE_FACT_INVALID',
@@ -358,7 +329,7 @@ export const runEpisodeCategoryTurn = async ({
     ...identity,
     checkpoint: Object.freeze({
       category, directoryRevision,
-      contentHash: jsonSha256({ candidates, ...(narrativeEvents ? { narrativeEvents } : {}) }),
+      contentHash: jsonSha256({ candidates }),
       status: 'succeeded',
       operationId,
       sourceFingerprint: document.sourceFingerprint,
@@ -366,8 +337,7 @@ export const runEpisodeCategoryTurn = async ({
       schemaId,
       schemaSha256,
       inputFingerprint,
-      ...(response.promptSha256 ? { promptSha256: response.promptSha256 } : {}),
-      ...(narrativeEvents ? { narrativeEvents } : {})
+      ...(response.promptSha256 ? { promptSha256: response.promptSha256 } : {})
     }),
     candidates
   });

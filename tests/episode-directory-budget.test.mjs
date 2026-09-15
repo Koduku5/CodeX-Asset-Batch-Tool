@@ -134,8 +134,6 @@ test('category extraction receives only its own asset category in the directory 
   assert.equal(page.totalEntities, 1);
   assert.deepEqual(readEpisodeDirectoryPage(directory, { category: 'scenes' }).entities.map(item => item.category), ['scenes']);
   assert.equal(readEpisodeDirectoryPage(directory, { category: 'props' }).entities[0].name, '道具');
-  assert.deepEqual(readEpisodeDirectoryPage(directory, { category: 'scene_props' }).entities.map(item => item.category), ['scenes', 'props'], '旧版 scene_props 只保留兼容读取');
-  assert.equal(readEpisodeDirectoryPage(directory, { category: 'narrative' }).entities.length, 0);
 });
 
 test('small directory index fits one bounded page instead of forcing 40-item round trips', () => {

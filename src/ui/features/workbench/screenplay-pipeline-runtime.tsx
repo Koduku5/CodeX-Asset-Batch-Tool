@@ -24,7 +24,7 @@ export function ScreenplayPipelineRuntime({
   const {
     status, loading, scheduling, reviewBusy, stageBusy, review,
     reviewDialogOpen, setReviewDialogOpen, completedEpisodes, episodes,
-    committedBlocks, mergeBlocks, progress, cases, deliveryFinished, productionPublication, publicationFinished,
+    progress, cases, deliveryFinished, productionPublication, publicationFinished,
     taskControl, lifecycle, deliveryBusy, unresolvedCandidateIds, monitorReviewCount,
   } = controller
   const { runPipeline, pause, continuePipeline, recover, cancel } = actions
@@ -33,7 +33,7 @@ export function ScreenplayPipelineRuntime({
   const stageAssets = projectScreenplayStageAssets(status)
   const stagedVisuals = records(stageAssets.visuals)
   const categoryProgress = records(status?.categoryProgress)
-  const taskLabels: Record<string, string> = { ...CATEGORY_LABELS, people: '人物与群演', scenes: '场景', props: '道具', scene_props: '场景与道具' }
+  const taskLabels: Record<string, string> = { ...CATEGORY_LABELS, people: '人物与群演', scenes: '场景', props: '道具' }
   const [stageOpen, setStageOpen] = useState(false)
   const [stageSearch, setStageSearch] = useState("")
   const visibleStageVisuals = stagedVisuals.filter(visual => !stageSearch.trim()
@@ -42,12 +42,11 @@ export function ScreenplayPipelineRuntime({
     Object.entries(record(record(episode.session)?.requests) ?? {}).flatMap(([key, value]) => {
       const request = record(value)
       if (!request || !["dispatched", "running", "outcome_unknown"].includes(String(request.status))) return []
-      const finding = records(record(episode.parentReview)?.findings).find(item => key === `directed:${String(item.id)}`)
-      const category = String(finding?.category ?? key.split(":")[0])
-      const label = taskLabels[category] ?? (key === "review" ? "交叉查漏" : "资料核对")
+      const category = key.split(":")[0]
+      const label = taskLabels[category] ?? "资料核对"
       const progress = record(request.progress)
       return [{ key: `${String(episode.episodeIndex)}-${key}`, episode: episode.episodeIndex,
-        label: `${label}${finding ? "定向修正" : ""}`, instruction: finding?.instruction,
+        label,
         seconds: Math.max(0, Math.floor((Date.now() - Date.parse(String(request.dispatchedAt))) / 1000)),
         chars: Number(progress?.observedOutputChars ?? 0) }]
     })) : []
@@ -122,16 +121,12 @@ export function ScreenplayPipelineRuntime({
           </li>)}
         </ul>
         <p className="mt-2 text-xs text-muted-foreground">显示各分类已保存的提取资料，不等待其他分类；人工审核修改在审核清单中查看。正式编号在最终锁定时生成。</p>
-        {records(stageAssets.reviewCases).map(item => <p key={`${item.episodeIndex}-${item.id}`} className="mt-2 text-xs text-warning">
-          第 {String(item.episodeIndex)} 集待核：{String(item.instruction)}
-        </p>)}
       </details>}
 
       {activeRequests.length > 0 && <div className="mb-3 space-y-1 text-xs text-muted-foreground" aria-live="polite">
         {activeRequests.map(request => <p key={request.key}>
           第 {String(request.episode)} 集 · {request.label} · 已等待 {Number.isFinite(request.seconds) ? request.seconds : 0} 秒
           {request.chars > 0 ? ` · 已观察到输出 ${request.chars} 字符` : " · 尚未观察到文本输出"}
-          {request.instruction ? ` · ${String(request.instruction)}` : ""}
         </p>)}
       </div>}
       <div className="screenplay-pipeline-controls">

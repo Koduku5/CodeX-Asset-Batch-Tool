@@ -28,10 +28,9 @@ test('linked season keeps frozen reuse read-only and detects library changes bef
   const f = await createWorkbenchFixture(root), projectId = f.project.projectId;
   const status = await f.supervisor.getStatus({ projectId });
   assert.equal(status.assetDirectory.committedEpisodes, 3);
-  assert.deepEqual(status.mergeBlocks, []);
   assert.equal(f.calls.merge, 0);
   const directory = status.assetDirectory;
-  assert.equal(directory.visuals.length, 3);
+  assert.equal(directory.visuals.length, 6);
   const reused = directory.visuals.find(visual => visual.seriesVisual);
   assert.ok(reused);
   assert.equal(reused.seriesVisual.version, 1);

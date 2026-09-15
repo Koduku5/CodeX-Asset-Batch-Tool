@@ -41,9 +41,9 @@ for (const mode of ['configuration_failure', 'publication_cancel', 'publication_
       slowStarted.resolve();
       if (['overlap', 'pause', 'cancel', 'cancel_restart'].includes(mode)) await releaseSlow.promise;
       if (mode === 'unknown') throw Object.assign(new Error('原调用终态未知'), { outcomeUnknown: true, code: 'TEST_UNKNOWN' });
-      if (mode === 'failure') return { results: [{ category: task.category, error: { code: 'MODEL_UNAVAILABLE', message: 'failure' } }], parentError: null };
+      if (mode === 'failure') return { results: [{ category: task.category, error: { code: 'MODEL_UNAVAILABLE', message: 'failure' } }] };
       if (mode === 'configuration_failure') return { results: [{ category: task.category,
-        error: { code: 'unsupported_value', message: 'minimal is not supported with gpt-6-astra' } }], parentError: null };
+        error: { code: 'unsupported_value', message: 'minimal is not supported with gpt-6-astra' } }] };
     }
     const quote = { sceneIndex: index, text: '小明走入大厅。' };
     const category = task.category === 'people' ? 'characters' : task.category;
@@ -80,7 +80,7 @@ for (const mode of ['configuration_failure', 'publication_cancel', 'publication_
     await input.onChildResult(response);
     seen.set(task.category, index);
     if (seen.get('people') === 3 && seen.get('props') === 3 && seen.get('creatures') === 3) fastDone.resolve();
-    return { results: [response], parentError: null };
+    return { results: [response] };
   };
   const create = () => createScreenplayPipelineSupervisor({ workspace, runEpisodeSession,
     interruptProjectTurns: async ({ retiredCalls }) => retiredCalls.flatMap(call => call.turns.map(turn => ({
@@ -229,7 +229,7 @@ for (const mode of ['configuration_failure', 'publication_cancel', 'publication_
     const before = calls.filter(call => !call.startsWith('scenes'));
     if (mode === 'unknown' || mode === 'failure') {
       blocked = false;
-      if (mode === 'failure') await supervisor.retryExtraction({ projectId, operationId: 'retry-failed-lane' });
+      if (mode === 'failure') await supervisor.retryCategoryFailures({ projectId, operationId: 'retry-failed-lane' });
       await supervisor.runScheduler({ projectId, operationId: 'recover-unknown' });
       status = await supervisor.getStatus({ projectId });
       assert.equal(status.assetDirectory.committedEpisodes, 3);

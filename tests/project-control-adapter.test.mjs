@@ -181,14 +181,10 @@ test('new screenplay pipeline controls never fall back to legacy task actions', 
   const responses = [
     { projectId: 'alpha', phase: 'ready', episodes: [] },
     { projectId: 'alpha', phase: 'frozen', episodes: [] },
-    { operationId: 'schedule-1', maximumActiveEpisodes: 3, maximumActiveMerges: 1 },
+    { operationId: 'schedule-1', maximumActiveEpisodes: 3 },
     { draft: { reference: { revisionId: 'r1', draftHash: 'h1' }, assets: [] }, unresolvedCases: [] },
     { draft: { reference: { revisionId: 'r2', draftHash: 'h2' }, assets: [] }, unresolvedCases: [] },
-    { assets: [] },
-    { completed: true, projectId: 'alpha', genre: '悬疑' },
-    { completed: true, projectId: 'alpha', assetCount: 0, formalAssetsSha256: 'a'.repeat(64) },
-    { completed: true, projectId: 'alpha', assetCount: 0, workbookSha256: 'b'.repeat(64) },
-    { completed: true, projectId: 'alpha', excel: { assetCount: 0 } }
+    { assets: [] }
   ];
   const adapter = new ProjectControlAdapter({
     bridge: null,
@@ -208,10 +204,6 @@ test('new screenplay pipeline controls never fall back to legacy task actions', 
     command: { type: 'confirm', draftAssetId: 'draft-a' }
   });
   await adapter.sealScreenplayReview({ projectId: 'alpha', sourceRevision, operationId: 'seal-1' });
-  await adapter.generateScreenplayWorldOverview({ projectId: 'alpha', operationId: 'world-1' });
-  await adapter.generateScreenplayProductionNotes({ projectId: 'alpha', operationId: 'notes-1' });
-  await adapter.generateScreenplayExcel({ projectId: 'alpha', operationId: 'excel-1' });
-  await adapter.finishScreenplayPipeline({ projectId: 'alpha', operationId: 'finish-1' });
 
   assert.deepEqual(requests.map(({ url, init }) => [url, init.method]), [
     ['/api/projects/alpha/screenplay-pipeline', 'GET'],
@@ -219,11 +211,7 @@ test('new screenplay pipeline controls never fall back to legacy task actions', 
     ['/api/projects/alpha/screenplay-pipeline/schedule', 'POST'],
     ['/api/projects/alpha/screenplay-pipeline/review', 'POST'],
     ['/api/projects/alpha/screenplay-pipeline/review/command', 'POST'],
-    ['/api/projects/alpha/screenplay-pipeline/review/seal', 'POST'],
-    ['/api/projects/alpha/screenplay-pipeline/world-overview', 'POST'],
-    ['/api/projects/alpha/screenplay-pipeline/production-notes', 'POST'],
-    ['/api/projects/alpha/screenplay-pipeline/excel', 'POST'],
-    ['/api/projects/alpha/screenplay-pipeline/finish', 'POST']
+    ['/api/projects/alpha/screenplay-pipeline/review/seal', 'POST']
   ]);
   assert.equal(requests.some(({ url }) => url.includes('/tasks')), false);
 });

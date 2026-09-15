@@ -3,7 +3,6 @@ import { freezeDirectoryRuntime } from './screenplay-pipeline/directory-runtime.
 import { createHash } from 'node:crypto';
 import { cancellationIsPending, screenplayCancellation } from './screenplay-pipeline/cancellation-status.mjs';
 import { readProductionPublicationStatus } from './production-publication-status.mjs';
-import { assertLegacyProductionEntryAllowed } from './screenplay-pipeline/legacy-production-entry-guard.mjs';
 import {
   projectIdFromDisplayName,
   sanitizeScreenplayFilename
@@ -11,9 +10,8 @@ import {
 import { fail } from './screenplay-pipeline/contracts.mjs';
 import { publishSeriesSeal, preflightSeriesSeal, refreshSeriesReviewSnapshot, withSeriesSeal } from './screenplay-pipeline/series-run.mjs';
 import { readScreenplayAgentPrompt } from './screenplay-pipeline/agent-prompt-resource.mjs';
-import { requestEpisodeRetry, applyEpisodeDisposition } from './screenplay-pipeline/episode-retry-request.mjs';
+import { requestCategoryRetry } from './screenplay-pipeline/category-retry-request.mjs';
 import { extractScreenplayDocxText } from './screenplay-pipeline/docx-text-extractor.mjs';
-import { episodeOperationIdIsValid } from './screenplay-pipeline/episode-extraction-contracts.mjs';
 import {
   readEpisodeExtractionStates
 } from './screenplay-pipeline/episode-extraction-state.mjs';
@@ -83,7 +81,6 @@ export const createScreenplayPipelineSupervisor = ({
   clock = () => new Date(),
   extractDocxText = extractScreenplayDocxText,
   runEpisodeSession = null,
-  categoryPipelines = true,
   readProcessingSpeed = null,
   readRuntimeConfig = null,
   reconcileExcelCompletion = null,
@@ -210,7 +207,6 @@ export const createScreenplayPipelineSupervisor = ({
     withFrozenProjectSource,
     prepareCapacityWaitAuthorization,
     promptedEpisodeSession,
-    categoryPipelines,
     episodeMaybeFault
   });
   const admittedStageController = createScreenplayAdmittedStageController({
@@ -435,31 +431,8 @@ export const createScreenplayPipelineSupervisor = ({
       });
     },
 
-    async extractEpisode({ projectId, episodeIndex, operationId } = {}) {
-      fail('SCREENPLAY_LEGACY_ANALYSIS_RETIRED', '旧单集提取入口已退役，请使用分类流水线调度；原结果保留可读。');
-    },
-
-    async recoverEpisode({ projectId, episodeIndex, operationId } = {}) {
-      fail('SCREENPLAY_LEGACY_ANALYSIS_RETIRED', '旧单集主会话恢复执行已退役；分类流水线请使用项目继续/恢复，原结果保留可读。');
-    },
-
-    async resolveEpisodeFailure({ projectId, episodeIndex, operationId, disposition } = {}) {
-      if (!episodeOperationIdIsValid(operationId)) {
-        fail('INVALID_OPERATION_ID', 'operationId 格式无效');
-      }
-      if (!['cancel', 'retry'].includes(disposition)) {
-        fail('INVALID_EPISODE_DISPOSITION', '剧集失败处置必须明确为继续重试或取消');
-      }
-      const result = await withFrozenProjectSource(projectId, async ({ project, document }) => {
-        const blocks = [];
-        await assertScreenplayRunWritable(project.projectRoot, document, blocks);
-        return applyEpisodeDisposition({ projectRoot: project.projectRoot, document, episodeIndex, operationId, disposition });
-      });
-      return result;
-    },
-
-    async retryExtraction({ projectId, operationId } = {}) {
-      return withFrozenProjectSource(projectId, ({ project, document }) => requestEpisodeRetry({
+    async retryCategoryFailures({ projectId, operationId } = {}) {
+      return withFrozenProjectSource(projectId, ({ project, document }) => requestCategoryRetry({
         projectId, projectRoot: project.projectRoot, document, operationId
       }));
     },
@@ -470,10 +443,6 @@ export const createScreenplayPipelineSupervisor = ({
     sealReview: reviewController.sealReview,
 
     async generateWorldOverview({ projectId, operationId, generationTarget = null } = {}) {
-      if (!generationTarget) {
-        const project = await workspace.getProject(projectId);
-        await assertLegacyProductionEntryAllowed(project.projectRoot);
-      }
       await admitScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
       const authorizeWait = await prepareCapacityWaitAuthorization(projectId);
       return withScreenplayPoolCapacity(workspace.workspaceRoot, {

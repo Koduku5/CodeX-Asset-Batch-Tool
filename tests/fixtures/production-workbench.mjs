@@ -5,12 +5,6 @@ import { createHash } from 'node:crypto';
 import { createSoftwareWorkspace } from '../../src/server/software-workspace.mjs';
 import { createScreenplayPipelineSupervisor } from '../../src/server/screenplay-pipeline-supervisor.mjs';
 import { SeriesAssetLibrary } from '../../src/server/series-assets.mjs';
-import { readScreenplayPipelineState } from '../../src/server/screenplay-pipeline/state-store.mjs';
-import { readEpisodeCandidateResults } from '../../src/server/screenplay-pipeline/episode-candidate-store.mjs';
-import { buildEpisodeAssetDirectory } from '../../src/server/screenplay-pipeline/episode-asset-directory.mjs';
-import { readDirectorySeriesSnapshot } from '../../src/server/screenplay-pipeline/directory-series-context.mjs';
-import { jsonSha256 } from '../../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
-import { screenplayPipelinePaths } from '../../src/server/screenplay-pipeline/contracts.mjs';
 import { installScreenplayAgentPromptFixtures } from './screenplay-agent-prompts.mjs';
 
 export const WORKBENCH_SOURCE = [
@@ -41,7 +35,7 @@ export async function createWorkbenchFixture(root, { ambiguous = false, evidence
   const capabilityFingerprint = createHash('sha256').update('ka-world-model-capability-v1\0')
     .update(JSON.stringify(capability)).digest('hex');
   const calls = { extraction: 0, merge: 0, narrative: 0, world: 0 };
-  const supervisor = createScreenplayPipelineSupervisor({ workspace, categoryPipelines: true,
+  const supervisor = createScreenplayPipelineSupervisor({ workspace,
     worldTargetModel: capability.model,
     resolveWorldModelCapability: async () => ({ ...capability, capabilityFingerprint }),
     measureWorldInvocation: async (request) => ({ model: request.model,
@@ -97,13 +91,8 @@ export async function createWorkbenchFixture(root, { ambiguous = false, evidence
           visual.visualScope = { basis: input.episodeIndex === 2 ? 'explicit_change' : 'observation', appliesTo: visual.occurrenceFacts, temporaryStates: [] };
         }
       }
-      return input.category === 'narrative' ? {
-        narrativeEvents: [{ summary: '服装特征与身份相连',
-          participants: [{ name: '小明', role: '展示身份', evidence: [quote(text)] }], evidence: [quote(text)] }]
-      } : { entities };
-    }, input => ambiguous && input.episodeIndex === 3 ? [{ id: 'hat-identity', kind: 'inconsistency', category: 'people',
-      instruction: '袖口银线相同，但原文未确认黑帽男子就是小明。', paths: ['/entities/0'],
-      evidence: [{ sceneIndex: input.episode.scenes[0].sceneIndex, text: '黑帽男子穿黑色校服，银线与小明袖口相同。' }] }] : [])
+      return { entities };
+    })
   });
   const expandedSource = WORKBENCH_SOURCE.replace('小明取出密函，银线显露他的身份。', ['小明取出密函，银线显露他的身份。',
     ...Array.from({ length: evidenceFanout }, (_, index) => `小明第${index + 1}次核验银线身份。`)].join('\n'))
@@ -116,26 +105,5 @@ export async function createWorkbenchFixture(root, { ambiguous = false, evidence
   await supervisor.start({ projectId: created.projectId });
   await supervisor.runScheduler({ projectId: created.projectId, operationId: 'fixture-schedule' });
   const project = await workspace.getProject(created.projectId);
-  if (ambiguous) {
-    const { document } = await readScreenplayPipelineState(project.projectRoot, project.projectId);
-    const receipts = await readEpisodeCandidateResults(project.projectRoot, document);
-    const prior = receipts.at(-2)?.directory ?? null;
-    const receipt = structuredClone(receipts.at(-1));
-    const candidate = receipt.candidates.find(item => item.entity?.name === '黑帽男子');
-    const evidence = candidate.occurrenceFacts.map(({ sceneIndex, text }) => ({ sceneIndex, text }));
-    const instruction = '袖口银线相同，但原文未确认黑帽男子就是小明。';
-    const finding = { id: 'hat-identity', kind: 'inconsistency', category: 'people', instruction,
-      paths: ['/entities/0'], evidence };
-    const reviewHash = jsonSha256(receipt.checkpoints);
-    receipt.parentReview = { threadId: 'fixture-review', turnId: 'fixture-review-3', findings: [finding],
-      checkpoints: receipt.checkpoints, inputHash: reviewHash, finalHash: reviewHash };
-    receipt.directedResults = [{ findingId: finding.id, status: 'needs_review', reason: instruction,
-      evidence, patches: [] }];
-    const snapshot = await readDirectorySeriesSnapshot(project.projectRoot, document.sourceFingerprint);
-    receipt.directory = buildEpisodeAssetDirectory(receipt, prior, snapshot);
-    await writeFile(join(screenplayPipelinePaths(project.projectRoot).coreferenceCandidates, '第0003集.json'),
-      JSON.stringify(receipt, null, 2));
-    await supervisor.runScheduler({ projectId: created.projectId, operationId: 'fixture-review-baseline' });
-  }
   return { root, workspace, supervisor, project, library, calls };
 }

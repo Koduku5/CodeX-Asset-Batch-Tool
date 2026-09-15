@@ -49,23 +49,6 @@ test('transport progress separates thread startup and turn acknowledgement witho
   assert.ok(times.at(-1) <= Date.parse(progress.at(-1).observedAt));
 });
 
-test('directed work has a bounded wait and records progress before interrupting the exact turn', async () => {
-  const f = setup({ ports: { directedTurnTimeoutMs: 1000 } });
-  const requests = {};
-  await assert.rejects(f.ports.runEpisodeSession({ phase: 'directed', projectId: 'project',
-    episode: { text: '原文' }, session: { requests }, finding: { id: 'missing-interface' },
-    targets: [], tasks: [{ prompt: '补资产' }], outputSchema: schema, reviewAttempt: 1,
-    authorizeDispatch: async () => {}, recordInvocationIdentity: async () => {},
-    recordRequest: async (key, request) => { requests[key] = structuredClone(request); }
-  }), { code: 'SCREENPLAY_AGENT_TURN_TIMEOUT' });
-  assert.deepEqual(f.events, [['start', 'thread-1'], ['interrupt', 'thread-1', 'thread-1-turn']]);
-  const receipt = requests['directed:missing-interface'];
-  assert.equal(receipt.status, 'failed');
-  assert.equal(receipt.progress.remoteStatus, 'inProgress');
-  assert.equal(receipt.progress.observedOutputChars, 0);
-  assert.match(receipt.error.message, /missing-interface/);
-});
-
 test('world port projects the exact domain envelope instead of leaking transport receipt metadata', async () => {
   const f = setup();
   f.client.startTurn = async ({ threadId }) => {

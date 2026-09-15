@@ -5,7 +5,6 @@ export const createScreenplayAnalysisExecutionController = ({
   workspace,
   withFrozenProjectSource,
   promptedEpisodeSession,
-  categoryPipelines = true,
   episodeMaybeFault
 }) => {
 
@@ -38,7 +37,6 @@ export const createScreenplayAnalysisExecutionController = ({
     workspace,
     openProjectSession: openScheduledProject,
     runEpisodeSession: promptedEpisodeSession,
-    categoryPipelines,
     episodeMaybeFault
   });
 

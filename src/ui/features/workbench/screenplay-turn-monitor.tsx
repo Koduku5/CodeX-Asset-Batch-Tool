@@ -31,10 +31,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   extras: "群演",
   scenes: "场景",
   props: "道具",
-  scene_props: "场景与道具",
   creatures: "生物",
-  narrative: "剧情事件",
-  review: "交叉查漏",
 }
 
 const asRecord = (value: unknown): JsonRecord | null => (

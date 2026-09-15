@@ -15,7 +15,7 @@ import {
   sourceSeasonForIdentity,
   occurrenceFactsForCandidates
 } from './asset-seal-projection.mjs';
-import { exactKeys, MERGE_REVIEW_REASONS, sameJson } from './first-merge-contracts.mjs';
+import { exactKeys, IDENTITY_REVIEW_REASONS, sameJson } from './identity-contracts.mjs';
 import { IdentityReviewDraftStore } from './identity-review-store.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
 import { assertDistinctReviewNames, assertReviewIsMutable } from './identity-review-guards.mjs';
@@ -24,7 +24,7 @@ import { readSeriesNumberingContext } from './series-run.mjs';
 import { applyReviewRelationshipCommand, assertReuseWritable, detachReviewEntity, reviewAnchorMatchesCategory } from './identity-review-relations.mjs';
 import { readReviewSeriesSource, assertReviewSeriesIdentity } from './identity-review-series-source.mjs';
 
-const ALL_REVIEW_CONFLICT_TYPES = MERGE_REVIEW_REASONS;
+const ALL_REVIEW_CONFLICT_TYPES = IDENTITY_REVIEW_REASONS;
 
 const sourceReference = (directorySource) => ({
   sourceFingerprint: directorySource.sourceFingerprint,
@@ -101,10 +101,7 @@ const unresolvedCases = (directorySource, candidateById) => {
       )),
       candidates: structuredClone(candidates)
     };
-  }), ...directorySource.directory.reviewCases.filter(item => item.category === 'narrative').map(item => ({
-    caseId: `narrative-${item.episodeIndex}-${item.id}`, category: 'narrative', candidateIds: [], candidates: [],
-    conflictTypes: ['narrative'], reviewRationale: item.instruction, evidence: item.evidence
-  }))];
+  })];
 };
 
 const conflictId = (caseId, conflictType) => `${caseId}::${conflictType}`;
@@ -578,7 +575,6 @@ export const sealIdentityReviewUnderOwner = async ({
       sourceOrder: offset + 1
     };
   });
-  const legacyPlan = sourcePlan.map(({ sourceSeasonNumber: _origin, ...asset }) => asset);
   const plan = [...sourcePlan].sort((left, right) => left.firstEpisodeIndex - right.firstEpisodeIndex
     || left.sourceOrder - right.sourceOrder)
     .map((asset, offset) => ({ ...asset, sourceOrder: offset + 1 }));
@@ -595,10 +591,6 @@ export const sealIdentityReviewUnderOwner = async ({
     sourceDirectory: sourceReference(authority.directorySource),
     operationId,
     planHash,
-    legacyPlan: {
-      planHash: jsonSha256({ sourceRevision, sourceDirectory: sourceReference(authority.directorySource), plan: legacyPlan }),
-      allocatePublication: () => allocateFormalAssetPublication(legacyPlan)
-    },
     allocatePublication: () => allocateFormalAssetPublication(plan)
   });
   return publicApprovedAssetQueue(revision);

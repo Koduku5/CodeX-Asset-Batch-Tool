@@ -9,7 +9,7 @@ const model = await readFile(new URL('../src/ui/features/workbench/screenplay-pi
 const compiledModel = (await transformWithOxc(model, 'screenplay-pipeline-model.ts')).code;
 const descriptors = new URL('../src/shared/pipeline-stage-descriptors.mjs', import.meta.url).href;
 const calls = [];
-const adapter = new Proxy({}, { get: (_, method) => async () => { calls.push(method); return { run: {}, mergeBlocks: [{ status: 'committed' }] }; } });
+const adapter = new Proxy({}, { get: (_, method) => async () => { calls.push(method); return { run: {} }; } });
 const adapterKey = `pipelineStopTest${crypto.randomUUID().replaceAll('-', '')}`;
 globalThis[adapterKey] = adapter;
 const compiled = (await transformWithOxc(source, 'use-screenplay-pipeline-actions.ts')).code.replace(/^import[\s\S]*?from\s+"([^"]+)"\s*;?/gm, (statement, path) => {
@@ -21,12 +21,12 @@ const compiled = (await transformWithOxc(source, 'use-screenplay-pipeline-action
 });
 const { useScreenplayPipelineActions } = await import(dataModule(compiled));
 delete globalThis[adapterKey];
-const committed = { mergeBlocks: [{ status: 'committed' }] };
+const committed = { analysisReady: true, episodes: [{ episodeIndex: 1 }], assetDirectory: { committedEpisodes: 1 } };
 const controller = overrides => ({
  projectId: 'p', notify: () => {}, onProjectRefresh: async () => {}, status: null, review: null,
  setStatus: () => {}, setLoading: () => {}, scheduling: false, setScheduling: () => {}, setStageBusy: () => {}, reviewApproved: false,
  stageComplete: id => id === 'split', selectionRequest: () => ({}), selectionIsCurrent: () => true,
- refreshStatus: async () => committed, loadReview: async () => ({ unresolvedCases: [] }), cases: [], mergeBlocks: [], lifecycle: 'prepared',
+ refreshStatus: async () => committed, loadReview: async () => ({ unresolvedCases: [] }), cases: [], lifecycle: 'prepared',
  openProductionWorkbench: () => calls.push('workbench'), ...overrides,
 });
 
@@ -45,6 +45,7 @@ test('a settled cancelled run restarts from scratch before scheduling', async ()
   status: { run: { lifecycle: 'cancelled', cancellationPending: false }, phase: 'frozen', episodes: [] },
   lifecycle: 'cancelled',
   stageComplete: () => false,
+  refreshStatus: async () => ({ episodes: [], assetDirectory: null }),
  })).runPipeline();
  assert.deepEqual(calls, ['restartScreenplayPipeline', 'scheduleScreenplayPipeline']);
  calls.length = 0;
@@ -52,6 +53,7 @@ test('a settled cancelled run restarts from scratch before scheduling', async ()
   status: { run: { lifecycle: 'cancelled', cancellationPending: false }, phase: 'frozen',
    episodes: [{ episodeIndex: 1 }], assetDirectory: { committedEpisodes: 1 } },
   lifecycle: 'cancelled', review: { unresolvedCases: [] }, stageComplete: () => true,
+  refreshStatus: async () => ({ episodes: [{ episodeIndex: 1 }], assetDirectory: null }),
  })).runPipeline();
  assert.deepEqual(calls, ['restartScreenplayPipeline', 'scheduleScreenplayPipeline']);
 });
@@ -68,8 +70,8 @@ test('starting an incomplete analysis does not report a blocking workbench warni
  assert.deepEqual(notices, []);
 });
 
-test('review, no-ambiguity, already approved and already merged entry points cannot start delivery', async () => {
- for (const state of [{ review: { unresolvedCases: [] } }, { review: { unresolvedCases: [{}] }, cases: [{}] }, { status: committed }, { reviewApproved: true }, { stageComplete: id => ['split','analysis'].includes(id) }]) {
+test('completed analysis entry points cannot start delivery', async () => {
+ for (const state of [{ status: committed }, { reviewApproved: true }, { stageComplete: id => ['split','analysis'].includes(id) }]) {
   for (const action of ['runPipeline', 'startOrContinue', 'continuePipeline']) {
    calls.length = 0;
    await useScreenplayPipelineActions(controller(state))[action]();
@@ -83,26 +85,23 @@ test('review, no-ambiguity, already approved and already merged entry points can
  }
 });
 
-test('pause cancel and recovery retain their old operations without authorizing a new generation', async () => {
+test('pause cancel and recovery use analysis controls without authorizing production generation', async () => {
  for (const [action, method] of [['pause','pauseScreenplayPipeline'],['cancel','cancelScreenplayPipeline'],['recover','recoverScreenplayPipeline']]) {
   calls.length = 0;
   await useScreenplayPipelineActions(controller())[action]();
   assert.deepEqual(calls, [method]);
  }
  calls.length = 0;
- await useScreenplayPipelineActions(controller({ stageComplete: id => id === 'excel', lifecycle: 'running', completionRecoveryRequired: true })).startOrContinue();
- assert.deepEqual(calls, ['generateScreenplayExcel'], 'only recover an already committed legacy Excel transaction');
- calls.length = 0;
  await useScreenplayPipelineActions(controller({ selectionIsCurrent: () => false })).runPipeline();
  assert.deepEqual(calls, ['startScreenplayPipeline'], 'a stale project cannot open or advance another workbench');
 });
 
-test('modern publication states cannot resume legacy Excel delivery through monitor controls', async () => {
+test('production publication states always return monitor controls to the workbench', async () => {
  for (const state of ['idle', 'publishing', 'failed', 'published']) {
   for (const action of ['startOrContinue', 'recover']) {
    calls.length = 0;
    await useScreenplayPipelineActions(controller({ productionPublication: { state },
-    publicationFinished: state === 'published', completionRecoveryRequired: false,
+    publicationFinished: state === 'published',
     stageComplete: id => id === 'excel', lifecycle: 'completed' }))[action]();
    assert.deepEqual(calls, ['workbench'], `${state}: ${action} must use explicit workbench publication`);
   }
@@ -132,16 +131,4 @@ test('split and extraction cards invoke their current stage operations; later ca
   await useScreenplayPipelineActions(controller()).activateStage(stage);
   assert.deepEqual(calls, ['workbench']);
  }
-});
-
-test('explicit retry action resumes once and still stops at the workbench without a second confirmation', async (t) => {
- const priorWindow = globalThis.window;
- t.after(() => { if (priorWindow === undefined) delete globalThis.window; else globalThis.window = priorWindow; });
- const blocked = controller({ mergeBlocks: [{ blockId: 'block-001', status: 'blocked', canRetry: true, attemptRevision: 'a'.repeat(64) }] });
- let confirmations = 0;
- globalThis.window = { confirm: () => { confirmations++; return false; } };
- calls.length = 0;
- await useScreenplayPipelineActions(blocked).activateStage('analysis');
- assert.deepEqual(calls, ['retryScreenplayMerge', 'startScreenplayPipeline', 'scheduleScreenplayPipeline', 'workbench']);
- assert.equal(confirmations, 0);
 });

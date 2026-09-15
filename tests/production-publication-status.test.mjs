@@ -49,23 +49,21 @@ test('monitor verifies the current publication files without completing the hist
   assert.deepEqual(edited.run, before.run);
 });
 
-test('modern publication never routes monitor continuation through legacy Excel recovery', async () => {
-  assert.equal(deriveScreenplayDeliveryStatus({ run: { lifecycle: 'paused' }, mergeBlocks: [{ status: 'committed' }], productionPublication: { state: 'published', verified: true } }, true).deliveryFinished, true);
+test('production publication is the only delivery state used by monitor continuation', async () => {
+  assert.equal(deriveScreenplayDeliveryStatus({ run: { lifecycle: 'paused' }, analysisReady: true, productionPublication: { state: 'published', verified: true } }).deliveryFinished, true);
   for (const state of ['idle', 'publishing', 'failed']) {
-    const derived = deriveScreenplayDeliveryStatus({ run: { lifecycle: 'completed' }, productionPublication: { state, verified: false } }, true);
+    const derived = deriveScreenplayDeliveryStatus({ run: { lifecycle: 'completed' }, productionPublication: { state, verified: false } });
     assert.equal(derived.deliveryFinished, false);
-    assert.equal(derived.completionRecoveryRequired, false);
   }
-  assert.equal(deriveScreenplayDeliveryStatus({ run: { lifecycle: 'paused' }, mergeBlocks: [{ status: 'committed' }] }, true).completionRecoveryRequired, true);
   const server = await createServer({ configFile: false, appType: 'custom', logLevel: 'silent', root: resolve('.'), resolve: { alias: { '@': resolve('src/ui') } }, server: { middlewareMode: true, watch: null } });
   try {
     const { useScreenplayPipelineActions } = await server.ssrLoadModule('/src/ui/features/workbench/use-screenplay-pipeline-actions.ts');
     for (const state of ['idle', 'publishing', 'failed', 'published']) {
       let opened = 0;
-      const actions = useScreenplayPipelineActions({ projectId: 'p', notify() {}, openProductionWorkbench: () => opened++, productionPublication: { state }, publicationFinished: state === 'published', completionRecoveryRequired: false,
+      const actions = useScreenplayPipelineActions({ projectId: 'p', notify() {}, openProductionWorkbench: () => opened++, productionPublication: { state }, publicationFinished: state === 'published',
         cases: [], stageComplete: () => true, lifecycle: 'paused' });
       await actions.startOrContinue(); await actions.activateStage('excel'); await actions.recover();
-      assert.equal(opened, 3, 'all routes return to the existing workbench, without fetching a legacy mutation');
+      assert.equal(opened, 3, 'all routes return to the existing production workbench');
     }
   } finally { await server.close(); }
 });

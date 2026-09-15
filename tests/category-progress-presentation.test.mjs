@@ -7,7 +7,7 @@ test('category lane admission presents live progress without requiring numeric e
       { category: 'scenes', completedEpisodes: 0, totalEpisodes: 60, status: 'exhausted' },
       { category: 'props', completedEpisodes: 2, totalEpisodes: 60, status: 'pending' },
       { category: 'creatures', completedEpisodes: 4, totalEpisodes: 60, status: 'pending' }],
-    episodeExtractions: [{ episodeIndex: 1, status: 'waiting_user_disposition' }],
+    episodeExtractions: [{ episodeIndex: 1, status: 'waiting_retry' }],
   };
   const view = analysisCurrentBatch(status);
   assert.equal(view.state, 'running');

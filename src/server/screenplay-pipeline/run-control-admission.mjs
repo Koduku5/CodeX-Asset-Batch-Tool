@@ -10,7 +10,7 @@ import {
 } from '../../../engine/scripts/lib/pipeline-runtime/lock-protocol.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
-import { sameJson } from './first-merge-contracts.mjs';
+import { sameJson } from './identity-contracts.mjs';
 import { runWithCleanupEvidence } from './run-control-lock.mjs';
 import {
   ADMISSION_ID,

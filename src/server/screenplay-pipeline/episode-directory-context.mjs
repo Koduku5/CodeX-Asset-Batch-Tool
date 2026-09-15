@@ -7,17 +7,9 @@ const INDEX_PAGE_SIZE = 200;
 const MAX_PAGE_BYTES = 96 * 1024;
 const CATEGORY_GROUPS = Object.freeze({
   people: ['characters', 'extras'],
-  // scene_props is retained only for v15 and older receipts. Current v16
-  // scheduling dispatches the two lanes below independently.
-  scene_props: ['scenes', 'props'],
   scenes: ['scenes'],
   props: ['props'],
-  creatures: ['creatures'],
-  // Legacy category names remain readable while the v16 lane uses the
-  // grouped/current names above. Narrative has no asset directory entries.
-  characters: ['characters'],
-  extras: ['extras'],
-  narrative: []
+  creatures: ['creatures']
 });
 
 const categoriesFor = category => {

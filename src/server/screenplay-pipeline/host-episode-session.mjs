@@ -1,6 +1,6 @@
 import { readEpisodeDirectoryPage, episodeDirectoryExchangeSchema, prefetchEpisodeDirectory, assembleEpisodeDirectoryInput } from './episode-directory-context.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
-import { quoteExchangeSchema, expandQuoteExchange, compactReviewQuotes, QUOTE_EXCHANGE_RULES } from './episode-quote-exchange.mjs';
+import { compactReviewQuotes } from './episode-quote-exchange.mjs';
 import { directedCorrectionContext, applyDirectedCorrection } from './episode-directed-correction.mjs';
 import { buildEpisodeSourceQuotes, sourceQuoteExchangeSchema, expandSourceQuoteExchange, SOURCE_QUOTE_RULES } from './episode-source-quotes.mjs';
 import { DIRECTORY_INPUT_QUOTE_RULES } from './directory-input-quotes.mjs';
@@ -69,9 +69,6 @@ export async function runHostEpisodeSession({ invocation, runTurn, reconcileTurn
     } catch (error) {
       if (['SCREENPLAY_RUN_PAUSED', 'SCREENPLAY_RUN_CANCELLED'].includes(error.code)) throw error;
       const unknown = error.outcomeUnknown === true;
-      if (invocation.phase === 'directed' && error.code === 'SCREENPLAY_AGENT_TURN_TIMEOUT') {
-        error.message = `定向修正 ${invocation.finding.id} 超过执行预算；原请求已进入终态核对，未自动重发`;
-      }
       await record({ status: unknown ? 'outcome_unknown' : 'failed',
         ...(error.usage ? { usage: error.usage } : {}),
         error: { code: error.code ?? 'EPISODE_REQUEST_FAILED', message: error.message,
@@ -84,27 +81,6 @@ export async function runHostEpisodeSession({ invocation, runTurn, reconcileTurn
       prompt: invocation.prompt, outputSchema: invocation.outputSchema, taskData: invocation.taskData });
     return { results: [], protagonists: response.output,
       protagonistIdentity: { threadId: response.threadId, turnId: response.turnId } };
-  }
-  if (invocation.phase === 'directed') {
-      const compact = /\/v(?:15|16)$/u.test(invocation.tasks[0].outputSchema?.$id ?? '');
-    const response = await run({ key: 'directed:' + invocation.finding.id, attempt: invocation.reviewAttempt,
-      prompt: invocation.tasks[0].prompt + '\n仅处理给定 finding 和 targets。只能返回允许路径的 patches，不重写其他资料。以 /- 结尾的追加路径可重复使用，每次 value 为一个独立对象，最多20个；数组顺序就是追加顺序。其他路径不能重复。先核实 finding 是否成立；若按本组规则及明确原文能证明是误报，可返回 resolved、空 patches 并说明原文和规则依据。确实缺少判断或修正依据才返回 needs_review 和空 patches，保留具体原因与原文。',
-      outputSchema: compact ? quoteExchangeSchema(invocation.outputSchema) : invocation.outputSchema,
-      taskData: { episode: invocation.episode, finding: invocation.finding, targets: invocation.targets,
-        ...(compact ? { exchangeRules: QUOTE_EXCHANGE_RULES } : {}) } });
-    return { results: [], directed: compact ? expandQuoteExchange(response.output, invocation.outputSchema) : response.output,
-      directedIdentity: { threadId: response.threadId, turnId: response.turnId } };
-  }
-  if (invocation.phase === 'review') {
-    const outputSchema = structuredClone(invocation.outputSchema);
-    if (outputSchema.properties.findings.items.properties.correction) {
-      outputSchema.properties.findings.items.required.push('correction');
-    }
-    const response = await run({ key: 'review', attempt: invocation.reviewAttempt,
-      prompt: invocation.prompt + '\nresults 中 {quoteRef:N} 引用输入 quotePool[N] 的完整原文。它仅压缩重复传输，字段位置、实体和视觉索引不变；findings.paths 仍指向展开后的原答卷，不能指向 quotePool 或 quoteRef。输出 evidence 仍用逐字 sceneIndex/text。',
-      outputSchema, taskData: { episode: invocation.episode, directory: { revision: invocation.directory?.revision ?? null }, ...compactReviewQuotes(invocation.retainedResults) } });
-    return { results: [], review: response.output,
-      reviewIdentity: { threadId: response.threadId, turnId: response.turnId }, parentError: null };
   }
   const settled = await Promise.allSettled(invocation.tasks.filter(task => task.execute).map(async task => {
     let response;
@@ -196,5 +172,5 @@ export async function runHostEpisodeSession({ invocation, runTurn, reconcileTurn
   }));
   const failure = settled.find(result => result.status === 'rejected');
   if (failure) throw failure.reason;
-  return { results: settled.map(result => result.value), parentError: null };
+  return { results: settled.map(result => result.value) };
 }

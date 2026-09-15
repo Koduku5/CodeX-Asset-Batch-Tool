@@ -69,5 +69,3 @@ export function compactReviewQuotes(results) {
   };
   return { results: visit(results), quotePool };
 }
-
-export const QUOTE_EXCHANGE_RULES = '\n原文引用采用 quotePool：同一 sceneIndex/text 只写一次，其余 evidence、occurrenceFacts、appliesTo 等原引用位置填从0开始的整数索引。每个索引必须存在；不同用途和范围保留各自索引列表，不合并职责、不删出场。quotePool.text 必须是该场可定位的连续原文。空答卷或目录请求使用空 quotePool。';

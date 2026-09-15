@@ -14,7 +14,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     projectId, notify, onProjectRefresh, status, setStatus, review,
     setLoading, scheduling, setScheduling, setStageBusy, reviewApproved,
     stageComplete, selectionRequest, selectionIsCurrent, refreshStatus,
-    loadReview, cases, lifecycle, openProductionWorkbench, productionPublication, publicationFinished, completionRecoveryRequired,
+    loadReview, cases, lifecycle, openProductionWorkbench, productionPublication, publicationFinished,
   } = controller
 
   const stopAtWorkbench = () => {
@@ -35,6 +35,25 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     if (!projectId) return
     const restartingCancelledRun = lifecycle === "cancelled" && status?.run?.cancellationPending !== true
     if (!restartingCancelledRun && readyForWorkbench()) return stopAtWorkbench()
+    const failedCategories = records(status?.episodeExtractions).filter(
+      entry => entry.status === "waiting_retry"
+    )
+    if (failedCategories.length > 0) {
+      const request = selectionRequest()
+      setScheduling(true)
+      try {
+        await controlAdapter.retryScreenplayCategoryFailures({
+          projectId,
+          operationId: operationId("category-retry"),
+        })
+        if (!selectionIsCurrent(request)) return
+      } catch (error) {
+        if (selectionIsCurrent(request)) notify(safeMessage(error, "分类重试未被接受"), "error")
+        return
+      } finally {
+        if (selectionIsCurrent(request)) setScheduling(false)
+      }
+    }
     const request = selectionRequest()
     setScheduling(true)
     try {
@@ -105,7 +124,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       const nextReview = await loadReview()
       if (!nextReview) return
       openProductionWorkbench()
-      notify(reviewCases(nextReview).length > 0 ? "提取与归并已恢复完成，请在工作台处理待确认项" : "提取与归并已恢复完成，请核对队列后显式生成世界观及制作说明")
+      notify(reviewCases(nextReview).length > 0 ? "分类提取已恢复完成，请在工作台处理待确认项" : "分类提取已恢复完成，请核对队列后显式生成世界观及制作说明")
     } catch (error) {
       if (selectionIsCurrent(request)) notify(safeMessage(error, "继续流水线失败"), "error")
     } finally {
@@ -119,17 +138,11 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     const request = selectionRequest()
     setLoading(true)
     try {
-      if (completionRecoveryRequired) {
-        await controlAdapter.generateScreenplayExcel({ projectId, operationId: `excel-${projectId}` })
-      } else {
-        await controlAdapter.recoverScreenplayPipeline({ projectId })
-      }
+      await controlAdapter.recoverScreenplayPipeline({ projectId })
       if (!selectionIsCurrent(request)) return
       await refreshStatus(true)
       await onProjectRefresh()
-      notify(stageComplete("excel")
-        ? "已核销最终 Excel 交付事务并恢复完成状态"
-        : "已清理失联调用并恢复可继续状态")
+      notify("已清理失联调用并恢复可继续状态")
     } catch (error) {
       if (selectionIsCurrent(request)) notify(safeMessage(error, "崩溃恢复失败"), "error")
     } finally {
@@ -174,39 +187,8 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
 
   const startOrContinue = async () => {
     if (!projectId) return
-    // Completing a previously committed Excel transaction is recovery, not a new delivery.
-    if (completionRecoveryRequired) return recover()
     const restartingCancelledRun = lifecycle === "cancelled" && status?.run?.cancellationPending !== true
     if (!restartingCancelledRun && readyForWorkbench()) return stopAtWorkbench()
-    const failedExtractions = records(status?.episodeExtractions).filter(entry => entry.status === "waiting_user_disposition")
-    if (failedExtractions.length > 0) {
-      const request = selectionRequest()
-      setScheduling(true)
-      try {
-        await controlAdapter.retryScreenplayExtraction({ projectId, operationId: operationId("extraction-retry") })
-        if (!selectionIsCurrent(request)) return
-      } catch (error) {
-        if (selectionIsCurrent(request)) notify(safeMessage(error, "提取重试未被接受"), "error")
-        return
-      } finally {
-        if (selectionIsCurrent(request)) setScheduling(false)
-      }
-    }
-    const blocked = controller.mergeBlocks.find((block) => block.status === "blocked")
-    if (blocked?.canRetry === true && typeof blocked.attemptRevision === "string") {
-      const request = selectionRequest()
-      setScheduling(true)
-      try {
-        await controlAdapter.retryScreenplayMerge({ projectId, blockId: String(blocked.blockId),
-          expectedAttemptHash: blocked.attemptRevision, operationId: operationId("merge-retry") })
-        if (!selectionIsCurrent(request)) return
-      } catch (error) {
-        if (selectionIsCurrent(request)) notify(safeMessage(error, "归并重试未被接受，请刷新后检查"), "error")
-        return
-      } finally {
-        if (selectionIsCurrent(request)) setScheduling(false)
-      }
-    }
     if (lifecycle === "paused") return continuePipeline()
     await runPipeline()
   }
@@ -215,7 +197,6 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     const descriptor = PIPELINE_STAGE_DESCRIPTOR_BY_ID[stageId]
     if (!descriptor || descriptor.action === null || !projectId) return
     if (["world-overview", "asset-visual-specs", "excel"].includes(stageId)) {
-      if (stageId === "excel" && completionRecoveryRequired) return recover()
       return stopAtWorkbench()
     }
     if (stageId === "split") {

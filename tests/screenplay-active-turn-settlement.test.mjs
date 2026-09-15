@@ -11,10 +11,9 @@ test('durable active authority retires only the exact completed identity, preser
   t.after(() => rm(root, { recursive: true, force: true }));
   const document = { sourceFingerprint: 'a'.repeat(64) };
   await mkdir(join(root, 'cache/screenplay/身份消解'), { recursive: true });
-  const blocks = [{ blockId: 'block-001', members: [1], rules: {}, runFence: {
-    runId: 'screenplay-run-test', executionId: 'execution-' + 'b'.repeat(32), fenceEpoch: 1 } }];
+  const blocks = [];
   await ensureScreenplayRun(root, document, blocks);
-  const admission = await admitScreenplayCall(root, document, blocks, { kind: 'merge', key: 'block-001', operationId: 'merge-test' });
+  const admission = await admitScreenplayCall(root, document, blocks, { kind: 'episode', key: 'category-pipelines', operationId: 'episode-test' });
   const first = { threadId: 'thread', turnId: 'one' }, peer = { threadId: 'thread', turnId: 'two' };
   await recordScreenplayCallIdentity(root, document, blocks, admission, first);
   await recordScreenplayCallIdentity(root, document, blocks, admission, peer);

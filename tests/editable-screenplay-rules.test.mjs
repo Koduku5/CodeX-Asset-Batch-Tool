@@ -29,11 +29,6 @@ test('four independent lanes read edited Markdown and preserve saved rule identi
         occurrenceFacts: [quote], visualScope: { basis: 'observation', appliesTo: [quote], temporaryStates: [] } }] }] : [] };
   });
   const supervisor = createScreenplayPipelineSupervisor({ workspace, runEpisodeSession: native });
-  await assert.rejects(supervisor.extractEpisode({ projectId: 'retired', episodeIndex: 1, operationId: 'retired' }),
-    { code: 'SCREENPLAY_LEGACY_ANALYSIS_RETIRED' });
-  await assert.rejects(supervisor.recoverEpisode({ projectId: 'retired', episodeIndex: 1, operationId: 'retired' }),
-    { code: 'SCREENPLAY_LEGACY_ANALYSIS_RETIRED' });
-  assert.equal(calls.length, 0, 'retired direct entrypoints cannot dispatch or read a replacement prompt');
   const categories = ['people', 'scenes', 'props', 'creatures'];
   for (const version of [1, 2]) {
     const { projectId } = await supervisor.createProject({ displayName: `editable-lanes-${version}`, screenplay: {

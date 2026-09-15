@@ -361,12 +361,8 @@ export class ProjectControlAdapter {
     return screenplayClient.pipeline(this, 'restart', { projectId: requestedProjectId, operationId });
   }
 
-  async retryScreenplayMerge({ projectId: requestedProjectId, blockId, operationId, expectedAttemptHash }) {
-    return screenplayClient.pipeline(this, 'retryMerge', { projectId: requestedProjectId, blockId, operationId, expectedAttemptHash });
-  }
-
-  async retryScreenplayExtraction({ projectId: requestedProjectId, operationId }) {
-    return screenplayClient.pipeline(this, 'retryExtraction', { projectId: requestedProjectId, operationId });
+  async retryScreenplayCategoryFailures({ projectId: requestedProjectId, operationId }) {
+    return screenplayClient.pipeline(this, 'retryCategory', { projectId: requestedProjectId, operationId });
   }
 
   async cancelScreenplayPipeline({ projectId: requestedProjectId, operationId }) {
@@ -399,22 +395,6 @@ export class ProjectControlAdapter {
     return screenplayClient.pipeline(this, 'reviewSeal', {
       projectId: requestedProjectId, sourceRevision, operationId
     });
-  }
-
-  async generateScreenplayWorldOverview({ projectId: requestedProjectId, operationId }) {
-    return screenplayClient.pipeline(this, 'world', { projectId: requestedProjectId, operationId });
-  }
-
-  async generateScreenplayProductionNotes({ projectId: requestedProjectId, operationId }) {
-    return screenplayClient.pipeline(this, 'notes', { projectId: requestedProjectId, operationId });
-  }
-
-  async generateScreenplayExcel({ projectId: requestedProjectId, operationId }) {
-    return screenplayClient.pipeline(this, 'excel', { projectId: requestedProjectId, operationId });
-  }
-
-  async finishScreenplayPipeline({ projectId: requestedProjectId, operationId }) {
-    return screenplayClient.pipeline(this, 'finish', { projectId: requestedProjectId, operationId });
   }
 
   async registerExternalAssetWorkbook({ projectId: requestedProjectId, file }) {

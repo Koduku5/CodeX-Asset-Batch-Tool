@@ -1,7 +1,5 @@
-import { fail } from './contracts.mjs';
-import { CATEGORY_PIPELINE_MODE, runCategoryPipelines } from './category-pipeline.mjs';
+import { runCategoryPipelines } from './category-pipeline.mjs';
 import { assessCompletedDirectory } from './directory-importance-service.mjs';
-import { readEpisodeExtractionStates } from './episode-extraction-state.mjs';
 import {
   admitScreenplayCall,
   assertScreenplayCallActive,
@@ -30,7 +28,6 @@ export const createScreenplaySchedulerCoordinator = ({
   workspace,
   openProjectSession,
   runEpisodeSession,
-  categoryPipelines = true,
   episodeMaybeFault
 }) => {
   const activeProjectRuns = new Map();
@@ -138,15 +135,7 @@ export const createScreenplaySchedulerCoordinator = ({
             sessions.has(selectedProjectId)
           ))
         };
-        const laneProjects = [], legacyProjects = [];
-        for (const entry of activeState.projects) {
-          const { project, document } = sessions.get(entry.projectId).context;
-          const states = await readEpisodeExtractionStates(project.projectRoot, document);
-          ((states.length === 0 && categoryPipelines || states.length > 0 && states.every(item => item.executionMode === CATEGORY_PIPELINE_MODE)) ? laneProjects : legacyProjects).push(entry);
-        }
-        if (legacyProjects.length) fail('SCREENPLAY_LEGACY_ANALYSIS_RETIRED',
-          '旧单集主会话执行流程已退役，已有结果保留可读；未完成旧分析不能继续派发，请在确认保留资料后重新分析。');
-        const laneRuns = laneProjects.map(entry => {
+        const laneRuns = activeState.projects.map(entry => {
           const control = controls.get(entry.projectId);
           const { project, document } = sessions.get(entry.projectId).context;
           return control.track(withScreenplayPoolCapacity(workspace.workspaceRoot, {
@@ -172,7 +161,7 @@ export const createScreenplaySchedulerCoordinator = ({
           if (!control.stopped) await control.track(assessCompletedDirectory({ ...session.context, runEpisodeSession }));
         }
         return completeScreenplaySchedulerOperation(workspace.workspaceRoot, operationId, {
-          operationId, maximumActiveEpisodes: 0, maximumActiveMerges: 0
+          operationId, maximumActiveEpisodes: 0
         });
       } finally {
         await Promise.all([...sessions].map(async ([selectedProjectId, session]) => {

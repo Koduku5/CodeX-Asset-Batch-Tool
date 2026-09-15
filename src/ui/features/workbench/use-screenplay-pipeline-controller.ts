@@ -218,13 +218,10 @@ export function useScreenplayPipelineController({
 
   const episodes = records(status?.episodes)
   const extractions = records(status?.episodeExtractions)
-  const mergeBlocks = records(status?.mergeBlocks)
-  const committedBlocks = mergeBlocks.filter((block) => block.status === "committed").length
   const completedEpisodes = new Set(extractions.filter((item) => (
     ["committed", "completed", "succeeded"].includes(String(item.status))
   )).map((item) => item.episodeIndex)).size || records(status?.extractions).length
-  const unitTotal = Math.max(episodes.length + mergeBlocks.length, 1)
-  const progress = Math.min(100, ((completedEpisodes + committedBlocks) / unitTotal) * 100)
+  const progress = Math.min(100, (completedEpisodes / Math.max(episodes.length, 1)) * 100)
   const run = record(status?.run)
   const lifecycle = String(run?.lifecycle ?? "prepared")
   const schedulerActive = status?.schedulerActive === true
@@ -241,7 +238,7 @@ export function useScreenplayPipelineController({
   const mergeAllowed = mergeSelection.length >= 2
     && new Set(mergeSelection.map((asset) => asset.category)).size === 1
     && mergeName.trim().length > 0
-  const { deliveryFinished, completionRecoveryRequired, publicationFinished, analysisOwnsControls } = deriveScreenplayDeliveryStatus(status, stageComplete("excel"))
+  const { deliveryFinished, publicationFinished, analysisOwnsControls } = deriveScreenplayDeliveryStatus(status)
   const deliveryBusy = stageBusy !== null
   const taskControl = React.useMemo(() => deriveScreenplayTaskControl({
     run: productionPublication && !analysisOwnsControls ? null : run,
@@ -250,11 +247,10 @@ export function useScreenplayPipelineController({
     loading,
     reviewBusy,
     deliveryFinished,
-    completionRecoveryRequired,
     hasReview: Boolean(review) && allEpisodesCommitted(status) || Boolean(productionPublication),
     completedEpisodes,
   }) as ScreenplayPipelineTaskControl, [
-    completedEpisodes, completionRecoveryRequired, deliveryBusy, deliveryFinished,
+    completedEpisodes, deliveryBusy, deliveryFinished,
     loading, review, reviewBusy, run, schedulerActive, schedulerQueued, scheduling, productionPublication, analysisOwnsControls, status,
   ])
 
@@ -280,10 +276,10 @@ export function useScreenplayPipelineController({
     }, candidateCache,
     stageComplete, selectionRequest, selectionIsCurrent, refreshStatus,
     loadReview, openProductionWorkbench, submitReviewCommand, undo, approveReview,
-    episodes, mergeBlocks, committedBlocks, completedEpisodes, progress,
+    episodes, completedEpisodes, progress,
     lifecycle, schedulerActive, schedulerQueued, assets, cases, unresolvedCandidateIds,
     visibleAssets, mergeSelection, mergeAllowed, deliveryFinished, productionPublication, publicationFinished,
-    completionRecoveryRequired, deliveryBusy, taskControl,
+    deliveryBusy, taskControl,
   }
 }
 

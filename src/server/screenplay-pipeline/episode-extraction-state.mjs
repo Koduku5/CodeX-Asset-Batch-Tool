@@ -8,7 +8,7 @@ import {
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { episodeCandidateCategoryIsValid } from './episode-candidate-store.mjs';
-import { episodeExtractionTasks } from './episode-candidate-schema.mjs';
+import { CURRENT_EPISODE_SCHEMA_VERSION, episodeExtractionTasks } from './episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
 
 const stateRoot = (projectRoot) => join(
@@ -26,55 +26,44 @@ const claimPath = (projectRoot, episodeIndex) => join(
 );
 const IDENTIFIER = /^[^\u0000-\u001f\u007f-\u009f]{1,512}$/u;
 const STATUSES = new Set([
-  'running', 'reconciling_outcome', 'succeeded', 'waiting_user_disposition',
-  'failed_confirmed', 'cancelled'
+  'running', 'reconciling_outcome', 'succeeded', 'waiting_retry'
 ]);
 const CATEGORY_STATUSES = new Set(['pending', 'running', 'reconciling_outcome', 'succeeded', 'exhausted']);
 const ATTEMPT_STATUSES = new Set(['running', 'failed', 'outcome_unknown', 'succeeded']);
-const MERGE_READINESS = new Set([
-  'not_ready', 'waiting_user_disposition', 'ready_with_candidates',
-  'ready_as_failed_member', 'not_mergeable'
-]);
 
 const validFailure = (value) => value && typeof value === 'object' && !Array.isArray(value)
   && ['kind', 'code', 'message'].every((key) => typeof value[key] === 'string' && value[key])
   && ['retry_new_thread', 'retry_exhausted', 'reconcile_exact_turn'].includes(value.action);
 
 const validateState = (value, document, expectedEpisodeIndex) => {
-  const native = value?.protocolVersion === 4;
-  const tasks = episodeExtractionTasks(native ? value.schemaVersion ?? 10 : value?.protocolVersion === 3 ? 9 : value?.protocolVersion === 2 ? 8 : 7);
+  const tasks = episodeExtractionTasks();
   if (!value || typeof value !== 'object' || Array.isArray(value)
-    || ![1, 2, 3, 4].includes(value.protocolVersion)
+    || value.protocolVersion !== 4
+    || value.schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION
+    || value.executionMode !== 'category_lanes_v1'
     || value.episodeIndex !== expectedEpisodeIndex
     || !document.episodes.some(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex)
     || !episodeOperationIdIsValid(value.operationId)
     || value.sourceFingerprint !== document.sourceFingerprint
     || !STATUSES.has(value.status)
-    || !MERGE_READINESS.has(value.mergeReadiness)
     || !Array.isArray(value.categories)
     || value.categories.length !== tasks.length
     || !Array.isArray(value.checkpoints)
     || !Array.isArray(value.candidates)
-    || (value.disposition !== null && (
-      !value.disposition || typeof value.disposition !== 'object'
-      || !['cancel', 'continue_with_successful_episodes'].includes(value.disposition.kind)
-      || !episodeOperationIdIsValid(value.disposition.operationId)
-    ))) {
+    || !Array.isArray(value.retryRequests)
+    || !value.retryRequests.every(episodeOperationIdIsValid)
+    || new Set(value.retryRequests).size !== value.retryRequests.length
+    || !value.session || typeof value.session !== 'object' || Array.isArray(value.session)
+    || Object.keys(value.session).length !== 1
+    || !value.session.requests || typeof value.session.requests !== 'object'
+    || Array.isArray(value.session.requests)) {
     fail('EPISODE_EXTRACTION_STATE_INVALID', '单集类别提取持久状态字段无效');
-  }
-  if ((value.status === 'waiting_user_disposition') !== (value.mergeReadiness === 'waiting_user_disposition')
-    || (value.status === 'failed_confirmed') !== (value.mergeReadiness === 'ready_as_failed_member')
-    || (value.status === 'cancelled') !== (value.mergeReadiness === 'not_mergeable')
-    || (value.status === 'succeeded') !== (value.mergeReadiness === 'ready_with_candidates')
-    || (['failed_confirmed', 'cancelled'].includes(value.status)) !== (value.disposition !== null)) {
-    fail('EPISODE_EXTRACTION_STATE_INVALID', '单集失败处置与可归并状态不一致');
   }
   for (let offset = 0; offset < value.categories.length; offset += 1) {
     const category = value.categories[offset];
     if (!category || category.category !== tasks[offset]
       || !CATEGORY_STATUSES.has(category.status)
       || !Array.isArray(category.attempts)
-      || (!native && category.attempts.length > 4)
       || !Array.isArray(category.candidates)) {
       fail('EPISODE_EXTRACTION_STATE_INVALID', '单集类别提取持久状态类别无效');
     }
@@ -84,14 +73,14 @@ const validateState = (value, document, expectedEpisodeIndex) => {
       if (!attempt || attempt.attempt !== index + 1
         || !IDENTIFIER.test(attempt.threadId ?? '')
         || !IDENTIFIER.test(attempt.turnId ?? '')
-        || threadIds.has(native ? `${attempt.threadId}\0${attempt.turnId}` : attempt.threadId)
+        || threadIds.has(`${attempt.threadId}\0${attempt.turnId}`)
         || !ATTEMPT_STATUSES.has(attempt.status)
         || (['running', 'succeeded'].includes(attempt.status)
           ? attempt.failure !== null
           : !validFailure(attempt.failure))) {
         fail('EPISODE_EXTRACTION_STATE_INVALID', '单集类别 attempt 身份或结果无效');
       }
-      threadIds.add(native ? `${attempt.threadId}\0${attempt.turnId}` : attempt.threadId);
+      threadIds.add(`${attempt.threadId}\0${attempt.turnId}`);
     }
     if (category.status === 'succeeded' && (!category.checkpoint
       || category.attempts.at(-1)?.status !== 'succeeded'
@@ -110,7 +99,7 @@ const validateState = (value, document, expectedEpisodeIndex) => {
       fail('EPISODE_EXTRACTION_STATE_INVALID', '失败类别不得伪造成功 checkpoint');
     }
   }
-  if (['succeeded', 'waiting_user_disposition', 'failed_confirmed', 'cancelled'].includes(value.status)) {
+  if (['succeeded', 'waiting_retry'].includes(value.status)) {
     const expectedCheckpoints = value.categories
       .filter(({ status }) => status === 'succeeded')
       .map(({ checkpoint }) => checkpoint);
@@ -120,59 +109,42 @@ const validateState = (value, document, expectedEpisodeIndex) => {
       fail('EPISODE_EXTRACTION_STATE_INVALID', '单集聚合 checkpoint 或候选与类别状态不一致');
     }
   }
-  if (native) {
-    if (![10, 11, 12, 13, 14, 15, 16].includes(value.schemaVersion)
-      || (value.manualRetry !== undefined && typeof value.manualRetry !== 'boolean')
-      || !Number.isSafeInteger(value.semanticReworkLimit ?? 2) || (value.semanticReworkLimit ?? 2) < (value.manualRetry ? 0 : 2)
-      || !Number.isSafeInteger(value.semanticReworkRounds) || value.semanticReworkRounds < 0
-      || value.semanticReworkRounds > (value.semanticReworkLimit ?? 2)
-      || !Number.isSafeInteger(value.parentFailures) || value.parentFailures < 0
-      || !Number.isSafeInteger(value.parentFailureLimit) || value.parentFailureLimit < (value.manualRetry ? 1 : 6)
-      || !Array.isArray(value.retryRequests) || !value.retryRequests.every(episodeOperationIdIsValid)
-      || new Set(value.retryRequests).size !== value.retryRequests.length
-      || !value.session || (value.session.parentThreadId !== null && !IDENTIFIER.test(value.session.parentThreadId))
-      || !Array.isArray(value.session.turns) || !Array.isArray(value.session.children)
-      || typeof value.reviewPending !== 'boolean'
-      || value.categories.some(category => !Number.isSafeInteger(category.executionFailures) || category.executionFailures < 0
-        || !Number.isSafeInteger(category.failureLimit) || category.failureLimit < (value.manualRetry ? 1 : 6)
-        || category.checkpoint && !category.checkpoint.schemaId.endsWith(`/v${value.schemaVersion}`))) {
-      fail('EPISODE_EXTRACTION_STATE_INVALID', '原生单集执行状态或重试预算无效');
-    }
-    for (const entry of [...value.session.turns, ...value.session.children.flatMap(child => child.turns)]) {
-      if (!IDENTIFIER.test(entry.threadId ?? '') || !IDENTIFIER.test(entry.turnId ?? '')
-        || !['inProgress', 'completed', 'failed', 'interrupted'].includes(entry.status)) {
-        fail('EPISODE_EXTRACTION_STATE_INVALID', '原生单集会话轮次记录无效');
-      }
-    }
+  if (value.categories.some(category => !Number.isSafeInteger(category.executionFailures) || category.executionFailures < 0
+      || !Number.isSafeInteger(category.failureLimit) || category.failureLimit < 1
+      || category.checkpoint && !category.checkpoint.schemaId.endsWith(`/v${CURRENT_EPISODE_SCHEMA_VERSION}`))) {
+    fail('EPISODE_EXTRACTION_STATE_INVALID', '单集分类执行状态或重试预算无效');
   }
   return structuredClone(value);
 };
 
-export const createEpisodeExtractionState = ({ document, episodeIndex, operationId, schemaVersion = 7 }) => ({
-  protocolVersion: schemaVersion >= 10 ? 4 : schemaVersion >= 9 ? 3 : schemaVersion >= 8 ? 2 : 1,
-  ...(schemaVersion >= 10 ? { schemaVersion, session: { parentThreadId: null, turns: [], children: [] },
-    semanticReworkRounds: 0, semanticReworkLimit: 2, parentFailures: 0, parentFailureLimit: 6, retryRequests: [], reviewPending: true, lastFailure: null } : {}),
+export const createEpisodeExtractionState = ({ document, episodeIndex, operationId }) => ({
+  protocolVersion: 4,
+  schemaVersion: CURRENT_EPISODE_SCHEMA_VERSION,
+  executionMode: 'category_lanes_v1',
+  session: { requests: {} },
+  retryRequests: [],
+  lastFailure: null,
   status: 'running',
   operationId,
   episodeIndex,
   sourceFingerprint: document.sourceFingerprint,
-  mergeReadiness: 'not_ready',
-  disposition: null,
-  categories: episodeExtractionTasks(schemaVersion).map((category) => ({
+  categories: episodeExtractionTasks().map((category) => ({
     category,
     status: 'pending',
     attempts: [],
     checkpoint: null,
     candidates: [],
-    ...(schemaVersion >= 10 ? { executionFailures: 0, failureLimit: 6, instruction: null, response: null } : {})
+    executionFailures: 0,
+    failureLimit: 6,
+    instruction: null,
+    response: null
   })),
   checkpoints: [],
   candidates: []
 });
 
-export const transitionEpisodeAggregateState = (value, { status, mergeReadiness }) => {
+export const transitionEpisodeAggregateState = (value, { status }) => {
   value.status = status;
-  value.mergeReadiness = mergeReadiness;
   value.checkpoints = value.categories
     .filter(({ status: categoryStatus }) => categoryStatus === 'succeeded')
     .map(({ checkpoint }) => checkpoint);
@@ -193,60 +165,24 @@ export const transitionReconciledAttemptFailure = (value, { category, failure })
   return value;
 };
 
-export const transitionEpisodeDisposition = (value, { operationId, disposition }) => {
+export const transitionCategoryRetry = (value, { operationId }) => {
   if (!episodeOperationIdIsValid(operationId)) fail('INVALID_OPERATION_ID', 'operationId 格式无效');
-  if (value.protocolVersion === 4 && disposition === 'retry') {
-    if (value.retryRequests.includes(operationId)) return value;
-    if (value.status !== 'waiting_user_disposition') {
-      fail('EPISODE_DISPOSITION_NOT_READY', '该剧集尚未耗尽重试，不能提前增加重试次数');
-    }
-    if (value.lastFailure?.code === 'EPISODE_SEMANTIC_REWORK_EXHAUSTED') {
-      value.semanticReworkLimit = value.semanticReworkRounds + 1;
-      // This schedules the single user-requested round. Cumulative history and
-      // the operation receipt remain intact across pauses and duplicate requests.
-      value.semanticReworkRounds += 1;
-    }
-    value.manualRetry = true;
-    for (const category of value.categories.filter(category => category.status !== 'succeeded' || category.instruction)) {
-      category.failureLimit = category.executionFailures + 1;
-      if (category.status === 'exhausted') category.status = 'pending';
-    }
-    value.parentFailureLimit = value.parentFailures + 1;
-    value.retryRequests.push(operationId);
-    value.reviewPending = value.executionMode === 'category_lanes_v1' ? false : !value.parentReview;
-    return transitionEpisodeAggregateState(value, { status: 'running', mergeReadiness: 'not_ready' });
+  if (value.retryRequests.includes(operationId)) return value;
+  if (value.status !== 'waiting_retry') {
+    fail('EPISODE_DISPOSITION_NOT_READY', '该剧集尚未耗尽重试，不能提前增加重试次数');
   }
-  if (value.protocolVersion === 4 && disposition !== 'cancel') {
-    fail('INVALID_EPISODE_DISPOSITION', '当前提取失败仅支持继续重试或取消');
+  for (const category of value.categories.filter(category => category.status !== 'succeeded' || category.instruction)) {
+    category.failureLimit = category.executionFailures + 1;
+    if (category.status === 'exhausted') category.status = 'pending';
   }
-  if (value.disposition !== null) {
-    if (value.disposition.operationId === operationId
-      && value.disposition.kind === disposition) return value;
-    fail('EPISODE_DISPOSITION_OPERATION_CONFLICT',
-      '该剧集失败已经由不同 disposition operation 处置');
-  }
-  if (value.status !== 'waiting_user_disposition') {
-    fail('EPISODE_DISPOSITION_NOT_READY', '该剧集尚未耗尽重试，不能提前处置失败');
-  }
-  value.disposition = { kind: disposition, operationId };
-  return transitionEpisodeAggregateState(value, disposition === 'cancel'
-    ? { status: 'cancelled', mergeReadiness: 'not_mergeable' }
-    : { status: 'failed_confirmed', mergeReadiness: 'ready_as_failed_member' });
+  value.retryRequests.push(operationId);
+  return transitionEpisodeAggregateState(value, { status: 'running' });
 };
 
 export const readEpisodeExtractionState = async (projectRoot, episodeIndex, document) => {
   try {
-    const value = JSON.parse(await readFile(statePath(projectRoot, episodeIndex), 'utf8'));
-    if (value?.protocolVersion === 4) value.schemaVersion ??= 10;
-    // Preserve the first native journal's execution counts when upgrading it.
-    if (value?.protocolVersion === 4 && Number.isSafeInteger(value.failureLimit)) {
-      value.parentFailureLimit ??= value.failureLimit;
-      value.retryRequests ??= [];
-      for (const category of value.categories ?? []) category.failureLimit ??= value.failureLimit;
-      delete value.failureLimit;
-    }
     return validateState(
-      value,
+      JSON.parse(await readFile(statePath(projectRoot, episodeIndex), 'utf8')),
       document,
       episodeIndex
     );

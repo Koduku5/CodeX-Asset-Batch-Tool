@@ -1,6 +1,6 @@
 import { fail } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
-import { exactKeys } from './first-merge-contracts.mjs';
+import { exactKeys } from './identity-contracts.mjs';
 import { SHA256_PATTERN, UUID_PATTERN } from './immutable-json-store-support.mjs';
 import { worldIdentifierIsValid } from './world-overview-contracts.mjs';
 

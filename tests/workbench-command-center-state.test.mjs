@@ -66,32 +66,6 @@ test('screenplay admission-open state stays idle between independently clickable
   });
 });
 
-test('a committed Excel artifact exposes one recovery action without reopening ordinary run controls', () => {
-  const recovery = deriveScreenplayTaskControl({
-    run: { lifecycle: 'running', activeCalls: [{ kind: 'excel' }] },
-    completionRecoveryRequired: true,
-    deliveryFinished: false
-  });
-  assert.deepEqual(recovery, {
-    running: false,
-    busy: false,
-    canCancel: false,
-    canPause: false,
-    canStart: true,
-    intent: 'recover'
-  });
-
-  const recovering = deriveScreenplayTaskControl({
-    run: { lifecycle: 'running', activeCalls: [{ kind: 'excel' }] },
-    completionRecoveryRequired: true,
-    deliveryBusy: true,
-    deliveryFinished: false
-  });
-  assert.equal(recovering.busy, true);
-  assert.equal(recovering.canStart, false);
-  assert.equal(recovering.intent, 'recover');
-});
-
 test('a settled cancelled screenplay run exposes a fresh-start action', () => {
   assert.deepEqual(deriveScreenplayTaskControl({
     run: { lifecycle: 'cancelled', cancellationPending: false, activeCalls: [] },
@@ -439,7 +413,7 @@ test('screenplay pipeline controller keeps the six cards intact and opens review
   assert.doesNotMatch(source, /sealScreenplayReview/u);
   assert.doesNotMatch(source, /generateScreenplayWorldOverview/u);
   assert.doesNotMatch(source, /generateScreenplayProductionNotes/u);
-  assert.match(source, /generateScreenplayExcel/u);
+  assert.doesNotMatch(source, /generateScreenplayExcel/u);
   assert.doesNotMatch(source, /finishScreenplayPipeline/u);
   assert.match(source, /type: "confirm"/u);
   assert.match(source, /type: "delete"/u);
@@ -468,8 +442,7 @@ test('screenplay pipeline controller keeps the six cards intact and opens review
   assert.match(source, /selectedProjectId\.current = projectId/u);
   assert.match(source, /selectionIsCurrent\(request\)/u);
   assert.match(source, /records\(record\(status\?\.run\)\?\.activeCalls\)\.length > 0/u);
-  assert.match(source, /deriveScreenplayDeliveryStatus\(status, stageComplete\("excel"\)\)/u);
-  assert.match(source, /if \(completionRecoveryRequired\) return recover\(\)/u);
+  assert.match(source, /deriveScreenplayDeliveryStatus\(status\)/u);
   assert.match(source, /if \(productionPublication\) return stopAtWorkbench\(\)/u);
   assert.match(styles, /\.screenplay-pipeline \{[\s\S]*radial-gradient/u);
   assert.match(styles, /\.screenplay-control-button\.is-primary/u);

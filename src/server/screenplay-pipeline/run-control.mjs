@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
 import { episodeOperationIdIsValid } from './episode-extraction-contracts.mjs';
-import { sameJson } from './first-merge-contracts.mjs';
+import { sameJson } from './identity-contracts.mjs';
 import {
   completionIsValid,
   initialState,

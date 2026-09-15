@@ -110,16 +110,12 @@ export const createScreenplayProjectSession = ({
     }
     await materializeEpisodeJsonDocuments({ projectRoot: project.projectRoot, document });
     await freezeSeriesRun(workspace, project, document.sourceFingerprint);
-    const mergeBlocks = [];
-    const run = await ensureScreenplayRun(project.projectRoot, document, mergeBlocks);
+    const run = await ensureScreenplayRun(project.projectRoot, document, []);
     return {
       project,
       run,
       document,
-      status: Object.freeze({
-        ...status,
-        mergeBlocks
-      })
+      status
     };
   })).then(operation);
 
@@ -146,7 +142,7 @@ export const createScreenplayProjectSession = ({
       ? await readScreenplayRun(project.projectRoot, document, []) : null;
     if (run?.lifecycle === 'pausing') run = await recoverDeadScreenplayCalls(project.projectRoot, document, []);
     const directoryImportance = await readDirectoryImportance(project.projectRoot);
-    return Object.freeze({ ...status, mergeBlocks: [], extractions, episodeExtractions,
+    return Object.freeze({ ...status, extractions, episodeExtractions,
       ...(categoryProgress ? { categoryProgress } : {}),
       assetDirectory: directory, directoryImportance,
       analysisReady: Boolean(directory?.committedEpisodes === document.episodes.length && directoryImportance?.selection

@@ -17,7 +17,7 @@ export async function createLinkedWorkbenchFixture(root) {
   const capability = { model: 'linked-fixture', contractRevision: 'app-server-model-capability-v1',
     tokenizerFingerprint: 'e'.repeat(64), contextWindowTokens: 32768, outputReservationTokens: 1024 };
   const capabilityFingerprint = createHash('sha256').update('ka-world-model-capability-v1\0').update(JSON.stringify(capability)).digest('hex');
-  const supervisor = createScreenplayPipelineSupervisor({ workspace, categoryPipelines: true, worldTargetModel: capability.model,
+  const supervisor = createScreenplayPipelineSupervisor({ workspace, worldTargetModel: capability.model,
     resolveWorldModelCapability: async () => ({ ...capability, capabilityFingerprint }),
     measureWorldInvocation: async request => ({ model: request.model, capabilityFingerprint: request.capabilityFingerprint,
       certainty: 'upper_bound', inputTokensUpperBound: 2048 }),
@@ -28,8 +28,6 @@ export async function createLinkedWorkbenchFixture(root) {
     }, runEpisodeSession: async input => {
     calls.push(input.phase);
     if (input.phase === 'protagonists') return protagonistFixture(input);
-    if (input.phase === 'review') return { results: [], review: { findings: [] },
-      reviewIdentity: { threadId: `parent-${input.episodeIndex}`, turnId: 'check' }, parentError: null };
     const quote = { sceneIndex: input.episode.scenes[0].sceneIndex, text: '林安曾为守城校尉。林安穿蓝色长衫走入大厅。' };
     const results = [];
     for (const task of input.tasks.filter(task => task.execute)) {
@@ -52,7 +50,7 @@ export async function createLinkedWorkbenchFixture(root) {
       const result = { category: task.category, output, toolCalls: [], threadId: `${task.category}-${input.episodeIndex}`, turnId: 'extract' };
       await input.onChildResult(result); results.push(result);
     }
-    return { results, parentError: null };
+    return { results };
   } });
   const { projectId } = await supervisor.createProject({ displayName: '逐集交付往返', screenplay: {
     filename: '交付样例.txt', buffer: Buffer.from('第1集\n1-1 日 内 大厅\n林安曾为守城校尉。林安穿蓝色长衫走入大厅。\n第2集\n2-1 日 内 大厅\n林安曾为守城校尉。林安穿蓝色长衫走入大厅。') } });

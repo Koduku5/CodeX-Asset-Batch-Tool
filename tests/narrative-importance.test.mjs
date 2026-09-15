@@ -41,32 +41,6 @@ function sourceFixture() {
   return { document, candidateResults, operations };
 }
 
-test('event index keeps participant roles and nameless consequences and rejects invalid source bindings', () => {
-  const fixture = sourceFixture();
-  const build = () => buildNarrativeInput(fixture.document, fixture.candidateResults, fixture.operations);
-  assert.equal(build().events[0].participants[0].role, '揭露身份');
-  assert.deepEqual(build().events[1].entityIds, []);
-  const event = fixture.candidateResults[0].checkpoints[0].narrativeEvents[0];
-  event.sourceFingerprint = 'b'.repeat(64);
-  assert.throws(build, /来源/);
-  event.sourceFingerprint = fixture.document.sourceFingerprint;
-  event.evidence[0].text = '伪造原文';
-  assert.throws(build, /原文/);
-});
-
-test('ambiguous identity mapping stays unlinked and repeated events are rejected', () => {
-  const fixture = sourceFixture();
-  fixture.candidateResults[0].candidates.push({ ...fixture.candidateResults[0].candidates[0], candidateId: 'c2' });
-  fixture.operations.push({ candidateIds: ['c2'], referenceCandidateId: 'c2', identityCandidateId: 'entity2' });
-  const build = () => buildNarrativeInput(fixture.document, fixture.candidateResults, fixture.operations);
-  assert.deepEqual(build().events[0].entityIds, []);
-  assert.equal(build().events[0].participants[0].entityId, null);
-  assert.ok(build().forms.every((form) => form.identityPending));
-  const events = fixture.candidateResults[0].checkpoints[0].narrativeEvents;
-  events.push(events[0]);
-  assert.throws(build, /重复/);
-});
-
 test('evidence shows the original scene heading rather than a global scene index', () => {
   const fixture = sourceFixture();
   fixture.document.episodes[0].scenes[0].sceneIndex = 7;

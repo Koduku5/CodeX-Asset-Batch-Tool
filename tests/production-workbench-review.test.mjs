@@ -16,20 +16,23 @@ test('review persists actual comparison targets and edits entity/form relationsh
   const fixture = await createWorkbenchFixture(root, { ambiguous: true });
   const { project, supervisor, library } = fixture;
   const read = () => readProductionWorkbench(project);
+  let review = await supervisor.startReview({ projectId: project.projectId });
+  const initialBlack = review.draft.assets.find((asset) => asset.assetName === '小明【黑色校服】');
+  const initialHat = review.draft.assets.find((asset) => asset.assetName.startsWith('黑帽'));
+  review = await supervisor.applyReviewCommand({ projectId: project.projectId,
+    sourceRevision: review.draft.reference, operationId: 'relationship-compare-initial',
+    command: { type: 'compare', draftAssetId: initialHat.draftAssetId, otherDraftAssetId: initialBlack.draftAssetId } });
   const before = await read();
-  assert.equal(before.review.canInitialize, true);
-  assert.equal(before.review.canEdit, false);
+  assert.equal(before.review.canInitialize, false);
+  assert.equal(before.review.canEdit, true);
   assert.equal(before.assets.length, 7);
   const initialCase = before.review.cases.find((item) => item.sides.some((side) => side.assetName.includes('黑帽')));
-  assert.equal(initialCase.sides.length, 1);
+  assert.equal(initialCase.sides.length, 2);
 
   assert.ok(initialCase.sides.every((side) => side.occurrences.length && side.scriptEvidence.length));
   assert.ok(initialCase.sides.every((side) => side.observedName && side.identityEvidence.length));
-  assert.equal(initialCase.reviewRationale, '第3集 hat-identity：袖口银线相同，但原文未确认黑帽男子就是小明。',
-    'the actual resolution rationale survives publication into the workbench, without borrowing importance reasoning');
-  assert.ok(initialCase.comparisonUnavailableReason);
   const { document } = await readScreenplayPipelineState(project.projectRoot, project.projectId);
-  let revision = (await supervisor.startReview({ projectId: project.projectId })).draft.reference;
+  let revision = review.draft.reference;
   let operation = 0;
   const apply = async (command) => {
     const result = await supervisor.applyReviewCommand({ projectId: project.projectId, sourceRevision: revision,

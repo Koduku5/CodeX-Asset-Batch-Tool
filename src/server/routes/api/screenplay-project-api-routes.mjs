@@ -1,13 +1,9 @@
-const PIPELINE_PATH = /^\/api\/projects\/([^/]+)\/screenplay-pipeline(?:\/(start|schedule|pause|continue|retry-extraction|recover|restart|review|review\/command|review\/undo|review\/seal|world-overview|production-notes|excel|finish))?$/u;
-
-const deliveryUnavailable = (HttpError) => {
-  throw new HttpError(503, 'SCREENPLAY_DELIVERY_UNAVAILABLE', '剧本资产 Excel 交付服务尚未启用');
-};
+const PIPELINE_PATH = /^\/api\/projects\/([^/]+)\/screenplay-pipeline(?:\/(start|schedule|pause|continue|retry-category|recover|restart|review|review\/command|review\/undo|review\/seal))?$/u;
 
 const executePipelineCommand = async ({
   command, input, projectId, services, HttpError
-}) => command === 'retry-extraction'
-  ? services.screenplayPipelineSupervisor.retryExtraction({ projectId, ...input })
+}) => command === 'retry-category'
+  ? services.screenplayPipelineSupervisor.retryCategoryFailures({ projectId, ...input })
   : command === 'schedule'
   ? services.screenplayPipelineSupervisor.runScheduler({ projectId, operationId: input.operationId })
   : command === 'pause'
@@ -20,25 +16,7 @@ const executePipelineCommand = async ({
         ? services.screenplayPipelineSupervisor.applyReviewCommand({ projectId, ...input })
         : command === 'review/undo'
           ? services.screenplayPipelineSupervisor.undoReview({ projectId, ...input })
-          : command === 'review/seal'
-            ? services.screenplayPipelineSupervisor.sealReview({ projectId, ...input })
-            : command === 'world-overview'
-              ? services.screenplayPipelineSupervisor.generateWorldOverview({
-                  projectId, operationId: input.operationId
-                })
-              : services.screenplayPipelineDeliveryService
-                ? command === 'production-notes'
-                  ? services.screenplayPipelineDeliveryService.generateProductionNotes({
-                      projectId, operationId: input.operationId
-                    })
-                  : command === 'excel'
-                    ? services.screenplayPipelineDeliveryService.generateExcel({
-                        projectId, operationId: input.operationId
-                      })
-                    : services.screenplayPipelineDeliveryService.finish({
-                        projectId, operationId: input.operationId
-                      })
-                : deliveryUnavailable(HttpError);
+          : services.screenplayPipelineSupervisor.sealReview({ projectId, ...input });
 
 export const handleScreenplayProjectApiRoute = async ({
   request,
@@ -127,13 +105,11 @@ export const handleScreenplayProjectApiRoute = async ({
     } else {
       requireMethod(request, 'POST');
       const keySets = {
-        'retry-extraction': ['operationId'],
+        'retry-category': ['operationId'],
         schedule: ['operationId'], pause: ['operationId'], continue: ['operationId'], restart: ['operationId'],
         'review/command': ['sourceRevision', 'operationId', 'command'],
         'review/undo': ['sourceRevision', 'operationId'],
-        'review/seal': ['sourceRevision', 'operationId'],
-        'world-overview': ['operationId'], 'production-notes': ['operationId'],
-        excel: ['operationId'], finish: ['operationId']
+        'review/seal': ['sourceRevision', 'operationId']
       };
       const input = exactRequestKeys(
         await readJsonBody(request), keySets[command], `剧本流水线 ${command} 请求`

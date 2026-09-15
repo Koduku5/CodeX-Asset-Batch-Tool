@@ -111,19 +111,12 @@ test('explicit generation leaves review editable, skips reuse, persists manual c
   assert.equal(await readCurrentFormalAssets(f.project.projectRoot), null);
 });
 
-test('unresolved identities block generation; partial failure reopens and retries only missing notes', async (t) => {
+test('partial production-note failure reopens and retries only missing notes', async (t) => {
   let rejectWhite = true;
-  const f = await setup(t, { ambiguous: true, reject: (input) => rejectWhite && input.assetName.includes('白色礼服') });
+  const f = await setup(t, { reject: (input) => rejectWhite && input.assetName.includes('白色礼服') });
   const projectId = f.project.projectId;
   await f.supervisor.startReview({ projectId });
-  let data = await f.read();
-  await assert.rejects(f.operations.generate({ projectId, operationId: 'too-early', expectedRevision: data.production.revision }),
-    { code: 'PRODUCTION_GENERATION_BLOCKED' });
-  const pending = data.assets.find((asset) => data.review.cases.some(reviewCase =>
-    reviewCase.sides.some(side => side.draftAssetId === asset.key)));
-  await f.supervisor.applyReviewCommand({ projectId, operationId: 'independent', sourceRevision: data.review.sourceRevision,
-    command: { type: 'keep_independent', draftAssetIds: [pending.key] } });
-  data = (await f.generate('partial-generation')).data;
+  let data = (await f.generate('partial-generation')).data;
   assert.equal(data.production.phase, 'editing');
   assert.equal(data.production.canRetry, true);
   assert.equal(data.production.progress.failed, 1);

@@ -1,5 +1,5 @@
 import { fail } from './contracts.mjs';
-import { exactKeys } from './first-merge-contracts.mjs';
+import { exactKeys } from './identity-contracts.mjs';
 import { compatibleActorSubjects } from './actor-classification.mjs';
 import { assetOccurrenceSelection } from './review-occurrence-selection.mjs';
 

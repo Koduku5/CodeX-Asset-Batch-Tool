@@ -15,7 +15,7 @@ const promptPath = (sharedAssetsRoot, task, category = null) => {
     fail('SCREENPLAY_AGENT_PROMPT_INVALID', '剧本 Agent 提示资源根目录无效');
   }
   let segments;
-  if (task === 'candidate' && category !== 'narrative' && episodeExtractionTasks(CURRENT_EPISODE_SCHEMA_VERSION).includes(category)) {
+  if (task === 'candidate' && episodeExtractionTasks(CURRENT_EPISODE_SCHEMA_VERSION).includes(category)) {
     segments = ['剧本资产分析', '候选提取', `${category}.md`];
   } else if (task === 'importance' && category === null) {
     segments = ['剧本资产分析', '剧情重要性.md'];

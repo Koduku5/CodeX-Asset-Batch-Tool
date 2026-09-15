@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { fail } from './contracts.mjs';
-import { exactKeys } from './first-merge-contracts.mjs';
+import { exactKeys } from './identity-contracts.mjs';
 import {
   readBoundedImmutableJson,
   SHA256_PATTERN,

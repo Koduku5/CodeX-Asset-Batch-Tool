@@ -14,22 +14,17 @@ const screenplayInput = (file, fail, maximumBytes) => {
 const PIPELINE_COMMANDS = Object.freeze({
   status: Object.freeze({ suffix: '', method: 'GET', label: '读取剧本流水线状态' }),
   start: Object.freeze({ suffix: '/start', method: 'POST', label: '启动剧本流水线' }),
-  schedule: Object.freeze({ suffix: '/schedule', method: 'POST', label: '运行候选提取与逐块归并' }),
+  schedule: Object.freeze({ suffix: '/schedule', method: 'POST', label: '运行四条分类提取' }),
   pause: Object.freeze({ suffix: '/pause', method: 'POST', label: '暂停剧本流水线' }),
   continue: Object.freeze({ suffix: '/continue', method: 'POST', label: '继续剧本流水线' }),
   restart: Object.freeze({ suffix: '/restart', method: 'POST', label: '放弃本次结果并从头开始' }),
-  retryMerge: Object.freeze({ suffix: '/retry-merge', method: 'POST', label: '重试已阻塞归并' }),
-  retryExtraction: Object.freeze({ suffix: '/retry-extraction', method: 'POST', label: '继续重试失败的候选提取' }),
+  retryCategory: Object.freeze({ suffix: '/retry-category', method: 'POST', label: '继续重试失败的分类任务' }),
   cancel: Object.freeze({ suffix: '', method: 'DELETE', label: '取消剧本流水线' }),
   recover: Object.freeze({ suffix: '/recover', method: 'POST', label: '恢复剧本流水线' }),
   review: Object.freeze({ suffix: '/review', method: 'POST', label: '读取人工审核' }),
   reviewCommand: Object.freeze({ suffix: '/review/command', method: 'POST', label: '提交人工审核修改' }),
   reviewUndo: Object.freeze({ suffix: '/review/undo', method: 'POST', label: '撤销人工审核修改' }),
-  reviewSeal: Object.freeze({ suffix: '/review/seal', method: 'POST', label: '确认人工审核结果' }),
-  world: Object.freeze({ suffix: '/world-overview', method: 'POST', label: '生成世界观总览' }),
-  notes: Object.freeze({ suffix: '/production-notes', method: 'POST', label: '生成制作说明' }),
-  excel: Object.freeze({ suffix: '/excel', method: 'POST', label: '生成最终 Excel' }),
-  finish: Object.freeze({ suffix: '/finish', method: 'POST', label: '一键完成剧本资产交付' })
+  reviewSeal: Object.freeze({ suffix: '/review/seal', method: 'POST', label: '确认人工审核结果' })
 });
 
 export const createProjectControlScreenplayClient = (dependencies) => {

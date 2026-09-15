@@ -113,9 +113,6 @@ export async function runCategoryPipelines({ projectRoot, projectId, document, r
   const tasks = episodeExtractionTasks(CURRENT_EPISODE_SCHEMA_VERSION);
   const snapshot = await readDirectorySeriesSnapshot(projectRoot, document.sourceFingerprint);
   const prior = await readEpisodeExtractionStates(projectRoot, document);
-  if (prior.some(state => state.executionMode !== CATEGORY_PIPELINE_MODE || state.schemaVersion !== CURRENT_EPISODE_SCHEMA_VERSION)) {
-    fail('EPISODE_EXTRACTION_RESTART_REQUIRED', '旧逐集任务保留原恢复方式，不能混入分类独立流水线');
-  }
   const resumeHeads = new Map((categoryPipelineProjection(prior, document, snapshot) ?? [])
     .map(progress => [progress.category, progress.directory]));
   let writes = Promise.resolve();
@@ -126,14 +123,12 @@ export async function runCategoryPipelines({ projectRoot, projectId, document, r
   };
   const update = (episodeIndex, operation) => serial(async () => {
     let state = await readEpisodeExtractionState(projectRoot, episodeIndex, document);
-    state ??= { ...createEpisodeExtractionState({ document, episodeIndex,
-      operationId: scheduledEpisodeOperationId(document, episodeIndex), schemaVersion: CURRENT_EPISODE_SCHEMA_VERSION }),
-      executionMode: CATEGORY_PIPELINE_MODE, reviewPending: false };
+    state ??= createEpisodeExtractionState({ document, episodeIndex,
+      operationId: scheduledEpisodeOperationId(document, episodeIndex) });
     state = operation(state);
     const blocked = state.categories.some(entry => entry.status === 'exhausted');
     const unknown = state.categories.some(entry => entry.status === 'reconciling_outcome');
-    transitionEpisodeAggregateState(state, { status: blocked ? 'waiting_user_disposition' : unknown ? 'reconciling_outcome' : 'running',
-      mergeReadiness: blocked ? 'waiting_user_disposition' : 'not_ready' });
+    transitionEpisodeAggregateState(state, { status: blocked ? 'waiting_retry' : unknown ? 'reconciling_outcome' : 'running' });
     return writeEpisodeExtractionState(projectRoot, state, document);
   });
 
@@ -151,7 +146,7 @@ export async function runCategoryPipelines({ projectRoot, projectId, document, r
         const state = await readEpisodeExtractionState(projectRoot, receipt.episodeIndex, document);
         if (state?.status !== 'succeeded' && state?.categories.every(entry => entry.status === 'succeeded')) {
           await writeEpisodeExtractionState(projectRoot, transitionEpisodeAggregateState(state,
-            { status: 'succeeded', mergeReadiness: 'ready_with_candidates' }), document);
+            { status: 'succeeded' }), document);
         }
       });
     }
@@ -163,9 +158,7 @@ export async function runCategoryPipelines({ projectRoot, projectId, document, r
       const receipt = { status: 'succeeded', operationId: state.operationId, episodeIndex: episode.episodeIndex,
         sourceFingerprint: document.sourceFingerprint, episode, checkpoints,
         candidates: state.categories.flatMap(entry => entry.candidates), previousRevision: directory?.revision ?? null,
-        directedResults: [], parentReview: { kind: 'program_validation', findings: [], checkpoints,
-          inputHash: jsonSha256(checkpoints), finalHash: jsonSha256(checkpoints),
-          laneCheckpoints: state.categories.map(entry => entry.checkpoint) } };
+        laneCheckpoints: state.categories.map(entry => entry.checkpoint) };
       receipt.directory = buildEpisodeAssetDirectory(receipt, directory, snapshot);
       await maybeFault?.('before_episode_publication');
       // Only the durable writes take the shared queue and run-fence guard.
@@ -176,7 +169,7 @@ export async function runCategoryPipelines({ projectRoot, projectId, document, r
       await serial(async () => {
         const current = await readEpisodeExtractionState(projectRoot, episode.episodeIndex, document);
         await writeEpisodeExtractionState(projectRoot, transitionEpisodeAggregateState(current,
-          { status: 'succeeded', mergeReadiness: 'ready_with_candidates' }), document);
+          { status: 'succeeded' }), document);
       });
       receipts.push(receipt);
     }
@@ -207,7 +200,7 @@ export async function runCategoryPipelines({ projectRoot, projectId, document, r
           entry = state.categories.find(item => item.category === category);
         }
       }
-      if (entry?.status === 'exhausted' || ['cancelled', 'failed_confirmed'].includes(state?.status)) return;
+      if (entry?.status === 'exhausted') return;
       if (entry?.status !== 'succeeded') {
         state = await update(episode.episodeIndex, value => value);
         while (true) {
@@ -276,13 +269,13 @@ export async function runCategoryPipelines({ projectRoot, projectId, document, r
                 ...(entry.repair ? { repair: entry.repair } : {}),
                 outputSchema: episodeCandidateOutputSchema({ episodeIndex: episode.episodeIndex, category,
                   sourceFingerprint: document.sourceFingerprint, version: CURRENT_EPISODE_SCHEMA_VERSION }) }],
-              retainedResults: [], authorizeDispatch: authorize, recordInvocationIdentity, onChildResult: settle,
+              authorizeDispatch: authorize, recordInvocationIdentity, onChildResult: settle,
               recordRequest: (key, request) => update(episode.episodeIndex, value => {
                 value.session.requests ??= {}; value.session.requests[key] = request; return value;
               }) });
             for (const result of response.results ?? []) await settle(result);
-            if (response.parentError || !(response.results?.length)) {
-              await settle({ error: response.parentError ?? { code: 'EPISODE_CHILD_MISSING', message: '分类未返回结果' } });
+            if (!(response.results?.length)) {
+              await settle({ error: { code: 'EPISODE_CHILD_MISSING', message: '分类未返回结果' } });
             }
           } catch (error) {
             if (['SCREENPLAY_RUN_PAUSED', 'SCREENPLAY_RUN_CANCELLED', 'SCREENPLAY_RUN_FENCE_RETIRED'].includes(error.code)) throw error;

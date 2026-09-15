@@ -1,34 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { mergeAgentOutputSchema } from '../src/server/screenplay-pipeline/first-merge-contracts.mjs';
 import { createScreenplayCodexTurnPorts } from '../src/server/screenplay-codex-turn-ports.mjs';
-
-const mergeInvocation = Object.freeze({
-  inputFingerprint: 'a'.repeat(64),
-  rules: Object.freeze({ fingerprint: 'b'.repeat(64) })
-});
-
-const mergeCandidates = Object.freeze([
-  Object.freeze({ candidates: Object.freeze([Object.freeze({ candidateId: 'CAND-EP0001-CHAR-0001' })]) })
-]);
-
-test('merge output contract uses the supported Structured Outputs array subset', () => {
-  const operation = mergeAgentOutputSchema({
-    invocation: mergeInvocation,
-    episodeCandidateResults: mergeCandidates
-  }).properties.operations.items;
-
-  assert.deepEqual(operation.properties.type, { type: 'string', const: 'group' });
-  assert.deepEqual(operation.properties.inputFingerprint, {
-    type: 'string', const: mergeInvocation.inputFingerprint
-  });
-  assert.deepEqual(operation.properties.rulesFingerprint, {
-    type: 'string', const: mergeInvocation.rules.fingerprint
-  });
-  assert.equal(Object.hasOwn(operation.properties.candidateIds, 'uniqueItems'), false);
-  assert.equal(Object.hasOwn(operation.properties.reviewReasons, 'uniqueItems'), false);
-});
 
 test('invalid or unsupported output schema is rejected locally before an identity Agent turn starts', async () => {
   let startThreadCalls = 0;

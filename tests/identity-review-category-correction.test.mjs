@@ -43,20 +43,24 @@ test('manual category correction reanchors related forms, supports identity/merg
   const { document } = await readScreenplayPipelineState(project.projectRoot, projectId);
   const source = await readEpisodeCandidateResults(project.projectRoot, document);
   let review = await supervisor.startReview({ projectId });
-  const initial = structuredClone(review.draft.assets);
   let operation = 0;
   const apply = async (command) => {
     review = await supervisor.applyReviewCommand({ projectId, sourceRevision: review.draft.reference,
       operationId: `correct-category-${++operation}`, command });
     return review.draft.assets;
   };
-  const black = initial.find((asset) => asset.assetName === '小明（黑色校服）');
-  const white = initial.find((asset) => asset.assetName === '小明（白色礼服）');
-  const hat = initial.find((asset) => asset.assetName.startsWith('黑帽'));
+  let black = review.draft.assets.find((asset) => asset.assetName === '小明【黑色校服】');
+  let white = review.draft.assets.find((asset) => asset.assetName === '小明【白色礼服】');
+  let hat = review.draft.assets.find((asset) => asset.assetName.startsWith('黑帽'));
+  await apply({ type: 'compare', draftAssetId: hat.draftAssetId, otherDraftAssetId: black.draftAssetId });
+  const initial = structuredClone(review.draft.assets);
+  black = initial.find((asset) => asset.draftAssetId === black.draftAssetId);
+  white = initial.find((asset) => asset.draftAssetId === white.draftAssetId);
+  hat = initial.find((asset) => asset.draftAssetId === hat.draftAssetId);
   const changed = await apply({ type: 'change_category', draftAssetId: black.draftAssetId, category: 'creatures' });
   assert.equal(changed.find((asset) => asset.draftAssetId === black.draftAssetId).importanceStale, true);
   assert.equal(changed.find((asset) => asset.draftAssetId === white.draftAssetId).identity.identityCandidateId, white.candidateIds[0]);
-  assert.equal(changed.find((asset) => asset.draftAssetId === hat.draftAssetId).identity.decision, 'pending');
+  assert.equal(changed.find((asset) => asset.draftAssetId === hat.draftAssetId).identity.decision, 'new');
   review = await supervisor.undoReview({ projectId, sourceRevision: review.draft.reference, operationId: 'undo-category' });
   assert.deepEqual(review.draft.assets, initial);
   for (const asset of [black, white, hat]) {

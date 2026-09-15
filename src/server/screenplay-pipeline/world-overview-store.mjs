@@ -7,7 +7,7 @@ import { syncDirectoryBestEffort } from '../../../engine/scripts/lib/pipeline-ru
 import { writeJsonFileAtomic } from '../storage/atomic-json-file.mjs';
 import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import { jsonSha256 } from './episode-candidate-schema.mjs';
-import { exactKeys, sameJson } from './first-merge-contracts.mjs';
+import { exactKeys, sameJson } from './identity-contracts.mjs';
 import {
   SHA256_PATTERN,
   UUID_PATTERN,

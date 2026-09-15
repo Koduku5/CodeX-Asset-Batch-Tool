@@ -9,7 +9,7 @@ export const DEFAULT_PROJECT_EPISODE_TICKET_LIMIT = 3;
 export const PRODUCTION_NOTE_CONCURRENCY = 3;
 
 export const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
-export const AGENT_WORK_KINDS = new Set(['episode', 'merge', 'world', 'production_note']);
+export const AGENT_WORK_KINDS = new Set(['episode', 'world', 'production_note']);
 export const MAX_SCHEDULER_STATE_BYTES = 1024 * 1024;
 export const MAX_SCHEDULER_PROJECTS = 4096;
 export const MAX_SCHEDULER_OPERATIONS = 4096;
@@ -60,18 +60,12 @@ export const validateSchedulerState = (value) => {
     fail('SCREENPLAY_SCHEDULER_STATE_INVALID', '剧本全局调度状态无效');
   }
   const state = structuredClone(value);
-  for (const operation of state.operations) {
-    if (exactKeys(operation, ['kind', 'operationId', 'result', 'status'])
-      && operation.kind === 'run_scheduler') {
-      operation.projectId = null;
-    }
-  }
   const projectIds = new Set();
   let previousAdmission = 0;
   for (const project of state.projects) {
     if (!exactKeys(project, [
       'admissionSequence', 'episodeLastGrantedSequence', 'episodeTicketLimit',
-      'mergeReady', 'projectId'
+      'projectId'
     ])
       || !PROJECT_ID.test(project.projectId) || projectIds.has(project.projectId)
       || !Number.isSafeInteger(project.admissionSequence)
@@ -80,13 +74,7 @@ export const validateSchedulerState = (value) => {
       || project.episodeLastGrantedSequence < 0
       || !Number.isSafeInteger(project.episodeTicketLimit)
       || project.episodeTicketLimit < 1
-      || project.episodeTicketLimit > GLOBAL_EPISODE_TICKET_LIMIT
-      || !(project.mergeReady === null
-        || (exactKeys(project.mergeReady, ['blockId', 'readySequence'])
-          && /^block-[0-9]{3,}$/u.test(project.mergeReady.blockId)
-          && Number.isSafeInteger(project.mergeReady.readySequence)
-          && project.mergeReady.readySequence > 0
-          && project.mergeReady.readySequence <= state.sequence))) {
+      || project.episodeTicketLimit > GLOBAL_EPISODE_TICKET_LIMIT) {
       fail('SCREENPLAY_SCHEDULER_STATE_INVALID', '剧本项目调度状态无效');
     }
     projectIds.add(project.projectId);
@@ -104,15 +92,12 @@ export const validateSchedulerState = (value) => {
       && operation.episodeTicketLimit >= 1
       && operation.episodeTicketLimit <= GLOBAL_EPISODE_TICKET_LIMIT;
     const validRunResult = (result) => exactKeys(result, [
-      'maximumActiveEpisodes', 'maximumActiveMerges', 'operationId'
+      'maximumActiveEpisodes', 'operationId'
     ])
       && result.operationId === operation.operationId
       && Number.isSafeInteger(result.maximumActiveEpisodes)
       && result.maximumActiveEpisodes >= 0
-      && result.maximumActiveEpisodes <= GLOBAL_EPISODE_TICKET_LIMIT
-      && Number.isSafeInteger(result.maximumActiveMerges)
-      && result.maximumActiveMerges >= 0
-      && result.maximumActiveMerges <= GLOBAL_AGENT_SESSION_LIMIT;
+      && result.maximumActiveEpisodes <= GLOBAL_EPISODE_TICKET_LIMIT;
     const validRun = exactKeys(operation, [
       'kind', 'operationId', 'projectId', 'result', 'status'
     ])
@@ -143,8 +128,7 @@ export const ensureSchedulerProject = (state, projectId) => {
     projectId,
     admissionSequence: state.sequence,
     episodeTicketLimit: DEFAULT_PROJECT_EPISODE_TICKET_LIMIT,
-    episodeLastGrantedSequence: 0,
-    mergeReady: null
+    episodeLastGrantedSequence: 0
   };
   state.projects.push(project);
   return { project, changed: true };

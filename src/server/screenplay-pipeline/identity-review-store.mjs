@@ -11,7 +11,7 @@ import {
   EPISODE_CANDIDATE_CATEGORIES,
   jsonSha256
 } from './episode-candidate-schema.mjs';
-import { exactKeys, sameJson } from './first-merge-contracts.mjs';
+import { exactKeys, sameJson } from './identity-contracts.mjs';
 import { withIdentityReviewPublication } from './merge-lock-execution.mjs';
 import {
   findOperationRevision,

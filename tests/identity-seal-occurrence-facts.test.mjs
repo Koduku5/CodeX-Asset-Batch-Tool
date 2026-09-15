@@ -17,7 +17,7 @@ test('season-suffixed seals recover after a transaction interruption without rea
   await mkdir(join(root, 'cache/screenplay/.runtime/transactions'), { recursive: true });
   const request = {
     sourceDraft: { revisionId: '00000000-0000-4000-8000-000000000001', draftHash: 'a'.repeat(64) },
-    sourcePartition: { revisionId: '00000000-0000-4000-8000-000000000002', partitionHash: 'b'.repeat(64) },
+    sourceDirectory: { sourceFingerprint: 'b'.repeat(64), directoryHash: 'd'.repeat(64) },
     operationId: 'season-seal-recovery', planHash: 'c'.repeat(64),
     allocatePublication: () => publication('CHAR-050-EP30-S01')
   };
@@ -34,24 +34,6 @@ test('season-suffixed seals recover after a transaction interruption without rea
   assert.deepEqual(await store.seal(request), result);
 });
 
-test('a pre-upgrade precommit retains its frozen IDs instead of adopting new season numbering', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'ka-legacy-seal-recovery-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, 'cache/screenplay/.runtime/transactions'), { recursive: true });
-  const request = {
-    sourceDraft: { revisionId: '00000000-0000-4000-8000-000000000001', draftHash: 'a'.repeat(64) },
-    sourcePartition: { revisionId: '00000000-0000-4000-8000-000000000002', partitionHash: 'b'.repeat(64) },
-    operationId: 'legacy-seal', planHash: 'c'.repeat(64), allocatePublication: () => publication('CHAR-001-EP30')
-  };
-  await assert.rejects(new IdentitySealStore(root, { maybeFault: async (point) => {
-    if (point === 'after_seal_precommit') throw new Error('legacy precommit');
-  } }).seal(request), /legacy precommit/);
-  const recovered = await new IdentitySealStore(root).seal({ ...request, planHash: 'd'.repeat(64),
-    legacyPlan: { planHash: request.planHash, allocatePublication: request.allocatePublication },
-    allocatePublication: () => publication('CHAR-050-EP30-S01') });
-  assert.equal(recovered.assets[0].assetId, 'CHAR-001-EP30');
-});
-
 test('identity seal publishes a dedicated occurrence-facts JSON projection', async (context) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-identity-seal-facts-'));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -62,9 +44,9 @@ test('identity seal publishes a dedicated occurrence-facts JSON projection', asy
       revisionId: '00000000-0000-4000-8000-000000000001',
       draftHash: 'a'.repeat(64)
     },
-    sourcePartition: {
-      revisionId: '00000000-0000-4000-8000-000000000002',
-      partitionHash: 'b'.repeat(64)
+    sourceDirectory: {
+      sourceFingerprint: 'b'.repeat(64),
+      directoryHash: 'd'.repeat(64)
     },
     operationId: 'seal-separated-occurrence-facts',
     planHash: 'c'.repeat(64),

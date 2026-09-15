@@ -314,9 +314,9 @@ const sealApprovedAssets = async (root, assets = [{
       revisionId: '00000000-0000-4000-8000-000000000001',
       draftHash: 'a'.repeat(64)
     },
-    sourcePartition: {
-      revisionId: '00000000-0000-4000-8000-000000000002',
-      partitionHash: 'b'.repeat(64)
+    sourceDirectory: {
+      sourceFingerprint: 'b'.repeat(64),
+      directoryHash: 'd'.repeat(64)
     },
     operationId: 'snapshot-approved-assets',
     planHash: 'c'.repeat(64),

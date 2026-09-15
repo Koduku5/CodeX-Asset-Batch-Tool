@@ -12,13 +12,16 @@ export function nativeEntitiesFixture(rows, task, input) {
         scene.sourceSpan.endByte - input.episode.sourceSpan.startByte).toString('utf8') } : null;
     return {
       name: row.proposedName,
-      ...(['people', 'scene_props'].includes(task.category)
-        ? { category: row.category ?? (task.category === 'people' ? 'characters' : 'props') } : {}),
+      existingEntityId: null,
+      revision: null,
+      ...(task.category === 'people' ? { category: row.category ?? 'characters' } : {}),
       aliases: [], evidence: [],
       ...(task.category === 'people' ? { subjectKind: 'individual', identityFacts: [], relationships: [] } : {}),
       visualForms: [{ proposedName: row.proposedName, scriptSetting: setting,
+        existingVisualId: null,
         visualDescription: setting, scriptSettingEvidence: quote ? [quote] : [],
-        evidence: quote ? [quote] : [], occurrenceFacts: row.occurrenceFacts ?? [] }]
+        evidence: quote ? [quote] : [], occurrenceFacts: row.occurrenceFacts ?? [],
+        visualScope: { basis: 'observation', appliesTo: row.occurrenceFacts ?? [], temporaryStates: [] } }]
     };
   });
 }

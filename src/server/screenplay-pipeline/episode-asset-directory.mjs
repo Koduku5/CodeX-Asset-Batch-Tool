@@ -5,23 +5,6 @@ import { directoryVisualObservations } from './directory-visual-scope.mjs';
 import { directoryWithSeries } from './directory-series-context.mjs';
 import { directoryPersonName } from './person-visual-name.mjs';
 
-export const episodeCrossCheckSchema = Object.freeze({
-  type: 'object', additionalProperties: false, required: ['findings'], properties: {
-    findings: { type: 'array', items: { type: 'object', additionalProperties: false,
-      required: ['id', 'kind', 'category', 'instruction', 'paths', 'evidence'], properties: {
-        id: { type: 'string', minLength: 1 },
-        kind: { type: 'string', enum: ['omission', 'classification_conflict', 'inconsistency'] },
-        category: { type: 'string', enum: ['people', 'scene_props', 'scenes', 'props', 'creatures', 'narrative'] },
-        instruction: { type: 'string', minLength: 1 },
-        paths: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', minLength: 1 } },
-        evidence: { type: 'array', minItems: 1, items: { type: 'object', additionalProperties: false,
-          required: ['sceneIndex', 'text'], properties: {
-            sceneIndex: { type: 'integer', minimum: 1 }, text: { type: 'string', minLength: 1 }
-          } } }
-      } } }
-  }
-});
-
 // A directory is part of the immutable episode receipt: there is no second
 // mutable file whose publication could expose assets without their narrative.
 export const buildEpisodeAssetDirectory = (result, previous = null, seriesSnapshot = null, { namingVersion = 2 } = {}) => {
@@ -66,31 +49,19 @@ export const buildEpisodeAssetDirectory = (result, previous = null, seriesSnapsh
   const data = { version: namingVersion, sourceFingerprint: result.sourceFingerprint,
     committedEpisodes: (previous?.committedEpisodes ?? 0) + 1, episodeIndex: result.episodeIndex,
     ...revised, visuals, seriesSnapshotHash: seriesSnapshot ? jsonSha256(seriesSnapshot) : null,
-    narrativeEvents: [...(previous?.narrativeEvents ?? []), ...result.checkpoints.flatMap(checkpoint => checkpoint.narrativeEvents ?? [])],
-    reviewCases: [...(previous?.reviewCases ?? []), ...result.parentReview?.findings.filter(finding =>
-      result.directedResults?.find(item => item.findingId === finding.id)?.status === 'needs_review').map(finding => ({
-        ...finding, episodeIndex: result.episodeIndex,
-        disposition: result.directedResults.find(item => item.findingId === finding.id)
-      })) ?? []] };
+    narrativeEvents: [...(previous?.narrativeEvents ?? []), ...result.checkpoints.flatMap(checkpoint => checkpoint.narrativeEvents ?? [])] };
   return { ...data, revision: jsonSha256(data) };
 };
 
 export const validateEpisodeDirectoryReceipt = (result) => {
-  const review = result.parentReview;
   const { revision, ...data } = result.directory ?? {};
-  const program = review?.kind === 'program_validation';
-  if (!review || (!program && (!review.threadId || !review.turnId)) || !Array.isArray(review.findings)
-    || (program && (review.findings.length !== 0 || !Array.isArray(review.laneCheckpoints)
-      || review.laneCheckpoints.length !== result.checkpoints.length
-      || review.laneCheckpoints.some((checkpoint, index) => jsonSha256({ ...checkpoint, directoryRevision: result.previousRevision }) !== jsonSha256(result.checkpoints[index]))))
-    || review.inputHash !== jsonSha256(review.checkpoints) || review.finalHash !== jsonSha256(result.checkpoints)
-    || !Array.isArray(result.directedResults) || result.directedResults.length !== review.findings.length
-    || review.findings.some(finding => !result.directedResults.some(item => item.findingId === finding.id
-      && ['resolved', 'needs_review'].includes(item.status)))
+  if (!Array.isArray(result.laneCheckpoints)
+    || result.laneCheckpoints.length !== result.checkpoints.length
+    || result.laneCheckpoints.some((checkpoint, index) => jsonSha256({ ...checkpoint, directoryRevision: result.previousRevision }) !== jsonSha256(result.checkpoints[index]))
     || result.checkpoints.some(checkpoint => checkpoint.directoryRevision !== result.previousRevision)
     || revision !== jsonSha256(data) || data.sourceFingerprint !== result.sourceFingerprint
     || data.episodeIndex !== result.episodeIndex || !Array.isArray(data.entities) || !Array.isArray(data.visuals)
     || !Array.isArray(data.narrativeEvents)) {
-    fail('EPISODE_CANDIDATE_STATE_INVALID', '目录提交缺少可信分类结果、父查漏或完整目录资料');
+    fail('EPISODE_CANDIDATE_STATE_INVALID', '目录提交缺少可信分类结果或完整目录资料');
   }
 };

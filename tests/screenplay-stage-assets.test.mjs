@@ -5,7 +5,8 @@ test('stage list exposes episode 60 people while scene lane and common commit ar
   const scar={visualId:'scar',entityId:'scar-entity',assetName:'疤脸【军用大衣寸头形态】'};
   const status={assetDirectory:{committedEpisodes:43,visuals:[{visualId:'early'}]},categoryProgress:[
     {category:'people',completedEpisodes:60,directory:{visuals:[scar],entities:[{entityId:'scar-entity',name:'疤脸'}]}},
-    {category:'scene_props',completedEpisodes:43,directory:{visuals:[{visualId:'scene43'}],entities:[]}},
+    {category:'scenes',completedEpisodes:43,directory:{visuals:[{visualId:'scene43'}],entities:[]}},
+    {category:'props',completedEpisodes:43,directory:{visuals:[],entities:[]}},
     {category:'creatures',completedEpisodes:60,directory:{visuals:[],entities:[]}}
   ]};
   const before=structuredClone(status), projected=projectScreenplayStageAssets(status);

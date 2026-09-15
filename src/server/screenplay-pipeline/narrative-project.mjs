@@ -9,7 +9,6 @@ import { transactionalCommitJson } from '../../../engine/scripts/lib/pipeline-ru
 import { projectOwnerPath } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { emptyImportance, validateImportance } from '../../../engine/scripts/lib/asset-importance.mjs';
 import { assessNarrativeForms, NARRATIVE_RULE_VERSION } from './narrative-assessment.mjs';
-import { narrativeParticipantCandidates } from './episode-narrative.mjs';
 import { BUNDLED_SCREENPLAY_PROMPT_ROOT, readScreenplayAgentPrompt } from './agent-prompt-resource.mjs';
 
 export const narrativeRoot = (projectRoot) => join(dirname(screenplayPipelinePaths(projectRoot).formalAssets), 'narrative');
@@ -78,29 +77,7 @@ export function buildNarrativeInput(document, candidateResults, operations) {
     const id = candidate.entity?.localId;
     const entities = localToEntities.get(id) ?? new Set(); entities.add(op.identityCandidateId); localToEntities.set(id, entities);
   }
-  const eventIds = new Set();
-  const events = candidateResults.flatMap((result) => result.checkpoints.flatMap((checkpoint) =>
-    (checkpoint.narrativeEvents ?? []).map((event) => {
-      if (event.sourceFingerprint !== document.sourceFingerprint) fail('NARRATIVE_SOURCE_MISMATCH', '剧情事件来源已变化');
-      if (!event.eventId || eventIds.has(event.eventId)) fail('NARRATIVE_EVENT_INVALID', '剧情事件 ID 缺失或重复');
-      eventIds.add(event.eventId);
-      const participants = event.participants.map((participant) => {
-        if (typeof participant.name === 'string') {
-          const matches = narrativeParticipantCandidates(participant, event, candidates);
-          return { name: participant.name, role: participant.role, entityId: null,
-            possibleEntityIds: [...new Set(matches.map((candidate) => owner.get(candidate.candidateId)?.identityCandidateId).filter(Boolean))],
-            evidenceIds: participant.evidence.map((quote) => addEvidence(quote, event.episodeIndex)) };
-        }
-        const owners = localToEntities.get(participant.localId);
-        return { ...participant, entityId: owners?.size === 1 ? [...owners][0] : null };
-      });
-      const entityIds = [...new Set(participants.map((participant) => participant.entityId).filter(Boolean))];
-      const possibleEntityIds = [...new Set(participants.flatMap((participant) => participant.possibleEntityIds ?? []))];
-      return { eventId: event.eventId, summary: event.summary, episodeIndex: event.episodeIndex, entityIds, participants,
-        ...(possibleEntityIds.length ? { possibleEntityIds } : {}),
-        evidenceIds: [...new Set([...event.evidence.map((quote) => addEvidence(quote, event.episodeIndex)),
-          ...participants.flatMap((participant) => participant.evidenceIds ?? [])])] };
-    })));
+  const events = [];
   const forms = operations.map((op) => ({
     formId: narrativeBinding(op.candidateIds), entityId: op.identityCandidateId, candidateIds: op.candidateIds,
     identityPending: (op.reviewReasons ?? []).some((reason) => ['identity', 'visual_form'].includes(reason))

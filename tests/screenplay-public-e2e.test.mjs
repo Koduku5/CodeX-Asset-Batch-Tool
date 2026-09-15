@@ -97,7 +97,7 @@ const allFilesBelow = async (root) => {
   return files.sort();
 };
 
-test('public screenplay route completes the real short-script seam at Excel and leaves no active work', async (context) => {
+test('public screenplay and production workbench routes publish a real short script to Excel', async (context) => {
   const softwareRoot = await mkdtemp(join(tmpdir(), 'ka-screenplay-public-e2e-'));
   context.after(() => rm(softwareRoot, { recursive: true, force: true }));
   const activeTurns = new Set();
@@ -121,9 +121,18 @@ test('public screenplay route completes the real short-script seam at Excel and 
   const screenplayCodexTurnPorts = {
     runEpisodeSession: nativeSessionFixture((task, input) => withTrackedTurn('candidate', input, async () => {
       extractionTasks.push([input.episodeIndex, task.category]);
-      if (task.category === 'narrative') return { narrativeEvents: [] };
-      return { entities: nativeEntitiesFixture(task.category === 'people' ? [{ proposedName: '林默',
-        scriptSetting: '', occurrenceFacts: [byteSpanFor(input.episode, '林默')] }] : [], task, input) };
+      const rows = task.category === 'people' && input.episodeIndex === 1 ? [{ proposedName: '林默',
+        scriptSetting: '', occurrenceFacts: [byteSpanFor(input.episode, '林默')] }]
+        : task.category === 'scenes' ? input.episode.structure.scenes.map(scene => {
+          const source = input.episode.scenes.find(item => item.sceneIndex === scene.sceneIndex);
+          const text = Buffer.from(input.episode.text).subarray(
+            source.sourceSpan.startByte - input.episode.sourceSpan.startByte,
+            source.sourceSpan.endByte - input.episode.sourceSpan.startByte
+          ).toString('utf8');
+          return { proposedName: scene.location, scriptSetting: scene.location,
+            occurrenceFacts: [{ sceneIndex: scene.sceneIndex, text }] };
+        }) : [];
+      return { entities: nativeEntitiesFixture(rows, task, input) };
     })),
     runMergeTurn: (invocation, control) => withTrackedTurn('merge', invocation, async identity => {
       if (invocation.forms) return { assessments: invocation.forms.map(form => ({ formId: form.formId,
@@ -211,24 +220,44 @@ test('public screenplay route completes the real short-script seam at Excel and 
     baseUrl, `/api/projects/${project.projectId}/screenplay-pipeline/review`
   );
   assert.deepEqual(review.unresolvedCases, []);
-  assert.equal(review.draft.assets.length, 1);
+  assert.equal(review.draft.assets.length, 4);
   await postJson(baseUrl, `/api/projects/${project.projectId}/screenplay-pipeline/review/seal`, {
     operationId: 'public-e2e-review-seal',
     sourceRevision: review.draft.reference
   });
-  const finished = await postJson(
-    baseUrl,
-    `/api/projects/${project.projectId}/screenplay-pipeline/finish`,
-    { operationId: 'public-e2e-finish' }
+  await jsonRequest(baseUrl, `/api/projects/${project.projectId}/production-workbench/index`);
+  let production = await jsonRequest(
+    baseUrl, `/api/projects/${project.projectId}/production-workbench/status`
   );
-  assert.equal(finished.completed, true);
-  assert.equal(finished.excel.assetCount, 1);
+  await postJson(
+    baseUrl,
+    `/api/projects/${project.projectId}/production-workbench/production/generate`,
+    { expectedRevision: production.production.revision, operationId: 'public-e2e-generate' }
+  );
+  for (let attempt = 0; attempt < 600; attempt += 1) {
+    production = await jsonRequest(
+      baseUrl, `/api/projects/${project.projectId}/production-workbench/status`
+    );
+    if (!production.active && production.production.phase === 'editing'
+      && production.production.progress.completed === production.production.progress.total) break;
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 100));
+  }
+  assert.equal(production.active, false);
+  assert.equal(production.production.phase, 'editing');
+  assert.equal(production.production.progress.completed, production.production.progress.total);
+  const locked = await postJson(
+    baseUrl,
+    `/api/projects/${project.projectId}/production-workbench/production/lock`,
+    { expectedRevision: production.production.revision, operationId: 'public-e2e-lock' }
+  );
+  assert.equal(locked.lock.state, 'published');
+  assert.equal(locked.lock.result.assetCount, 4);
 
   const projectRoot = join(softwareRoot, 'workspace', 'projects', project.projectId);
   const screenplayRoot = projectOwnerPath(projectRoot, 'screenplay');
   const storage = currentScreenplayStoragePaths(screenplayRoot);
   const formal = JSON.parse(await readFile(storage.formalAssets, 'utf8'));
-  assert.equal(formal.assets.length, 1);
+  assert.equal(formal.assets.length, 4);
   assert.match(formal.assets[0].productionNotes, /统一黑发/u);
   const downstream = await readCurrentFormalAssetRecords(
     screenplayRoot,
@@ -240,34 +269,15 @@ test('public screenplay route completes the real short-script seam at Excel and 
   );
   assert.equal((await stat(join(projectRoot, '输出', '剧本资产制表.xlsx'))).isFile(), true);
 
-  const status = await jsonRequest(
-    baseUrl, `/api/projects/${project.projectId}/screenplay-pipeline`
+  const published = await jsonRequest(
+    baseUrl, `/api/projects/${project.projectId}/production-workbench/status`
   );
-  assert.equal(status.run.lifecycle, 'completed');
-  assert.equal(status.run.completion.assetCount, 1);
-  assert.equal(status.run.completion.workbookSha256, finished.excel.workbookSha256);
-  assert.deepEqual(status.run.activeCalls, []);
-  const replayedExcel = await postJson(
-    baseUrl,
-    `/api/projects/${project.projectId}/screenplay-pipeline/excel`,
-    { operationId: 'public-e2e-finish:excel' }
-  );
-  assert.deepEqual(replayedExcel, finished.excel);
-  const rejectedPause = await fetch(
-    `${baseUrl}/api/projects/${project.projectId}/screenplay-pipeline/pause`,
-    {
-      method: 'POST',
-      headers: { accept: 'application/json', 'content-type': 'application/json' },
-      body: JSON.stringify({ operationId: 'public-e2e-pause-after-complete' })
-    }
-  );
-  const rejectedPauseBody = await rejectedPause.json();
-  assert.equal(rejectedPause.status, 409);
-  assert.equal(rejectedPauseBody.error.code, 'SCREENPLAY_RUN_OPERATION_CONFLICT');
+  assert.equal(published.production.lock.state, 'published');
+  assert.equal(published.production.lock.result.assetCount, locked.lock.result.assetCount);
+  assert.equal(published.production.lock.result.formalAssetsSha256, locked.lock.result.formalAssetsSha256);
+  assert.equal(published.production.lock.result.workbookSha256, locked.lock.result.workbookSha256);
   assert.equal(activeTurns.size, 0);
   assert.equal(extractionTasks.length, 12, 'three episodes each execute four native extraction tasks exactly once');
-  assert.deepEqual(extractionTasks.filter(([, category]) => category === 'narrative')
-    .map(([episode]) => episode).sort(), [1, 2, 3]);
   assert.equal(turnEvents.filter(([event]) => event === 'started').length,
     turnEvents.filter(([event]) => event === 'settled').length);
   assert.deepEqual(await allFilesBelow(join(screenplayRoot, '.runtime', 'locks')), []);

@@ -16,10 +16,9 @@ export function useScreenplayPipelinePresentation({
 }) {
   const {
     projectId, screenplayAvailable, taskControl, cases, completedEpisodes, status,
-    deliveryFinished, stageBusy, review, episodes, committedBlocks,
-    mergeBlocks, lifecycle, scheduling, schedulerQueued, productionPublication, productionWorkbench,
+    deliveryFinished, stageBusy, review, episodes,
+    lifecycle, scheduling, schedulerQueued, productionPublication, productionWorkbench,
   } = controller
-  const blockedMerge = mergeBlocks.find((block) => block.status === "blocked")
 
   React.useEffect(() => {
     if (!projectId || !screenplayAvailable) {
@@ -92,47 +91,26 @@ export function useScreenplayPipelinePresentation({
     }
     const extractionTotal = episodes.length
     const extractionDone = Math.min(completedEpisodes, extractionTotal)
-    const extractionPending = extractionTotal === 0 || extractionDone < extractionTotal
-    if (blockedMerge) {
-      const reason = String(blockedMerge.lastErrorMessage ?? blockedMerge.lastErrorCode ?? "未知失败")
-      onProgressChange?.({
-        phase: "attention-required",
-        label: "逐块归并需要处理",
-        message: `${reason}${blockedMerge.canRetry === true ? "。点击继续任务可保留成功结果并重试失败部分。" : ""}`,
-        completed: 0,
-        failed: 1,
-        progress: {
-          mode: "determinate",
-          done: committedBlocks,
-          total: Math.max(1, mergeBlocks.length),
-          percent: Math.min(100, Math.round((committedBlocks / Math.max(1, mergeBlocks.length)) * 100)),
-        },
-        state: "paused",
-        statusLabel: "归并异常",
-      })
-      return
-    }
-    const done = extractionPending ? extractionDone : committedBlocks
-    const total = Math.max(1, extractionPending ? extractionTotal : mergeBlocks.length)
+    const done = extractionDone
+    const total = Math.max(1, extractionTotal)
     const percent = Math.min(100, Math.round((done / total) * 100))
     const paused = lifecycle === "paused"
     onProgressChange?.({
       phase: paused ? "paused" : taskControl.running ? "preparing" : "idle",
-      label: extractionPending ? "候选提取" : "逐块归并",
-      message: schedulerQueued && !paused ? "已加入本窗口调度队列，前一请求结束后自动开始；可以暂停或取消。" : extractionPending
-        ? `已完成 ${extractionDone} / ${extractionTotal || "—"} 集候选提取`
-        : `已完成 ${committedBlocks} / ${mergeBlocks.length || "—"} 个归并块`,
+      label: "分类提取",
+      message: schedulerQueued && !paused ? "已加入本窗口调度队列，前一请求结束后自动开始；可以暂停或取消。"
+        : `已完成 ${extractionDone} / ${extractionTotal || "—"} 集分类提取`,
       completed: 0,
       failed: 0,
-      progress: extractionTotal === 0 && mergeBlocks.length === 0
+      progress: extractionTotal === 0
         ? { mode: "none" }
         : { mode: "determinate", done, total, percent },
       state: paused ? "paused" : taskControl.running ? "running" : "idle",
       statusLabel: paused ? "已暂停" : schedulerQueued ? "等待调度" : taskControl.running ? "运行中" : "等待开始",
     })
   }, [
-    cases.length, committedBlocks, completedEpisodes, deliveryFinished,
-    episodes.length, lifecycle, mergeBlocks.length, blockedMerge, onProgressChange,
+    cases.length, completedEpisodes, deliveryFinished,
+    episodes.length, lifecycle, onProgressChange,
     projectId, review, scheduling, schedulerQueued, screenplayAvailable, stageBusy, taskControl.running, productionPublication, productionWorkbench, status,
   ])
 }

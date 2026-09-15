@@ -12,6 +12,11 @@ async function setup(t) {
   const fixture = await createWorkbenchFixture(root, { ambiguous: true });
   let review = await fixture.supervisor.startReview({ projectId: fixture.project.projectId });
   let operation = 0;
+  const black = review.draft.assets.find(a => a.assetName === '小明【黑色校服】');
+  const hat = review.draft.assets.find(a => a.assetName.startsWith('黑帽'));
+  review = await fixture.supervisor.applyReviewCommand({ projectId: fixture.project.projectId,
+    sourceRevision: review.draft.reference, operationId: `ownership-${++operation}`,
+    command: { type: 'compare', draftAssetId: hat.draftAssetId, otherDraftAssetId: black.draftAssetId } });
   return { ...fixture, read: () => readProductionWorkbench(fixture.project), apply: async (command) => {
     review = await fixture.supervisor.applyReviewCommand({ projectId: fixture.project.projectId,
       sourceRevision: review.draft.reference, operationId: `ownership-${++operation}`, command });
@@ -22,7 +27,7 @@ async function setup(t) {
 test('merged candidates form one review side while preserving all extraction evidence and current category', async (t) => {
   const fixture = await setup(t);
   const before = await fixture.read();
-  const black = before.assets.find(a => a.assetName === '小明（黑色校服）');
+  const black = before.assets.find(a => a.assetName === '小明【黑色校服】');
   const hat = before.assets.find(a => a.assetName.startsWith('黑帽'));
   const candidates = [...black.candidateIds, ...hat.candidateIds];
   await fixture.apply({ type: 'merge_duplicate', draftAssetIds: [black.draftAssetId, hat.draftAssetId], keepDraftAssetId: black.draftAssetId });
@@ -56,13 +61,13 @@ test('confirming the existing category of a reused form leaves its source immuta
   assert.deepEqual(await readFile(sourcePath), original);
 });
 
-test('same-category duplicate names remain visible after confirmation until the names actually differ', async (t) => {
+test('same-category names owned by different entities remain visible until the names differ', async (t) => {
   const fixture = await setup(t);
   const before = await fixture.read();
-  const black = before.assets.find(a => a.assetName === '小明（黑色校服）');
-  const white = before.assets.find(a => a.assetName === '小明（白色礼服）');
-  const ids = [black.draftAssetId, white.draftAssetId];
-  await fixture.apply({ type: 'rename', draftAssetId: white.draftAssetId, assetName: black.assetName });
+  const black = before.assets.find(a => a.assetName === '小明【黑色校服】');
+  const hat = before.assets.find(a => a.assetName.startsWith('黑帽'));
+  const ids = [black.draftAssetId, hat.draftAssetId];
+  await fixture.apply({ type: 'rename', draftAssetId: hat.draftAssetId, assetName: black.assetName });
   await fixture.apply({ type: 'keep_independent', draftAssetIds: ids });
   const pending = await fixture.read();
   for (const id of ids) {
@@ -71,16 +76,16 @@ test('same-category duplicate names remain visible after confirmation until the 
     assert.ok(ids.every(other => conflict.sides.some(s => s.draftAssetId === other)), 'both current owners are visible for comparison');
   }
   assert.deepEqual(pending.assets.flatMap(a => a.candidateIds).sort(), before.assets.flatMap(a => a.candidateIds).sort());
-  await fixture.apply({ type: 'rename', draftAssetId: white.draftAssetId, assetName: white.assetName });
+  await fixture.apply({ type: 'rename', draftAssetId: hat.draftAssetId, assetName: hat.assetName });
   const resolved = await fixture.read();
   assert.ok(resolved.review.cases.filter(c => ids.includes(c.caseId.slice('workbench-'.length)))
     .every(c => !c.conflictTypes.includes('name')));
 });
 
-test('three namesakes offer actionable pairs and preserve the remaining conflict after one merge', async (t) => {
+test('three scene namesakes offer actionable pairs and preserve the remaining conflict after one merge', async (t) => {
   const fixture = await setup(t);
   const before = await fixture.read();
-  const selected = before.assets.filter(a => !a.isReuse);
+  const selected = before.assets.filter(a => !a.isReuse && a.category === 'scenes');
   assert.equal(selected.length, 3);
   for (const asset of selected) await fixture.apply({ type: 'rename', draftAssetId: asset.draftAssetId, assetName: '同名待核对' });
   await fixture.apply({ type: 'keep_independent', draftAssetIds: selected.map(a => a.draftAssetId) });

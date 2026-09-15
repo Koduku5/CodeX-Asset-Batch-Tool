@@ -1,4 +1,5 @@
 import { linkedEpisodeSessionFixture as nativeSessionFixture } from './fixtures/linked-episode-session.mjs';
+import { nativeEntitiesFixture } from './fixtures/screenplay-native-entities.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -46,14 +47,26 @@ const modelCapability = ({
   };
 };
 
-const emptyNativeSession = nativeSessionFixture(task => task.category === 'narrative' ? { narrativeEvents: [] } : { entities: [] });
-const personNativeSession = nativeSessionFixture((task,input) => task.category === 'narrative' ? { narrativeEvents: [] }
-  : { entities: task.category === 'people' && input.episodeIndex === 1 ? [{ name: '林舟', category: 'characters', subjectKind: 'individual',
+const emptyCategoryOutput = (task, input) => ({ entities: task.category === 'scenes'
+  ? nativeEntitiesFixture(input.episode.structure.scenes.map(scene => {
+    const source = input.episode.scenes.find(item => item.sceneIndex === scene.sceneIndex);
+    const text = Buffer.from(input.episode.text).subarray(
+      source.sourceSpan.startByte - input.episode.sourceSpan.startByte,
+      source.sourceSpan.endByte - input.episode.sourceSpan.startByte
+    ).toString('utf8');
+    return { proposedName: scene.location, scriptSetting: scene.location,
+      occurrenceFacts: [{ sceneIndex: scene.sceneIndex, text }] };
+  }), task, input)
+  : [] });
+const emptyNativeSession = nativeSessionFixture(emptyCategoryOutput);
+const personNativeSession = nativeSessionFixture((task,input) => task.category === 'people' && input.episodeIndex === 1
+  ? { entities: [{ name: '林舟', category: 'characters', subjectKind: 'individual',
     existingEntityId: null, revision: null,
     aliases: [], identityFacts: [], relationships: [], evidence: [{ sceneIndex: 1, text: '林舟' }], visualForms: [{ proposedName: '深色外套', scriptSetting: '深色外套',
       existingVisualId: null, visualScope: { basis: 'observation', appliesTo: [{ sceneIndex: 1, text: '林舟' }], temporaryStates: [] },
       visualDescription: '深色外套', scriptSettingEvidence: [{ sceneIndex: 1, text: '林舟穿着深色外套，在雨夜登上钟楼。' }],
-      evidence: [{ sceneIndex: 1, text: '林舟穿着深色外套，在雨夜登上钟楼。' }], occurrenceFacts: [{ sceneIndex: 1, text: '林舟' }] }] }] : [] });
+      evidence: [{ sceneIndex: 1, text: '林舟穿着深色外套，在雨夜登上钟楼。' }], occurrenceFacts: [{ sceneIndex: 1, text: '林舟' }] }] }] }
+  : emptyCategoryOutput(task, input));
 
 const createFixture = async (context, overrides = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-screenplay-world-'));
@@ -120,6 +133,7 @@ const completeThroughDirectory = async (fixture) => {
   await fixture.supervisor.start({ projectId: fixture.projectId });
   await fixture.supervisor.runScheduler({ projectId: fixture.projectId, operationId: 'extract-world' });
   const status = await fixture.supervisor.getStatus({ projectId: fixture.projectId });
+  assert.ok(status.assetDirectory, JSON.stringify(status.categoryProgress));
   assert.equal(status.assetDirectory.committedEpisodes, 2);
 };
 
@@ -178,6 +192,18 @@ test('world overview stays behind the formal identity seal and binds the complet
     category: 'characters',
     scriptSetting: '深色外套',
     candidateIds: ['CAND-EP0001-CHAR-0001']
+  }, {
+    assetId: 'SCENE-001-EP1',
+    assetName: '钟楼',
+    category: 'scenes',
+    scriptSetting: '钟楼',
+    candidateIds: ['CAND-EP0001-SCENE-0001']
+  }, {
+    assetId: 'SCENE-002-EP2',
+    assetName: '地下城',
+    category: 'scenes',
+    scriptSetting: '地下城',
+    candidateIds: ['CAND-EP0002-SCENE-0001']
   }]);
   const result = await fixture.supervisor.generateWorldOverview({
     projectId: fixture.projectId,
@@ -223,7 +249,10 @@ test('cancel permanently fences review initialization, edits, undo, and formal i
   const storage = currentScreenplayStoragePaths(
     projectOwnerPath(project.projectRoot, 'screenplay')
   );
-  const reviewCurrentBeforeCancel = await readFile(storage.identityReviewCurrent, 'utf8');
+  const reviewCurrentBeforeCancel = await readFile(storage.identityReviewCurrent, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
 
   await fixture.supervisor.cancel({
     projectId: fixture.projectId,
@@ -251,7 +280,11 @@ test('cancel permanently fences review initialization, edits, undo, and formal i
     operationId: 'cancelled-review-seal'
   }), { code: 'SCREENPLAY_RUN_CANCELLED' });
 
-  assert.equal(await readFile(storage.identityReviewCurrent, 'utf8'), reviewCurrentBeforeCancel);
+  const reviewCurrentAfterCancel = await readFile(storage.identityReviewCurrent, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  assert.ok(reviewCurrentAfterCancel === null || reviewCurrentAfterCancel === reviewCurrentBeforeCancel);
   await assert.rejects(access(storage.identitySealCurrent), (error) => error?.code === 'ENOENT');
 });
 

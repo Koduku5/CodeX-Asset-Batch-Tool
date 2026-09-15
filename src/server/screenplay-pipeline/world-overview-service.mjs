@@ -1,5 +1,4 @@
 import Ajv2020 from 'ajv/dist/2020.js';
-import { assertLegacyProductionEntryAllowed } from './legacy-production-entry-guard.mjs';
 
 import { fail } from './contracts.mjs';
 import { IdentitySealStore } from './identity-seal-store.mjs';
@@ -152,7 +151,6 @@ export const generateWorldOverview = async ({
   if (typeof operationId !== 'string' || !operationId.trim()) {
     fail('INVALID_OPERATION_ID', '世界观 operationId 格式无效');
   }
-  if (!generationTarget) await assertLegacyProductionEntryAllowed(projectRoot);
   // The workbench supplies an immutable generation basis and an isolated store.
   // It does not publish an identity seal or make the review draft read-only.
   const seal = generationTarget?.approved ?? await new IdentitySealStore(projectRoot).readCurrent();

@@ -10,6 +10,7 @@ import { fail, screenplayPipelinePaths } from './contracts.mjs';
 import {
   EPISODE_CANDIDATE_CATEGORIES,
   EPISODE_CANDIDATE_CATEGORY_TOKENS,
+  CURRENT_EPISODE_SCHEMA_VERSION,
   episodeExtractionTasks,
   episodeCandidateContext,
   episodeCandidateInputFingerprint,
@@ -129,47 +130,27 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
     category,
     sourceFingerprint: document.sourceFingerprint
   };
-  const version = Number(/\/v(16|15|14|13|12|11|10|[4-9])$/u.exec(value?.schemaId ?? '')?.[1] ?? 5);
+  const version = Number(/\/v(16)$/u.exec(value?.schemaId ?? '')?.[1] ?? 0);
+  if (version !== CURRENT_EPISODE_SCHEMA_VERSION) return false;
   const outputSchema = episodeCandidateOutputSchema({ ...schemaArguments, version });
-  if (version >= 8 && (category === 'narrative'
-    ? candidateCount !== 0 || !Array.isArray(value.narrativeEvents)
-    : Object.hasOwn(value, 'narrativeEvents')
-      || result.candidates.some((candidate) => !Array.isArray(candidate.keyEvidence)))) return false;
-  if (version >= 11 && category !== 'narrative' && result.candidates.some(candidate => !Object.hasOwn(candidate, 'visualDescription'))) return false;
-  if (version >= 12 && category === 'people' && result.candidates.filter(candidate => ['characters', 'extras'].includes(candidate.category))
+  if (Object.hasOwn(value, 'narrativeEvents')
+    || result.candidates.some((candidate) => !Array.isArray(candidate.keyEvidence))) return false;
+  if (result.candidates.some(candidate => !Object.hasOwn(candidate, 'visualDescription'))) return false;
+  if (category === 'people' && result.candidates.filter(candidate => ['characters', 'extras'].includes(candidate.category))
     .some(candidate => !Object.hasOwn(candidate.entity ?? {}, 'identityFacts'))) return false;
   return exactKeys(value, [
     'candidateCount', 'category', 'inputFingerprint', 'operationId', 'schemaId', 'schemaSha256',
-    'sourceFingerprint', 'status', 'directoryRevision', 'contentHash', ...(value?.narrativeEvents ? ['narrativeEvents'] : []),
+    'sourceFingerprint', 'status', 'directoryRevision', 'contentHash',
     ...(Object.hasOwn(value ?? {}, 'promptSha256') ? ['promptSha256'] : [])
   ])
     && (!Object.hasOwn(value, 'promptSha256') || /^[a-f0-9]{64}$/u.test(value.promptSha256))
     && value.category === category
     && value.contentHash === jsonSha256({ candidates: result.candidates.filter(candidate => category === 'people'
-      ? ['characters', 'extras'].includes(candidate.category) : category === 'scene_props'
-      ? ['scenes', 'props'].includes(candidate.category) : candidate.category === category),
-      ...(category === 'narrative' ? { narrativeEvents: value.narrativeEvents } : {}) })
+      ? ['characters', 'extras'].includes(candidate.category) : candidate.category === category) })
     && value.status === 'succeeded'
     && value.operationId === result.operationId
     && value.sourceFingerprint === document.sourceFingerprint
     && value.candidateCount === candidateCount
-    && (!(version >= 7 && category === 'extras')
-      || result.candidates.filter((candidate) => candidate.category === 'extras')
-        .every((candidate) => ['individual', 'group', 'unknown'].includes(candidate.entity?.subjectKind)))
-    && (!value.narrativeEvents || (Array.isArray(value.narrativeEvents)
-      && value.narrativeEvents.every((event, index) => event.sourceFingerprint === document.sourceFingerprint
-        && event.episodeIndex === episode.episodeIndex && typeof event.summary === 'string' && event.summary.trim()
-        && (category !== 'narrative' || event.eventId === `NARRATIVE-EP${episode.episodeIndex}-narrative-${index + 1}`)
-        && Array.isArray(event.participants) && event.participants.every((participant) =>
-          category === 'narrative'
-            ? exactKeys(participant, ['name', 'role', 'evidence'])
-              && typeof participant.name === 'string' && participant.name.trim()
-              && typeof participant.role === 'string' && participant.role.trim()
-              && Array.isArray(participant.evidence) && participant.evidence.length > 0
-              && participant.evidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText))
-            : new RegExp(`^ENTITY-EP${episode.episodeIndex}-${category}-[1-9][0-9]*$`, 'u').test(participant.localId))
-        && Array.isArray(event.evidence) && event.evidence.length > 0
-        && event.evidence.every((fact) => occurrenceFactMatchesDocument(fact, episode, document.normalizedText)))))
     && value.schemaId === outputSchema.$id
     && value.schemaSha256 === jsonSha256(outputSchema)
     && value.inputFingerprint === episodeCandidateInputFingerprint({
@@ -182,20 +163,13 @@ const validCheckpoint = (value, result, document, episode, category, candidateCo
 
 const validateResult = (value, document, expectedEpisodeIndex) => {
   const episode = document?.episodes?.find(({ episodeIndex }) => episodeIndex === expectedEpisodeIndex);
-  const version = value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v16')) ? 16
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v15')) ? 15
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v14')) ? 14
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v13')) ? 13
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v12')) ? 12
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v11')) ? 11
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v10')) ? 10
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v9')) ? 9
-    : value?.checkpoints?.some?.((item) => item?.schemaId?.endsWith('/v8')) ? 8 : 7;
+  const version = value?.checkpoints?.every?.((item) => item?.schemaId?.endsWith('/v16')) ? 16 : 0;
   const tasks = episodeExtractionTasks(version);
   if (!episode
+    || version !== CURRENT_EPISODE_SCHEMA_VERSION
     || !exactKeys(value, [
       'candidates', 'checkpoints', 'episode', 'episodeIndex', 'operationId', 'sourceFingerprint',
-      'status', 'parentReview', 'directory', 'previousRevision', 'directedResults'
+      'status', 'directory', 'previousRevision', 'laneCheckpoints'
     ])
     || value.status !== 'succeeded'
     || value.episodeIndex !== expectedEpisodeIndex
@@ -205,7 +179,7 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
       ? episodeCandidateContext({ episode, normalizedText: document.normalizedText }) : episode)
     || !Array.isArray(value.checkpoints)
     || value.checkpoints.length !== tasks.length
-    || (version >= 8 && value.checkpoints.some((item) => !item?.schemaId?.endsWith(`/v${version}`)))
+    || value.checkpoints.some((item) => !item?.schemaId?.endsWith(`/v${CURRENT_EPISODE_SCHEMA_VERSION}`))
     || !Array.isArray(value.candidates)) {
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选持久状态字段无效');
   }
@@ -228,8 +202,7 @@ const validateResult = (value, document, expectedEpisodeIndex) => {
     document,
     episode,
     tasks[offset],
-    tasks[offset] === 'people' ? counts.characters + counts.extras
-      : tasks[offset] === 'scene_props' ? counts.scenes + counts.props : counts[tasks[offset]] ?? 0
+    tasks[offset] === 'people' ? counts.characters + counts.extras : counts[tasks[offset]] ?? 0
   ))) {
     fail('EPISODE_CANDIDATE_STATE_INVALID', '单集视觉形态候选 checkpoint 无效');
   }
@@ -241,9 +214,8 @@ export const episodeCandidateCategoryIsValid = ({
   checkpoint, candidates, document, episodeIndex, operationId, category
 }) => {
   const episode = document?.episodes?.find((item) => item.episodeIndex === episodeIndex);
-  const version = Number(/\/v(16|15|14|13|12|11|10|[4-9])$/u.exec(checkpoint?.schemaId ?? '')?.[1] ?? 5);
-  if (!episode || !episodeExtractionTasks(version).includes(category)
-    || (category === 'narrative' && candidates?.length !== 0)
+  const version = Number(/\/v(16)$/u.exec(checkpoint?.schemaId ?? '')?.[1] ?? 0);
+  if (!episode || version !== CURRENT_EPISODE_SCHEMA_VERSION || !episodeExtractionTasks().includes(category)
     || !Array.isArray(candidates)) return false;
   const result = { episodeIndex, operationId, candidates };
   const counts = new Map();
@@ -252,7 +224,7 @@ export const episodeCandidateCategoryIsValid = ({
     const order = (counts.get(candidate?.category) ?? 0) + 1;
     counts.set(candidate?.category, order);
     if (!(category === 'people' ? ['characters', 'extras'].includes(candidate?.category)
-      : category === 'scene_props' ? ['scenes', 'props'].includes(candidate?.category) : candidate?.category === category)
+      : candidate?.category === category)
       || !validCandidate(candidate, result, document, episode, order)) return false;
   }
   return validCheckpoint(
