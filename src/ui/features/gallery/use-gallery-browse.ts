@@ -64,7 +64,7 @@ export function useGalleryBrowse({
   view,
   entityId,
 }: {
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "listBrowsePage" | "rebuildBrowseProjection" | "getBrowseMaintenanceStatus">
   enabled: boolean
   enabledTypes: ReadonlySet<GalleryAssetType>
   open: boolean

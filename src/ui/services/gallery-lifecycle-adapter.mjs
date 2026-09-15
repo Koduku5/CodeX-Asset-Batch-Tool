@@ -1,9 +1,10 @@
-import { browserApiResourceUrl } from './browser-api-fetch.mjs';
+import { GALLERY_REQUEST_ID_PATTERN } from '../../shared/gallery-batch-contract.mjs';
 import {
   IMAGE_ID,
   fail,
   projectId,
-  requestedId
+  requestedId,
+  validateCurrentReceipt
 } from './gallery-adapter-contracts.mjs';
 import {
   DELETION_ID,
@@ -14,19 +15,17 @@ import {
   validateMutation,
   validateTrashState
 } from './gallery-import-adapter-contracts.mjs';
-import { GalleryRevisionAdapterBase } from './gallery-revision-adapter.mjs';
-
 const NO_ABORT_SIGNAL = /** @type {AbortSignal | undefined} */ (undefined);
 
-export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
+export const createGalleryLifecycleOperations = ({ request, resourceUrl }) => Object.freeze({
   trashImageUrl({ projectId: requestedProjectId, deletionId, imageId: requestedImageId }) {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
     const deletion = requestedId(deletionId, '删除操作编号', 'INVALID_GALLERY_DELETION', DELETION_ID);
-    return browserApiResourceUrl(
-      `${this.baseUrl}/api/projects/${encodeURIComponent(id)}/gallery/trash/${encodeURIComponent(deletion)}/${encodeURIComponent(imageId)}/content`
+    return resourceUrl(
+      `/api/projects/${encodeURIComponent(id)}/gallery/trash/${encodeURIComponent(deletion)}/${encodeURIComponent(imageId)}/content`
     );
-  }
+  },
 
   async listImportTargets({
     projectId: requestedProjectId,
@@ -53,7 +52,7 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
       ...(expectedGeneration ? { generation: expectedGeneration } : {}),
       ...(assetType ? { assetType } : {})
     });
-    const result = await this.request(
+    const result = await request(
       `/api/projects/${encodeURIComponent(id)}/gallery/import-targets?${search}`,
       { method: 'GET', signal },
       validateImportTargets,
@@ -64,7 +63,7 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
       fail('PROJECT_MISMATCH', '图库导入目标与请求不一致');
     }
     return result;
-  }
+  },
 
   async importGalleryImage({
     projectId: requestedProjectId,
@@ -82,7 +81,7 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
         || typeof targetAssetId !== 'string' || !targetAssetId.trim()))) {
       fail('INVALID_GALLERY_IMPORT', '图库导入参数无效');
     }
-    return this.request(
+    return request(
       `/api/projects/${encodeURIComponent(id)}/gallery/imports`,
       {
         method: 'PUT',
@@ -101,7 +100,7 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
       validateMutation,
       '导入图库图片'
     );
-  }
+  },
 
   async bindExternalAsset({
     projectId: requestedProjectId,
@@ -115,7 +114,7 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
       || typeof targetAssetId !== 'string' || !targetAssetId.trim()) {
       fail('INVALID_GALLERY_BINDING', '图库外部资产绑定参数无效');
     }
-    return this.request(
+    return request(
       `/api/projects/${encodeURIComponent(id)}/gallery/external-assets/${encodeURIComponent(externalAssetId)}/binding`,
       {
         method: 'PUT',
@@ -124,20 +123,47 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
       validateMutation,
       '绑定图库外部资产'
     );
-  }
+  },
 
   async unbindExternalAsset({ projectId: requestedProjectId, externalAssetId }) {
     const id = projectId(requestedProjectId);
     if (!EXTERNAL_ASSET_ID.test(externalAssetId)) {
       fail('INVALID_GALLERY_BINDING', '图库外部资产编号无效');
     }
-    return this.request(
+    return request(
       `/api/projects/${encodeURIComponent(id)}/gallery/external-assets/${encodeURIComponent(externalAssetId)}/binding`,
       { method: 'DELETE' },
       validateMutation,
       '解除图库外部资产绑定'
     );
-  }
+  },
+
+  async setCurrent({
+    projectId: requestedProjectId,
+    imageId: requestedImageId,
+    requestId: requestedRequestId
+  }) {
+    const id = projectId(requestedProjectId);
+    const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
+    const requestId = requestedId(
+      requestedRequestId,
+      '设置当前主图请求编号',
+      'INVALID_GALLERY_REQUEST_ID',
+      GALLERY_REQUEST_ID_PATTERN
+    );
+    const receipt = await request(
+      `/api/projects/${encodeURIComponent(id)}/gallery/${encodeURIComponent(imageId)}/current`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ requestId }),
+        retryNetwork: true
+      },
+      validateCurrentReceipt,
+      '设置当前版本'
+    );
+    if (receipt.projectId !== id || receipt.imageId !== imageId) fail('PROJECT_MISMATCH', '当前版本回执与请求不一致');
+    return receipt;
+  },
 
   async deleteGalleryImages({
     projectId: requestedProjectId,
@@ -147,17 +173,17 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
     const id = projectId(requestedProjectId);
     const imageId = requestedId(requestedImageId, '图片编号', 'INVALID_IMAGE_ID', IMAGE_ID);
     if (!['single', 'branch', 'asset'].includes(scope)) fail('INVALID_GALLERY_DELETION', '图库删除范围无效');
-    return this.request(
+    return request(
       `/api/projects/${encodeURIComponent(id)}/gallery/deletions`,
       { method: 'POST', body: JSON.stringify({ imageId, scope }) },
       validateMutation,
       '删除图库图片'
     );
-  }
+  },
 
   async listTrash({ projectId: requestedProjectId, signal = NO_ABORT_SIGNAL }) {
     const id = projectId(requestedProjectId);
-    const result = await this.request(
+    const result = await request(
       `/api/projects/${encodeURIComponent(id)}/gallery/trash`,
       { method: 'GET', signal },
       validateTrashState,
@@ -165,27 +191,27 @@ export class GalleryLifecycleAdapterBase extends GalleryRevisionAdapterBase {
     );
     if (result.projectId !== id) fail('PROJECT_MISMATCH', '回收站不属于当前项目');
     return result;
-  }
+  },
 
   async restoreTrash({ projectId: requestedProjectId, deletionId }) {
     const id = projectId(requestedProjectId);
     const deletion = requestedId(deletionId, '删除操作编号', 'INVALID_GALLERY_DELETION', DELETION_ID);
-    return this.request(
+    return request(
       `/api/projects/${encodeURIComponent(id)}/gallery/trash/${encodeURIComponent(deletion)}/restore`,
       { method: 'POST' },
       validateMutation,
       '恢复图库图片'
     );
-  }
+  },
 
   async permanentlyDeleteTrash({ projectId: requestedProjectId, deletionId }) {
     const id = projectId(requestedProjectId);
     const deletion = requestedId(deletionId, '删除操作编号', 'INVALID_GALLERY_DELETION', DELETION_ID);
-    return this.request(
+    return request(
       `/api/projects/${encodeURIComponent(id)}/gallery/trash/${encodeURIComponent(deletion)}`,
       { method: 'DELETE' },
       validateMutation,
       '永久删除图库图片'
     );
   }
-}
+});

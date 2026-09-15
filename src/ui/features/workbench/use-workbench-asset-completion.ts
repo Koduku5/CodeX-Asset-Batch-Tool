@@ -48,7 +48,7 @@ export function useWorkbenchAssetCompletion({
   projectId,
   snapshot,
 }: {
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "listImportTargets" | "listPage" | "listStyles">
   enabled?: boolean
   projectId: string | null
   snapshot: JsonRecord | null

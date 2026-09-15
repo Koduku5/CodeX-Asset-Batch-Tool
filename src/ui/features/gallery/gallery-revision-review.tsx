@@ -9,7 +9,7 @@ import type { GalleryAdapterLike, GalleryAssetType, GalleryNotify, GalleryRevisi
 const versionLabel = (item: GalleryRevisionHistoryItem) => `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}`
 
 export function GalleryRevisionReview({ projectId, adapter, notify, query, types, refreshToken, thumbnailUrl, onChanged, onRevise }: {
-  projectId: string; adapter: GalleryAdapterLike; notify: GalleryNotify
+  projectId: string; adapter: Pick<GalleryAdapterLike, "deleteGalleryImages" | "listRevisionHistory" | "setCurrent">; notify: GalleryNotify
   query: string; types: readonly GalleryAssetType[]; refreshToken: unknown
   thumbnailUrl: (imageId: string) => string
   onChanged: (operation: "adopt" | "delete") => Promise<void>

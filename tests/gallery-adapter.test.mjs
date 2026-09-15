@@ -948,6 +948,28 @@ test('gallery operation policy fails closed for malformed indexes and batch cont
   assert.equal(galleryActionAvailability(historicalCancellation, 'external_workbook_replace').allowed, false);
 });
 
+test('gallery resource URLs preserve the existing non-empty base URL policy', () => {
+  const imageId = `img-${'a'.repeat(64)}`;
+  const deletionId = `gallery-delete-${'b'.repeat(32)}`;
+  const baseUrl = 'http://127.0.0.1:4174';
+  const adapter = new GalleryAdapter({
+    baseUrl: `${baseUrl}///`,
+    fetchImpl: async () => assert.fail('resource URLs must not make a request')
+  });
+
+  assert.equal(adapter.imageUrl({ projectId: 'project-a', imageId }),
+    `${baseUrl}/api/projects/project-a/gallery/${imageId}/content`);
+  assert.equal(adapter.thumbnailUrl({ projectId: 'project-a', imageId }),
+    `${baseUrl}/api/projects/project-a/gallery/${imageId}/thumbnail`);
+  assert.equal(adapter.previewUrl({ projectId: 'project-a', imageId }),
+    `${baseUrl}/api/projects/project-a/gallery/${imageId}/preview`);
+  assert.equal(adapter.trashImageUrl({ projectId: 'project-a', deletionId, imageId }),
+    `${baseUrl}/api/projects/project-a/gallery/trash/${deletionId}/${imageId}/content`);
+  assert.equal(adapter.revisionReferenceContentUrl({ projectId: 'project-a', referenceId: imageId }),
+    `/api/projects/project-a/gallery/revision-references/${imageId}/content`);
+  assert.equal(Object.keys(adapter).includes('listTrash'), false);
+});
+
 test('gallery adapter uploads Prompt-redraw references through the isolated binary route', async () => {
   const referenceId = `img-${'e'.repeat(64)}`;
   const calls = [];

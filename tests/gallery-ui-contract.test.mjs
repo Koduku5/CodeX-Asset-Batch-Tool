@@ -257,3 +257,27 @@ test('gallery keeps a healthy snapshot visible while polling real maintenance ph
   assert.match(dialog, /sync=\{browse\.sync\}/u);
   assert.match(dialog, /maintenance=\{browse\.maintenance\}/u);
 });
+
+test('focused gallery callers declare only the adapter operations they use', async () => {
+  const callers = await Promise.all([
+    'gallery-binding-dialog.tsx',
+    'gallery-derivation-batches.tsx',
+    'gallery-derivation-drawer.tsx',
+    'gallery-import-dialog.tsx',
+    'gallery-revision-dialog.tsx',
+    'gallery-revision-review.tsx',
+    'gallery-trash-drawer.tsx',
+    'use-gallery-asset-pages.ts',
+    'use-gallery-browse.ts',
+    'use-gallery-image-details.ts',
+    'use-gallery-image-groups.ts',
+    'use-gallery-revision-batches.ts',
+    'use-gallery-version-pages.ts',
+    'use-gallery.ts',
+  ].map((file) => source(`src/ui/features/gallery/${file}`)));
+  callers.push(await source('src/ui/features/workbench/use-workbench-asset-completion.ts'));
+  for (const caller of callers) {
+    assert.doesNotMatch(caller, /adapter:\s*GalleryAdapterLike/u);
+    assert.match(caller, /adapter:\s*Pick<GalleryAdapterLike,/u);
+  }
+});

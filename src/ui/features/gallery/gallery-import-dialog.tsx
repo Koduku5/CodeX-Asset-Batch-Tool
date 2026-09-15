@@ -76,7 +76,7 @@ export function GalleryImportDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   projectId: string | null
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "importGalleryImage" | "listImportTargets">
   notify: GalleryNotify
   boundAsset?: GalleryAsset | null
   fileSelectionRequest?: FileSelectionRequest | null

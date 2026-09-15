@@ -10,7 +10,7 @@ import { createGalleryReadScope } from "@/services/gallery-read-lifecycle.mjs"
 
 export function GalleryDerivationDrawer({ open, onOpenChange, projectId, assets, imageIds, adapter, notify, onCreated }: {
   open: boolean; onOpenChange: (open: boolean) => void; projectId: string | null
-  assets: readonly GalleryAsset[]; imageIds?: readonly string[]; adapter: GalleryAdapterLike
+  assets: readonly GalleryAsset[]; imageIds?: readonly string[]; adapter: Pick<GalleryAdapterLike, "createDerivationBatch" | "listDerivationPresets" | "thumbnailUrl">
   notify: GalleryNotify; onCreated: () => void | Promise<void>
 }) {
   const [presets, setPresets] = React.useState<readonly GalleryDerivationPreset[]>([])

@@ -32,7 +32,7 @@ export function useGalleryAssetPages({
   versionRequests,
 }: {
   activeProjectId: SharedRef<string | null>
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "listPage">
   autoLoad: boolean
   contextVersion: SharedRef<number>
   enabledTypes: ReadonlySet<GalleryAssetType>

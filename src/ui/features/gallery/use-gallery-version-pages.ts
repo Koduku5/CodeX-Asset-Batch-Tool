@@ -33,7 +33,7 @@ export function useGalleryVersionPages({
   versionRequests,
 }: {
   activeProjectId: SharedRef<string | null>
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "listVersions">
   contextVersion: SharedRef<number>
   knownAssets: SharedRef<Map<string, GalleryAsset>>
   open: boolean

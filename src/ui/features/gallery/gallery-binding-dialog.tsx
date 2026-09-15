@@ -44,7 +44,7 @@ export function GalleryBindingDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   projectId: string | null
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "bindExternalAsset" | "listBrowsePage" | "listImportTargets">
   notify: GalleryNotify
   request: BindingRequest | null
   onChanged: () => void | Promise<unknown>

@@ -31,7 +31,7 @@ export function useGalleryImageDetails({
   projectId,
 }: {
   activeProjectId: SharedRef<string | null>
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "getImageDetail">
   contextVersion: SharedRef<number>
   invalidationVersion: number
   open: boolean

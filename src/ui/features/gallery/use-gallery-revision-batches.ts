@@ -21,7 +21,7 @@ export function useGalleryRevisionBatches({
   open,
   projectId,
 }: {
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "listRevisionBatches" | "retryRevisionPreparation">
   notify: GalleryNotify
   open: boolean
   projectId: string | null

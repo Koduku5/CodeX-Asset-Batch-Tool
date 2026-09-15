@@ -41,7 +41,7 @@ export function GalleryTrashDrawer({
   onOpenChange: (open: boolean) => void
   projectId: string | null
   projectName?: string | null
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "listTrash" | "permanentlyDeleteTrash" | "restoreTrash" | "trashImageUrl">
   notify: GalleryNotify
   onChanged: () => void | Promise<unknown>
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>

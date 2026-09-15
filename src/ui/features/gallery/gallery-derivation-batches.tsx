@@ -9,7 +9,7 @@ const labels = { waiting_reference: "等待参考图", queued: "已就绪", acti
   cancelling: "取消收尾中", cancelled: "已取消", completed: "已完成", completed_with_failures: "完成但有失败", failed: "失败" }
 
 export function useGalleryDerivationBatches({ projectId, adapter, refreshVersion, notify, onImagesChanged, open }: {
-  projectId: string | null; adapter: GalleryAdapterLike; refreshVersion: number; notify: GalleryNotify; onImagesChanged: () => void; open: boolean
+  projectId: string | null; adapter: Pick<GalleryAdapterLike, "controlDerivationBatch" | "listDerivationBatches">; refreshVersion: number; notify: GalleryNotify; onImagesChanged: () => void; open: boolean
 }) {
   const [batches, setBatches] = React.useState<readonly DerivationBatch[]>([])
   const [error, setError] = React.useState("")

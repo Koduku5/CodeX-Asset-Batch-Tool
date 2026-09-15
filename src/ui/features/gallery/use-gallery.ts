@@ -25,7 +25,7 @@ export function useGallery({
   projectId,
   autoLoad = true,
 }: {
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "getImageDetail" | "listImageGroupHistory" | "listImageGroups" | "listPage" | "listVersions" | "setCurrent">
   notify: GalleryNotify
   open: boolean
   projectId: string | null

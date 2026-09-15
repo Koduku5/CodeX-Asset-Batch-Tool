@@ -43,7 +43,7 @@ export function GalleryRevisionDialog({
   imageIds: readonly string[]
   referenceAssets: readonly GalleryAsset[]
   thumbnailUrl: (imageId: string) => string
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "createRevision" | "revisionReferenceContentUrl" | "uploadRevisionReference">
   notify: GalleryNotify
   onCreated: () => void | Promise<void>
   sourceLabel?: string

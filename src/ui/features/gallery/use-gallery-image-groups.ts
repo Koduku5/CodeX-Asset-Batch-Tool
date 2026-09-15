@@ -78,7 +78,7 @@ export function useGalleryImageGroups({
   projectId,
 }: {
   activeProjectId: SharedRef<string | null>
-  adapter: GalleryAdapterLike
+  adapter: Pick<GalleryAdapterLike, "listImageGroups" | "listImageGroupHistory">
   contextVersion: SharedRef<number>
   invalidationVersion: number
   open: boolean
