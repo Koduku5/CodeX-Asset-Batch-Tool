@@ -10,7 +10,7 @@ import { categories, type ProductionReview, type ProductionWorkbenchAsset, type 
 import { useProductionReview } from "./use-production-review"
 import { QueuePairRelationDialog, ReviewActionDialog, type QueuePairAsset, type ReviewEditorAction } from "./production-review-actions"
 import { ProductionWorkbenchIndexList } from "./production-workbench-index-list"
-import { useProductionWorkspace } from "./use-production-workspace"
+import { useProductionWorkspaceSession } from "./use-production-workspace"
 import { ProductionWorkspaceCard } from "./production-workspace-card"
 import { ProductionIndexReviewPanel } from "./production-index-review-panel"
 import { ProductionWorkspaceEvidenceSide } from "./production-workspace-evidence-reader"
@@ -53,9 +53,11 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   const currentItem = visible.find((asset) => asset.key === selected) ?? (selectionRequiresChoice ? undefined : visible[0])
   const showPair = compareSelection && pairIds.length === 2
   const indexRevision = index?.projectId === projectId ? index.revision : null
-  const selectedWorkspace = useProductionWorkspace(projectId, indexRevision, currentItem?.key ?? null, open, true, workspaceChangeSet)
-  const pairWorkspaceA = useProductionWorkspace(projectId, indexRevision, pairIds[0] ?? null, open, false, workspaceChangeSet)
-  const pairWorkspaceB = useProductionWorkspace(projectId, indexRevision, pairIds[1] ?? null, open, false, workspaceChangeSet)
+  const workspaceSession = useProductionWorkspaceSession({ projectId, indexRevision, open,
+    requestedKeys: [currentItem?.key, pairIds[0], pairIds[1]], prefetchDefault: !currentItem?.key, changeSet: workspaceChangeSet })
+  const selectedWorkspace = workspaceSession.read(currentItem?.key)
+  const pairWorkspaceA = workspaceSession.read(pairIds[0])
+  const pairWorkspaceB = workspaceSession.read(pairIds[1])
   const pairWorkspaceValues = [pairWorkspaceA.workspace, pairWorkspaceB.workspace]
   const pairAssets = pairItems.map((item, position): QueuePairAsset => ({
     key: item.key, draftAssetId: item.draftAssetId, assetName: item.assetName, entityName: item.entityName,
