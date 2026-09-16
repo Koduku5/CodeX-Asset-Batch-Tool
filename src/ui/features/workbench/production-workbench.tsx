@@ -21,7 +21,10 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
   returnFocusRef?: React.RefObject<HTMLButtonElement | null>
   onPublished?: () => void
 }) {
-  const { data, index, error, loading, busy, notice, refresh, mutate, undo, writeProduction, lockProduction, canConfirmLock, workspaceChangeSet, loadReviewEditor } = useProductionReview(projectId, open)
+  const { snapshot, error, loading, busy, notice, refresh, mutate, undo, writeProduction, lockProduction, canConfirmLock, workspaceChangeSet, loadReviewEditor } = useProductionReview(projectId, open)
+  const index = snapshot?.index
+  const production = snapshot?.production
+  const review = index?.review
   const contentDrafts = useProductionDrafts(projectId)
   const [confirmDiscard, setConfirmDiscard] = React.useState(false)
   const [mode, setMode] = React.useState<"review" | "queue">("queue")
@@ -42,20 +45,12 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
     if (initialView.current) { setMode(index.review.cases.length ? "review" : "queue"); initialView.current = false }
     else if (!index.review.cases.length) setMode("queue")
   }, [index])
-  const assets = data?.assets ?? []
-  const queueItems: ProductionWorkbenchIndexItem[] = index?.items ?? assets.map((asset) => ({
-    key: asset.key, assetId: asset.assetId, draftAssetId: asset.draftAssetId,
-    assetName: asset.assetName, entityId: asset.entityId, entityName: asset.entityName,
-    category: asset.category, sourceOrder: asset.sourceOrder, isReuse: asset.isReuse,
-    reviewState: asset.identity?.decision === "pending" ? "pending" : "ready",
-    productionState: data?.production?.assetsByKey[asset.key]?.state ?? null,
-  }))
+  const queueItems: ProductionWorkbenchIndexItem[] = index?.items ?? []
   const pairItems = pairIds.map((key) => queueItems.find((asset) => asset.key === key)).filter((asset): asset is ProductionWorkbenchIndexItem => !!asset)
   React.useEffect(() => { setPairIds([]); setPairOpen(false); setCompareSelection(false) }, [projectId, open])
   const visible = queueItems.filter((asset) => (category === "all" || asset.category === category)
     && (!query.trim() || `${asset.assetName} ${asset.entityName} ${asset.assetId ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
   const currentItem = visible.find((asset) => asset.key === selected) ?? (selectionRequiresChoice ? undefined : visible[0])
-  const current = assets.find((asset) => asset.key === currentItem?.key)
   const showPair = compareSelection && pairIds.length === 2
   const indexRevision = index?.projectId === projectId ? index.revision : null
   const selectedWorkspace = useProductionWorkspace(projectId, indexRevision, currentItem?.key ?? null, open, true, workspaceChangeSet)
@@ -92,9 +87,8 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       }
     }
   }, [contentDrafts, workspaceChangeSet])
-  React.useEffect(() => { if (detailPane.current) detailPane.current.scrollTop = 0 }, [current?.key])
-  const review = data?.review
-  const reviewCount = index?.review.cases.length ?? review?.cases.length ?? 0
+  React.useEffect(() => { if (detailPane.current) detailPane.current.scrollTop = 0 }, [currentItem?.key])
+  const reviewCount = review?.cases.length ?? 0
   const controlsDisabled = loading || busy || editLoading
   const openEditor = async (assetKey: string, options: { initialIds?: string[]; initialAction?: ReviewEditorAction; selectable?: boolean } = {}) => {
     setEditLoading(true)
@@ -128,7 +122,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
     if (saved) contentDrafts.discard("world")
     return saved
   }
-  const assetEditor = (workspace: NonNullable<typeof selectedWorkspace.workspace>, reload: () => Promise<void>) => data?.production ? <ProductionContentEditor
+  const assetEditor = (workspace: NonNullable<typeof selectedWorkspace.workspace>, reload: () => Promise<void>) => production ? <ProductionContentEditor
     key={workspace.key} title="制作说明" text={workspace.productionNotes}
     status={{ ...(workspace.production?.status ?? { state: "missing", canEdit: false, error: null }), ...(workspace.isReuse ? { canEdit: false } : {}) }}
     readOnlyReason={workspace.isReuse ? "复用资产沿用来源制作说明，当前季不能改写。" : undefined}
@@ -148,8 +142,8 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       onEscapeKeyDown={(event) => { if (event.target instanceof HTMLElement && (event.target.hasAttribute("data-queue-inline-edit") || event.target.closest(".evidence-reading-pane"))) event.preventDefault() }}
       onCloseAutoFocus={(event) => { if (returnFocusRef?.current) { event.preventDefault(); returnFocusRef.current.focus() } }}>
       <header className="studio-glass-panel flex shrink-0 flex-wrap items-center gap-x-6 gap-y-3 border-b bg-card/60 px-4 py-3 sm:px-6">
-        <div className="min-w-0"><DialogTitle className="text-base">出图队列检查编辑</DialogTitle><DialogDescription className="mt-1 text-xs">{projectName || "当前项目"} · {index?.assetCount ?? assets.length} 个资产</DialogDescription></div>
-        {(index || review) && <nav className="flex items-center gap-1 rounded-xl bg-muted/50 p-1" aria-label="队列核对视图">{!!reviewCount && <Button variant={mode === "review" ? "secondary" : "ghost"} size="sm" className="rounded-lg" aria-pressed={mode === "review"} onClick={() => setMode("review")}>待核对 <span className="ml-1 text-xs tabular-nums text-muted-foreground">{reviewCount}</span></Button>}<Button variant={mode === "queue" ? "secondary" : "ghost"} size="sm" className="rounded-lg" aria-pressed={mode === "queue"} onClick={() => setMode("queue")}>完整队列 <span className="ml-1 text-xs tabular-nums text-muted-foreground">{index?.assetCount ?? assets.length}</span></Button></nav>}
+        <div className="min-w-0"><DialogTitle className="text-base">出图队列检查编辑</DialogTitle><DialogDescription className="mt-1 text-xs">{projectName || "当前项目"} · {index?.assetCount ?? 0} 个资产</DialogDescription></div>
+        {index && <nav className="flex items-center gap-1 rounded-xl bg-muted/50 p-1" aria-label="队列核对视图">{!!reviewCount && <Button variant={mode === "review" ? "secondary" : "ghost"} size="sm" className="rounded-lg" aria-pressed={mode === "review"} onClick={() => setMode("review")}>待核对 <span className="ml-1 text-xs tabular-nums text-muted-foreground">{reviewCount}</span></Button>}<Button variant={mode === "queue" ? "secondary" : "ghost"} size="sm" className="rounded-lg" aria-pressed={mode === "queue"} onClick={() => setMode("queue")}>完整队列 <span className="ml-1 text-xs tabular-nums text-muted-foreground">{index.assetCount}</span></Button></nav>}
         <div className="ml-auto flex flex-wrap items-center gap-1">{review?.canEdit && <Button variant="ghost" size="sm" disabled={controlsDisabled || !review.canUndo} onClick={() => void undo()}><Undo2 />撤销</Button>}<Button variant="ghost" size="sm" disabled={controlsDisabled} onClick={() => void refresh()}><RefreshCw />刷新</Button>
           <Button variant="outline" size="sm" className="ml-2 rounded-lg" disabled={busy} onClick={() => changeOpen(false)}><ArrowLeft />返回监听</Button></div>
       </header>
@@ -162,7 +156,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
       <div className="production-queue-layout grid min-h-0 flex-1 grid-rows-[13rem_minmax(0,1fr)] overflow-hidden md:grid-cols-[15.5rem_minmax(0,1fr)] md:grid-rows-1">
         <aside className="studio-glass-panel flex min-h-0 min-w-0 flex-col border-b bg-card/25 md:border-r md:border-b-0" aria-label="完整队列目录">
           <div className="shrink-0 space-y-2 border-b p-3">
-            <div className="flex items-center justify-between text-xs"><h2 className="font-semibold">资产清单</h2><span className="text-muted-foreground">{visible.length} / {index?.assetCount ?? assets.length}</span></div>
+            <div className="flex items-center justify-between text-xs"><h2 className="font-semibold">资产清单</h2><span className="text-muted-foreground">{visible.length} / {index?.assetCount ?? 0}</span></div>
             <label className="relative block"><Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" /><Input aria-label="搜索制作队列" className="h-8 pl-8 text-xs" placeholder="名称或资产编号" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
             <select aria-label="制作队列类别" className="h-8 w-full rounded-md border bg-background px-2 text-xs" value={category} onChange={(event) => setCategory(event.target.value)}><option value="all">全部类别</option>{Object.entries(categories).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
           </div>
@@ -170,10 +164,10 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
             selectedKeys={pairIds} loading={loading && !index} onSelect={selectQueueAsset} />
         </aside>
         <section className="studio-glass-panel production-queue-main flex min-h-0 min-w-0 flex-col overflow-hidden" aria-label="完整队列工作区">
-          {data?.sourceKind === "external" && <p className="shrink-0 border-b bg-muted/15 px-4 py-3 text-sm text-muted-foreground">外部资产表未提供剧本原文。本页核对表内资料与制作说明，保存并锁定后再配置出图。</p>}
-        {data?.production && (data.sourceKind !== "external" || data.production.world.text) && <details className="shrink-0 border-b px-4 py-3 sm:px-6"><summary className="cursor-pointer text-sm font-semibold">世界观总览{contentDrafts.drafts.world && <span className="ml-2 text-xs font-normal text-amber-300">未保存修改</span>}</summary><div className="max-h-[40dvh] overflow-y-auto py-4"><ProductionContentEditor title="世界观" text={data.production.world.text} genre={data.production.world.genre} status={data.production.world} draft={contentDrafts.drafts.world} busy={busy}
-          onChange={(change) => contentDrafts.update("world", data.production!.world, change)} onSave={saveWorld} onDiscard={() => contentDrafts.discard("world")} /></div></details>}
-        {!data?.production && data?.worldOverview?.text && <details className="border-b px-4 py-3"><summary className="cursor-pointer font-semibold">世界观总览</summary><p className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-words text-sm leading-7">{data.worldOverview.text}</p></details>}
+          {snapshot?.sourceKind === "external" && <p className="shrink-0 border-b bg-muted/15 px-4 py-3 text-sm text-muted-foreground">外部资产表未提供剧本原文。本页核对表内资料与制作说明，保存并锁定后再配置出图。</p>}
+        {production && (snapshot?.sourceKind !== "external" || production.world.text) && <details className="shrink-0 border-b px-4 py-3 sm:px-6"><summary className="cursor-pointer text-sm font-semibold">世界观总览{contentDrafts.drafts.world && <span className="ml-2 text-xs font-normal text-amber-300">未保存修改</span>}</summary><div className="max-h-[40dvh] overflow-y-auto py-4"><ProductionContentEditor title="世界观" text={production.world.text} genre={production.world.genre} status={production.world} draft={contentDrafts.drafts.world} busy={busy}
+          onChange={(change) => contentDrafts.update("world", production.world, change)} onSave={saveWorld} onDiscard={() => contentDrafts.discard("world")} /></div></details>}
+        {!production && snapshot?.worldOverview?.text && <details className="border-b px-4 py-3"><summary className="cursor-pointer font-semibold">世界观总览</summary><p className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-words text-sm leading-7">{snapshot.worldOverview.text}</p></details>}
 
           <div data-evidence-workspace className="relative flex min-h-0 flex-1 overflow-hidden">
             <div ref={detailPane} className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
@@ -190,7 +184,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
                     placement={position === 0 && showPair ? "left" : "right"} paired={showPair}>{onRead => <div><ProductionWorkspaceCard workspace={{ ...workspace,
                       productionNotes: contentDrafts.drafts[`asset:${workspace.key}`]?.text ?? workspace.productionNotes }}
                       productionNotes={assetEditor(workspace, entry.refresh)} onRead={onRead} />
-                      {review?.canEdit && assets.find(item => item.key === workspace.key) && <Button className="mt-3" variant="outline" size="sm" disabled={controlsDisabled}
+                      {review?.canEdit && queueItems.some(item => item.key === workspace.key) && <Button className="mt-3" variant="outline" size="sm" disabled={controlsDisabled}
                         onClick={() => void openEditor(workspace.key)}>修改身份与关系</Button>}
                     </div>}</ProductionWorkspaceEvidenceSide>
                 })}
@@ -205,7 +199,7 @@ export function ProductionWorkbench({ projectId, projectName, open, onOpenChange
         </div>}
         </section>
       </div>}
-      {mode === "queue" && data?.production && <ProductionStageControl production={data.production} busy={controlsDisabled} hasUnsaved={contentDrafts.hasUnsaved} canConfirmLock={canConfirmLock} onGenerate={() => void writeProduction("generate")}
+      {mode === "queue" && production && <ProductionStageControl production={production} busy={controlsDisabled} hasUnsaved={contentDrafts.hasUnsaved} canConfirmLock={canConfirmLock} onGenerate={() => void writeProduction("generate")}
         onLock={async () => {
           if (contentDrafts.hasUnsaved || !await lockProduction()) return
           onOpenChange(false)

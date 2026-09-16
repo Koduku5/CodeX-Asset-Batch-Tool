@@ -1,40 +1,10 @@
 import * as React from "react"
 import { lockWorkbenchProduction, writeWorkbenchProduction } from "@/services/production-workbench-adapter.mjs"
-import type { ProductionLockDelta, ProductionReviewEditorData, ProductionSaveDelta, ProductionWorkbenchChangeSet, ProductionWorkbenchData, ProductionWorkbenchIndexData, ProductionWorkbenchStatusData, ProductionWorkbenchWorldData, ReviewCommand, ProductionWrite, WorkbenchProduction } from "./production-workbench-types"
-
-const mergeByKey = <T extends { key: string }>(current: T[], removedKeys: string[], upserts: T[]) => {
-  const removed = new Set(removedKeys)
-  const replacements = new Map(upserts.map(item => [item.key, item]))
-  const merged = current.flatMap(item => removed.has(item.key) ? [] : [replacements.get(item.key) ?? item])
-  for (const item of upserts) if (!merged.some(existing => existing.key === item.key)) merged.push(item)
-  return merged
-}
-
-const projectLightweightWorkbench = (index: ProductionWorkbenchIndexData, world: ProductionWorkbenchWorldData | null): ProductionWorkbenchData => {
-  const production = index.production ? {
-    ...index.production,
-    canGenerate: index.production.canGenerate === true,
-    canRetry: index.production.canRetry === true,
-    blockedReason: index.production.blockedReason ?? null,
-    world: world?.world ?? { text: "", genre: "", state: index.production.world.state, canEdit: false, error: null },
-    assetsByKey: Object.fromEntries(index.items.map(item => [item.key,
-      { state: item.productionState ?? "missing", canEdit: !item.isReuse, error: null }])),
-  } as WorkbenchProduction : undefined
-  return { schemaVersion: 1, projectId: index.projectId, sourceKind: index.sourceKind,
-    revision: index.revision,
-    assets: index.items.map(item => ({ ...item, scriptSetting: "", productionNotes: "", roleIdentity: "",
-      occurrences: [], scriptEvidence: [], importanceEvidence: [], evidenceUnavailableReason: null,
-      importance: { level: null, status: "pending", reason: "", focus: "", stale: false } })),
-    worldOverview: world?.worldOverview ?? null,
-    review: { canEdit: index.review.canEdit, canInitialize: index.review.canInitialize,
-      sourceRevision: index.review.sourceRevision, canUndo: index.review.canUndo, cases: [], entityTargets: [] },
-    production };
-}
+import type { ProductionLockDelta, ProductionReviewEditorData, ProductionSaveDelta, ProductionWorkbenchChangeSet, ProductionWorkbenchIndexData, ProductionWorkbenchStatusData, ProductionWorkbenchWorldData, ReviewCommand, ProductionWrite } from "./production-workbench-types"
+import { reduceProductionWorkbenchReadSession, type ProductionWorkbenchReadSnapshot } from "./production-workbench-read-session"
 
 export function useProductionReview(projectId: string | null, open: boolean) {
-  const [data, setData] = React.useState<ProductionWorkbenchData | null>(null)
-  const [index, setIndex] = React.useState<ProductionWorkbenchIndexData | null>(null)
-  const [world, setWorld] = React.useState<ProductionWorkbenchWorldData | null>(null)
+  const [snapshot, setSnapshot] = React.useState<ProductionWorkbenchReadSnapshot | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState("")
@@ -48,33 +18,38 @@ export function useProductionReview(projectId: string | null, open: boolean) {
   const pendingWrites = React.useRef(new Map<string, { fingerprint: string; operationId: ReturnType<typeof crypto.randomUUID> }>())
   const pendingReviewWrite = React.useRef<{ fingerprint: string; operationId: string } | null>(null)
   const refreshIndex = React.useCallback(async () => {
-    if (!projectId) return false
+    if (!projectId) return null
     try {
       const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/production-workbench/index`)
       const body = await response.json()
       if (!response.ok || body.data?.projectId !== projectId) throw new Error("读取制作队列索引失败")
-      const next = body.data as ProductionWorkbenchIndexData
-      if (projectRef.current === projectId) setIndex(next)
-      return next
+      return body.data as ProductionWorkbenchIndexData
     } catch { return null }
   }, [projectId])
   const refreshWorld = React.useCallback(async () => {
-    if (!projectId) return false
+    if (!projectId) return null
     try {
       const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/production-workbench/world`)
       const body = await response.json()
       if (!response.ok || body.data?.projectId !== projectId) throw new Error("读取世界观资料失败")
-      if (projectRef.current === projectId) setWorld(body.data as ProductionWorkbenchWorldData)
-      return true
-    } catch { return false }
+      return body.data as ProductionWorkbenchWorldData
+    } catch { return null }
   }, [projectId])
+  const reconcileIndex = React.useCallback(async () => {
+    const version = requestVersion.current
+    const next = await refreshIndex()
+    if (!next || projectRef.current !== projectId || requestVersion.current !== version) return false
+    setSnapshot(current => current
+      ? reduceProductionWorkbenchReadSession(current, { type: "index-refreshed", index: next }) : current)
+    return true
+  }, [projectId, refreshIndex])
   const refresh = React.useCallback(async ({ quiet = false } = {}) => {
     if (!projectId) return false
     const version = ++requestVersion.current
     const isCurrent = () => projectRef.current === projectId && version === requestVersion.current
     if (!quiet) { setLoading(true); setError("") }
     try {
-      const [nextIndex, worldReady] = await Promise.all([refreshIndex(), refreshWorld()])
+      let [nextIndex, nextWorld] = await Promise.all([refreshIndex(), refreshWorld()])
       if (!isCurrent() || !nextIndex) return false
       if (nextIndex.review.canInitialize) {
         // Opening the workbench prepares its editable draft, without confirming
@@ -85,43 +60,41 @@ export function useProductionReview(projectId: string | null, open: boolean) {
         const body = await response.json()
         if (!response.ok) throw new Error(body.error?.message ?? body.message ?? "准备核对资料失败，请刷新重试")
         if (!isCurrent()) return false
-        await Promise.all([refreshIndex(), refreshWorld()])
+        ;[nextIndex, nextWorld] = await Promise.all([refreshIndex(), refreshWorld()])
+        if (!isCurrent() || !nextIndex) return false
       }
-      return worldReady || Boolean(nextIndex)
+      setSnapshot(reduceProductionWorkbenchReadSession(null,
+        { type: "read-completed", index: nextIndex, world: nextWorld }))
+      return true
     } catch (cause) {
       if (projectRef.current === projectId && version === requestVersion.current) setError(cause instanceof Error ? cause.message : "读取制作队列失败")
       return false
     } finally { if (projectRef.current === projectId && version === requestVersion.current) setLoading(false) }
   }, [projectId, refreshIndex, refreshWorld])
   React.useEffect(() => {
-    if (index) setData(projectLightweightWorkbench(index, world))
-  }, [index, world])
-  React.useEffect(() => {
-    setData(null); setIndex(null); setWorld(null); setWorkspaceChangeSet(null); setNotice(""); setError("")
+    setSnapshot(null); setWorkspaceChangeSet(null); setNotice(""); setError("")
     if (open) void refresh()
     return () => { requestVersion.current++ }
-  }, [projectId, open, refresh, refreshIndex])
+  }, [projectId, open, refresh])
   React.useEffect(() => {
-    if (!open || (data?.production?.phase !== "generating" && data?.production?.lock?.state !== "publishing")) return
+    if (!open || (snapshot?.production?.phase !== "generating" && snapshot?.production?.lock?.state !== "publishing")) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
       let delay = 1500
       if (!busyRef.current && projectId) {
+        const version = requestVersion.current
         try {
           const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/production-workbench/status`)
           const body = await response.json()
           if (!response.ok || body.data?.projectId !== projectId) throw new Error("核验状态不可用")
           const status = body.data as ProductionWorkbenchStatusData
           delay = status.pollAfterMs
-          if (status.active && status.production) {
-            setData(current => current?.production ? { ...current,
-              production: { ...current.production, phase: status.production!.phase,
-                revision: status.production!.revision, progress: status.production!.progress,
-                error: status.production!.error,
-                world: { ...current.production!.world, state: status.production!.world.state },
-                lock: status.production!.lock ? { ...current.production!.lock,
-                  ...status.production!.lock, result: current.production!.lock?.result ?? null } : current.production!.lock } } : current)
+          if (projectRef.current !== projectId || requestVersion.current !== version) {
+            // A newer refresh owns the visible snapshot; keep polling without applying this response.
+          } else if (status.active && status.production) {
+            setSnapshot(current => current
+              ? reduceProductionWorkbenchReadSession(current, { type: "status-observed", status }) : current)
           } else await refresh({ quiet: true })
         } catch { delay = 5000 }
       }
@@ -129,42 +102,27 @@ export function useProductionReview(projectId: string | null, open: boolean) {
     }
     timer = setTimeout(() => void poll(), 1500)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [open, projectId, data?.production?.phase, data?.production?.lock?.state, refresh])
+  }, [open, projectId, snapshot?.production?.phase, snapshot?.production?.lock?.state, refresh])
   const writeProduction: ProductionWrite = async (operation, payload = {}) => {
-    if (!projectId || busyRef.current || !data?.production?.revision) return false
+    if (!projectId || busyRef.current || !snapshot?.production?.revision) return false
     busyRef.current = true; setBusy(true); setError(""); setNotice("")
     const writeKey = `${operation}:${payload.assetKey ?? "world"}`
-    const fingerprint = JSON.stringify({ operation, payload, expectedRevision: data.production.revision })
+    const fingerprint = JSON.stringify({ operation, payload, expectedRevision: snapshot.production.revision })
     const pending = pendingWrites.current.get(writeKey)
     const operationId = pending?.fingerprint === fingerprint ? pending.operationId : crypto.randomUUID()
     pendingWrites.current.set(writeKey, { fingerprint, operationId })
     try {
       const next = await writeWorkbenchProduction(projectId, operation,
-        { ...payload, expectedRevision: data.production.revision }, { operationId })
+        { ...payload, expectedRevision: snapshot.production.revision }, { operationId })
       if (projectRef.current !== projectId) return false
       requestVersion.current++
       if ((next as ProductionSaveDelta).kind === "asset" || (next as ProductionSaveDelta).kind === "world") {
         const delta = next as ProductionSaveDelta
-        if (delta.kind === "world" && delta.production.world) setWorld(current => ({ schemaVersion: 1,
-          projectId, revision: delta.production.revision, world: delta.production.world!,
-          worldOverview: { text: delta.production.world!.text, genre: delta.production.world!.genre,
-            revision: delta.production.revision } }))
-        setData(current => {
-          if (!current?.production) return current
-          const production = { ...current.production, ...delta.production,
-            ...(delta.kind === "world" && delta.production.world ? { world: delta.production.world } : {}),
-            ...(delta.kind === "asset" && delta.workspace?.production?.status ? { assetsByKey: { ...current.production.assetsByKey,
-              [delta.workspace.key]: delta.workspace.production.status } } : {}) }
-          if (delta.kind === "world" && delta.production.world) return { ...current, production,
-            worldOverview: { text: delta.production.world.text, genre: delta.production.world.genre, revision: delta.production.revision } }
-          if (delta.kind === "asset" && delta.workspace) return { ...current, production,
-            assets: current.assets.map(asset => asset.key === delta.workspace!.key
-              ? { ...asset, productionNotes: delta.workspace!.productionNotes } : asset) }
-          return { ...current, production }
-        })
-      } else setData(next)
+        setSnapshot(current => current
+          ? reduceProductionWorkbenchReadSession(current, { type: "production-saved", delta }) : current)
+      } else throw new Error("服务未返回制作内容变更")
       setLoading(false)
-      void refreshIndex()
+      void reconcileIndex()
       lockAttempt.current = null
       pendingWrites.current.delete(writeKey)
       setNotice(operation === "generate" ? "已提交制作内容生成，可关闭工作台，稍后返回查看实际进度。" : "已保存制作内容。")
@@ -178,19 +136,19 @@ export function useProductionReview(projectId: string | null, open: boolean) {
       return false
     } finally { busyRef.current = false; setBusy(false) }
   }
-  const canConfirmLock = lockAttempt.current?.projectId === projectId && data?.production?.lock?.state === "published"
-    && data.production.lock.operationId === lockAttempt.current?.operationId
+  const canConfirmLock = lockAttempt.current?.projectId === projectId && snapshot?.production?.lock?.state === "published"
+    && snapshot.production.lock.operationId === lockAttempt.current?.operationId
   const lockProduction = async () => {
-    if (!projectId || busyRef.current || !data?.production?.revision || (!data.production.lock?.canLock && !canConfirmLock)) return false
+    if (!projectId || busyRef.current || !snapshot?.production?.revision || (!snapshot.production.lock?.canLock && !canConfirmLock)) return false
     if (lockAttempt.current?.projectId !== projectId) {
-      const lock = data.production.lock
+      const lock = snapshot.production.lock
       if (lock && ["failed", "publishing"].includes(lock.state)) {
         if (!lock.operationId || !lock.retryExpectedRevision) {
           setError("服务未返回本次发布的完整重试记录，请刷新资料后重试。")
           return false
         }
         lockAttempt.current = { projectId, expectedRevision: lock.retryExpectedRevision, operationId: lock.operationId }
-      } else lockAttempt.current = { projectId, expectedRevision: data.production.revision, operationId: crypto.randomUUID() }
+      } else lockAttempt.current = { projectId, expectedRevision: snapshot.production.revision, operationId: crypto.randomUUID() }
     }
     const attempt = lockAttempt.current
     busyRef.current = true; setBusy(true); setError(""); setNotice("")
@@ -200,9 +158,9 @@ export function useProductionReview(projectId: string | null, open: boolean) {
       requestVersion.current++
       if ((next as ProductionLockDelta).kind === "lock") {
         const delta = next as ProductionLockDelta
-        setIndex(delta.index)
-        setWorld(delta.world)
-      } else setData(next as ProductionWorkbenchData)
+        setSnapshot(current => current
+          ? reduceProductionWorkbenchReadSession(current, { type: "production-locked", delta }) : current)
+      } else throw new Error("服务未返回锁定结果")
       setLoading(false)
       lockAttempt.current = null
       return true
@@ -215,27 +173,20 @@ export function useProductionReview(projectId: string | null, open: boolean) {
     } finally { busyRef.current = false; setBusy(false) }
   }
   const write = async (kind: "command" | "undo", command?: ReviewCommand) => {
-    if (!projectId || busyRef.current || !index) return false
-    if (!data?.review?.sourceRevision) { setError("核对资料尚未准备完成，请刷新重试。"); return false }
-    const requestPayload = { sourceRevision: data.review.sourceRevision, ...(command ? { command } : {}) }
+    if (!projectId || busyRef.current || !snapshot) return false
+    if (!snapshot.index.review.sourceRevision) { setError("核对资料尚未准备完成，请刷新重试。"); return false }
+    const requestPayload = { sourceRevision: snapshot.index.review.sourceRevision, ...(command ? { command } : {}) }
     const fingerprint = JSON.stringify({ kind, requestPayload })
     const operationId = pendingReviewWrite.current?.fingerprint === fingerprint
       ? pendingReviewWrite.current.operationId : crypto.randomUUID()
     pendingReviewWrite.current = { fingerprint, operationId }
     busyRef.current = true; setBusy(true); setError(""); setNotice("")
     const applyChangeSet = (changeSet: ProductionWorkbenchChangeSet) => {
-      if (changeSet.projectId !== projectId || changeSet.operationId !== operationId) {
+      if (projectRef.current !== projectId || changeSet.projectId !== projectId || changeSet.operationId !== operationId) {
         throw new Error("服务返回的结构变更不属于当前操作，请刷新资料。")
       }
-      setIndex(current => current ? { ...current,
-        revision: changeSet.index.revision,
-        sourceKind: changeSet.index.sourceKind,
-        assetCount: changeSet.index.assetCount,
-        categoryCounts: changeSet.index.categoryCounts,
-        review: changeSet.index.review,
-        production: changeSet.index.production,
-        items: mergeByKey(current.items, changeSet.index.removedKeys, changeSet.index.upserts)
-          .sort((left, right) => left.sourceOrder - right.sourceOrder) } : current)
+      setSnapshot(current => current
+        ? reduceProductionWorkbenchReadSession(current, { type: "review-changed", changeSet }) : current)
       setWorkspaceChangeSet(changeSet)
     }
     const reconcile = async () => {
@@ -300,9 +251,7 @@ export function useProductionReview(projectId: string | null, open: boolean) {
       return null
     }
   }
-  return { data, index, loading, busy, error, notice, refresh: async (options?: { quiet?: boolean }) => {
-    const [full] = await Promise.all([refresh(options), refreshIndex()]); return full
-  }, writeProduction, lockProduction, canConfirmLock,
+  return { snapshot, loading, busy, error, notice, refresh, writeProduction, lockProduction, canConfirmLock,
     workspaceChangeSet, loadReviewEditor,
     mutate: (command: ReviewCommand) => write("command", command), undo: () => write("undo") }
 }
