@@ -16,9 +16,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import {
-  GALLERY_ASSET_TYPES,
-} from "@/features/gallery/gallery-constants"
 import { GalleryBatchProgress } from "@/features/gallery/gallery-batch-progress"
 import { GalleryGridSkeleton } from "@/features/gallery/gallery-grid"
 import { GalleryStyleBrowser } from "@/features/gallery/gallery-style-browser"
@@ -40,6 +37,10 @@ import { GallerySelectionBar } from "@/features/gallery/gallery-selection-bar"
 import { prepareAndCommitGallerySelection } from "@/features/gallery/gallery-selection.mjs"
 import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
 import { GalleryExportButton } from "@/features/gallery/gallery-export-button"
+import {
+  createGalleryInteractionState,
+  reduceGalleryInteractionState,
+} from "@/features/gallery/gallery-interaction-session.mjs"
 import { SeriesGalleryDialog } from '@/features/series/series-gallery-dialog'
 import { useSeriesGallery } from '@/features/series/use-series-gallery'
 import { GalleryStyleSourceButton } from '@/features/series/series-style-source'
@@ -89,6 +90,20 @@ export function GalleryDialog({
   projectBusy?: boolean
 }) {
   const workspace = presentation === "workspace"
+  const [interaction, dispatchInteraction] = React.useReducer(
+    reduceGalleryInteractionState,
+    initialSurface,
+    createGalleryInteractionState,
+  )
+  const activeSurface = interaction.surface
+  const lightboxSurface = activeSurface.kind === "lightbox" ? activeSurface : null
+  const revisionSurface = activeSurface.kind === "revision" ? activeSurface : null
+  const derivationSurface = activeSurface.kind === "derivation" ? activeSurface : null
+  const importSurface = activeSurface.kind === "import" ? activeSurface : null
+  const bindingSurface = activeSurface.kind === "binding" ? activeSurface : null
+  const waitingSurface = activeSurface.kind === "waiting-for-imported-selection" ? activeSurface : null
+  const reviewMode = interaction.reviewMode
+  const derivationOpen = Boolean(derivationSurface)
   const [organized, setOrganized] = React.useState(false)
   const [browseEntityId, setBrowseEntityId] = React.useState<string | null>(null)
   React.useEffect(() => {
@@ -102,6 +117,7 @@ export function GalleryDialog({
   }
   const gallery = useGallery({
     adapter,
+    lightboxAssetId: lightboxSurface?.assetId ?? null,
     notify,
     open,
     projectId,
@@ -134,30 +150,9 @@ export function GalleryDialog({
     await Promise.all([browse.invalidate(), onStateInvalidated?.()])
   }, [browse.invalidate, onStateInvalidated])
   const seriesCatalog = useSeriesGallery({ projectId, enabled: seriesEnabled && open, onChanged: refreshAfterProducedMutation })
-  const [reviewMode, setReviewMode] = React.useState(false)
   const [derivationRefresh, setDerivationRefresh] = React.useState(0)
   const derivations = useGalleryDerivationBatches({ projectId, adapter, notify, open, refreshVersion: derivationRefresh, onImagesChanged: () => void refreshAfterProducedMutation() })
-  const activeProjectId = React.useRef(projectId)
-  activeProjectId.current = projectId
-  const [revisionOpen, setRevisionOpen] = React.useState(false)
-  const [revisionTarget, setRevisionTarget] = React.useState<{
-    asset: (typeof gallery.selectedAssets)[number]
-    imageId: string
-    label?: string
-  } | null>(null)
-  const [derivationOpen, setDerivationOpen] = React.useState(false)
-  const [derivationTarget, setDerivationTarget] = React.useState<{ asset: GalleryAsset; imageId: string } | null>(null)
-  const [importOpen, setImportOpen] = React.useState(false)
-  const [importBoundAsset, setImportBoundAsset] = React.useState<GalleryAsset | null>(null)
-  const [trashOpen, setTrashOpen] = React.useState(false)
   const [deleting, setDeleting] = React.useState(false)
-  const [bindingOpen, setBindingOpen] = React.useState(false)
-  const [pendingDerivationImageIds, setPendingDerivationImageIds] = React.useState<readonly string[]>([])
-  const [bindingRequest, setBindingRequest] = React.useState<
-    | { externalAssetId: string; targetAsset: null }
-    | { externalAssetId: null; targetAsset: GalleryAsset }
-    | null
-  >(null)
   const derivationTriggerRef = React.useRef<HTMLButtonElement>(null)
   const selectedAssets = React.useMemo(
     () => gallery.selectedAssets,
@@ -183,17 +178,7 @@ export function GalleryDialog({
   )
 
   React.useEffect(() => {
-    setRevisionOpen(false)
-    setRevisionTarget(null)
-    setReviewMode(false)
-    setDerivationOpen(false)
-    setDerivationTarget(null)
-    setImportOpen(false)
-    setImportBoundAsset(null)
-    setTrashOpen(open && initialSurface === "trash")
-    setBindingOpen(false)
-    setBindingRequest(null)
-    setPendingDerivationImageIds([])
+    dispatchInteraction({ type: "reset", initialSurface })
     setBrowseEntityId(null)
   }, [initialSurface, open, projectId])
 
@@ -203,8 +188,7 @@ export function GalleryDialog({
 
   React.useEffect(() => {
     if (!open || !projectId || imageImportRequest?.projectId !== projectId) return
-    setImportBoundAsset(null)
-    setImportOpen(true)
+    dispatchInteraction({ type: "open-import", boundAsset: null })
   }, [imageImportRequest, open, projectId])
 
   const deleteImages = React.useCallback(async (
@@ -235,10 +219,12 @@ export function GalleryDialog({
     setDeleting(true)
     try {
       const result = await adapter.deleteGalleryImages({ projectId, imageId, scope }) as { deletedCount?: number }
-      if (scope === "asset") gallery.setLightboxOpen(false)
+      dispatchInteraction({ type: "close-surface" })
       notify(`已将 ${result.deletedCount ?? (scope === "asset" ? asset.versionCount : scope === "single" ? 1 : descendants.size)} 张图片移入回收站，将在 7 天后永久清理`)
       await refreshAfterMutation()
-      if (scope === "asset" && selected?.reviewStatus === "current") setTrashOpen(true)
+      if (scope === "asset" && selected?.reviewStatus === "current") {
+        dispatchInteraction({ type: "open-trash" })
+      }
     } catch (error) {
       notify(error instanceof Error ? error.message : "删除图库图片失败", "error")
     } finally {
@@ -247,19 +233,22 @@ export function GalleryDialog({
   }, [adapter, deleting, gallery, notify, projectId, refreshAfterMutation])
 
   const setDerivationVisibility = React.useCallback((next: boolean) => {
-    setDerivationOpen(next)
+    dispatchInteraction(next
+      ? { type: "open-derivation", target: derivationSurface?.target ?? null }
+      : { type: "close-surface" })
     if (!next) {
       window.requestAnimationFrame(() => derivationTriggerRef.current?.focus())
     }
-  }, [])
+  }, [derivationSurface?.target])
 
   React.useEffect(() => {
-    if (!pendingDerivationImageIds.length) return
+    if (!waitingSurface?.imageIds.length) return
     const availableImageIds = new Set(selectedAssets.map((asset) => asset.currentImageId))
-    if (!pendingDerivationImageIds.some((imageId) => availableImageIds.has(imageId))) return
-    setPendingDerivationImageIds([])
-    setDerivationVisibility(true)
-  }, [pendingDerivationImageIds, selectedAssets, setDerivationVisibility])
+    dispatchInteraction({
+      type: "selected-images-available",
+      imageIds: [...availableImageIds],
+    })
+  }, [selectedAssets, waitingSurface])
 
   const terminalRevisionFingerprint = React.useMemo(
     () => galleryTerminalRevisionFingerprint(revisions.batches),
@@ -290,9 +279,8 @@ export function GalleryDialog({
   const reviewToggle = (
     <label className="gallery-review-toggle inline-flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium">
       <Switch checked={reviewMode} onCheckedChange={(checked) => {
-        setReviewMode(checked)
+        dispatchInteraction({ type: "set-review-mode", enabled: checked })
         gallery.clearSelection()
-        setDerivationOpen(false)
       }} aria-label="返修审核" />
       返修审核<span className="text-xs text-muted-foreground">{reviewMode ? "已开启" : "已关闭"}</span>
     </label>
@@ -339,8 +327,7 @@ export function GalleryDialog({
                 {seriesEnabled && projectId && <SeriesGalleryDialog key={projectId} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} />}
                 <GalleryExportButton projectId={projectId} notify={notify} />
                 <Button variant="outline" size="sm" onClick={() => {
-                  setImportBoundAsset(null)
-                  setImportOpen(true)
+                  dispatchInteraction({ type: "open-import", boundAsset: null })
                 }} disabled={!projectId}><ImagePlus />导入图片</Button>
                 {!workspace && !derivationOpen && (
                   <DialogClose asChild>
@@ -383,8 +370,10 @@ export function GalleryDialog({
                 thumbnailUrl={thumbnailUrl} onChanged={() => refreshAfterMutation()}
                 onRevise={async (item) => {
                   const asset = await gallery.ensureAsset(item.assetId)
-                  setRevisionTarget({ asset, imageId: item.imageId, label: `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}` })
-                  setRevisionOpen(true)
+                  dispatchInteraction({
+                    type: "open-revision",
+                    target: { asset, imageId: item.imageId, label: `${item.assetName}${item.purpose === "primary" ? "" : ` · ${item.purposeTitle ?? item.purpose}`} · ${item.revisionNumber ? `返修 ${item.revisionNumber}` : "原始版本"}` },
+                  })
                 }} />
               </>
             ) : browserLoading && !browserReady ? (
@@ -407,7 +396,11 @@ export function GalleryDialog({
                 selectedImageIds={gallery.selectedImageIds}
                 onOpen={async (style) => {
                   const imageAssetId = style.assetId ?? style.imageAssetId ?? style.galleryStyleId
-                  gallery.openLightbox(imageAssetId, style.currentImageId ?? style.coverImageId ?? null)
+                  dispatchInteraction({
+                    type: "open-lightbox",
+                    assetId: imageAssetId,
+                    imageId: style.currentImageId ?? style.coverImageId ?? null,
+                  })
                 }}
                 onSelect={async (styles, checked) => {
                   const selectable = styles.filter((style) => style.currentImageId)
@@ -432,21 +425,21 @@ export function GalleryDialog({
 
           {!reviewMode && <GallerySelectionBar count={orderedSelectedImageIds.length} derivationOpen={derivationOpen}
             onClear={gallery.clearSelection}
-            onRevise={() => { setRevisionTarget(null); setRevisionOpen(true) }}
-            onApplyPreset={() => { setDerivationTarget(null); setDerivationVisibility(true) }} />}
+            onRevise={() => dispatchInteraction({ type: "open-revision", target: null })}
+            onApplyPreset={() => dispatchInteraction({ type: "open-derivation", target: null })} />}
 
           {!reviewMode && <GalleryToolRail
             ref={derivationTriggerRef}
             open={derivationOpen}
             selectedCount={selectedCharacterCount}
-            onOpen={() => { setDerivationTarget(null); setDerivationVisibility(true) }}
+            onOpen={() => dispatchInteraction({ type: "open-derivation", target: null })}
           />}
           <GalleryDerivationDrawer
             open={derivationOpen}
             onOpenChange={setDerivationVisibility}
             projectId={projectId}
-            assets={derivationTarget ? [derivationTarget.asset] : selectedAssets}
-            imageIds={derivationTarget ? [derivationTarget.imageId] : undefined}
+            assets={derivationSurface?.target ? [derivationSurface.target.asset] : selectedAssets}
+            imageIds={derivationSurface?.target ? [derivationSurface.target.imageId] : undefined}
             adapter={adapter}
             notify={notify}
             onCreated={async () => {
@@ -459,12 +452,14 @@ export function GalleryDialog({
       </Dialog>
 
       <GalleryLightbox
-        style={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === gallery.lightboxAssetId)}
-        open={open && Boolean(gallery.lightboxAssetId)}
-        onOpenChange={gallery.setLightboxOpen}
+        style={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === lightboxSurface?.assetId)}
+        open={open && Boolean(lightboxSurface)}
+        onOpenChange={(next) => {
+          if (!next) dispatchInteraction({ type: "close-surface" })
+        }}
         asset={gallery.lightboxAsset}
-        bootstrapName={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === gallery.lightboxAssetId)?.name ?? "图库图片"}
-        initialImageId={gallery.lightboxInitialImageId}
+        bootstrapName={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === lightboxSurface?.assetId)?.name ?? "图库图片"}
+        initialImageId={lightboxSurface?.initialImageId ?? null}
         primaryGroup={gallery.lightboxPrimaryGroup}
         imageGroups={gallery.lightboxGroups}
         organized={organized}
@@ -491,35 +486,31 @@ export function GalleryDialog({
         }}
         updatingImageId={gallery.updatingImageId}
         onDerive={(asset, imageId) => {
-          gallery.setLightboxOpen(false)
-          setDerivationTarget({ asset, imageId })
-          setDerivationVisibility(true)
+          dispatchInteraction({ type: "open-derivation", target: { asset, imageId } })
         }}
         onRevise={(asset, imageId) => {
-          gallery.setLightboxOpen(false)
-          setRevisionTarget({ asset, imageId })
-          setRevisionOpen(true)
+          dispatchInteraction({ type: "open-revision", target: { asset, imageId } })
         }}
         onDelete={(asset, imageId, scope) => void deleteImages(asset, imageId, scope)}
         onImportVersion={(asset) => {
-          gallery.setLightboxOpen(false)
-          setImportBoundAsset(asset)
-          setImportOpen(true)
+          dispatchInteraction({ type: "open-import", boundAsset: asset })
         }}
         onBindExternal={(asset) => {
-          gallery.setLightboxOpen(false)
-          setBindingRequest({ externalAssetId: asset.storageAssetId, targetAsset: null })
-          setBindingOpen(true)
+          dispatchInteraction({
+            type: "open-binding",
+            request: { externalAssetId: asset.storageAssetId, targetAsset: null },
+          })
         }}
         onChooseExternal={(asset) => {
-          gallery.setLightboxOpen(false)
-          setBindingRequest({ externalAssetId: null, targetAsset: asset })
-          setBindingOpen(true)
+          dispatchInteraction({
+            type: "open-binding",
+            request: { externalAssetId: null, targetAsset: asset },
+          })
         }}
         onUnbindExternal={(externalAssetId) => {
           if (!projectId || !window.confirm("解除绑定后，这条外部图片版本链会重新显示在“外部资产”筛选中。确定继续吗？")) return
           void adapter.unbindExternalAsset({ projectId, externalAssetId }).then(async () => {
-            gallery.setLightboxOpen(false)
+            dispatchInteraction({ type: "close-surface" })
             notify("已解除绑定，外部资产卡片已恢复显示")
             await refreshAfterMutation()
           }).catch((error) => notify(error instanceof Error ? error.message : "解除绑定失败", "error"))
@@ -528,15 +519,14 @@ export function GalleryDialog({
       />
 
       <GalleryRevisionDialog
-        sourceLabel={revisionTarget?.label}
-        open={open && revisionOpen}
+        sourceLabel={revisionSurface?.target?.label}
+        open={open && Boolean(revisionSurface)}
         onOpenChange={(next) => {
-          setRevisionOpen(next)
-          if (!next) setRevisionTarget(null)
+          if (!next) dispatchInteraction({ type: "close-surface" })
         }}
         projectId={projectId}
-        assets={revisionTarget ? [revisionTarget.asset] : selectedAssets}
-        imageIds={revisionTarget ? [revisionTarget.imageId] : orderedSelectedImageIds}
+        assets={revisionSurface?.target ? [revisionSurface.target.asset] : selectedAssets}
+        imageIds={revisionSurface?.target ? [revisionSurface.target.imageId] : orderedSelectedImageIds}
         referenceAssets={gallery.state?.assets ?? []}
         thumbnailUrl={thumbnailUrl}
         adapter={adapter}
@@ -548,15 +538,14 @@ export function GalleryDialog({
       />
 
       <GalleryImportDialog
-        open={open && importOpen}
+        open={open && Boolean(importSurface)}
         onOpenChange={(next) => {
-          setImportOpen(next)
-          if (!next) setImportBoundAsset(null)
+          if (!next) dispatchInteraction({ type: "close-surface" })
         }}
         projectId={projectId}
         adapter={adapter}
         notify={notify}
-        boundAsset={importBoundAsset}
+        boundAsset={importSurface?.boundAsset ?? null}
         fileSelectionRequest={imageImportRequest?.projectId === projectId ? imageImportRequest : null}
         onFileSelectionRequestHandled={onImageImportRequestHandled}
         onChanged={async ({ mode, imageIds, assetIds }) => {
@@ -570,15 +559,16 @@ export function GalleryDialog({
         onContinueDerivation={(imageIds) => {
           gallery.showOnlyType("external")
           gallery.selectImages(imageIds)
-          setPendingDerivationImageIds(imageIds)
-          setImportOpen(false)
+          dispatchInteraction({ type: "wait-for-imported-selection", imageIds })
           notify("正在载入新导入的外部资产，随后打开衍生生成")
         }}
       />
 
       <GalleryTrashDrawer
-        open={open && trashOpen}
-        onOpenChange={setTrashOpen}
+        open={open && activeSurface.kind === "trash"}
+        onOpenChange={(next) => dispatchInteraction(next
+          ? { type: "open-trash" }
+          : { type: "close-surface" })}
         projectId={projectId}
         adapter={adapter}
         notify={notify}
@@ -589,15 +579,14 @@ export function GalleryDialog({
       />
 
       <GalleryBindingDialog
-        open={open && bindingOpen}
+        open={open && Boolean(bindingSurface)}
         onOpenChange={(next) => {
-          setBindingOpen(next)
-          if (!next) setBindingRequest(null)
+          if (!next) dispatchInteraction({ type: "close-surface" })
         }}
         projectId={projectId}
         adapter={adapter}
         notify={notify}
-        request={bindingRequest}
+        request={bindingSurface?.request ?? null}
         onChanged={refreshAfterMutation}
       />
 

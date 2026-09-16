@@ -61,7 +61,9 @@ test('lightbox wiring defers group history and prompt detail until explicit post
     readFile(new URL('../src/ui/features/gallery/gallery-progressive-image.tsx', import.meta.url), 'utf8')
   ]);
   assert.doesNotMatch(dialog, /await gallery\.ensureAsset\(imageAssetId\)/u);
-  assert.doesNotMatch(gallery, /openLightbox:[\s\S]{0,180}loadAssetVersions/u);
+  assert.match(dialog, /type: "open-lightbox"[\s\S]{0,120}assetId: imageAssetId/u);
+  assert.match(gallery, /if \(lightboxAssetId\) void loadImageGroup\(lightboxAssetId, true\)/u);
+  assert.doesNotMatch(gallery, /if \(lightboxAssetId\) void loadAssetVersions/u);
   assert.doesNotMatch(groups, /Promise\.all\(list\.groups/u);
   assert.match(groups, /const list = await adapter\.listImageGroups/u);
   assert.match(groups, /const page = await adapter\.listImageGroupHistory/u);

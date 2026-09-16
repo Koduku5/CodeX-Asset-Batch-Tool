@@ -570,7 +570,7 @@ test('monitor exposes four peer import targets with zero-JS sibling blur', async
   assert.match(promptDrawer, /canConsumePresetImportRequest\(persistenceStatus\.kind\)[\s\S]*presetImportRequest=\{consumablePresetImportRequest\}[\s\S]*onPresetImportRequestHandled=\{onPresetImportRequestHandled\}/u);
   assert.match(derivationStudio, /usePresetImportRequest\(\{/u);
   assert.match(presetImportRequest, /importArtifacts\(request\.files, "preset"\)\.then\([\s\S]*mountedRef\.current[\s\S]*onHandled\?\.\(request\.id\)/u);
-  assert.match(galleryDialog, /imageImportRequest\?\.projectId !== projectId[\s\S]*setImportOpen\(true\)/u);
+  assert.match(galleryDialog, /imageImportRequest\?\.projectId !== projectId[\s\S]*type: "open-import", boundAsset: null/u);
   assert.match(galleryImportDialog, /addFiles\(fileSelectionRequest\.files\)[\s\S]*onFileSelectionRequestHandled/u);
   assert.match(app, /<WorkbenchPipelineOverview[\s\S]*<WorkbenchImportFocus[\s\S]*<\/main>/u);
   assert.match(styles, /\.command-import-focus-group \{[\s\S]*display: grid;[\s\S]*justify-self: center;/u);

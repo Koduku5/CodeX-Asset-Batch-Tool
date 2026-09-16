@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  createGalleryInteractionState,
+  reduceGalleryInteractionState,
+} from '../src/ui/features/gallery/gallery-interaction-session.mjs';
+
+const asset = Object.freeze({ assetId: 'asset-1', currentImageId: 'image-1' });
+
+test('gallery interaction session keeps one active surface and its target together', () => {
+  const initial = createGalleryInteractionState('gallery');
+  const lightbox = reduceGalleryInteractionState(initial, {
+    type: 'open-lightbox',
+    assetId: asset.assetId,
+    imageId: asset.currentImageId,
+  });
+  assert.deepEqual(lightbox.surface, {
+    kind: 'lightbox',
+    assetId: asset.assetId,
+    initialImageId: asset.currentImageId,
+  });
+
+  const revision = reduceGalleryInteractionState(lightbox, {
+    type: 'open-revision',
+    target: { asset, imageId: asset.currentImageId, label: '角色 · 原始版本' },
+  });
+  assert.deepEqual(revision.surface, {
+    kind: 'revision',
+    target: { asset, imageId: asset.currentImageId, label: '角色 · 原始版本' },
+  });
+  assert.deepEqual(
+    reduceGalleryInteractionState(revision, { type: 'close-surface' }).surface,
+    { kind: 'browse' },
+  );
+});
+
+test('gallery interaction session resets all transient navigation for a new context', () => {
+  const binding = reduceGalleryInteractionState(createGalleryInteractionState('gallery'), {
+    type: 'open-binding',
+    request: { externalAssetId: 'external-1', targetAsset: null },
+  });
+  const reset = reduceGalleryInteractionState(binding, {
+    type: 'reset',
+    initialSurface: 'trash',
+  });
+  assert.deepEqual(reset, {
+    reviewMode: false,
+    surface: { kind: 'trash' },
+  });
+});
+
+test('entering review mode closes transient surfaces and later dialogs preserve the page mode', () => {
+  const derivation = reduceGalleryInteractionState(createGalleryInteractionState('gallery'), {
+    type: 'open-derivation',
+    target: { asset, imageId: asset.currentImageId },
+  });
+  const review = reduceGalleryInteractionState(derivation, {
+    type: 'set-review-mode',
+    enabled: true,
+  });
+  assert.deepEqual(review, {
+    reviewMode: true,
+    surface: { kind: 'browse' },
+  });
+
+  const imported = reduceGalleryInteractionState(review, {
+    type: 'open-import',
+    boundAsset: asset,
+  });
+  assert.equal(imported.reviewMode, true);
+  assert.deepEqual(imported.surface, { kind: 'import', boundAsset: asset });
+});
+
+test('import continuation waits for an imported selection before opening derivation', () => {
+  const waiting = reduceGalleryInteractionState(createGalleryInteractionState('gallery'), {
+    type: 'wait-for-imported-selection',
+    imageIds: ['image-new'],
+  });
+  assert.deepEqual(waiting.surface, {
+    kind: 'waiting-for-imported-selection',
+    imageIds: ['image-new'],
+  });
+
+  const unavailable = reduceGalleryInteractionState(waiting, {
+    type: 'selected-images-available',
+    imageIds: ['image-other'],
+  });
+  assert.equal(unavailable, waiting);
+
+  const ready = reduceGalleryInteractionState(waiting, {
+    type: 'selected-images-available',
+    imageIds: ['image-new'],
+  });
+  assert.deepEqual(ready.surface, { kind: 'derivation', target: null });
+});

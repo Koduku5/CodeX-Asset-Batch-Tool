@@ -20,12 +20,14 @@ import { createGalleryRequestId } from "@/services/gallery-request-id.mjs"
 
 export function useGallery({
   adapter,
+  lightboxAssetId,
   notify,
   open,
   projectId,
   autoLoad = true,
 }: {
   adapter: Pick<GalleryAdapterLike, "getImageDetail" | "listImageGroupHistory" | "listImageGroups" | "listPage" | "listVersions" | "setCurrent">
+  lightboxAssetId: string | null
   notify: GalleryNotify
   open: boolean
   projectId: string | null
@@ -38,8 +40,6 @@ export function useGallery({
   const [selectedImageIds, setSelectedImageIds] = React.useState<ReadonlySet<string>>(
     () => new Set(),
   )
-  const [lightboxAssetId, setLightboxAssetId] = React.useState<string | null>(null)
-  const [lightboxInitialImageId, setLightboxInitialImageId] = React.useState<string | null>(null)
   const [updatingImageId, setUpdatingImageId] = React.useState<string | null>(null)
   const [invalidationVersion, setInvalidationVersion] = React.useState(0)
   const [versionPages, setVersionPages] = React.useState<ReadonlyMap<string, VersionPageState>>(
@@ -60,8 +60,6 @@ export function useGallery({
     versionRequests.current.clear()
     selectionAnchorImageId.current = null
     setSelectedImageIds(new Set())
-    setLightboxAssetId(null)
-    setLightboxInitialImageId(null)
     setUpdatingImageId(null)
     setVersionPages(new Map())
   }, [open, projectId])
@@ -202,8 +200,6 @@ export function useGallery({
     versionRequests.current.clear()
     selectionAnchorImageId.current = null
     setSelectedImageIds(new Set())
-    setLightboxAssetId(null)
-    setLightboxInitialImageId(null)
     setUpdatingImageId(null)
     setVersionPages(new Map())
     setState(null)
@@ -296,8 +292,6 @@ export function useGallery({
     error,
     hasMoreAssets,
     lightboxAsset,
-    lightboxAssetId,
-    lightboxInitialImageId,
     lightboxPrimaryGroup: lightboxImageGroup?.groups.find((group) => group.groupType === "primary")
       ?? lightboxImageGroup?.groups[0]
       ?? null,
@@ -326,10 +320,6 @@ export function useGallery({
       ? loadImageGroupHistory(lightboxAssetId, groupId, 0, true)
       : Promise.resolve(),
     matchingAssetCount,
-    openLightbox: (assetId: string, imageId: string | null) => {
-      setLightboxAssetId(assetId)
-      setLightboxInitialImageId(imageId)
-    },
     projectId,
     query,
     refresh,
@@ -342,12 +332,6 @@ export function useGallery({
     selectImages,
     selectVisibleAssets,
     setCurrentVersion,
-    setLightboxOpen: (next: boolean) => {
-      if (!next) {
-        setLightboxAssetId(null)
-        setLightboxInitialImageId(null)
-      }
-    },
     setQuery,
     showAllTypes,
     showOnlyType,

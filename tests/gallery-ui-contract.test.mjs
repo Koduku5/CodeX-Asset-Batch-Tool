@@ -213,9 +213,8 @@ test('gallery import UI always exposes external imports and pages all formal ass
   assert.match(dialog, /GALLERY_IMPORT_TARGETS_CHANGED/u);
   assert.match(dialog, /GALLERY_ASSET_LABELS\[target\.assetType\]/u);
   assert.match(dialog, /继续衍生生成/u);
-  assert.match(galleryDialog, /pendingDerivationImageIds/u);
   assert.match(galleryDialog, /onContinueDerivation/u);
-  assert.match(galleryDialog, /setDerivationVisibility\(true\)/u);
+  assert.match(galleryDialog, /type: "wait-for-imported-selection"/u);
   assert.match(binding, /adapter\.listBrowsePage/u);
   assert.match(binding, /types: \["external"\]/u);
   assert.match(binding, /expectedGeneration: generation/u);
