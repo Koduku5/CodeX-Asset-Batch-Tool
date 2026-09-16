@@ -98,7 +98,7 @@ test('import continuation waits for an imported selection before opening derivat
 
 test('gallery refresh session owns every cache and shared-view refresh policy', async () => {
   const calls = [];
-  const session = createGalleryRefreshSession({
+  const session = createGalleryRefreshSession(() => ({
     clearSelection: () => calls.push('clear-selection'),
     invalidateDetails: () => calls.push('invalidate-details'),
     markHistoriesStale: () => calls.push('stale-histories'),
@@ -107,7 +107,7 @@ test('gallery refresh session owns every cache and shared-view refresh policy', 
     notifySharedViews: async () => { calls.push('notify-shared-views'); },
     refreshRevisionBatches: async () => { calls.push('refresh-revision-batches'); },
     refreshDerivationBatches: () => calls.push('refresh-derivation-batches'),
-  });
+  }));
 
   await session.run('manual');
   assert.deepEqual(calls.splice(0), ['clear-selection', 'refresh-browse']);
@@ -148,4 +148,41 @@ test('gallery refresh session owns every cache and shared-view refresh policy', 
     'refresh-revision-batches',
   ]);
   await assert.rejects(() => session.run('unknown'), /未知的图库刷新原因/u);
+});
+
+test('gallery refresh session owns terminal revision observation history', async () => {
+  const calls = [];
+  const session = createGalleryRefreshSession(() => ({
+    clearSelection: () => {},
+    invalidateDetails: () => {},
+    markHistoriesStale: () => calls.push('stale-histories'),
+    invalidateBrowse: async () => { calls.push('invalidate-browse'); },
+    refreshBrowse: async () => {},
+    notifySharedViews: async () => { calls.push('notify-shared-views'); },
+    refreshRevisionBatches: async () => {},
+    refreshDerivationBatches: () => {},
+  }));
+  const active = { batchId: 'batch-active', runtimeStatus: 'active', updatedAt: '2026-09-16T10:00:00Z' };
+  const completed = { batchId: 'batch-1', runtimeStatus: 'completed', updatedAt: '2026-09-16T10:01:00Z' };
+
+  await session.run('revision-snapshot-observed', { open: false, batches: [completed] });
+  await session.run('revision-snapshot-observed', { open: true, batches: [] });
+  await session.run('revision-snapshot-observed', { open: true, batches: [active] });
+  assert.deepEqual(calls.splice(0), []);
+
+  await session.run('revision-snapshot-observed', { open: true, batches: [active, completed] });
+  assert.deepEqual(calls.splice(0), ['stale-histories', 'invalidate-browse', 'notify-shared-views']);
+
+  await session.run('revision-snapshot-observed', { open: true, batches: [completed] });
+  assert.deepEqual(calls.splice(0), []);
+
+  await session.run('revision-snapshot-observed', {
+    open: true,
+    batches: [{ ...completed, updatedAt: '2026-09-16T10:02:00Z' }],
+  });
+  assert.deepEqual(calls.splice(0), ['stale-histories', 'invalidate-browse', 'notify-shared-views']);
+
+  await session.run('revision-snapshot-observed', { open: false, batches: [completed] });
+  await session.run('revision-snapshot-observed', { open: true, batches: [completed] });
+  assert.deepEqual(calls.splice(0), ['stale-histories', 'invalidate-browse', 'notify-shared-views']);
 });

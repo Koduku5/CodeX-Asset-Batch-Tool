@@ -1,4 +1,17 @@
+import * as React from 'react';
+
 const surface = (kind, details = {}) => Object.freeze({ kind, ...details });
+const TERMINAL_REVISION_STATUSES = new Set([
+  'completed',
+  'completed_with_failures',
+  'cancelled',
+]);
+
+const terminalRevisionFingerprint = (batches) => batches
+  .filter((batch) => TERMINAL_REVISION_STATUSES.has(batch.runtimeStatus))
+  .map((batch) => `${batch.batchId}:${batch.updatedAt}`)
+  .sort()
+  .join('|');
 
 export function createGalleryInteractionState(initialSurface = 'gallery') {
   return Object.freeze({
@@ -7,33 +20,26 @@ export function createGalleryInteractionState(initialSurface = 'gallery') {
   });
 }
 
-export function createGalleryRefreshSession({
-  clearSelection,
-  invalidateDetails,
-  markHistoriesStale,
-  invalidateBrowse,
-  refreshBrowse,
-  notifySharedViews,
-  refreshRevisionBatches,
-  refreshDerivationBatches,
-}) {
-  const refreshSharedViews = () => Promise.all([
-    invalidateBrowse(),
-    notifySharedViews?.(),
-  ]);
-  const refreshProducedImages = () => {
-    markHistoriesStale();
-    return refreshSharedViews();
-  };
+export function createGalleryRefreshSession(readDependencies) {
+  let previousTerminalRevisionFingerprint = null;
   return Object.freeze({
-    run: async (reason) => {
+    run: async (reason, details = {}) => {
+      const dependencies = readDependencies();
+      const refreshSharedViews = () => Promise.all([
+        dependencies.invalidateBrowse(),
+        dependencies.notifySharedViews?.(),
+      ]);
+      const refreshProducedImages = () => {
+        dependencies.markHistoriesStale();
+        return refreshSharedViews();
+      };
       if (reason === 'manual') {
-        clearSelection();
-        await refreshBrowse();
+        dependencies.clearSelection();
+        await dependencies.refreshBrowse();
         return;
       }
       if (reason === 'gallery-structure-changed') {
-        invalidateDetails();
+        dependencies.invalidateDetails();
         await refreshSharedViews();
         return;
       }
@@ -46,25 +52,48 @@ export function createGalleryRefreshSession({
         return;
       }
       if (reason === 'revision-batch-created') {
-        clearSelection();
+        dependencies.clearSelection();
         await Promise.all([
           refreshProducedImages(),
-          refreshRevisionBatches(),
+          dependencies.refreshRevisionBatches(),
         ]);
         return;
       }
       if (reason === 'derivation-batch-created') {
-        refreshDerivationBatches();
-        clearSelection();
+        dependencies.refreshDerivationBatches();
+        dependencies.clearSelection();
         await Promise.all([
           refreshProducedImages(),
-          refreshRevisionBatches(),
+          dependencies.refreshRevisionBatches(),
         ]);
+        return;
+      }
+      if (reason === 'revision-snapshot-observed') {
+        if (!details.open) {
+          previousTerminalRevisionFingerprint = null;
+          return;
+        }
+        const nextFingerprint = terminalRevisionFingerprint(details.batches ?? []);
+        const previousFingerprint = previousTerminalRevisionFingerprint;
+        previousTerminalRevisionFingerprint = nextFingerprint;
+        if (previousFingerprint !== nextFingerprint
+          && (previousFingerprint !== null || nextFingerprint.length > 0)) {
+          await refreshProducedImages();
+        }
         return;
       }
       throw new Error(`未知的图库刷新原因：${String(reason)}`);
     },
   });
+}
+
+export function useGalleryRefreshSession(dependencies) {
+  const dependenciesRef = React.useRef(dependencies);
+  dependenciesRef.current = dependencies;
+  const [session] = React.useState(() => createGalleryRefreshSession(
+    () => dependenciesRef.current,
+  ));
+  return session;
 }
 
 export function reduceGalleryInteractionState(state, event) {

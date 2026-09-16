@@ -24,10 +24,6 @@ import { GalleryDerivationDrawer } from "@/features/gallery/gallery-derivation-d
 import { useGalleryDerivationBatches } from "@/features/gallery/gallery-derivation-batches"
 import { GalleryLightbox } from "@/features/gallery/gallery-lightbox"
 import { GalleryRevisionReview } from "@/features/gallery/gallery-revision-review"
-import {
-  galleryTerminalRevisionFingerprint,
-  shouldRefreshGalleryForRevisionSnapshot,
-} from "@/features/gallery/gallery-terminal-refresh.mjs"
 import { GalleryImportDialog } from "@/features/gallery/gallery-import-dialog"
 import { GalleryTrashDrawer } from "@/features/gallery/gallery-trash-drawer"
 import { GalleryBindingDialog } from "@/features/gallery/gallery-binding-dialog"
@@ -39,8 +35,8 @@ import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
 import { GalleryExportButton } from "@/features/gallery/gallery-export-button"
 import {
   createGalleryInteractionState,
-  createGalleryRefreshSession,
   reduceGalleryInteractionState,
+  useGalleryRefreshSession,
 } from "@/features/gallery/gallery-interaction-session.mjs"
 import { SeriesGalleryDialog } from '@/features/series/series-gallery-dialog'
 import { useSeriesGallery } from '@/features/series/use-series-gallery'
@@ -140,7 +136,7 @@ export function GalleryDialog({
     () => setDerivationRefresh((value) => value + 1),
     [],
   )
-  const refreshSession = React.useMemo(() => createGalleryRefreshSession({
+  const refreshSession = useGalleryRefreshSession({
     clearSelection: gallery.clearSelection,
     invalidateDetails: gallery.invalidateMutationState,
     markHistoriesStale: gallery.markImageGroupHistoriesStale,
@@ -149,16 +145,7 @@ export function GalleryDialog({
     notifySharedViews: onStateInvalidated,
     refreshRevisionBatches: revisions.refresh,
     refreshDerivationBatches,
-  }), [
-    browse.invalidate,
-    browse.refresh,
-    gallery.clearSelection,
-    gallery.invalidateMutationState,
-    gallery.markImageGroupHistoriesStale,
-    onStateInvalidated,
-    refreshDerivationBatches,
-    revisions.refresh,
-  ])
+  })
   const refreshGallery = React.useCallback(
     () => refreshSession.run("manual"),
     [refreshSession],
@@ -275,10 +262,6 @@ export function GalleryDialog({
     })
   }, [selectedAssets, waitingSurface])
 
-  const terminalRevisionFingerprint = React.useMemo(
-    () => galleryTerminalRevisionFingerprint(revisions.batches),
-    [revisions.batches],
-  )
   const thumbnailUrl = React.useCallback(
     (imageId: string) => projectId ? adapter.thumbnailUrl({ projectId, imageId }) : "",
     [adapter, projectId],
@@ -287,19 +270,12 @@ export function GalleryDialog({
   const browserRefreshing = browse.refreshing
   const browserError = browse.error
   const browserReady = browse.ready
-  const previousTerminalFingerprint = React.useRef<string | null>(null)
   React.useEffect(() => {
-    if (!open) {
-      previousTerminalFingerprint.current = null
-      return
-    }
-    const previous = previousTerminalFingerprint.current
-    previousTerminalFingerprint.current = terminalRevisionFingerprint
-    if (shouldRefreshGalleryForRevisionSnapshot({
-      previousFingerprint: previous,
-      nextFingerprint: terminalRevisionFingerprint,
-    })) void refreshAfterProducedMutation()
-  }, [open, refreshAfterProducedMutation, terminalRevisionFingerprint])
+    void refreshSession.run("revision-snapshot-observed", {
+      open,
+      batches: revisions.batches,
+    })
+  }, [open, refreshSession, revisions.batches])
 
   const reviewToggle = (
     <label className="gallery-review-toggle inline-flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium">

@@ -5,7 +5,7 @@ import test from 'node:test';
 const source = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
 test('gallery UI uses server pages, explicit primary image groups, thumbnails, and generation-bound version history', async () => {
-  const [hook, browse, browser, assetPages, versionPages, imageGroups, imageDetails, dialog, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter, requestIds] = await Promise.all([
+  const [hook, browse, browser, assetPages, versionPages, imageGroups, imageDetails, dialog, interactionSession, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter, requestIds] = await Promise.all([
     source('src/ui/features/gallery/use-gallery.ts'),
     source('src/ui/features/gallery/use-gallery-browse.ts'),
     source('src/ui/features/gallery/gallery-style-browser.tsx'),
@@ -14,6 +14,7 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
     source('src/ui/features/gallery/use-gallery-image-groups.ts'),
     source('src/ui/features/gallery/use-gallery-image-details.ts'),
     source('src/ui/features/gallery/gallery-dialog.tsx'),
+    source('src/ui/features/gallery/gallery-interaction-session.mjs'),
     source('src/ui/features/gallery/gallery-lightbox.tsx'),
     source('src/ui/features/gallery/gallery-grid.tsx'),
     source('src/ui/features/gallery/gallery-derivation-drawer.tsx'),
@@ -76,7 +77,9 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(dialog, /view: organized && !browseEntityId \? "entities" : "styles"/u);
   assert.match(dialog, /entityId: organized \? browseEntityId : null/u);
   assert.match(dialog, /hasMore=\{browse\.hasMore\}/u);
-  assert.match(dialog, /createGalleryRefreshSession/u);
+  assert.match(dialog, /useGalleryRefreshSession/u);
+  assert.match(interactionSession, /export function useGalleryRefreshSession/u);
+  assert.match(interactionSession, /previousTerminalRevisionFingerprint/u);
   assert.match(dialog, /invalidateDetails: gallery\.invalidateMutationState/u);
   assert.match(dialog, /refreshSession\.run\("images-produced"\)/u);
   assert.match(dialog, /refreshSession\.run\("derivation-batch-created"\)/u);
@@ -87,7 +90,8 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.doesNotMatch(dialog, /useGalleryStyles|projectGalleryStyles|pageStyles|lightweightFlatBrowse/u);
   assert.match(browser, /style\.entityStyleCount \?\? group\.length/u);
   assert.match(browser, /onEntityChange\(next\)/u);
-  assert.match(dialog, /previousTerminalFingerprint = React\.useRef<string \| null>\(null\)/u);
+  assert.match(dialog, /refreshSession\.run\("revision-snapshot-observed"/u);
+  assert.doesNotMatch(dialog, /previousTerminalFingerprint|galleryTerminalRevisionFingerprint/u);
   assert.match(lightbox, /loadMoreImageGroupHistory/u);
   assert.match(lightbox, /刷新历史/u);
   assert.match(lightbox, /detail\?\.revisionInstruction/u);
