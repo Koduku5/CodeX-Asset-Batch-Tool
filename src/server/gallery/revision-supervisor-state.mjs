@@ -208,6 +208,31 @@ const safeErrorText = (value) => String(value ?? '')
   .trim()
   .slice(0, 500);
 
+const settleNoTrustedImageOutcomes = (group, record) => {
+  if (record.recovery.state !== 'no_trusted_image') return group;
+  const failedImageIds = new Set(Object.values(record.recovery.outcomes)
+    .filter((outcome) => outcome.outcome === 'no_trusted_image')
+    .map((outcome) => outcome.imageId));
+  const settledActiveStates = group.activeStates.filter(({ item }) => (
+    failedImageIds.has(item.imageId)
+  ));
+  if (settledActiveStates.length === 0) return group;
+  const activeStates = group.activeStates.filter(({ item }) => (
+    !failedImageIds.has(item.imageId)
+  ));
+  const counts = {
+    ...group.counts,
+    active: group.counts.active - settledActiveStates.length,
+    failed: group.counts.failed + settledActiveStates.length
+  };
+  return {
+    ...group,
+    counts,
+    activeState: activeStates[0] ?? null,
+    activeStates, terminal: counts.completed + counts.failed === group.items.length
+  };
+};
+
 export function createRevisionSupervisorReconciler({
   maxDispatchAttempts,
   activeRedispatchMs,
@@ -241,8 +266,9 @@ export function createRevisionSupervisorReconciler({
         && Date.parse(record.dispatchExpiresAt) <= nowDate.getTime();
     };
     const statuses = [];
-    for (const group of summaries.groups) {
-      const record = store.batches[group.batchId];
+    for (const summarizedGroup of summaries.groups) {
+      const record = store.batches[summarizedGroup.batchId];
+      const group = settleNoTrustedImageOutcomes(summarizedGroup, record);
       const batchLabel = group.kind === 'derivation'
         ? '衍生批次'
         : group.kind === 'prompt_redraw' ? 'Prompt 重绘批次' : '返修批次';
@@ -283,7 +309,10 @@ export function createRevisionSupervisorReconciler({
         if (group.counts.completed > 0) {
           updatePhase(record, 'review', 'pending_review', `${batchLabel}结果已生成，可在图库查看`, nowText);
         } else {
-          updatePhase(record, 'failed', 'terminal_failed', `${batchLabel}已达到生成重试上限`, nowText);
+          const message = record.recovery.state === 'no_trusted_image'
+            ? `${batchLabel}未生成可信图片，需要重新提交`
+            : `${batchLabel}已达到生成重试上限`;
+          updatePhase(record, 'failed', 'terminal_failed', message, nowText);
         }
       } else if (group.activeState) {
         const pooledClaims = group.activeStates.filter(({ state }) => (

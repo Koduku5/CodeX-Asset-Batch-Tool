@@ -89,6 +89,20 @@ const progressState = (item, status, overrides = {}) => ({
   ...overrides
 });
 
+const noTrustedImageOutcome = (item) => {
+  const claimFence = {
+    projectId: PROJECT_ID, lane: 'gallery-revision',
+    executionId: `execution-${item.batchId.slice('rev-batch-'.length)}`,
+    slot: 1, claimId: 'claim-no-trusted-image', nonce: 'nonce-no-trusted-image', fenceEpoch: 0,
+    runtimeGeneration: 'c'.repeat(32)
+  };
+  return {
+    outcome: 'no_trusted_image', projectRootIdentity: 'volume:gallery-revision-supervisor',
+    ...claimFence, claimFence, batchId: item.batchId, imageId: item.imageId, nextRetryAt: null,
+    message: 'turn terminated without a trusted image'
+  };
+};
+
 const fixture = async (t, { twoBatches = false } = {}) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'gallery-revision-supervisor-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -406,6 +420,37 @@ test('production sidecar leaves worker recovery to the shared RecoveryPort witho
 
   await new Promise((resolve) => setTimeout(resolve, 25));
   assert.equal(state.queueReadTotal, queueReadsBeforeStatus + 1);
+});
+
+test('no-trusted recovery settles the stale active item and releases the revision lane', async (t) => {
+  const { state, first, second, create } = await fixture(t, { twoBatches: true });
+  state.progress.items[first.imageId] = progressState(first, 'generating');
+  let finishRecovery;
+  const recoveryFinished = new Promise((resolve) => { finishRecovery = resolve; });
+  const supervisor = create({
+    recoveryPort: {
+      async reconcileGallerySnapshot({ consume }) {
+        await consume(noTrustedImageOutcome(first));
+        finishRecovery();
+      }
+    },
+    recoveryAdapter: {
+      async consume(outcome) { return { outcome, submission: null }; }
+    }
+  });
+
+  const stale = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.equal(stale.status, 'active');
+  await recoveryFinished;
+
+  const settled = await supervisor.getBatch({ projectId: PROJECT_ID, batchId: BATCH_A });
+  assert.deepEqual(
+    [settled.recovery.state, settled.status, settled.active, settled.failed],
+    ['no_trusted_image', 'failed', 0, 1]
+  );
+
+  const actions = await supervisor.listPendingActions({ consumer: 'app-server-sidecar' });
+  assert.deepEqual(actions.map(({ batchId }) => batchId), [second.batchId]);
 });
 
 test('production recovery guard returns before every legacy recovery dependency', async () => {
