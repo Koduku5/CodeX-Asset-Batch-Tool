@@ -2,12 +2,8 @@ import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { hasTerminalImagegenRecoveryReceipt } from './imagegen-app-server-thread-read-recovery.mjs';
+import { IDENTITY_KEYS } from './imagegen-global-scheduler-contract.mjs';
 import { canonicalDirectory, requireScheduler, ImagegenProductionCoordinatorError } from './imagegen-production-coordinator-contracts.mjs';
-
-const IDENTITY_FIELDS = Object.freeze([
-  'projectId', 'projectRootIdentity', 'lane', 'executionId', 'slot', 'claimId',
-  'nonce', 'fenceEpoch', 'runtimeGeneration', 'threadId', 'turnId', 'itemId'
-]);
 
 // This is only a read-only cross-account admission check. It grants no authority
 // to settle, retry or publish the old account's claim. Exact successful evidence
@@ -28,7 +24,7 @@ export const createForeignImagegenCompletionVerifier = ({
         const receipt = await readReceipt(identity, accountContext, client);
         if (!receipt || receipt.state !== 'image_started'
           || receipt.savedPath !== null || receipt.pngSha256 !== null
-          || IDENTITY_FIELDS.some(field => receipt[field] !== identity[field])) return false;
+          || IDENTITY_KEYS.some(field => receipt[field] !== identity[field])) return false;
         const key = createHash('sha256')
           .update(JSON.stringify([accountIdentityHash, identity, receipt])).digest('hex');
         if (verified.has(key)) return true;

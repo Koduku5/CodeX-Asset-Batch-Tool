@@ -1,4 +1,5 @@
 import { normalizeClaimFenceV1 } from '../../../engine/scripts/lib/imagegen-claim-contract.mjs';
+import { imagegenProjectClaimIdentityFrom } from '../imagegen-project-claim-identity.mjs';
 
 export const IMAGEGEN_TURN_INTERRUPT_SUMMARY_VERSION = 1;
 
@@ -227,16 +228,9 @@ export const createImagegenTurnInterruptor = ({
 
   const interrupt = async (input) => {
     const normalized = normalizeInput(input);
-    const receiptIdentity = freezeDeep({
-      projectId: normalized.identity.projectId,
+    const receiptIdentity = imagegenProjectClaimIdentityFrom({
+      ...normalized.identity,
       projectRootIdentity: fixedProjectRootIdentity,
-      lane: normalized.identity.lane,
-      executionId: normalized.identity.executionId,
-      slot: normalized.identity.slot,
-      claimId: normalized.identity.claimId,
-      nonce: normalized.identity.nonce,
-      fenceEpoch: normalized.identity.fenceEpoch,
-      runtimeGeneration: normalized.identity.runtimeGeneration
     });
     const gateInput = freezeDeep({
       identity: receiptIdentity,
