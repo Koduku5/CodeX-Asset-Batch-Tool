@@ -369,7 +369,8 @@ test('committed core mutations publish a fresh browse projection without an expl
   });
   external = await browse(['external']);
   assert.equal(external.page.total, 1);
-  assert.equal(external.items[0].assetId ?? external.items[0].imageAssetId, `external-${importId}`);
+  assert.equal(external.items[0].assetId, null);
+  assert.equal(external.items[0].imageAssetId, `external-${importId}`);
   const rebuilt = await fixture.gallery.rebuildBrowseProjection({
     projectId: 'p', interactionId: INTERACTION_ID
   });

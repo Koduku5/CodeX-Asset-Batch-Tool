@@ -185,10 +185,10 @@ export function GalleryBindingDialog({
     let targetAssetId: string
     if (request.targetAsset) {
       const external = externalCandidates.find((asset) => (
-        (asset.assetId ?? asset.imageAssetId) === selected
+        asset.imageAssetId === selected
       ))
       if (!external || request.targetAsset.assetType === "external") return
-      externalAssetId = external.assetId ?? external.imageAssetId
+      externalAssetId = external.imageAssetId
       targetAssetType = request.targetAsset.assetType
       targetAssetId = request.targetAsset.assetId
     } else {
@@ -236,8 +236,8 @@ export function GalleryBindingDialog({
           <SelectContent className="studio-workspace-theme dark">
             {selectExternal
               ? externalCandidates.map((asset) => (
-                <SelectItem key={asset.galleryStyleId} value={asset.assetId ?? asset.imageAssetId}>
-                  {asset.entity.name === asset.name ? asset.name : `${asset.entity.name} · ${asset.name}`} · {asset.assetId ?? asset.imageAssetId}
+                <SelectItem key={asset.galleryStyleId} value={asset.imageAssetId}>
+                  {asset.entity.name === asset.name ? asset.name : `${asset.entity.name} · ${asset.name}`} · {asset.imageAssetId}
                 </SelectItem>
               ))
               : targets.map((target) => (

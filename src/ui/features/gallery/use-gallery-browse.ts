@@ -5,9 +5,9 @@ import type {
   GalleryAdapterLike,
   GalleryAssetType,
   GalleryBrowseItem,
+  GalleryBrowseStyle,
   GalleryBrowseMaintenanceStatus,
   GalleryBrowseSync,
-  GalleryStyle,
 } from "@/features/gallery/gallery-types"
 import { safeMessage } from "@/lib/error-message"
 import {
@@ -23,7 +23,7 @@ const REBUILDABLE_PROJECTION_ERRORS = new Set([
   "GALLERY_BROWSE_PROJECTION_INVALID",
 ])
 
-const itemStyle = (item: GalleryBrowseItem): GalleryStyle => ({
+const itemStyle = (item: GalleryBrowseItem): GalleryBrowseStyle => ({
   galleryStyleId: item.galleryStyleId,
   entityId: item.entityId,
   entity: item.entity,

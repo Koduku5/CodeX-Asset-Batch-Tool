@@ -72,6 +72,10 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(imageGroups, /\[invalidationVersion, open, projectId, readScope\]/u);
   assert.match(imageDetails, /\[invalidationVersion, open, projectId\]/u);
   assert.match(dialog, /adapter\.thumbnailUrl/u);
+  assert.doesNotMatch(dialog, /style\.assetId\s*\?\?\s*style\.imageAssetId/u);
+  assert.match(dialog, /const imageAssetId = style\.imageAssetId/u);
+  assert.match(dialog, /prepare: \(style\) => gallery\.ensureAsset\(\s*style\.imageAssetId/u);
+  assert.match(dialog, /visibleStyles\.find\(\(style\) => style\.imageAssetId === lightboxSurface\?\.assetId\)/u);
   assert.match(dialog, /autoLoad: false/u);
   assert.match(dialog, /enabled: true/u);
   assert.match(dialog, /view: organized && !browseEntityId \? "entities" : "styles"/u);
@@ -238,6 +242,8 @@ test('gallery import UI always exposes external imports and pages all formal ass
   assert.match(binding, /expectedGeneration: generation/u);
   assert.match(binding, /加载更多候选/u);
   assert.doesNotMatch(binding, /adapter\.listPage/u);
+  assert.doesNotMatch(binding, /asset\.assetId\s*\?\?\s*asset\.imageAssetId/u);
+  assert.match(binding, /externalAssetId = external\.imageAssetId/u);
 });
 
 test('gallery floating navigation keeps dialog semantics without redundant header actions', async () => {

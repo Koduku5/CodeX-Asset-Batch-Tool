@@ -404,7 +404,7 @@ export function GalleryDialog({
                 imageUrl={thumbnailUrl}
                 selectedImageIds={gallery.selectedImageIds}
                 onOpen={async (style) => {
-                  const imageAssetId = style.assetId ?? style.imageAssetId ?? style.galleryStyleId
+                  const imageAssetId = style.imageAssetId
                   dispatchInteraction({
                     type: "open-lightbox",
                     assetId: imageAssetId,
@@ -416,9 +416,7 @@ export function GalleryDialog({
                   await prepareAndCommitGallerySelection({
                     items: selectable,
                     checked,
-                    prepare: (style) => gallery.ensureAsset(
-                      style.assetId ?? style.imageAssetId ?? style.galleryStyleId,
-                    ),
+                    prepare: (style) => gallery.ensureAsset(style.imageAssetId),
                     imageId: (style) => style.currentImageId!,
                     commit: gallery.toggleSelections,
                   })
@@ -459,13 +457,13 @@ export function GalleryDialog({
       </Dialog>
 
       <GalleryLightbox
-        style={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === lightboxSurface?.assetId)}
+        style={visibleStyles.find((style) => style.imageAssetId === lightboxSurface?.assetId)}
         open={open && Boolean(lightboxSurface)}
         onOpenChange={(next) => {
           if (!next) dispatchInteraction({ type: "close-surface" })
         }}
         asset={gallery.lightboxAsset}
-        bootstrapName={visibleStyles.find((style) => (style.assetId ?? style.imageAssetId ?? style.galleryStyleId) === lightboxSurface?.assetId)?.name ?? "图库图片"}
+        bootstrapName={visibleStyles.find((style) => style.imageAssetId === lightboxSurface?.assetId)?.name ?? "图库图片"}
         initialImageId={lightboxSurface?.initialImageId ?? null}
         primaryGroup={gallery.lightboxPrimaryGroup}
         imageGroups={gallery.lightboxGroups}

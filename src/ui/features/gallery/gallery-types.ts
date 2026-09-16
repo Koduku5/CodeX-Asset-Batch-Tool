@@ -364,6 +364,10 @@ export type GalleryBrowseItem = {
   readonly searchText: string
 }
 
+export type GalleryBrowseStyle = GalleryStyle & {
+  readonly imageAssetId: string
+}
+
 export type GalleryBrowsePage = {
   readonly version: 1
   readonly projectId: string

@@ -156,7 +156,7 @@ const newLegacyBrowseItem = (projectId, receipt) => {
   return item;
 };
 
-const effectiveItemKey = (item) => `${item.assetType}:${item.assetId ?? item.imageAssetId}`;
+const effectiveItemKey = (item) => `${item.assetType}:${item.imageAssetId}`;
 const receiptStorageKey = (receipt) => `${receipt.storageAssetType ?? receipt.assetType}:${receipt.storageAssetId ?? receipt.assetId}`;
 
 export const projectCommittedGalleryBrowseMutation = ({

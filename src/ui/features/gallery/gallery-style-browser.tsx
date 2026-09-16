@@ -6,17 +6,17 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import type { GalleryAssetType, GalleryStyle } from "./gallery-types"
 import { GalleryStyleProvenance } from './gallery-style-provenance'
 
-export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, selectedImageIds,
+export function GalleryStyleBrowser<Style extends GalleryStyle>({ styles, organized, query, enabledTypes, selectedImageIds,
   imageUrl, onOpen, onSelect, renderActions, renderContext, toolbar, openEmpty = false,
   emptyMessage = "暂无造型，导入资产或完成剧本资产分析后会显示在这里。",
   hasMore = false, loadingMore = false, onLoadMore, total,
   entityId: controlledEntityId, onEntityChange }: {
-  styles: readonly GalleryStyle[]; organized: boolean; query: string; enabledTypes: ReadonlySet<GalleryAssetType>
+  styles: readonly Style[]; organized: boolean; query: string; enabledTypes: ReadonlySet<GalleryAssetType>
   selectedImageIds: ReadonlySet<string>; imageUrl: (id: string) => string
-  onOpen: (style: GalleryStyle) => Promise<void>; onSelect: (styles: readonly GalleryStyle[], checked: boolean) => Promise<void>
-  onDelete?: (style: GalleryStyle) => Promise<void>
-  renderActions?: (style: GalleryStyle) => React.ReactNode
-  renderContext?: (style: GalleryStyle) => React.ReactNode
+  onOpen: (style: Style) => Promise<void>; onSelect: (styles: readonly Style[], checked: boolean) => Promise<void>
+  onDelete?: (style: Style) => Promise<void>
+  renderActions?: (style: Style) => React.ReactNode
+  renderContext?: (style: Style) => React.ReactNode
   toolbar?: React.ReactNode
   openEmpty?: boolean
   emptyMessage?: string
@@ -35,7 +35,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
   }, [onEntityChange])
   const [limit, setLimit] = React.useState(48)
   const [error, setError] = React.useState("")
-  const [emptyStyle, setEmptyStyle] = React.useState<GalleryStyle | null>(null)
+  const [emptyStyle, setEmptyStyle] = React.useState<Style | null>(null)
   const [selectionMode, setSelectionMode] = React.useState(false)
   const anchor = React.useRef<string | null>(null)
   const filter = query.trim().toLocaleLowerCase()
@@ -46,14 +46,14 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
     setLimit(48)
     anchor.current = null
   }, [organized, query, enabledTypes, onEntityChange])
-  const groups = new Map<string, GalleryStyle[]>()
+  const groups = new Map<string, Style[]>()
   for (const style of visible) groups.set(style.entityId, [...(groups.get(style.entityId) ?? []), style])
   const members = organized && entityId ? groups.get(entityId) ?? [] : visible
   const run = async (action: () => Promise<void>) => {
     setError("")
     try { await action() } catch (cause) { setError(cause instanceof Error ? cause.message : "图库操作失败") }
   }
-  const selection = async (style: GalleryStyle, checked: boolean, shift: boolean) => {
+  const selection = async (style: Style, checked: boolean, shift: boolean) => {
     const start = members.findIndex((member) => member.galleryStyleId === anchor.current)
     const end = members.indexOf(style)
     const chosen = shift && start >= 0 ? members.slice(Math.min(start, end), Math.max(start, end) + 1) : [style]
@@ -82,7 +82,7 @@ export function GalleryStyleBrowser({ styles, organized, query, enabledTypes, se
           ? styles.filter((item) => item.entityId === style.entityId)
           : [style]
         const defaultStyle = entityStyles.find((item) => item.galleryStyleId === style.entity.defaultStyleId)
-        const hasImage = (item: GalleryStyle | undefined) => Boolean(item?.currentImageId || item?.coverImageId)
+        const hasImage = (item: Style | undefined) => Boolean(item?.currentImageId || item?.coverImageId)
         const cover = collected ? (hasImage(defaultStyle) ? defaultStyle : entityStyles.find(hasImage)) : style
         const coverImageId = cover?.currentImageId ?? cover?.coverImageId
         const title = collected ? style.entity.name : `${style.entity.name === style.name ? "" : `${style.entity.name}·`}${style.name}`
