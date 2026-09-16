@@ -38,14 +38,17 @@ export function createGalleryRefreshSession(readDependencies) {
         dependencies.markHistoriesStale();
         return refreshSharedViews();
       };
+      const refreshGalleryStructure = () => {
+        dependencies.invalidateDetails();
+        return refreshSharedViews();
+      };
       if (reason === 'manual') {
         dependencies.clearSelection();
         await dependencies.refreshBrowse();
         return;
       }
       if (reason === 'gallery-structure-changed') {
-        dependencies.invalidateDetails();
-        await refreshSharedViews();
+        await refreshGalleryStructure();
         return;
       }
       if (reason === 'images-produced') {
@@ -85,6 +88,28 @@ export function createGalleryRefreshSession(readDependencies) {
           && (previousFingerprint !== null || nextFingerprint.length > 0)) {
           await refreshProducedImages();
         }
+        return;
+      }
+      if (reason === 'images-imported') {
+        await refreshGalleryStructure();
+        if (details.mode === 'external') {
+          dependencies.showOnlyType('external');
+          await Promise.all((details.assetIds ?? []).map(
+            (assetId) => dependencies.ensureAsset(assetId),
+          ));
+          dependencies.selectImages(details.imageIds ?? []);
+        }
+        return;
+      }
+      if (reason === 'continue-imported-derivation') {
+        const imageIds = details.imageIds ?? [];
+        dependencies.showOnlyType('external');
+        dependencies.selectImages(imageIds);
+        dependencies.dispatchInteraction({
+          type: 'wait-for-imported-selection',
+          imageIds,
+        });
+        dependencies.notify('正在载入新导入的外部资产，随后打开衍生生成');
         return;
       }
       throw new Error(`未知的图库刷新原因：${String(reason)}`);

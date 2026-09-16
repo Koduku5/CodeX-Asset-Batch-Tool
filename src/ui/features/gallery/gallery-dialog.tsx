@@ -149,6 +149,11 @@ export function GalleryDialog({
     notifySharedViews: onStateInvalidated,
     refreshRevisionBatches: revisions.refresh,
     refreshDerivationBatches,
+    showOnlyType: gallery.showOnlyType,
+    ensureAsset: gallery.ensureAsset,
+    selectImages: gallery.selectImages,
+    dispatchInteraction,
+    notify,
   })
   const refreshGallery = React.useCallback(
     () => refreshSession.run("manual"),
@@ -549,19 +554,9 @@ export function GalleryDialog({
         boundAsset={importSurface?.boundAsset ?? null}
         fileSelectionRequest={imageImportRequest?.projectId === projectId ? imageImportRequest : null}
         onFileSelectionRequestHandled={onImageImportRequestHandled}
-        onChanged={async ({ mode, imageIds, assetIds }) => {
-          await refreshAfterMutation()
-          if (mode === "external") {
-            gallery.showOnlyType("external")
-            await Promise.all(assetIds.map((assetId) => gallery.ensureAsset(assetId)))
-            gallery.selectImages(imageIds)
-          }
-        }}
+        onChanged={(result) => refreshSession.run("images-imported", result)}
         onContinueDerivation={(imageIds) => {
-          gallery.showOnlyType("external")
-          gallery.selectImages(imageIds)
-          dispatchInteraction({ type: "wait-for-imported-selection", imageIds })
-          notify("正在载入新导入的外部资产，随后打开衍生生成")
+          void refreshSession.run("continue-imported-derivation", { imageIds })
         }}
       />
 

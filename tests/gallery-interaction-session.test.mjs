@@ -149,6 +149,11 @@ test('gallery refresh session owns every cache and shared-view refresh policy', 
     notifySharedViews: async () => { calls.push('notify-shared-views'); },
     refreshRevisionBatches: async () => { calls.push('refresh-revision-batches'); },
     refreshDerivationBatches: () => calls.push('refresh-derivation-batches'),
+    showOnlyType: (assetType) => calls.push(`show-type:${assetType}`),
+    ensureAsset: async (assetId) => { calls.push(`ensure-asset:${assetId}`); },
+    selectImages: (imageIds) => calls.push(`select-images:${imageIds.join(',')}`),
+    dispatchInteraction: (event) => calls.push(`dispatch:${event.type}:${event.imageIds.join(',')}`),
+    notify: (message) => calls.push(`notify:${message}`),
   }));
 
   await session.run('manual');
@@ -189,6 +194,42 @@ test('gallery refresh session owns every cache and shared-view refresh policy', 
     'notify-shared-views',
     'refresh-revision-batches',
   ]);
+
+  await session.run('images-imported', {
+    mode: 'bound',
+    assetIds: ['asset-bound'],
+    imageIds: ['image-bound'],
+  });
+  assert.deepEqual(calls.splice(0), [
+    'invalidate-details',
+    'invalidate-browse',
+    'notify-shared-views',
+  ]);
+
+  await session.run('images-imported', {
+    mode: 'external',
+    assetIds: ['asset-1', 'asset-2'],
+    imageIds: ['image-1', 'image-2'],
+  });
+  assert.deepEqual(calls.splice(0), [
+    'invalidate-details',
+    'invalidate-browse',
+    'notify-shared-views',
+    'show-type:external',
+    'ensure-asset:asset-1',
+    'ensure-asset:asset-2',
+    'select-images:image-1,image-2',
+  ]);
+
+  await session.run('continue-imported-derivation', {
+    imageIds: ['image-1', 'image-2'],
+  });
+  assert.deepEqual(calls.splice(0), [
+    'show-type:external',
+    'select-images:image-1,image-2',
+    'dispatch:wait-for-imported-selection:image-1,image-2',
+    'notify:正在载入新导入的外部资产，随后打开衍生生成',
+  ]);
   await assert.rejects(() => session.run('unknown'), /未知的图库刷新原因/u);
 });
 
@@ -203,6 +244,11 @@ test('gallery refresh session owns terminal revision observation history', async
     notifySharedViews: async () => { calls.push('notify-shared-views'); },
     refreshRevisionBatches: async () => {},
     refreshDerivationBatches: () => {},
+    showOnlyType: () => {},
+    ensureAsset: async () => {},
+    selectImages: () => {},
+    dispatchInteraction: () => {},
+    notify: () => {},
   }));
   const active = { batchId: 'batch-active', runtimeStatus: 'active', updatedAt: '2026-09-16T10:00:00Z' };
   const completed = { batchId: 'batch-1', runtimeStatus: 'completed', updatedAt: '2026-09-16T10:01:00Z' };

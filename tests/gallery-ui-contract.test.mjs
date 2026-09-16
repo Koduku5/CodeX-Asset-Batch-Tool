@@ -90,7 +90,7 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(dialog, /refreshSession\.run\("revision-batch-created"\)/u);
   assert.doesNotMatch(dialog, /Promise\.all\(\[browse\.invalidate/u);
   assert.doesNotMatch(dialog, /Promise\.all\(\[refreshAfterProducedMutation\(\), revisions\.refresh\(\)\]\)/u);
-  assert.match(dialog, /assetIds\.map\(\(assetId\) => gallery\.ensureAsset\(assetId\)\)/u);
+  assert.match(interactionSession, /details\.assetIds[\s\S]*dependencies\.ensureAsset\(assetId\)/u);
   assert.doesNotMatch(dialog, /useGalleryStyles|projectGalleryStyles|pageStyles|lightweightFlatBrowse/u);
   assert.match(browser, /style\.entityStyleCount \?\? group\.length/u);
   assert.match(browser, /onEntityChange\(next\)/u);
@@ -209,10 +209,11 @@ test('gallery adapter keeps transport separate from response DTO validation', as
 });
 
 test('gallery import UI always exposes external imports and pages all formal asset categories', async () => {
-  const [dialog, binding, galleryDialog] = await Promise.all([
+  const [dialog, binding, galleryDialog, interactionSession] = await Promise.all([
     source('src/ui/features/gallery/gallery-import-dialog.tsx'),
     source('src/ui/features/gallery/gallery-binding-dialog.tsx'),
-    source('src/ui/features/gallery/gallery-dialog.tsx')
+    source('src/ui/features/gallery/gallery-dialog.tsx'),
+    source('src/ui/features/gallery/gallery-interaction-session.mjs')
   ]);
   assert.match(dialog, /导入为外部资产/u);
   assert.match(dialog, /绑定项目资产/u);
@@ -225,7 +226,10 @@ test('gallery import UI always exposes external imports and pages all formal ass
   assert.match(dialog, /GALLERY_ASSET_LABELS\[target\.assetType\]/u);
   assert.match(dialog, /继续衍生生成/u);
   assert.match(galleryDialog, /onContinueDerivation/u);
-  assert.match(galleryDialog, /type: "wait-for-imported-selection"/u);
+  assert.match(galleryDialog, /refreshSession\.run\("images-imported"/u);
+  assert.match(galleryDialog, /refreshSession\.run\("continue-imported-derivation"/u);
+  assert.doesNotMatch(galleryDialog, /gallery\.showOnlyType\("external"\)[\s\S]*gallery\.selectImages/u);
+  assert.match(interactionSession, /type: 'wait-for-imported-selection'/u);
   assert.match(binding, /adapter\.listBrowsePage/u);
   assert.match(binding, /types: \["external"\]/u);
   assert.match(binding, /expectedGeneration: generation/u);
