@@ -5,10 +5,50 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createSoftwareWorkspace } from '../src/server/software-workspace.mjs';
 import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
+import { createCategoryEpisodeExecutor } from '../src/server/screenplay-pipeline/category-episode-execution.mjs';
+import { createEpisodeExtractionState, readEpisodeExtractionState, transitionEpisodeAggregateState,
+  writeEpisodeExtractionState } from '../src/server/screenplay-pipeline/episode-extraction-state.mjs';
+import { scheduledEpisodeOperationId } from '../src/server/screenplay-pipeline/scheduler-coordinator-support.mjs';
 import { installScreenplayAgentPromptFixtures } from './fixtures/screenplay-agent-prompts.mjs';
 import { protagonistFixture } from './fixtures/directory-protagonists.mjs';
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+
+test('category episode executor saves once and reuses the saved result', async t => {
+  const projectRoot = await mkdtemp(join(tmpdir(), 'ka-category-episode-'));
+  t.after(() => rm(projectRoot, { recursive: true, force: true }));
+  const normalizedText = '第1集\n第1场 大厅\n未出现生物。';
+  const endByte = Buffer.byteLength(normalizedText);
+  const episode = { episodeIndex: 1, originalLabel: '第1集', sourceSpan: { startByte: 0, endByte },
+    scenes: [{ sceneIndex: 1, originalLabel: '第1场 大厅', sourceSpan: { startByte: 0, endByte } }] };
+  const document = { normalizedText, sourceFingerprint: 'a'.repeat(64), episodes: [episode] };
+  const update = async (episodeIndex, operation) => {
+    let state = await readEpisodeExtractionState(projectRoot, episodeIndex, document);
+    state ??= createEpisodeExtractionState({ document, episodeIndex,
+      operationId: scheduledEpisodeOperationId(document, episodeIndex) });
+    state = operation(state);
+    const blocked = state.categories.some(entry => entry.status === 'exhausted');
+    const unknown = state.categories.some(entry => entry.status === 'reconciling_outcome');
+    transitionEpisodeAggregateState(state, { status: blocked ? 'waiting_retry' : unknown ? 'reconciling_outcome' : 'running' });
+    return writeEpisodeExtractionState(projectRoot, state, document);
+  };
+  let calls = 0;
+  const execute = createCategoryEpisodeExecutor({ projectRoot, projectId: 'direct-test', document, snapshot: null, update,
+    authorize: async () => {}, recordInvocationIdentity: async () => {}, runEpisodeSession: async input => {
+      calls++;
+      const response = { category: 'creatures', threadId: 'direct-thread', turnId: 'direct-turn', toolCalls: [],
+        output: { episodeIndex: 1, category: 'creatures', sourceFingerprint: document.sourceFingerprint, entities: [] } };
+      await input.onChildResult(response);
+      return { results: [response] };
+    } });
+  const first = await execute({ episode, category: 'creatures', directory: null });
+  assert.equal(first.state.categories.find(entry => entry.category === 'creatures').status, 'succeeded');
+  assert.equal(first.alreadySaved, false);
+  const replay = await execute({ episode, category: 'creatures', directory: null });
+  assert.equal(replay.alreadySaved, true);
+  assert.equal(calls, 1, 'a saved category episode must not dispatch a second model request');
+});
+
 for (const mode of ['configuration_failure', 'publication_cancel', 'publication_overlap', 'overlap', 'failure', 'unknown', 'restart', 'missing_scene', 'stale_identity', 'pause', 'cancel', 'cancel_restart', 'local_repair', 'local_needs_review', 'partial_edit']) test(`independent category pipelines: ${mode}`, { timeout: 30000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'ka-category-lanes-'));
   t.after(() => rm(root, { recursive: true, force: true }));
