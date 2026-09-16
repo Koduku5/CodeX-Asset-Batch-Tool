@@ -225,6 +225,9 @@ test('gallery import UI always exposes external imports and pages all formal ass
   assert.match(dialog, /GALLERY_IMPORT_TARGETS_CHANGED/u);
   assert.match(dialog, /GALLERY_ASSET_LABELS\[target\.assetType\]/u);
   assert.match(dialog, /继续衍生生成/u);
+  assert.match(dialog, /onOpenAutoFocus=\{rememberFocus\}/u);
+  assert.match(dialog, /onCloseAutoFocus=\{restoreFocus\}/u);
+  assert.match(dialog, /target\?\.isConnected[\s\S]*target\.focus\(\)/u);
   assert.match(galleryDialog, /onContinueDerivation/u);
   assert.match(galleryDialog, /refreshSession\.run\("images-imported"/u);
   assert.match(galleryDialog, /refreshSession\.run\("continue-imported-derivation"/u);

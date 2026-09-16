@@ -102,10 +102,24 @@ export function GalleryImportDialog({
   const [loadingTargets, setLoadingTargets] = React.useState(false)
   const [running, setRunning] = React.useState(false)
   const [externalDerivationImageIds, setExternalDerivationImageIds] = React.useState<readonly string[]>([])
+  const contentRef = React.useRef<HTMLDivElement>(null)
+  const returnFocusRef = React.useRef<HTMLElement | null>(null)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const handledFileSelectionRequestRef = React.useRef(0)
   const targetRequest = React.useRef(0)
   const [readScope] = React.useState(createGalleryReadScope)
+
+  const rememberFocus = () => {
+    const active = document.activeElement
+    if (!returnFocusRef.current && active instanceof HTMLElement
+      && !contentRef.current?.contains(active)) returnFocusRef.current = active
+  }
+  const restoreFocus = (event: Event) => {
+    event.preventDefault()
+    const target = returnFocusRef.current
+    returnFocusRef.current = null
+    if (target?.isConnected) target.focus()
+  }
 
   const fixedTarget = React.useMemo<GalleryImportTarget | null>(() => {
     if (!boundAsset || boundAsset.assetType === "external") return null
@@ -324,7 +338,12 @@ export function GalleryImportDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !running && onOpenChange(next)}>
-      <DialogContent className="studio-control-theme studio-workspace-theme dark max-w-3xl">
+      <DialogContent
+        ref={contentRef}
+        onOpenAutoFocus={rememberFocus}
+        onCloseAutoFocus={restoreFocus}
+        className="studio-control-theme studio-workspace-theme dark max-w-3xl"
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><ImagePlus />导入图片到当前项目</DialogTitle>
           <DialogDescription>
