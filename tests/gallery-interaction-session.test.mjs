@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   createGalleryInteractionState,
+  createGalleryRefreshSession,
   reduceGalleryInteractionState,
 } from '../src/ui/features/gallery/gallery-interaction-session.mjs';
 
@@ -93,4 +94,37 @@ test('import continuation waits for an imported selection before opening derivat
     imageIds: ['image-new'],
   });
   assert.deepEqual(ready.surface, { kind: 'derivation', target: null });
+});
+
+test('gallery refresh session owns every cache and shared-view refresh policy', async () => {
+  const calls = [];
+  const session = createGalleryRefreshSession({
+    clearSelection: () => calls.push('clear-selection'),
+    invalidateDetails: () => calls.push('invalidate-details'),
+    markHistoriesStale: () => calls.push('stale-histories'),
+    invalidateBrowse: async () => { calls.push('invalidate-browse'); },
+    refreshBrowse: async () => { calls.push('refresh-browse'); },
+    notifySharedViews: async () => { calls.push('notify-shared-views'); },
+  });
+
+  await session.run('manual');
+  assert.deepEqual(calls.splice(0), ['clear-selection', 'refresh-browse']);
+
+  await session.run('gallery-structure-changed');
+  assert.deepEqual(calls.splice(0), [
+    'invalidate-details',
+    'invalidate-browse',
+    'notify-shared-views',
+  ]);
+
+  await session.run('images-produced');
+  assert.deepEqual(calls.splice(0), [
+    'stale-histories',
+    'invalidate-browse',
+    'notify-shared-views',
+  ]);
+
+  await session.run('current-image-changed');
+  assert.deepEqual(calls.splice(0), ['invalidate-browse', 'notify-shared-views']);
+  await assert.rejects(() => session.run('unknown'), /未知的图库刷新原因/u);
 });

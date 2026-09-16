@@ -7,6 +7,44 @@ export function createGalleryInteractionState(initialSurface = 'gallery') {
   });
 }
 
+export function createGalleryRefreshSession({
+  clearSelection,
+  invalidateDetails,
+  markHistoriesStale,
+  invalidateBrowse,
+  refreshBrowse,
+  notifySharedViews,
+}) {
+  const refreshSharedViews = () => Promise.all([
+    invalidateBrowse(),
+    notifySharedViews?.(),
+  ]);
+  return Object.freeze({
+    run: async (reason) => {
+      if (reason === 'manual') {
+        clearSelection();
+        await refreshBrowse();
+        return;
+      }
+      if (reason === 'gallery-structure-changed') {
+        invalidateDetails();
+        await refreshSharedViews();
+        return;
+      }
+      if (reason === 'images-produced') {
+        markHistoriesStale();
+        await refreshSharedViews();
+        return;
+      }
+      if (reason === 'current-image-changed') {
+        await refreshSharedViews();
+        return;
+      }
+      throw new Error(`未知的图库刷新原因：${String(reason)}`);
+    },
+  });
+}
+
 export function reduceGalleryInteractionState(state, event) {
   if (!event) return state;
   if (event.type === 'reset') {

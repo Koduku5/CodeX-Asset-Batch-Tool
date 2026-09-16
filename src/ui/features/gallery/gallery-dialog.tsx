@@ -39,6 +39,7 @@ import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
 import { GalleryExportButton } from "@/features/gallery/gallery-export-button"
 import {
   createGalleryInteractionState,
+  createGalleryRefreshSession,
   reduceGalleryInteractionState,
 } from "@/features/gallery/gallery-interaction-session.mjs"
 import { SeriesGalleryDialog } from '@/features/series/series-gallery-dialog'
@@ -134,21 +135,37 @@ export function GalleryDialog({
     view: organized && !browseEntityId ? "entities" : "styles",
   })
   const visibleStyles = browse.styles
-  const refreshGallery = React.useCallback(async () => {
-    gallery.clearSelection()
-    await browse.refresh()
-  }, [browse.refresh, gallery.clearSelection])
-  const refreshAfterMutation = React.useCallback(async () => {
-    gallery.invalidateMutationState()
-    await Promise.all([browse.invalidate(), onStateInvalidated?.()])
-  }, [browse.invalidate, gallery.invalidateMutationState, onStateInvalidated])
-  const refreshAfterProducedMutation = React.useCallback(async () => {
-    gallery.markImageGroupHistoriesStale()
-    await Promise.all([browse.invalidate(), onStateInvalidated?.()])
-  }, [browse.invalidate, gallery.markImageGroupHistoriesStale, onStateInvalidated])
-  const refreshAfterCurrentChange = React.useCallback(async () => {
-    await Promise.all([browse.invalidate(), onStateInvalidated?.()])
-  }, [browse.invalidate, onStateInvalidated])
+  const refreshSession = React.useMemo(() => createGalleryRefreshSession({
+    clearSelection: gallery.clearSelection,
+    invalidateDetails: gallery.invalidateMutationState,
+    markHistoriesStale: gallery.markImageGroupHistoriesStale,
+    invalidateBrowse: browse.invalidate,
+    refreshBrowse: browse.refresh,
+    notifySharedViews: onStateInvalidated,
+  }), [
+    browse.invalidate,
+    browse.refresh,
+    gallery.clearSelection,
+    gallery.invalidateMutationState,
+    gallery.markImageGroupHistoriesStale,
+    onStateInvalidated,
+  ])
+  const refreshGallery = React.useCallback(
+    () => refreshSession.run("manual"),
+    [refreshSession],
+  )
+  const refreshAfterMutation = React.useCallback(
+    () => refreshSession.run("gallery-structure-changed"),
+    [refreshSession],
+  )
+  const refreshAfterProducedMutation = React.useCallback(
+    () => refreshSession.run("images-produced"),
+    [refreshSession],
+  )
+  const refreshAfterCurrentChange = React.useCallback(
+    () => refreshSession.run("current-image-changed"),
+    [refreshSession],
+  )
   const seriesCatalog = useSeriesGallery({ projectId, enabled: seriesEnabled && open, onChanged: refreshAfterProducedMutation })
   const [derivationRefresh, setDerivationRefresh] = React.useState(0)
   const derivations = useGalleryDerivationBatches({ projectId, adapter, notify, open, refreshVersion: derivationRefresh, onImagesChanged: () => void refreshAfterProducedMutation() })

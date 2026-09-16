@@ -76,11 +76,11 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(dialog, /view: organized && !browseEntityId \? "entities" : "styles"/u);
   assert.match(dialog, /entityId: organized \? browseEntityId : null/u);
   assert.match(dialog, /hasMore=\{browse\.hasMore\}/u);
-  assert.match(dialog, /gallery\.invalidateMutationState\(\)[\s\S]*browse\.invalidate\(\)/u);
-  assert.match(dialog, /refreshAfterProducedMutation[\s\S]*browse\.invalidate\(\)/u);
-  assert.doesNotMatch(dialog, /refreshAfterProducedMutation[\s\S]{0,180}refreshGallery\(\)/u);
+  assert.match(dialog, /createGalleryRefreshSession/u);
+  assert.match(dialog, /invalidateDetails: gallery\.invalidateMutationState/u);
+  assert.match(dialog, /refreshSession\.run\("images-produced"\)/u);
+  assert.doesNotMatch(dialog, /Promise\.all\(\[browse\.invalidate/u);
   assert.match(dialog, /assetIds\.map\(\(assetId\) => gallery\.ensureAsset\(assetId\)\)/u);
-  assert.doesNotMatch(dialog, /refreshAfterMutation[\s\S]{0,120}refreshGallery\(\)/u);
   assert.doesNotMatch(dialog, /useGalleryStyles|projectGalleryStyles|pageStyles|lightweightFlatBrowse/u);
   assert.match(browser, /style\.entityStyleCount \?\? group\.length/u);
   assert.match(browser, /onEntityChange\(next\)/u);

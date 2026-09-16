@@ -91,6 +91,6 @@ test('each history, revision-review, and derivation grid item plans one thumbnai
   assert.match(groups, /GALLERY_IMAGE_GROUP_HISTORY_CHANGED/u);
   assert.match(groups, /version\.imageId !== currentSummary\.currentVersionId/u);
   assert.match(lightbox, /浏览期间出现了新版本，请刷新历史后继续/u);
-  assert.match(dialog, /refreshAfterProducedMutation[\s\S]{0,180}markImageGroupHistoriesStale/u);
-  assert.doesNotMatch(dialog, /refreshAfterProducedMutation[\s\S]{0,180}invalidateMutationState/u);
+  assert.match(dialog, /markHistoriesStale: gallery\.markImageGroupHistoriesStale/u);
+  assert.match(dialog, /refreshSession\.run\("images-produced"\)/u);
 });
