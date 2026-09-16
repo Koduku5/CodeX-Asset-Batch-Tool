@@ -97,6 +97,8 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(interactionSession, /details\.assetIds[\s\S]*dependencies\.ensureAsset\(assetId\)/u);
   assert.doesNotMatch(dialog, /useGalleryStyles|projectGalleryStyles|pageStyles|lightweightFlatBrowse/u);
   assert.match(browser, /style\.entityStyleCount \?\? group\.length/u);
+  assert.match(browser, /style\.imageAssetId \?\? ""/u);
+  assert.match(browser, /style\.galleryStyleId/u);
   assert.match(browser, /onEntityChange\(next\)/u);
   assert.match(dialog, /refreshSession\.run\("revision-snapshot-observed"/u);
   assert.doesNotMatch(dialog, /previousTerminalFingerprint|galleryTerminalRevisionFingerprint/u);

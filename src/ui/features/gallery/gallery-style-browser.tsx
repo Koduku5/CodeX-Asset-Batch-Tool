@@ -40,7 +40,7 @@ export function GalleryStyleBrowser<Style extends GalleryStyle>({ styles, organi
   const anchor = React.useRef<string | null>(null)
   const filter = query.trim().toLocaleLowerCase()
   const visible = styles.filter((style) => enabledTypes.has(style.assetType)
-    && `${style.entity.name} ${style.name} ${style.assetId ?? ""}`.toLocaleLowerCase().includes(filter))
+    && `${style.entity.name} ${style.name} ${style.assetId ?? ""} ${style.imageAssetId ?? ""} ${style.galleryStyleId}`.toLocaleLowerCase().includes(filter))
   React.useEffect(() => {
     if (!onEntityChange) setLocalEntityId(null)
     setLimit(48)
