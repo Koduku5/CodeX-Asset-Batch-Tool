@@ -80,15 +80,22 @@ const sortKeyFor = ({ assetType, entity, name, galleryStyleId }) => [
   galleryStyleId
 ].join('\n');
 
-const browseItem = (style, receiptByImageId, approvedImageIds) => {
-  const imageIds = new Set((style.images ?? []).map((image) => image.imageId));
-  const pendingReviewCount = [...imageIds].filter((id) => {
-    const receipt = receiptByImageId.get(id);
-    return receipt
+const countPendingReviews = (receipts, approvedImageIds, currentByGroup, currentImageId) => (
+  receipts.filter((receipt) => receipt
+    && receipt.imageId !== (currentByGroup?.[receipt.groupId] ?? currentImageId)
     && (receipt.imageOwner || receipt.outputPurpose === 'primary')
     && receipt.storedStatus === 'pending'
-    && !approvedImageIds.has(id);
-  }).length;
+    && !approvedImageIds.has(receipt.imageId)).length
+);
+
+const browseItem = (style, receiptByImageId, approvedImageIds, currentByGroup) => {
+  const imageIds = new Set((style.images ?? []).map((image) => image.imageId));
+  const pendingReviewCount = countPendingReviews(
+    [...imageIds].map((id) => receiptByImageId.get(id)),
+    approvedImageIds,
+    currentByGroup,
+    style.currentImageId
+  );
   return {
     galleryStyleId: style.galleryStyleId,
     entityId: style.entityId,
@@ -183,7 +190,9 @@ export const projectCommittedGalleryBrowseMutation = ({
   const scoped = requestedAssetKeys !== null || requestedStyleIds !== null || styleUpdates.length > 0;
   const affected = new Set(requestedStyleIds ?? []);
   for (const style of styleUpdates) {
-    const item = Object.freeze(browseItem(style, receiptByImageId, approvedImageIds));
+    const item = Object.freeze(browseItem(
+      style, receiptByImageId, approvedImageIds, index.currentByGroup
+    ));
     const previous = itemByStyleId.get(item.galleryStyleId);
     if (previous) itemByKey.delete(effectiveItemKey(previous));
     itemByStyleId.set(item.galleryStyleId, item);
@@ -243,11 +252,9 @@ export const projectCommittedGalleryBrowseMutation = ({
       currentImageId: currentReceipt?.imageId ?? null,
       coverImageId: formalOrOwned ? displayReceipt?.imageId ?? null : null,
       versionCount: new Set(receipts.map((receipt) => receipt.imageId)).size,
-      pendingReviewCount: receipts.filter((receipt) => (
-        (receipt.imageOwner || receipt.outputPurpose === 'primary')
-        && receipt.storedStatus === 'pending'
-        && !approvedImageIds.has(receipt.imageId)
-      )).length,
+      pendingReviewCount: countPendingReviews(
+        receipts, approvedImageIds, index.currentByGroup, currentReceipt?.imageId ?? null
+      ),
       source: Object.freeze({
         ...item.source,
         currentImageSource: currentReceipt?.crossSeasonSource
@@ -288,7 +295,9 @@ export const buildGalleryBrowseProjection = ({
   }
   const receiptByImageId = new Map(index.receipts.map((receipt) => [receipt.imageId, receipt]));
   const approvedImageIds = new Set(index.approvedImageIds);
-  const items = styles.map((style) => browseItem(style, receiptByImageId, approvedImageIds))
+  const items = styles.map((style) => browseItem(
+    style, receiptByImageId, approvedImageIds, index.currentByGroup
+  ))
     .sort(compareSortKeys);
   return Object.freeze({
     version: GALLERY_BROWSE_PROJECTION_VERSION,

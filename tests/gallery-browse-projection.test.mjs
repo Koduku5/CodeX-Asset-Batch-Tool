@@ -684,14 +684,14 @@ test('produced images update only their style while new generations appear immed
   const derivedPath = `输出/资产图/返修/characters/CHAR-001-EP1/${derivedId}.png`;
   await put(fixture.root, derivedPath, revisedPng);
   await fixture.gallery.registerReceipt({ projectId: 'p', receipt: {
-    version: 3,
+    version: 4,
     kind: 'gallery-image-receipt',
     imageId: derivedId,
     assetKey: 'characters:CHAR-001-EP1',
     assetId: 'CHAR-001-EP1',
     assetName: '小明（校服）',
     assetType: 'characters',
-    parentImageId: fixture.imageId,
+    parentImageId: null,
     derivation: {
       presetId: 'character-turnaround',
       presetVersion: 2,
@@ -704,6 +704,19 @@ test('produced images update only their style while new generations appear immed
     promptSource: 'exact',
     revisionInstruction: '生成角色三视图',
     storedStatus: 'pending',
+    imageOwner: {
+      version: 1,
+      productId: `grp-${hash('immediate-produced-derived-product')}`,
+      galleryStyleId: active.galleryStyleId,
+      purpose: 'turnaround'
+    },
+    sourceReference: {
+      imageId: fixture.imageId,
+      galleryStyleId: active.galleryStyleId,
+      productId: `grp-${hash('immediate-produced-derived-source-product')}`,
+      sha256: hash(png),
+      size: png.length
+    },
     inputFingerprint: hash('immediate-produced-derived-input'),
     source: {
       path: derivedPath,
