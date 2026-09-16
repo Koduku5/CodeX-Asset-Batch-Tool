@@ -17,6 +17,7 @@ import {
   VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL,
   collectCodexAppServerV0150ImageGenerationEvidence
 } from '../src/server/codex-app-server/image-generation-evidence.mjs';
+import { createTurnWithoutImageEvidence } from '../src/server/imagegen-global-scheduler-contract.mjs';
 import { createImagegenInvocationReceiptStore } from '../src/server/imagegen-invocation-receipt-store.mjs';
 import { createImagegenProjectClaimJournal } from '../src/server/imagegen-project-claim-journal.mjs';
 import { createImagegenPersistenceRecoveryKernel } from '../src/server/imagegen-recovery/persistence-recovery-kernel.mjs';
@@ -351,6 +352,7 @@ const candidateFor = (fixture, changes = {}) => ({
 const readyEvidence = (fixture, changes = {}) => ({
   state: 'ready',
   ...LOCATOR,
+  turnWithoutImageEvidence: null,
   candidates: [candidateFor(fixture)],
   ...changes
 });
@@ -1100,6 +1102,15 @@ test('only a proven terminated turn returns no_trusted_image; uncertainty preser
       threadId: LOCATOR.threadId,
       turnId: LOCATOR.turnId,
       itemId: null,
+      turnWithoutImageEvidence: createTurnWithoutImageEvidence({
+        evidenceId: 'recovery-no-image-claim-recovery-a',
+        source: 'app_server_turn_read',
+        runtimeGeneration: FULL_FENCE.runtimeGeneration,
+        threadId: LOCATOR.threadId,
+        turnId: LOCATOR.turnId,
+        terminalStatus: 'completed',
+        verifiedAt: '2026-08-29T01:00:00.000Z'
+      }),
       candidates: []
     })
   });
@@ -1123,6 +1134,7 @@ test('only a proven terminated turn returns no_trusted_image; uncertainty preser
       threadId: LOCATOR.threadId,
       turnId: LOCATOR.turnId,
       itemId: null,
+      turnWithoutImageEvidence: null,
       candidates: []
     })
   });

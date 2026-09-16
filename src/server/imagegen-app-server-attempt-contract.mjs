@@ -1,23 +1,15 @@
 import { createHash } from 'node:crypto';
 
 import { normalizeClaimFenceV1 } from '../../engine/scripts/lib/imagegen-claim-contract.mjs';
+import {
+  IMAGEGEN_PROJECT_CLAIM_IDENTITY_FIELDS
+} from './imagegen-project-claim-identity.mjs';
 import { ManagedCodexThreadLifecycleError } from './managed-codex-thread-lifecycle.mjs';
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 const MAX_IDENTIFIER_LENGTH = 512;
 const MAX_INPUT_TEXT_BYTES = 1024 * 1024;
-const CLAIM_IDENTITY_FIELDS = Object.freeze([
-  'projectId',
-  'projectRootIdentity',
-  'lane',
-  'executionId',
-  'slot',
-  'claimId',
-  'nonce',
-  'fenceEpoch',
-  'runtimeGeneration'
-]);
-const CLAIM_IDENTITY_FIELD_SET = new Set(CLAIM_IDENTITY_FIELDS);
+const CLAIM_IDENTITY_FIELD_SET = new Set(IMAGEGEN_PROJECT_CLAIM_IDENTITY_FIELDS);
 const OFFICIAL_USAGE_LIMIT_FAILURE_FIELDS = new Set(['type', 'limitId', 'resetsAt']);
 const VERIFIED_TERMINAL_TURN_STATUSES = new Set(['completed', 'interrupted', 'failed']);
 const TRUSTED_TERMINAL_OUTCOMES = new WeakMap();
@@ -54,10 +46,12 @@ export const requiredId = (value, label) => {
 
 export const normalizeClaimIdentity = (value) => {
   if (!hasExactKeys(value, CLAIM_IDENTITY_FIELD_SET)) {
-    throw new TypeError(`claimIdentity must contain exactly: ${CLAIM_IDENTITY_FIELDS.join(', ')}`);
+    throw new TypeError(
+      `claimIdentity must contain exactly: ${IMAGEGEN_PROJECT_CLAIM_IDENTITY_FIELDS.join(', ')}`
+    );
   }
   const fence = normalizeClaimFenceV1(Object.fromEntries(
-    CLAIM_IDENTITY_FIELDS
+    IMAGEGEN_PROJECT_CLAIM_IDENTITY_FIELDS
       .filter((field) => field !== 'projectRootIdentity')
       .map((field) => [field, value[field]])
   ));
@@ -67,7 +61,7 @@ export const normalizeClaimIdentity = (value) => {
   });
 };
 
-const sameClaimIdentity = (left, right) => CLAIM_IDENTITY_FIELDS.every(
+const sameClaimIdentity = (left, right) => IMAGEGEN_PROJECT_CLAIM_IDENTITY_FIELDS.every(
   (field) => left[field] === right[field]
 );
 
@@ -189,7 +183,9 @@ export const annotateError = (error, values) => {
 };
 
 export const dispatchIdFor = (identity) => `turn-start-${createHash('sha256')
-  .update(JSON.stringify(CLAIM_IDENTITY_FIELDS.map((field) => identity[field])), 'utf8')
+  .update(JSON.stringify(
+    IMAGEGEN_PROJECT_CLAIM_IDENTITY_FIELDS.map((field) => identity[field])
+  ), 'utf8')
   .digest('hex')}`;
 
 export class ImagegenAppServerAttemptError extends Error {

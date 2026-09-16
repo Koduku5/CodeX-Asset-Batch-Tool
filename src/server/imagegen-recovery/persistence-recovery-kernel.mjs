@@ -16,6 +16,7 @@ import {
 import {
   normalizeTurnWithoutImageEvidence,
 } from '../imagegen-global-scheduler-contract.mjs';
+import { imagegenProjectClaimIdentityFrom } from '../imagegen-project-claim-identity.mjs';
 import {
   normalizeRecoveryFenceV1,
   normalizeRecoveryPortDecision,
@@ -24,17 +25,6 @@ import {
 } from './contracts.mjs';
 import { classifyRecoveryError } from './error-classification.mjs';
 
-const RECEIPT_IDENTITY_FIELDS = Object.freeze([
-  'projectId',
-  'projectRootIdentity',
-  'lane',
-  'executionId',
-  'slot',
-  'claimId',
-  'nonce',
-  'fenceEpoch',
-  'runtimeGeneration'
-]);
 const RECOVERABLE_OVERLAYS = new Set(['retry_wait', 'environment_blocked']);
 const EVIDENCE_STATES = new Set([
   'active',
@@ -102,9 +92,7 @@ const nowIso = (now) => {
   }
   return value.toISOString();
 };
-const receiptIdentity = (receipt) => Object.fromEntries(
-  RECEIPT_IDENTITY_FIELDS.map((field) => [field, receipt[field]])
-);
+const receiptIdentity = imagegenProjectClaimIdentityFrom;
 const trustedImageObserved = (receipt) => receipt.savedPath !== null
   && receipt.pngSha256 !== null;
 const retryAt = (now, attempt) => {
@@ -1076,7 +1064,7 @@ export const createImagegenPersistenceRecoveryKernel = ({
         };
         await context.journal.retire(context.claimFence, diagnostic);
         await context.receipt.retire({
-          identity: context.fullFence,
+          identity: receiptIdentity(receipt),
           reasonCode: diagnostic.reasonCode,
           message: diagnostic.message
         });

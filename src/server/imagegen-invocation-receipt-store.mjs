@@ -17,6 +17,10 @@ import {
   VERIFIED_CODEX_APP_SERVER_V0150_IMAGE_GENERATION_PROTOCOL,
   normalizeCodexAppServerV0150CollectorProducedImageGenerationEvidence
 } from './codex-app-server/image-generation-evidence.mjs';
+import {
+  IMAGEGEN_PROJECT_CLAIM_IDENTITY_FIELDS,
+  imagegenProjectClaimIdentityFrom
+} from './imagegen-project-claim-identity.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 
 export const IMAGEGEN_INVOCATION_RECEIPT_VERSION = 1;
@@ -89,17 +93,6 @@ const RECEIPT_KEYS = Object.freeze([
   'retirement',
   'retiredAt',
   'updatedAt'
-]);
-const CLAIM_IDENTITY_KEYS = Object.freeze([
-  'projectId',
-  'projectRootIdentity',
-  'lane',
-  'executionId',
-  'slot',
-  'claimId',
-  'nonce',
-  'fenceEpoch',
-  'runtimeGeneration'
 ]);
 const INITIALIZE_KEYS = Object.freeze([
   'identity',
@@ -260,7 +253,11 @@ const normalizeReferenceFingerprints = (value) => {
 };
 
 const normalizeClaimIdentity = (value) => {
-  assertExactRecord(value, CLAIM_IDENTITY_KEYS, 'ImageGen claim identity');
+  assertExactRecord(
+    value,
+    IMAGEGEN_PROJECT_CLAIM_IDENTITY_FIELDS,
+    'ImageGen claim identity'
+  );
   const lane = safeText(value.lane, 'lane');
   if (!LANE_SET.has(lane)) throw new TypeError(`unsupported ImageGen lane: ${lane}`);
   if (!Number.isSafeInteger(value.slot) || value.slot < 1 || value.slot > 4) {
@@ -286,9 +283,7 @@ const normalizeClaimIdentity = (value) => {
   });
 };
 
-const identityOf = (receipt) => Object.fromEntries(
-  CLAIM_IDENTITY_KEYS.map((key) => [key, receipt[key]])
-);
+const identityOf = imagegenProjectClaimIdentityFrom;
 
 const sameClaimIdentity = (left, right) => hashJson(normalizeClaimIdentity(left))
   === hashJson(normalizeClaimIdentity(right));
