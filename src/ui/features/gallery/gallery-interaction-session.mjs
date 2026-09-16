@@ -14,11 +14,17 @@ export function createGalleryRefreshSession({
   invalidateBrowse,
   refreshBrowse,
   notifySharedViews,
+  refreshRevisionBatches,
+  refreshDerivationBatches,
 }) {
   const refreshSharedViews = () => Promise.all([
     invalidateBrowse(),
     notifySharedViews?.(),
   ]);
+  const refreshProducedImages = () => {
+    markHistoriesStale();
+    return refreshSharedViews();
+  };
   return Object.freeze({
     run: async (reason) => {
       if (reason === 'manual') {
@@ -32,12 +38,28 @@ export function createGalleryRefreshSession({
         return;
       }
       if (reason === 'images-produced') {
-        markHistoriesStale();
-        await refreshSharedViews();
+        await refreshProducedImages();
         return;
       }
       if (reason === 'current-image-changed') {
         await refreshSharedViews();
+        return;
+      }
+      if (reason === 'revision-batch-created') {
+        clearSelection();
+        await Promise.all([
+          refreshProducedImages(),
+          refreshRevisionBatches(),
+        ]);
+        return;
+      }
+      if (reason === 'derivation-batch-created') {
+        refreshDerivationBatches();
+        clearSelection();
+        await Promise.all([
+          refreshProducedImages(),
+          refreshRevisionBatches(),
+        ]);
         return;
       }
       throw new Error(`未知的图库刷新原因：${String(reason)}`);

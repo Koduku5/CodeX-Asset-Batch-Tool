@@ -105,6 +105,8 @@ test('gallery refresh session owns every cache and shared-view refresh policy', 
     invalidateBrowse: async () => { calls.push('invalidate-browse'); },
     refreshBrowse: async () => { calls.push('refresh-browse'); },
     notifySharedViews: async () => { calls.push('notify-shared-views'); },
+    refreshRevisionBatches: async () => { calls.push('refresh-revision-batches'); },
+    refreshDerivationBatches: () => calls.push('refresh-derivation-batches'),
   });
 
   await session.run('manual');
@@ -126,5 +128,24 @@ test('gallery refresh session owns every cache and shared-view refresh policy', 
 
   await session.run('current-image-changed');
   assert.deepEqual(calls.splice(0), ['invalidate-browse', 'notify-shared-views']);
+
+  await session.run('revision-batch-created');
+  assert.deepEqual(calls.splice(0), [
+    'clear-selection',
+    'stale-histories',
+    'invalidate-browse',
+    'notify-shared-views',
+    'refresh-revision-batches',
+  ]);
+
+  await session.run('derivation-batch-created');
+  assert.deepEqual(calls.splice(0), [
+    'refresh-derivation-batches',
+    'clear-selection',
+    'stale-histories',
+    'invalidate-browse',
+    'notify-shared-views',
+    'refresh-revision-batches',
+  ]);
   await assert.rejects(() => session.run('unknown'), /未知的图库刷新原因/u);
 });

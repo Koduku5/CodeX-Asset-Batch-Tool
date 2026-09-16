@@ -79,7 +79,10 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(dialog, /createGalleryRefreshSession/u);
   assert.match(dialog, /invalidateDetails: gallery\.invalidateMutationState/u);
   assert.match(dialog, /refreshSession\.run\("images-produced"\)/u);
+  assert.match(dialog, /refreshSession\.run\("derivation-batch-created"\)/u);
+  assert.match(dialog, /refreshSession\.run\("revision-batch-created"\)/u);
   assert.doesNotMatch(dialog, /Promise\.all\(\[browse\.invalidate/u);
+  assert.doesNotMatch(dialog, /Promise\.all\(\[refreshAfterProducedMutation\(\), revisions\.refresh\(\)\]\)/u);
   assert.match(dialog, /assetIds\.map\(\(assetId\) => gallery\.ensureAsset\(assetId\)\)/u);
   assert.doesNotMatch(dialog, /useGalleryStyles|projectGalleryStyles|pageStyles|lightweightFlatBrowse/u);
   assert.match(browser, /style\.entityStyleCount \?\? group\.length/u);

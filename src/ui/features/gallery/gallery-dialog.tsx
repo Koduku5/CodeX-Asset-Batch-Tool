@@ -135,6 +135,11 @@ export function GalleryDialog({
     view: organized && !browseEntityId ? "entities" : "styles",
   })
   const visibleStyles = browse.styles
+  const [derivationRefresh, setDerivationRefresh] = React.useState(0)
+  const refreshDerivationBatches = React.useCallback(
+    () => setDerivationRefresh((value) => value + 1),
+    [],
+  )
   const refreshSession = React.useMemo(() => createGalleryRefreshSession({
     clearSelection: gallery.clearSelection,
     invalidateDetails: gallery.invalidateMutationState,
@@ -142,6 +147,8 @@ export function GalleryDialog({
     invalidateBrowse: browse.invalidate,
     refreshBrowse: browse.refresh,
     notifySharedViews: onStateInvalidated,
+    refreshRevisionBatches: revisions.refresh,
+    refreshDerivationBatches,
   }), [
     browse.invalidate,
     browse.refresh,
@@ -149,6 +156,8 @@ export function GalleryDialog({
     gallery.invalidateMutationState,
     gallery.markImageGroupHistoriesStale,
     onStateInvalidated,
+    refreshDerivationBatches,
+    revisions.refresh,
   ])
   const refreshGallery = React.useCallback(
     () => refreshSession.run("manual"),
@@ -167,7 +176,6 @@ export function GalleryDialog({
     [refreshSession],
   )
   const seriesCatalog = useSeriesGallery({ projectId, enabled: seriesEnabled && open, onChanged: refreshAfterProducedMutation })
-  const [derivationRefresh, setDerivationRefresh] = React.useState(0)
   const derivations = useGalleryDerivationBatches({ projectId, adapter, notify, open, refreshVersion: derivationRefresh, onImagesChanged: () => void refreshAfterProducedMutation() })
   const [deleting, setDeleting] = React.useState(false)
   const derivationTriggerRef = React.useRef<HTMLButtonElement>(null)
@@ -460,9 +468,7 @@ export function GalleryDialog({
             adapter={adapter}
             notify={notify}
             onCreated={async () => {
-              setDerivationRefresh((value) => value + 1)
-              gallery.clearSelection()
-              await Promise.all([refreshAfterProducedMutation(), revisions.refresh()])
+              await refreshSession.run("derivation-batch-created")
             }}
           />
         </DialogContent>
@@ -549,8 +555,7 @@ export function GalleryDialog({
         adapter={adapter}
         notify={notify}
         onCreated={async () => {
-          gallery.clearSelection()
-          await Promise.all([refreshAfterProducedMutation(), revisions.refresh()])
+          await refreshSession.run("revision-batch-created")
         }}
       />
 
