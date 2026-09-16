@@ -121,7 +121,7 @@ test('fixed App Server client wrappers negotiate stable capabilities and expose 
       capabilities: { experimentalApi: false }
     }],
     ['notify', 'initialized', {}],
-    ['request', 'account/read', { refreshToken: false }],
+    ['request', 'account/read', { refreshToken: true }],
     ['request', 'model/list', {}],
     ['request', 'modelProvider/capabilities/read', {}]
   ]);
@@ -317,6 +317,28 @@ test('probe short-circuits only required OpenAI login and accepts an omitted acc
   assert.deepEqual(providerFixture.calls.map((call) => call[1]), [
     'initialize', 'initialized', 'account/read', 'model/list', 'modelProvider/capabilities/read'
   ]);
+});
+
+test('probe refreshes the account and exposes a proven refresh rejection as login required', async () => {
+  const rejected = new CodexAppServerRpcError('authentication refresh rejected', {
+    method: 'account/read', requestId: 7, runtimeGeneration: 'a'.repeat(32),
+    connectionEpoch: 1, rpcError: { code: -32000, message: 'authentication refresh rejected' }
+  });
+  const fixture = createConnection({
+    ...readyResponses(),
+    'account/read': ({ refreshToken }) => {
+      if (refreshToken) throw rejected;
+      return readyResponses()['account/read'];
+    }
+  });
+  const probe = await probeCodexAppServer({
+    client: createCodexAppServerClient({ connection: fixture.connection }),
+    expectedCodexHome: 'C:\\Users\\tester\\.codex', platform: 'win32'
+  });
+
+  assert.equal(probe.state, 'login_required');
+  assert.equal(probe.authorization, 'login_required');
+  assert.deepEqual(fixture.calls.at(-1), ['request', 'account/read', { refreshToken: true }]);
 });
 
 test('probe distinguishes ImageGen unavailability and handshake identity failures', async () => {

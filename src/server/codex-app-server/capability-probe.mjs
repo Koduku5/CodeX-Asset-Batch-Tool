@@ -96,26 +96,37 @@ const assertProviderCapabilities = (value) => {
   }
 };
 
+const loginRequiredResult = (codexHome, error = null) => result({
+  state: 'login_required',
+  authorization: 'login_required',
+  message: '需要连接 Codex ChatGPT 账户',
+  blockingCode: APP_SERVER_BLOCKING_CODES.LOGIN_REQUIRED,
+  codexHome,
+  capabilities: Object.freeze({
+    imageGeneration: false,
+    threadLifecycle: true,
+    account: true,
+    model: false
+  }),
+  error
+});
+
 export const probeInitializedCodexAppServer = async ({ client, codexHome }) => {
   try {
     // Keep this order aligned with the supported protocol handshake contract.
-    const accountResponse = await client.readAccount(false);
+    let accountResponse;
+    try {
+      accountResponse = await client.readAccount(true);
+    } catch (error) {
+      if (error?.code === 'APP_SERVER_RPC_ERROR'
+        && error?.method === 'account/read'
+        && error?.outcomeUnknown === false) return loginRequiredResult(codexHome, error);
+      throw error;
+    }
     assertAccountResponse(accountResponse);
     const account = accountResponse.account ?? null;
     if (accountResponse.requiresOpenaiAuth && account === null) {
-      return result({
-        state: 'login_required',
-        authorization: 'login_required',
-        message: '需要连接 Codex ChatGPT 账户',
-        blockingCode: APP_SERVER_BLOCKING_CODES.LOGIN_REQUIRED,
-        codexHome,
-        capabilities: Object.freeze({
-          imageGeneration: false,
-          threadLifecycle: true,
-          account: true,
-          model: false
-        })
-      });
+      return loginRequiredResult(codexHome);
     }
     const modelsResponse = await client.listModels();
     assertModelResponse(modelsResponse);
