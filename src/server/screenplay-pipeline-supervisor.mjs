@@ -21,13 +21,11 @@ import { readScreenplayPipelineState } from './screenplay-pipeline/state-store.m
 import {
   admitScreenplaySchedulerProject,
   configureEpisodeTicketLimit,
-  deregisterScreenplaySchedulerProject,
   readScreenplaySchedulerStatus,
   readScreenplaySchedulerActivity,
   withScreenplayPoolCapacity
 } from './screenplay-pipeline/scheduler-state.mjs';
 import {
-  assertScreenplayRunWritable,
   continueScreenplayRun,
   pauseScreenplayRun,
   recordScreenplayCancelInterruptions,
@@ -287,29 +285,11 @@ export const createScreenplayPipelineSupervisor = ({
         productionPublication });
     },
 
-    async configureEpisodeTickets({ projectId, limit, operationId } = {}) {
-      const project = await workspace.getProject(projectId);
-      const persisted = await readScreenplayPipelineState(project.projectRoot, projectId);
-      if (persisted.document.phase !== 'frozen') {
-        fail('SCREENPLAY_SOURCE_NOT_FROZEN', '配置 episode ticket 前必须启动并冻结剧本来源');
-      }
-      return configureEpisodeTicketLimit(workspace.workspaceRoot, { projectId, limit, operationId });
-    },
-
     async syncProcessingSpeed({ projectId, operationId } = {}) {
       return applyProcessingSpeed(projectId, operationId);
     },
 
-    async getSchedulerStatus() {
-      return readScreenplaySchedulerStatus(workspace.workspaceRoot);
-    },
-
     runAdmittedWork: admittedStageController.runAdmittedWork,
-
-    reconcileExcelRepair: admittedStageController.reconcileExcelRepair,
-    repairExcelCompletion: admittedStageController.repairExcelCompletion,
-    reconcileExcelCompletion: admittedStageController.reconcileExcelCompletion,
-    assertWritable: admittedStageController.assertWritable,
 
     async runScheduler({ projectId = null, operationId } = {}) {
       await applyProcessingSpeed(projectId, operationId);
@@ -317,10 +297,6 @@ export const createScreenplayPipelineSupervisor = ({
     },
 
     coordinateProjectDeletion,
-
-    async deregisterProject({ projectId } = {}) {
-      return deregisterScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
-    },
 
     async pause({ projectId, operationId } = {}) {
       return withFrozenProjectSource(projectId, async ({ project, document }) => {

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { access } from 'node:fs/promises';
 import { readScreenplayAgentPrompt, BUNDLED_SCREENPLAY_PROMPT_ROOT } from '../src/server/screenplay-pipeline/agent-prompt-resource.mjs';
 import { CURRENT_EPISODE_SCHEMA_VERSION, episodeExtractionTasks } from '../src/server/screenplay-pipeline/episode-candidate-schema.mjs';
+import { createScreenplayAdmittedStageController } from '../src/server/screenplay-pipeline/admitted-stage-controller.mjs';
+import { createScreenplayPipelineSupervisor } from '../src/server/screenplay-pipeline-supervisor.mjs';
 
 test('retired engine entrypoints are absent and only current category prompts remain available', async () => {
   await assert.rejects(access('engine/scripts/pipeline/build_current_formal_workbook.mjs'), { code: 'ENOENT' });
@@ -21,4 +23,24 @@ test('retired engine entrypoints are absent and only current category prompts re
     await assert.rejects(readScreenplayAgentPrompt({ sharedAssetsRoot: BUNDLED_SCREENPLAY_PROMPT_ROOT, task }),
       { code: 'SCREENPLAY_AGENT_PROMPT_INVALID' });
   }
+});
+
+test('screenplay orchestration interfaces exclude retired operational passthroughs', () => {
+  const workspace = {
+    createProjectFromScreenplay() {}, getProject() {}, startScreenplayRun() {},
+    sharedAssetsRoot: 'unused', workspaceRoot: 'unused'
+  };
+  const supervisor = createScreenplayPipelineSupervisor({ workspace });
+  for (const method of [
+    'configureEpisodeTickets', 'getSchedulerStatus', 'deregisterProject',
+    'reconcileExcelRepair', 'repairExcelCompletion', 'reconcileExcelCompletion', 'assertWritable'
+  ]) {
+    assert.equal(method in supervisor, false, method);
+  }
+  const admittedStages = createScreenplayAdmittedStageController({
+    workspace,
+    trackAdmittedWork: (_projectId, promise) => promise,
+    withFrozenProjectSource: () => undefined
+  });
+  assert.deepEqual(Object.keys(admittedStages), ['runAdmittedWork']);
 });

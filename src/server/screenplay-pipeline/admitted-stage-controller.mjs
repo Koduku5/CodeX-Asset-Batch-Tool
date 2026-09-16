@@ -2,12 +2,8 @@ import { fail } from './contracts.mjs';
 import {
   admitScreenplayCall,
   assertScreenplayCallActive,
-  assertScreenplayRunWritable,
   completeScreenplayCall,
-  reconcileCompletedScreenplayCompletionRepair,
-  reconcileScreenplayCompletion,
   recordScreenplayCallIdentity,
-  repairCompletedScreenplayCompletion,
   withScreenplayCallCommit,
   withScreenplayCallSettlement,
   withScreenplayNewWork
@@ -88,79 +84,5 @@ export const createScreenplayAdmittedStageController = ({
     ));
   };
 
-  const reconcileExcelRepair = async ({ projectId, reconcileCompletion } = {}) => {
-    if (typeof reconcileCompletion !== 'function') {
-      throw new TypeError('Excel terminal repair reconciliation must be a function');
-    }
-    return trackAdmittedWork(projectId, withFrozenProjectSource(
-      projectId,
-      async ({ project, document }) => {
-        const blocks = [];
-        return reconcileCompletedScreenplayCompletionRepair(
-          project.projectRoot,
-          document,
-          blocks,
-          reconcileCompletion
-        );
-      }
-    ));
-  };
-
-  const repairExcelCompletion = async ({
-    projectId,
-    operationId,
-    expectedCompletion,
-    completion,
-    commitOperation
-  } = {}) => trackAdmittedWork(projectId, withFrozenProjectSource(
-    projectId,
-    async ({ project, document }) => {
-      const blocks = [];
-      return repairCompletedScreenplayCompletion(
-        project.projectRoot,
-        document,
-        blocks,
-        { requestOperationId: operationId, expectedCompletion, completion, commitOperation }
-      );
-    }
-  ));
-
-  const reconcileExcelCompletion = async ({ projectId, reconcileCompletion } = {}) => {
-    if (typeof reconcileCompletion !== 'function') {
-      throw new TypeError('Excel completion reconciliation must be a function');
-    }
-    const reconciliation = await trackAdmittedWork(projectId, withFrozenProjectSource(
-      projectId,
-      async ({ project, document }) => {
-        const blocks = [];
-        return reconcileScreenplayCompletion(
-          project.projectRoot,
-          document,
-          blocks,
-          reconcileCompletion
-        );
-      }
-    ));
-    if (reconciliation.outcome === 'committed') {
-      await deregisterScreenplaySchedulerProject(workspace.workspaceRoot, projectId);
-    }
-    return reconciliation;
-  };
-
-  const assertWritable = async ({ projectId } = {}) => withFrozenProjectSource(
-    projectId,
-    async ({ project, document }) => {
-      const blocks = [];
-      await assertScreenplayRunWritable(project.projectRoot, document, blocks);
-      return Object.freeze({ writable: true });
-    }
-  );
-
-  return Object.freeze({
-    runAdmittedWork,
-    reconcileExcelRepair,
-    repairExcelCompletion,
-    reconcileExcelCompletion,
-    assertWritable
-  });
+  return Object.freeze({ runAdmittedWork });
 };
