@@ -52,6 +52,9 @@ const itemStyle = (item: GalleryBrowseItem): GalleryBrowseStyle => ({
         assetType: item.source.firstFormalAssetType,
       },
     } : {}),
+  ...(item.source.currentImageSource ? {
+    currentImageSource: item.source.currentImageSource,
+  } : {}),
 })
 
 export function useGalleryBrowse({

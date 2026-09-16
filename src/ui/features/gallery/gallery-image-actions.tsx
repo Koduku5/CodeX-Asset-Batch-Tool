@@ -5,11 +5,16 @@ import type { GalleryAsset, GalleryVersion } from "./gallery-types"
 
 export type GalleryDeleteScope = "single" | "branch" | "asset"
 
-export function GalleryImageActions({ asset, version, onDelete, onImportVersion, onBindExternal, onChooseExternal, onUnbindExternal }: {
+export function GalleryImageActions({ asset, version, identity, onDelete, onImportVersion, onBindExternal, onChooseExternal, onUnbindExternal }: {
   asset: GalleryAsset; version: GalleryVersion
+  identity: {
+    canImportFormalVersion: boolean
+    bindExternalAssetId: string | null
+    unbindExternalAssetId: string | null
+  }
   onDelete: (asset: GalleryAsset, imageId: string, scope: GalleryDeleteScope) => void
   onImportVersion: (asset: GalleryAsset) => void
-  onBindExternal: (asset: GalleryAsset) => void
+  onBindExternal: (externalAssetId: string) => void
   onChooseExternal: (asset: GalleryAsset) => void
   onUnbindExternal: (externalAssetId: string) => void
 }) {
@@ -20,7 +25,6 @@ export function GalleryImageActions({ asset, version, onDelete, onImportVersion,
     disclosure.current.querySelector("summary")?.focus()
   }
   const run = (action: () => void) => { close(); action() }
-  const formal = asset.assetType !== "external" && !asset.assetId.startsWith("style-")
   return <details ref={disclosure} className="group rounded-xl border bg-muted/10">
     <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
       更多操作<MoreHorizontal className="size-4" />
@@ -33,16 +37,16 @@ export function GalleryImageActions({ asset, version, onDelete, onImportVersion,
       </section>
       <section aria-label="资产图片管理" className="space-y-1 border-t pt-3">
         <h3 className="px-2 text-[10px] text-muted-foreground">{asset.assetName} · 资产图片</h3>
-        {formal && <>
+        {identity.canImportFormalVersion && <>
           <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => run(() => onImportVersion(asset))}><ImagePlus />导入主图版本</Button>
           <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => run(() => onChooseExternal(asset))}><Link2 />从外部资产选择</Button>
         </>}
         <Button variant="ghost" size="sm" className="h-auto w-full justify-start whitespace-normal text-left text-destructive" onClick={() => run(() => onDelete(asset, version.imageId, "asset"))}><Trash2 />删除资产全部图片</Button>
       </section>
-      {(asset.assetType === "external" || (version.binding && version.storageAssetId?.startsWith("external-"))) && <section aria-label="外部图片绑定管理" className="space-y-1 border-t pt-3">
+      {(identity.bindExternalAssetId || identity.unbindExternalAssetId) && <section aria-label="外部图片绑定管理" className="space-y-1 border-t pt-3">
         <h3 className="px-2 text-[10px] text-muted-foreground">外部图片绑定</h3>
-        {asset.assetType === "external" && <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => run(() => onBindExternal(asset))}><Link2 />绑定项目资产</Button>}
-        {version.binding && version.storageAssetId?.startsWith("external-") && <Button variant="ghost" size="sm" className="h-auto w-full justify-start whitespace-normal text-left" onClick={() => run(() => onUnbindExternal(version.storageAssetId!))}><Unlink />解除这条外部图片链的绑定</Button>}
+        {identity.bindExternalAssetId && <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => run(() => onBindExternal(identity.bindExternalAssetId!))}><Link2 />绑定项目资产</Button>}
+        {identity.unbindExternalAssetId && <Button variant="ghost" size="sm" className="h-auto w-full justify-start whitespace-normal text-left" onClick={() => run(() => onUnbindExternal(identity.unbindExternalAssetId!))}><Unlink />解除这条外部图片链的绑定</Button>}
       </section>}
     </div>
   </details>

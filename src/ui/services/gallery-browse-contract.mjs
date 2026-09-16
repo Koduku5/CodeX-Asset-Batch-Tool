@@ -7,6 +7,7 @@ import {
 } from './gallery-adapter-contracts.mjs';
 
 const STYLE_ID = /^style-[a-f0-9]{32}$/u;
+const SHA256 = /^[a-f0-9]{64}$/u;
 const GENERATION = /^[a-f0-9]{64}$/u;
 const PROJECT_MODES = new Set(['ordinary', 'season']);
 const text = (value, maximum, { empty = false } = {}) => typeof value === 'string'
@@ -16,6 +17,11 @@ const nullableSeason = (value) => value === null || Number.isSafeInteger(value) 
 const nullableProject = (value) => value === null || (() => {
   try { projectId(value); return true; } catch { return false; }
 })();
+const nullableImageSource = (value) => value === null || exactKeys(value, [
+  'projectId', 'galleryStyleId', 'imageId', 'sha256'
+]) && nullableProject(value.projectId) && value.projectId !== null
+  && STYLE_ID.test(value.galleryStyleId) && IMAGE_ID.test(value.imageId)
+  && SHA256.test(value.sha256);
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 const MAINTENANCE_STATES = new Set(['idle', 'pending', 'running', 'ready', 'failed']);
 const MAINTENANCE_PHASES = new Set([
@@ -75,7 +81,7 @@ const validateItem = (item) => {
   ]) || !exactKeys(item.source, [
     'creationProjectId', 'creationSeasonNumber', 'firstFormalProjectId',
     'firstFormalSeasonNumber', 'firstFormalAssetId', 'firstFormalAssetType',
-    'currentProjectId', 'currentSeasonNumber'
+    'currentImageSource'
   ]) || !STYLE_ID.test(item.galleryStyleId)
     || !text(item.entityId, 256) || item.entity.entityId !== item.entityId
     || !text(item.entity.name, 1024)
@@ -91,10 +97,9 @@ const validateItem = (item) => {
     || item.pendingReviewCount > item.versionCount
     || !nullableProject(item.source.creationProjectId)
     || !nullableProject(item.source.firstFormalProjectId)
-    || !nullableProject(item.source.currentProjectId)
+    || !nullableImageSource(item.source.currentImageSource)
     || !nullableSeason(item.source.creationSeasonNumber)
     || !nullableSeason(item.source.firstFormalSeasonNumber)
-    || !nullableSeason(item.source.currentSeasonNumber)
     || !(item.source.firstFormalAssetId === null
       || text(item.source.firstFormalAssetId, 256))
     || !(item.source.firstFormalAssetType === null
@@ -105,8 +110,6 @@ const validateItem = (item) => {
       !== (item.source.firstFormalAssetId === null))
     || (item.source.creationProjectId === null
       && item.source.creationSeasonNumber !== null)
-    || (item.source.currentProjectId === null
-      && item.source.currentSeasonNumber !== null)
     || !text(item.sortKey, 4096) || !text(item.searchText, 8192, { empty: true })) {
     fail('INVALID_RESPONSE', '图库浏览条目无效');
   }

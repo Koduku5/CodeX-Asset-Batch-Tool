@@ -1,6 +1,7 @@
 import * as React from "react"
 import { GalleryReferenceDialog } from "./gallery-reference-dialog"
 import { GalleryImageActions, type GalleryDeleteScope } from "./gallery-image-actions"
+import { translateGalleryImageIdentity } from "./gallery-identity-translation.mjs"
 import type { GalleryStyle } from './gallery-style-types'
 import {
   ArrowLeft,
@@ -141,7 +142,7 @@ export function GalleryLightbox({
   onDerive: (asset: GalleryAsset, imageId: string) => void
   onDelete: (asset: GalleryAsset, imageId: string, scope: GalleryDeleteScope) => void
   onImportVersion: (asset: GalleryAsset) => void
-  onBindExternal: (asset: GalleryAsset) => void
+  onBindExternal: (externalAssetId: string) => void
   onChooseExternal: (asset: GalleryAsset) => void
   onUnbindExternal: (externalAssetId: string) => void
   updatingImageId: string | null
@@ -260,6 +261,7 @@ export function GalleryLightbox({
       </Dialog>
     )
   }
+  const imageIdentity = translateGalleryImageIdentity(style, asset, selectedVersion)
   const detail = detailsByImageId.get(selectedVersion.imageId)
   const detailLoading = detailLoadingIds.has(selectedVersion.imageId)
   const detailError = detailErrors.get(selectedVersion.imageId)
@@ -285,7 +287,7 @@ export function GalleryLightbox({
           <DialogHeader className="border-b px-5 py-4 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <DialogTitle className="min-w-0 break-words">{asset.assetName}</DialogTitle>
-              {!asset.assetId.startsWith("style-") && <span className="break-all font-mono text-xs text-muted-foreground">{asset.assetId}</span>}
+              {imageIdentity.displayFormalAssetId && <span className="break-all font-mono text-xs text-muted-foreground">{imageIdentity.displayFormalAssetId}</span>}
             </div>
             <DialogDescription className="sr-only">选择要查看的图片。</DialogDescription>
           </DialogHeader>
@@ -319,7 +321,7 @@ export function GalleryLightbox({
             <Button variant="ghost" size="icon" className="shrink-0" aria-label="返回造型图片" onClick={() => setView("group")}><ArrowLeft /></Button>
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
               <DialogTitle className="min-w-0 break-words text-base">{asset.assetName}</DialogTitle>
-              {!asset.assetId.startsWith("style-") && <span className="break-all font-mono text-xs text-muted-foreground">{asset.assetId}</span>}
+              {imageIdentity.displayFormalAssetId && <span className="break-all font-mono text-xs text-muted-foreground">{imageIdentity.displayFormalAssetId}</span>}
             </div>
             <Button variant="outline" size="sm" className="ml-auto mr-8 shrink-0" onClick={() => detail?.promptAvailable ? void copySelectedPrompt() : void loadImageDetail(selectedVersion.imageId)} disabled={detailLoading || (detail ? !detail.promptAvailable : !detailError && !selectedVersion.promptAvailable)} title={detailError || (detail ? detail.promptAvailable ? "复制当前版本的完整生成提示词" : "该版本未记录生成提示词" : "先读取当前版本的生成提示词")}>{detail?.promptAvailable ? <ClipboardCopy /> : <RefreshCw />}{detailLoading ? "读取提示词…" : detailError ? "重试读取提示词" : detail?.promptAvailable ? "复制提示词" : detail ? "未记录提示词" : "读取提示词"}</Button>
           </div>
@@ -402,14 +404,14 @@ export function GalleryLightbox({
                   <div className="space-y-2 border-t p-3 text-muted-foreground">
                     <p>{GALLERY_ORIGIN_LABELS[selectedVersion.originKind]}</p>
                     {selectedVersion.sourceName && <p className="break-all">原文件：{selectedVersion.sourceName}</p>}
-                    {style?.creationSource?.seasonNumber && <p>资产来自第 {style.creationSource.seasonNumber} 季</p>}
+                    {imageIdentity.displayedImageSource && <p>当前图片接自：{imageIdentity.displayedImageSource.projectId} · 图片 {imageIdentity.displayedImageSource.imageId.slice(-8)}</p>}
                     {sourceId && <Button variant="outline" size="sm" onClick={() => {
                       if (sourceVersion) setSelectedImageId(sourceId)
                       else setReferenceImageId(sourceId)
                     }}>查看制作来源图片</Button>}
                   </div>
                 </details>
-                <GalleryImageActions asset={asset} version={selectedVersion} onDelete={onDelete} onImportVersion={onImportVersion} onBindExternal={onBindExternal} onChooseExternal={onChooseExternal} onUnbindExternal={onUnbindExternal} />
+                <GalleryImageActions asset={asset} version={selectedVersion} identity={imageIdentity} onDelete={onDelete} onImportVersion={onImportVersion} onBindExternal={onBindExternal} onChooseExternal={onChooseExternal} onUnbindExternal={onUnbindExternal} />
               </div>
             </ScrollArea>
           </aside>

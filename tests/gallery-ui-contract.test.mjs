@@ -5,7 +5,7 @@ import test from 'node:test';
 const source = (path) => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 
 test('gallery UI uses server pages, explicit primary image groups, thumbnails, and generation-bound version history', async () => {
-  const [hook, browse, browser, assetPages, versionPages, imageGroups, imageDetails, dialog, interactionSession, lightbox, grid, derivationDrawer, toolRail, toolbar, segmentedFilter, requestIds] = await Promise.all([
+  const [hook, browse, browser, assetPages, versionPages, imageGroups, imageDetails, dialog, interactionSession, lightbox, imageActions, grid, derivationDrawer, toolRail, toolbar, segmentedFilter, requestIds] = await Promise.all([
     source('src/ui/features/gallery/use-gallery.ts'),
     source('src/ui/features/gallery/use-gallery-browse.ts'),
     source('src/ui/features/gallery/gallery-style-browser.tsx'),
@@ -16,6 +16,7 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
     source('src/ui/features/gallery/gallery-dialog.tsx'),
     source('src/ui/features/gallery/gallery-interaction-session.mjs'),
     source('src/ui/features/gallery/gallery-lightbox.tsx'),
+    source('src/ui/features/gallery/gallery-image-actions.tsx'),
     source('src/ui/features/gallery/gallery-grid.tsx'),
     source('src/ui/features/gallery/gallery-derivation-drawer.tsx'),
     source('src/ui/features/gallery/gallery-tool-rail.tsx'),
@@ -73,8 +74,9 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(imageDetails, /\[invalidationVersion, open, projectId\]/u);
   assert.match(dialog, /adapter\.thumbnailUrl/u);
   assert.doesNotMatch(dialog, /style\.assetId\s*\?\?\s*style\.imageAssetId/u);
-  assert.match(dialog, /const imageAssetId = style\.imageAssetId/u);
-  assert.match(dialog, /prepare: \(style\) => gallery\.ensureAsset\(\s*style\.imageAssetId/u);
+  assert.match(dialog, /imageFamilyId: imageAssetId/u);
+  assert.match(dialog, /translateGalleryStyleIdentity/u);
+  assert.match(dialog, /prepare: \(style\) => gallery\.ensureAsset\([\s\S]*translateGalleryStyleIdentity\(style\)\.imageFamilyId/u);
   assert.match(dialog, /visibleStyles\.find\(\(style\) => style\.imageAssetId === lightboxSurface\?\.assetId\)/u);
   assert.match(dialog, /autoLoad: false/u);
   assert.match(dialog, /enabled: true/u);
@@ -121,6 +123,9 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(lightbox, /md:grid-cols-\[minmax\(0,1fr\)_19rem\]/u);
   assert.match(lightbox, /md:border-t-0 md:border-l/u);
   assert.match(lightbox, /selectedVersion\.outputPurpose === "primary"/u);
+  assert.match(lightbox, /translateGalleryImageIdentity/u);
+  assert.doesNotMatch(lightbox, /asset\.assetId\.startsWith\("style-"\)/u);
+  assert.doesNotMatch(imageActions, /startsWith\("(?:style|external)-"\)/u);
   assert.doesNotMatch(lightbox, /生成角色三视图/u);
   assert.match(dialog, /GalleryDerivationDrawer/u);
   assert.match(dialog, /GalleryToolRail/u);

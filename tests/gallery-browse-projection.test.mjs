@@ -261,6 +261,19 @@ test('season browse keeps cross-season empty styles while ordinary browse stays 
   assert.equal(season.page.total, 1);
   assert.equal(season.items[0].currentImageId, null);
   assert.equal(season.items[0].source.creationProjectId, 'source-season');
+
+  const sourceImage = {
+    projectId: 'source-season',
+    galleryStyleId: `style-${'d'.repeat(32)}`,
+    imageId: `img-${'e'.repeat(64)}`,
+    sha256: 'f'.repeat(64)
+  };
+  const withCurrentSource = {
+    ...source,
+    images: [{ imageId: source.currentImageId, crossSeasonSource: sourceImage }]
+  };
+  const translated = await storeProjection(fixture, [withCurrentSource], 'season');
+  assert.deepEqual(translated.items[0].source.currentImageSource, sourceImage);
   await fixture.unchanged();
 });
 

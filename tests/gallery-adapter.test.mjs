@@ -551,8 +551,7 @@ test('gallery adapter carries one interaction id through browse reads and projec
       firstFormalSeasonNumber: null,
       firstFormalAssetId: 'CHAR-001-EP1',
       firstFormalAssetType: 'characters',
-      currentProjectId: null,
-      currentSeasonNumber: null
+      currentImageSource: null
     },
     sortKey: '00\n赵媛\n常服',
     searchText: '赵媛\n常服\nchar-001-ep1'

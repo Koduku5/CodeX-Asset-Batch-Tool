@@ -30,6 +30,7 @@ import { GalleryBindingDialog } from "@/features/gallery/gallery-binding-dialog"
 import { GalleryRevisionDialog } from "@/features/gallery/gallery-revision-dialog"
 import { GalleryToolRail } from "@/features/gallery/gallery-tool-rail"
 import { GallerySelectionBar } from "@/features/gallery/gallery-selection-bar"
+import { translateGalleryStyleIdentity } from "@/features/gallery/gallery-identity-translation.mjs"
 import { prepareAndCommitGallerySelection } from "@/features/gallery/gallery-selection.mjs"
 import { GalleryToolbar } from "@/features/gallery/gallery-toolbar"
 import { GalleryExportButton } from "@/features/gallery/gallery-export-button"
@@ -404,11 +405,11 @@ export function GalleryDialog({
                 imageUrl={thumbnailUrl}
                 selectedImageIds={gallery.selectedImageIds}
                 onOpen={async (style) => {
-                  const imageAssetId = style.imageAssetId
+                  const { imageFamilyId: imageAssetId, initialImageId } = translateGalleryStyleIdentity(style)
                   dispatchInteraction({
                     type: "open-lightbox",
                     assetId: imageAssetId,
-                    imageId: style.currentImageId ?? style.coverImageId ?? null,
+                    imageId: initialImageId,
                   })
                 }}
                 onSelect={async (styles, checked) => {
@@ -416,7 +417,9 @@ export function GalleryDialog({
                   await prepareAndCommitGallerySelection({
                     items: selectable,
                     checked,
-                    prepare: (style) => gallery.ensureAsset(style.imageAssetId),
+                    prepare: (style) => gallery.ensureAsset(
+                      translateGalleryStyleIdentity(style).imageFamilyId,
+                    ),
                     imageId: (style) => style.currentImageId!,
                     commit: gallery.toggleSelections,
                   })
@@ -500,10 +503,10 @@ export function GalleryDialog({
         onImportVersion={(asset) => {
           dispatchInteraction({ type: "open-import", boundAsset: asset })
         }}
-        onBindExternal={(asset) => {
+        onBindExternal={(externalAssetId) => {
           dispatchInteraction({
             type: "open-binding",
-            request: { externalAssetId: asset.storageAssetId, targetAsset: null },
+            request: { externalAssetId, targetAsset: null },
           })
         }}
         onChooseExternal={(asset) => {

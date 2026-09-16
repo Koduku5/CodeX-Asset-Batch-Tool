@@ -357,8 +357,7 @@ export type GalleryBrowseItem = {
     readonly firstFormalSeasonNumber: number | null
     readonly firstFormalAssetId: string | null
     readonly firstFormalAssetType: GalleryAssetType | null
-    readonly currentProjectId: string | null
-    readonly currentSeasonNumber: number | null
+    readonly currentImageSource: GalleryStyle["currentImageSource"] | null
   }
   readonly sortKey: string
   readonly searchText: string

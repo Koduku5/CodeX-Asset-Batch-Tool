@@ -27,6 +27,7 @@ const TYPE_ORDER = new Map(GALLERY_TYPES.map((type, index) => [type, index]));
 const GENERATION_PATTERN = /^[a-f0-9]{64}$/u;
 const INTERACTION_ID_PATTERN = /^[a-f0-9]{32}$/u;
 const STYLE_ID_PATTERN = /^style-[a-f0-9]{32}$/u;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const PROJECT_MODES = new Set(['ordinary', 'season']);
 const BROWSE_VIEWS = new Set(['styles', 'entities']);
 const FILE_OPERATION_KEYS = new Set(['lstat', 'realpath', 'readFile']);
@@ -60,8 +61,7 @@ const sourceSummary = (style) => {
     firstFormalSeasonNumber: style.firstFormalBinding?.seasonNumber ?? null,
     firstFormalAssetId: style.firstFormalBinding?.assetId ?? null,
     firstFormalAssetType: style.firstFormalBinding?.assetType ?? null,
-    currentProjectId: current?.projectId ?? null,
-    currentSeasonNumber: current?.seasonNumber ?? null
+    currentImageSource: current ? { ...current } : null
   };
 };
 
@@ -145,8 +145,7 @@ const newLegacyBrowseItem = (projectId, receipt) => {
       firstFormalSeasonNumber: null,
       firstFormalAssetId: assetType === 'external' ? null : receipt.assetId,
       firstFormalAssetType: assetType === 'external' ? null : assetType,
-      currentProjectId: null,
-      currentSeasonNumber: null
+      currentImageSource: null
     },
     sortKey: '',
     searchText: ''
@@ -251,8 +250,9 @@ export const projectCommittedGalleryBrowseMutation = ({
       )).length,
       source: Object.freeze({
         ...item.source,
-        currentProjectId: currentReceipt?.crossSeasonSource?.projectId ?? null,
-        currentSeasonNumber: currentReceipt?.crossSeasonSource?.seasonNumber ?? null
+        currentImageSource: currentReceipt?.crossSeasonSource
+          ? Object.freeze({ ...currentReceipt.crossSeasonSource })
+          : null
       })
     });
   }).sort(compareSortKeys);
@@ -302,14 +302,18 @@ export const buildGalleryBrowseProjection = ({
 
 const validSource = (source) => source && [
   source.creationProjectId,
-  source.firstFormalProjectId,
-  source.currentProjectId
+  source.firstFormalProjectId
 ].every((value) => value === null
   || typeof value === 'string' && PROJECT_ID_PATTERN.test(value)) && [
   source.creationSeasonNumber,
-  source.firstFormalSeasonNumber,
-  source.currentSeasonNumber
-].every(seasonNumber);
+  source.firstFormalSeasonNumber
+].every(seasonNumber) && (source.currentImageSource === null || (
+  exactKeys(source.currentImageSource, ['projectId', 'galleryStyleId', 'imageId', 'sha256'])
+  && PROJECT_ID_PATTERN.test(source.currentImageSource.projectId)
+  && STYLE_ID_PATTERN.test(source.currentImageSource.galleryStyleId)
+  && IMAGE_ID_PATTERN.test(source.currentImageSource.imageId)
+  && SHA256_PATTERN.test(source.currentImageSource.sha256)
+));
 
 const validateBrowseItem = (item) => {
   if (!exactKeys(item, BROWSE_ITEM_KEYS)
@@ -317,7 +321,7 @@ const validateBrowseItem = (item) => {
     || !exactKeys(item.source, [
       'creationProjectId', 'creationSeasonNumber', 'firstFormalProjectId',
       'firstFormalSeasonNumber', 'firstFormalAssetId', 'firstFormalAssetType',
-      'currentProjectId', 'currentSeasonNumber'
+      'currentImageSource'
     ])
     || !STYLE_ID_PATTERN.test(item.galleryStyleId)
     || !text(item.entityId, 256) || item.entity?.entityId !== item.entityId
@@ -340,8 +344,6 @@ const validateBrowseItem = (item) => {
       !== (item.source.firstFormalAssetId === null))
     || (item.source.creationProjectId === null
       && item.source.creationSeasonNumber !== null)
-    || (item.source.currentProjectId === null
-      && item.source.currentSeasonNumber !== null)
     || !validSource(item.source)
     || !text(item.sortKey, 4096) || !text(item.searchText, 8192, { empty: true })) {
     fail('GALLERY_BROWSE_PROJECTION_INVALID', '图库浏览投影条目无效', { status: 409 });
