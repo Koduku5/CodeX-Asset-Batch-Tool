@@ -1,6 +1,10 @@
 import * as React from 'react';
 
 const surface = (kind, details = {}) => Object.freeze({ kind, ...details });
+const browse = (organized = false, entityId = null) => Object.freeze({
+  organized: Boolean(organized),
+  entityId: organized ? entityId : null,
+});
 const TERMINAL_REVISION_STATUSES = new Set([
   'completed',
   'completed_with_failures',
@@ -15,6 +19,7 @@ const terminalRevisionFingerprint = (batches) => batches
 
 export function createGalleryInteractionState(initialSurface = 'gallery') {
   return Object.freeze({
+    browse: browse(),
     reviewMode: false,
     surface: surface(initialSurface === 'trash' ? 'trash' : 'browse'),
   });
@@ -99,10 +104,37 @@ export function useGalleryRefreshSession(dependencies) {
 export function reduceGalleryInteractionState(state, event) {
   if (!event) return state;
   if (event.type === 'reset') {
-    return createGalleryInteractionState(event.initialSurface);
+    return Object.freeze({
+      browse: browse(state.browse.organized),
+      reviewMode: false,
+      surface: surface(event.initialSurface === 'trash' ? 'trash' : 'browse'),
+    });
+  }
+  if (event.type === 'set-organized') {
+    return Object.freeze({
+      ...state,
+      browse: browse(event.enabled),
+    });
+  }
+  if (event.type === 'set-browse-entity') {
+    if (!state.browse.organized) return state;
+    const entityId = event.entityId ?? null;
+    if (state.browse.entityId === entityId) return state;
+    return Object.freeze({
+      ...state,
+      browse: browse(true, entityId),
+    });
+  }
+  if (event.type === 'reset-browse-entity') {
+    if (state.browse.entityId === null) return state;
+    return Object.freeze({
+      ...state,
+      browse: browse(state.browse.organized),
+    });
   }
   if (event.type === 'set-review-mode') {
     return Object.freeze({
+      ...state,
       reviewMode: Boolean(event.enabled),
       surface: event.enabled ? surface('browse') : state.surface,
     });

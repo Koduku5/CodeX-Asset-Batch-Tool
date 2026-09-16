@@ -76,6 +76,10 @@ test('gallery UI uses server pages, explicit primary image groups, thumbnails, a
   assert.match(dialog, /enabled: true/u);
   assert.match(dialog, /view: organized && !browseEntityId \? "entities" : "styles"/u);
   assert.match(dialog, /entityId: organized \? browseEntityId : null/u);
+  assert.match(dialog, /const organized = interaction\.browse\.organized/u);
+  assert.match(dialog, /const browseEntityId = interaction\.browse\.entityId/u);
+  assert.match(dialog, /type: "reset-browse-entity"/u);
+  assert.doesNotMatch(dialog, /setBrowseEntityId|\[organized, setOrganized\]/u);
   assert.match(dialog, /hasMore=\{browse\.hasMore\}/u);
   assert.match(dialog, /useGalleryRefreshSession/u);
   assert.match(interactionSession, /export function useGalleryRefreshSession/u);

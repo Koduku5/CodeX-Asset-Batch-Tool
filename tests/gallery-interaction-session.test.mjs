@@ -46,9 +46,50 @@ test('gallery interaction session resets all transient navigation for a new cont
     initialSurface: 'trash',
   });
   assert.deepEqual(reset, {
+    browse: { organized: false, entityId: null },
     reviewMode: false,
     surface: { kind: 'trash' },
   });
+});
+
+test('gallery interaction session keeps browse mode and entity focus coherent', () => {
+  const initial = createGalleryInteractionState('gallery');
+  assert.deepEqual(initial.browse, { organized: false, entityId: null });
+
+  const ignoredFocus = reduceGalleryInteractionState(initial, {
+    type: 'set-browse-entity',
+    entityId: 'entity-hidden',
+  });
+  assert.equal(ignoredFocus, initial);
+
+  const organized = reduceGalleryInteractionState(initial, {
+    type: 'set-organized',
+    enabled: true,
+  });
+  const focused = reduceGalleryInteractionState(organized, {
+    type: 'set-browse-entity',
+    entityId: 'entity-1',
+  });
+  assert.deepEqual(focused.browse, { organized: true, entityId: 'entity-1' });
+
+  const filtered = reduceGalleryInteractionState(focused, { type: 'reset-browse-entity' });
+  assert.deepEqual(filtered.browse, { organized: true, entityId: null });
+
+  const refocused = reduceGalleryInteractionState(filtered, {
+    type: 'set-browse-entity',
+    entityId: 'entity-2',
+  });
+  const reset = reduceGalleryInteractionState(refocused, {
+    type: 'reset',
+    initialSurface: 'gallery',
+  });
+  assert.deepEqual(reset.browse, { organized: true, entityId: null });
+
+  const flat = reduceGalleryInteractionState(refocused, {
+    type: 'set-organized',
+    enabled: false,
+  });
+  assert.deepEqual(flat.browse, { organized: false, entityId: null });
 });
 
 test('entering review mode closes transient surfaces and later dialogs preserve the page mode', () => {
@@ -61,6 +102,7 @@ test('entering review mode closes transient surfaces and later dialogs preserve 
     enabled: true,
   });
   assert.deepEqual(review, {
+    browse: { organized: false, entityId: null },
     reviewMode: true,
     surface: { kind: 'browse' },
   });

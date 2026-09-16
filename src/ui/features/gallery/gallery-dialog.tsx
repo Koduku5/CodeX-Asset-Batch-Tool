@@ -100,18 +100,22 @@ export function GalleryDialog({
   const bindingSurface = activeSurface.kind === "binding" ? activeSurface : null
   const waitingSurface = activeSurface.kind === "waiting-for-imported-selection" ? activeSurface : null
   const reviewMode = interaction.reviewMode
+  const organized = interaction.browse.organized
+  const browseEntityId = interaction.browse.entityId
   const derivationOpen = Boolean(derivationSurface)
-  const [organized, setOrganized] = React.useState(false)
-  const [browseEntityId, setBrowseEntityId] = React.useState<string | null>(null)
   React.useEffect(() => {
-    try { setOrganized(localStorage.getItem(`gallery-organized:${projectId}`) === "true") }
-    catch { setOrganized(false) }
+    let enabled = false
+    try { enabled = localStorage.getItem(`gallery-organized:${projectId}`) === "true" }
+    catch { /* The session keeps the in-memory default. */ }
+    dispatchInteraction({ type: "set-organized", enabled })
   }, [projectId])
   const chooseOrganized = (value: boolean) => {
-    setOrganized(value)
-    setBrowseEntityId(null)
+    dispatchInteraction({ type: "set-organized", enabled: value })
     try { localStorage.setItem(`gallery-organized:${projectId}`, String(value)) } catch { /* In-memory preference remains available. */ }
   }
+  const chooseBrowseEntity = React.useCallback((entityId: string | null) => {
+    dispatchInteraction({ type: "set-browse-entity", entityId })
+  }, [])
   const gallery = useGallery({
     adapter,
     lightboxAssetId: lightboxSurface?.assetId ?? null,
@@ -191,12 +195,11 @@ export function GalleryDialog({
 
   React.useEffect(() => {
     dispatchInteraction({ type: "reset", initialSurface })
-    setBrowseEntityId(null)
   }, [initialSurface, open, projectId])
 
   React.useEffect(() => {
-    setBrowseEntityId(null)
-  }, [gallery.enabledTypes, gallery.query, organized])
+    dispatchInteraction({ type: "reset-browse-entity" })
+  }, [gallery.enabledTypes, gallery.query])
 
   React.useEffect(() => {
     if (!open || !projectId || imageImportRequest?.projectId !== projectId) return
@@ -390,7 +393,7 @@ export function GalleryDialog({
                 renderContext={seriesEnabled ? (style) => <GalleryStyleSourceButton style={style} catalog={seriesCatalog} busy={projectBusy} localImageUrl={imageUrl} /> : undefined}
                 organized={organized}
                 entityId={browseEntityId}
-                onEntityChange={setBrowseEntityId}
+                onEntityChange={chooseBrowseEntity}
                 query={gallery.query}
                 enabledTypes={gallery.enabledTypes}
                 imageUrl={thumbnailUrl}
