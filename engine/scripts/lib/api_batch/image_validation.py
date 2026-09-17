@@ -24,7 +24,7 @@ _VALIDATION_MUTEX = threading.Lock()
 _VALIDATION_SEMAPHORE = threading.BoundedSemaphore(2)
 
 
-def _validate_png_bytes(raw: bytes) -> bool:
+def validate_png_bytes(raw: bytes) -> bool:
     try:
         if not raw.startswith(PNG_SIGNATURE):
             return False
@@ -159,7 +159,7 @@ def _validate_png_bytes(raw: bytes) -> bool:
 
 def _validate_png_file(path: Path) -> bool:
     try:
-        return _validate_png_bytes(path.read_bytes())
+        return validate_png_bytes(path.read_bytes())
     except (FileNotFoundError, IsADirectoryError, OSError):
         return False
 
@@ -210,7 +210,7 @@ def read_validated_png_snapshot(path: Path) -> dict | None:
     if (
         (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns)
         or len(raw) != after.st_size
-        or not _validate_png_bytes(raw)
+        or not validate_png_bytes(raw)
     ):
         return None
     width, height = struct.unpack_from(">II", raw, 16)
@@ -228,7 +228,7 @@ def read_stable_reference_bytes(path: Path) -> bytes | None:
         path,
         20 * 1024 * 1024,
         {
-            ".png": _validate_png_bytes,
+            ".png": validate_png_bytes,
             ".jpg": valid_jpeg_bytes,
             ".jpeg": valid_jpeg_bytes,
             ".gif": valid_gif_bytes,

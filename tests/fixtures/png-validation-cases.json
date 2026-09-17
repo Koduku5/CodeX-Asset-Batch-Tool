@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "valid-grayscale",
+      "valid": true,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    },
+    {
+      "name": "valid-rgb",
+      "valid": true,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    },
+    {
+      "name": "invalid-signature",
+      "valid": false,
+      "base64": "AFBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    },
+    {
+      "name": "invalid-crc",
+      "valid": false,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mJk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    },
+    {
+      "name": "corrupt-idat-with-valid-crc",
+      "valid": false,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAAC0lEQVR42pxk+A8AAQUBAW5X7y0AAAAASUVORK5CYII="
+    },
+    {
+      "name": "invalid-scanline-filter",
+      "valid": false,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNlAAAADAAGjm0zfwAAAABJRU5ErkJggg=="
+    },
+    {
+      "name": "decoded-length-mismatch",
+      "valid": false,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACUlEQVR4nGMAAAABAAFe/335AAAAAElFTkSuQmCC"
+    },
+    {
+      "name": "unknown-critical-chunk",
+      "valid": false,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAAAEFCQ0TbFyClAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+    },
+    {
+      "name": "nonconsecutive-idat",
+      "valid": false,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAABUlEQVR42mNk+DShCs4AAAABdEVYdHgRmCPpAAAABklEQVQPAAEFAQERyw9MAAAAAElFTkSuQmCC"
+    },
+    {
+      "name": "indexed-color-without-palette",
+      "valid": false,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAMAAAAoyzS7AAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+    },
+    {
+      "name": "trailing-compressed-data",
+      "valid": false,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAADUlEQVR4nGNgAAAAAgABAQIDjI1FpgAAAABJRU5ErkJggg=="
+    },
+    {
+      "name": "bytes-after-iend",
+      "valid": false,
+      "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYIIA"
+    }
+  ]
+}
