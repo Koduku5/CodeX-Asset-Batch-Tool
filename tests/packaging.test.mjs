@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { resolveReleaseVersion as resolveVersionThroughNode } from '../tools/check-version-consistency.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (relativePath) => readFile(path.join(root, relativePath), 'utf8');
@@ -33,35 +34,57 @@ test('release version contract requires root, sidecar and desktop versions to ma
   context.after(() => rm(fixture, { recursive: true, force: true }));
   await mkdir(path.join(fixture, 'packaging', 'sidecar'), { recursive: true });
   await mkdir(path.join(fixture, 'desktop', 'PromptStudio.Desktop'), { recursive: true });
-  await writeFile(path.join(fixture, 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
-  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
-  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package-lock.json'), '{"version":"2.3.4","packages":{"":{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}}}\n', 'utf8');
-  await writeFile(path.join(fixture, 'desktop', 'PromptStudio.Desktop', 'PromptStudio.Desktop.csproj'), '<Project><PropertyGroup><Version>2.3.4</Version></PropertyGroup></Project>\n', 'utf8');
-  await writeFile(
-    path.join(fixture, 'README.md'),
-    '# Fixture\n\n\u5f53\u524d\u7248\u672c\uff1a`2.3.4`\u3002\n',
-    'utf8'
-  );
+  const fixtureFiles = {
+    'package.json': '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n',
+    'package-lock.json': '{"version":"2.3.4","packages":{"":{"version":"2.3.4"}}}\n',
+    'packaging/sidecar/package.json': '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n',
+    'packaging/sidecar/package-lock.json': '{"version":"2.3.4","packages":{"":{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}}}\n',
+    'desktop/PromptStudio.Desktop/PromptStudio.Desktop.csproj': '<Project><PropertyGroup><Version>2.3.4</Version><AssemblyVersion>2.3.4.0</AssemblyVersion><FileVersion>2.3.4.0</FileVersion></PropertyGroup></Project>\n',
+    'packaging/installer.iss': '#define MyAppVersion "2.3.4"\n',
+    'README.md': '# Fixture\n\n\u5f53\u524d\u7248\u672c\uff1a`2.3.4`\u3002\n',
+  };
+  const writeFixture = async () => Promise.all(Object.entries(fixtureFiles).map(([relativePath, content]) => (
+    writeFile(path.join(fixture, relativePath), content, 'utf8')
+  )));
+  await writeFixture();
 
   const matching = await resolveReleaseVersion(fixture);
   assert.equal(matching.code, 0, matching.stderr);
   assert.equal(matching.stdout.trim(), '2.3.4');
+
+  assert.equal(await resolveVersionThroughNode({ sourceRoot: fixture, requestedVersion: '2.3.4' }), '2.3.4');
 
   await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.5","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
   const mismatch = await resolveReleaseVersion(fixture);
   assert.notEqual(mismatch.code, 0);
   assert.match(`${mismatch.stdout}\n${mismatch.stderr}`, /sidecar package\.json=2\.3\.5/u);
 
+  await writeFixture();
   await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.148.0"}}\n', 'utf8');
   const runtimeMismatch = await resolveReleaseVersion(fixture);
   assert.notEqual(runtimeMismatch.code, 0);
   assert.match(`${runtimeMismatch.stdout}\n${runtimeMismatch.stderr}`, /Codex SDK version mismatch/u);
 
-  await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package.json'), '{"version":"2.3.4","dependencies":{"@openai/codex-sdk":"0.149.0"}}\n', 'utf8');
+  await writeFixture();
   await writeFile(path.join(fixture, 'packaging', 'sidecar', 'package-lock.json'), '{"version":"2.3.3","packages":{"":{"version":"2.3.3","dependencies":{"@openai/codex-sdk":"0.149.0"}}}}\n', 'utf8');
   const lockMismatch = await resolveReleaseVersion(fixture);
   assert.notEqual(lockMismatch.code, 0);
   assert.match(`${lockMismatch.stdout}\n${lockMismatch.stderr}`, /Sidecar lockfile version mismatch/u);
+
+  await writeFixture();
+  await writeFile(path.join(fixture, 'package-lock.json'), '{"version":"2.3.5","packages":{"":{"version":"2.3.4"}}}\n', 'utf8');
+  const rootLockMismatch = await resolveReleaseVersion(fixture);
+  assert.notEqual(rootLockMismatch.code, 0);
+  assert.match(`${rootLockMismatch.stdout}\n${rootLockMismatch.stderr}`, /Root lockfile version mismatch/u);
+
+  await writeFixture();
+  await writeFile(path.join(fixture, 'packaging', 'installer.iss'), '#define MyAppVersion "2.3.5"\n', 'utf8');
+  await assert.rejects(resolveVersionThroughNode({ sourceRoot: fixture }), /installer\.iss=2\.3\.5/u);
+
+  await writeFixture();
+  const requestedMismatch = await resolveReleaseVersion(fixture, '2.3.5');
+  assert.notEqual(requestedMismatch.code, 0);
+  assert.match(`${requestedMismatch.stdout}\n${requestedMismatch.stderr}`, /Requested release version 2\.3\.5/u);
 });
 
 test('release build is self-contained and installs only production dependencies', async () => {

@@ -9,24 +9,35 @@ function Resolve-ReleaseVersion {
     )
 
     $packagePath = Join-Path $SourceRoot 'package.json'
+    $packageLockPath = Join-Path $SourceRoot 'package-lock.json'
     $sidecarPackagePath = Join-Path $SourceRoot 'packaging\sidecar\package.json'
     $sidecarLockPath = Join-Path $SourceRoot 'packaging\sidecar\package-lock.json'
     $desktopProjectPath = Join-Path $SourceRoot 'desktop\PromptStudio.Desktop\PromptStudio.Desktop.csproj'
+    $installerPath = Join-Path $SourceRoot 'packaging\installer.iss'
     $readmePath = Join-Path $SourceRoot 'README.md'
     $package = Get-Content -LiteralPath $packagePath -Raw -Encoding UTF8 | ConvertFrom-Json
     $sidecarPackage = Get-Content -LiteralPath $sidecarPackagePath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $sidecarLockText = Get-Content -LiteralPath $sidecarLockPath -Raw -Encoding UTF8
-    # Windows PowerShell 5.1 rejects JSON objects with an empty property name,
-    # while npm lockfiles intentionally use packages[""] for the root package.
-    $sidecarLockJson = [regex]::Replace(
-        $sidecarLockText,
-        '"packages"\s*:\s*\{\s*""\s*:',
-        '"packages":{"__ka_root__":',
-        [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
-    )
-    $sidecarLock = $sidecarLockJson | ConvertFrom-Json
+    $readNpmLock = {
+        param([string]$Path)
+
+        $lockText = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+        # Windows PowerShell 5.1 rejects JSON objects with an empty property name,
+        # while npm lockfiles intentionally use packages[""] for the root package.
+        $lockJson = [regex]::Replace(
+            $lockText,
+            '"packages"\s*:\s*\{\s*""\s*:',
+            '"packages":{"__ka_root__":',
+            [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+        )
+        return $lockJson | ConvertFrom-Json
+    }
+    $packageLock = & $readNpmLock $packageLockPath
+    $sidecarLock = & $readNpmLock $sidecarLockPath
+    $packageLockRoot = $packageLock.packages.__ka_root__
     $sidecarLockRoot = $sidecarLock.packages.__ka_root__
     $packageVersion = [string]$package.version
+    $packageLockVersion = [string]$packageLock.version
+    $packageLockRootVersion = [string]$packageLockRoot.version
     $sidecarVersion = [string]$sidecarPackage.version
     $sidecarLockVersion = [string]$sidecarLock.version
     $sidecarLockRootVersion = [string]$sidecarLockRoot.version
@@ -53,15 +64,35 @@ function Resolve-ReleaseVersion {
     }
 
     [xml]$desktopProject = Get-Content -LiteralPath $desktopProjectPath -Raw -Encoding UTF8
-    $desktopVersions = @(
-        $desktopProject.SelectNodes('/Project/PropertyGroup/Version') |
-            ForEach-Object { $_.InnerText.Trim() } |
-            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-    )
-    if ($desktopVersions.Count -ne 1) {
-        throw "Desktop project must declare exactly one <Version>: $desktopProjectPath"
+    $readDesktopVersion = {
+        param([string]$ElementName)
+
+        $values = @(
+            $desktopProject.SelectNodes("/Project/PropertyGroup/$ElementName") |
+                ForEach-Object { $_.InnerText.Trim() } |
+                Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        )
+        if ($values.Count -ne 1) {
+            throw "Desktop project must declare exactly one <$ElementName>: $desktopProjectPath"
+        }
+        return [string]$values[0]
     }
-    $desktopVersion = [string]$desktopVersions[0]
+    $desktopVersion = & $readDesktopVersion 'Version'
+    $desktopAssemblyVersion = & $readDesktopVersion 'AssemblyVersion'
+    $desktopFileVersion = & $readDesktopVersion 'FileVersion'
+    $expectedDesktopBinaryVersion = "$packageVersion.0"
+
+    $installerText = Get-Content -LiteralPath $installerPath -Raw -Encoding UTF8
+    $installerVersionMatch = [regex]::Match(
+        $installerText,
+        '^\s*#define MyAppVersion "(?<version>\d+\.\d+\.\d+)"',
+        [System.Text.RegularExpressions.RegexOptions]::Multiline
+    )
+    if (-not $installerVersionMatch.Success) {
+        throw "installer.iss must declare the default MyAppVersion: $installerPath"
+    }
+    $installerVersion = $installerVersionMatch.Groups['version'].Value
+
     $readmeText = Get-Content -LiteralPath $readmePath -Raw -Encoding UTF8
     # Keep the script source ASCII-safe for Windows PowerShell 5.1, which may
     # decode BOM-less UTF-8 scripts through the active system code page.
@@ -74,10 +105,17 @@ function Resolve-ReleaseVersion {
         throw "README.md must declare the current version: $readmePath"
     }
     $readmeVersion = $readmeVersionMatch.Groups['version'].Value
+    if (-not [string]::Equals($packageVersion, $packageLockVersion, [System.StringComparison]::Ordinal) -or
+        -not [string]::Equals($packageVersion, $packageLockRootVersion, [System.StringComparison]::Ordinal)) {
+        throw "Root lockfile version mismatch: package.json=$packageVersion, package-lock.json=$packageLockVersion, package-lock root=$packageLockRootVersion"
+    }
     if (-not [string]::Equals($packageVersion, $desktopVersion, [System.StringComparison]::Ordinal) -or
+        -not [string]::Equals($expectedDesktopBinaryVersion, $desktopAssemblyVersion, [System.StringComparison]::Ordinal) -or
+        -not [string]::Equals($expectedDesktopBinaryVersion, $desktopFileVersion, [System.StringComparison]::Ordinal) -or
         -not [string]::Equals($packageVersion, $sidecarVersion, [System.StringComparison]::Ordinal) -or
+        -not [string]::Equals($packageVersion, $installerVersion, [System.StringComparison]::Ordinal) -or
         -not [string]::Equals($packageVersion, $readmeVersion, [System.StringComparison]::Ordinal)) {
-        throw "Release version mismatch: package.json=$packageVersion, sidecar package.json=$sidecarVersion, desktop project=$desktopVersion, README.md=$readmeVersion"
+        throw "Release version mismatch: package.json=$packageVersion, sidecar package.json=$sidecarVersion, desktop Version=$desktopVersion, desktop AssemblyVersion=$desktopAssemblyVersion, desktop FileVersion=$desktopFileVersion, installer.iss=$installerVersion, README.md=$readmeVersion"
     }
     if (-not [string]::Equals($sidecarVersion, $sidecarLockVersion, [System.StringComparison]::Ordinal) -or
         -not [string]::Equals($sidecarVersion, $sidecarLockRootVersion, [System.StringComparison]::Ordinal)) {
