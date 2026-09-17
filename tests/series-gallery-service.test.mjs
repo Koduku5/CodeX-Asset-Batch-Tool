@@ -59,6 +59,21 @@ test('series gallery head is project-bound and changes after a related season in
   assert.notEqual(after.generation, before.generation);
 });
 
+test('series gallery head changes when current membership season numbering changes', async (t) => {
+  const f = await fixture(t);
+  await f.service.sync('s1');
+  await f.service.take('s2', { action: 'take', galleryStyleId: f.style.galleryStyleId });
+  const before = await f.service.head('s1');
+  f.projects[1].seriesAssets.seasonNumber = 3;
+  const after = await f.service.head('s1');
+  const catalog = await f.service.list('s1');
+  assert.notEqual(after.generation, before.generation);
+  assert.deepEqual(catalog.styles[0].usedSeasons, [
+    { projectId: 's1', seasonNumber: 1 },
+    { projectId: 's2', seasonNumber: 3 },
+  ]);
+});
+
 test('series gallery UI polls only the lightweight head while a dialog consumer is active', async () => {
   const source = await readFile(new URL('../src/ui/features/series/use-series-gallery.ts', import.meta.url), 'utf8');
   assert.match(source, /!enabled \|\| !consumerActive \|\| !projectId/u);

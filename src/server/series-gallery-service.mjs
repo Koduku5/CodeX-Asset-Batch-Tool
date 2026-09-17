@@ -59,7 +59,12 @@ export function createSeriesGalleryService({ workspace, galleryService, acceptFo
       ...members.map((member) => pathFor(member)),
     ];
     const stamps = await Promise.all(paths.map(fileStamp));
-    return { version: 1, projectId, generation: hash(JSON.stringify(stamps)) };
+    const membership = members.map((member) => ({
+      projectId: member.projectId,
+      seriesId: member.seriesAssets.seriesId,
+      seasonNumber: member.seriesAssets.seasonNumber,
+    }));
+    return { version: 1, projectId, generation: hash(JSON.stringify({ membership, stamps })) };
   };
   const publish = async (project) => {
     const catalog = await galleryService.listStyles({ projectId: project.projectId });
