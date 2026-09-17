@@ -13,7 +13,7 @@ import { initialProductionContent, noteBinding, readProductionContent,
   writeProductionContent } from '../src/server/production-workbench-storage.mjs';
 import { createProductionWorkbenchOperations } from '../src/server/production-workbench-operations.mjs';
 import { currentScreenplayStoragePaths, projectOwnerPath } from '../engine/scripts/lib/project-storage-layout.mjs';
-import { deriveScreenplayDeliveryStatus } from '../src/ui/features/workbench/screenplay-delivery-status.mjs';
+import { deriveScreenplayRuntimeProjection } from '../src/ui/features/workbench/screenplay-task-control.mjs';
 
 test('monitor verifies the current publication files without completing the historical Agent run', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-publication-status-'));
@@ -93,9 +93,9 @@ test('monitor verifies the current publication files without completing the hist
 });
 
 test('production publication is the only delivery state used by monitor continuation', async () => {
-  assert.equal(deriveScreenplayDeliveryStatus({ run: { lifecycle: 'paused' }, analysisReady: true, productionPublication: { state: 'published', verified: true } }).deliveryFinished, true);
+  assert.equal(deriveScreenplayRuntimeProjection({ status: { run: { lifecycle: 'paused' }, analysisReady: true, productionPublication: { state: 'published', verified: true } } }).deliveryFinished, true);
   for (const state of ['idle', 'publishing', 'failed']) {
-    const derived = deriveScreenplayDeliveryStatus({ run: { lifecycle: 'completed' }, productionPublication: { state, verified: false } });
+    const derived = deriveScreenplayRuntimeProjection({ status: { run: { lifecycle: 'completed' }, productionPublication: { state, verified: false } } });
     assert.equal(derived.deliveryFinished, false);
   }
   const server = await createServer({ configFile: false, appType: 'custom', logLevel: 'silent', root: resolve('.'), resolve: { alias: { '@': resolve('src/ui') } }, server: { middlewareMode: true, watch: null } });
@@ -104,7 +104,8 @@ test('production publication is the only delivery state used by monitor continua
     for (const state of ['idle', 'publishing', 'failed', 'published']) {
       let opened = 0;
       const actions = useScreenplayPipelineActions({ projectId: 'p', notify() {}, openProductionWorkbench: () => opened++, productionPublication: { state }, publicationFinished: state === 'published',
-        cases: [], stageComplete: () => true, lifecycle: 'paused' });
+        cases: [], stageComplete: () => true, lifecycle: 'paused',
+        runtimeProjection: deriveScreenplayRuntimeProjection({ status: { productionPublication: { state } } }) });
       await actions.startOrContinue(); await actions.activateStage('excel'); await actions.recover();
       assert.equal(opened, 3, 'all routes return to the existing production workbench');
     }

@@ -3,7 +3,7 @@ import * as React from "react"
 import type { CurrentBatchPresentation } from "@/features/workbench/workbench-command-center-types"
 import type { ScreenplayPipelineTaskControl } from "@/features/workbench/screenplay-pipeline-model"
 import type { ScreenplayPipelineController } from "@/features/workbench/use-screenplay-pipeline-controller"
-import { analysisCurrentBatch, productionCurrentBatch } from "./production-pipeline-presentation.mjs"
+import { productionCurrentBatch } from "./production-pipeline-presentation.mjs"
 
 export function useScreenplayPipelinePresentation({
   controller,
@@ -17,7 +17,7 @@ export function useScreenplayPipelinePresentation({
   const {
     projectId, screenplayAvailable, taskControl, cases, completedEpisodes, status,
     deliveryFinished, stageBusy, review, episodes,
-    lifecycle, scheduling, schedulerQueued, productionPublication, productionWorkbench,
+    lifecycle, scheduling, schedulerQueued, productionPublication, productionWorkbench, runtimeProjection,
   } = controller
 
   React.useEffect(() => {
@@ -36,7 +36,7 @@ export function useScreenplayPipelinePresentation({
       onProgressChange?.(null)
       return
     }
-    const analysisBatch = analysisCurrentBatch(status) as CurrentBatchPresentation | null
+    const analysisBatch = runtimeProjection.analysisBatch as CurrentBatchPresentation | null
     if (analysisBatch) {
       onProgressChange?.(analysisBatch)
       return
@@ -111,6 +111,6 @@ export function useScreenplayPipelinePresentation({
   }, [
     cases.length, completedEpisodes, deliveryFinished,
     episodes.length, lifecycle, onProgressChange,
-    projectId, review, scheduling, schedulerQueued, screenplayAvailable, stageBusy, taskControl.running, productionPublication, productionWorkbench, status,
+    projectId, review, scheduling, schedulerQueued, screenplayAvailable, stageBusy, taskControl.running, productionPublication, productionWorkbench, runtimeProjection, status,
   ])
 }

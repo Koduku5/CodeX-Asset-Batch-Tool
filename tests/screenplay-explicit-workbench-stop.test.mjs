@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { transformWithOxc } from 'vite';
+import { deriveScreenplayRuntimeProjection } from '../src/ui/features/workbench/screenplay-task-control.mjs';
 
 const dataModule = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
 const source = await readFile(new URL('../src/ui/features/workbench/use-screenplay-pipeline-actions.ts', import.meta.url), 'utf8');
@@ -16,19 +17,32 @@ const compiled = (await transformWithOxc(source, 'use-screenplay-pipeline-action
  if (path.endsWith('workbench-adapters')) return `const controlAdapter = globalThis.${adapterKey};\n`;
  if (path.endsWith('workbench-utils')) return 'const safeMessage = (error, fallback) => error?.message || fallback;\n';
  if (path.endsWith('screenplay-pipeline-model')) return statement.replace(path, dataModule(compiledModel));
+ if (path.endsWith('screenplay-task-control.mjs')) return statement.replace(path, new URL('../src/ui/features/workbench/screenplay-task-control.mjs', import.meta.url).href);
  if (path.endsWith('pipeline-stage-descriptors.mjs')) return statement.replace(path, descriptors);
  throw new Error(`Unexpected dependency ${path}`);
 });
 const { useScreenplayPipelineActions } = await import(dataModule(compiled));
 delete globalThis[adapterKey];
 const committed = { analysisReady: true, episodes: [{ episodeIndex: 1 }], assetDirectory: { committedEpisodes: 1 } };
-const controller = overrides => ({
- projectId: 'p', notify: () => {}, onProjectRefresh: async () => {}, status: null, review: null,
- setStatus: () => {}, setLoading: () => {}, scheduling: false, setScheduling: () => {}, setStageBusy: () => {}, reviewApproved: false,
- stageComplete: id => id === 'split', selectionRequest: () => ({}), selectionIsCurrent: () => true,
- refreshStatus: async () => committed, loadReview: async () => ({ unresolvedCases: [] }), cases: [], lifecycle: 'prepared',
- openProductionWorkbench: () => calls.push('workbench'), ...overrides,
-});
+const controller = overrides => {
+ const result = {
+  projectId: 'p', notify: () => {}, onProjectRefresh: async () => {}, status: null, review: null,
+  setStatus: () => {}, setLoading: () => {}, scheduling: false, setScheduling: () => {}, setStageBusy: () => {}, reviewApproved: false,
+  stageComplete: id => id === 'split', selectionRequest: () => ({}), selectionIsCurrent: () => true,
+  refreshStatus: async () => committed, loadReview: async () => ({ unresolvedCases: [] }), cases: [], lifecycle: 'prepared',
+  openProductionWorkbench: () => calls.push('workbench'), ...overrides,
+ };
+ const status = result.productionPublication
+  ? { ...(result.status ?? {}), productionPublication: result.productionPublication }
+  : result.status;
+ result.runtimeProjection = deriveScreenplayRuntimeProjection({
+  status,
+  reviewLoaded: Boolean(result.review),
+  reviewApproved: result.reviewApproved,
+  analysisStageComplete: result.stageComplete('analysis'),
+ });
+ return result;
+};
 
 test('extraction completion and resumed extraction stop at the workbench even without review cases', async () => {
  calls.length = 0;

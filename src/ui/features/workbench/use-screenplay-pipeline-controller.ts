@@ -2,7 +2,6 @@ import * as React from "react"
 
 import { controlAdapter } from "@/features/workbench/workbench-adapters"
 import {
-  allEpisodesCommitted,
   candidateIndex,
   operationId,
   record,
@@ -14,8 +13,7 @@ import {
   type ReviewCommand,
   type ScreenplayPipelineTaskControl,
 } from "@/features/workbench/screenplay-pipeline-model"
-import { deriveScreenplayTaskControl } from "@/features/workbench/screenplay-task-control.mjs"
-import { deriveScreenplayDeliveryStatus } from "./screenplay-delivery-status.mjs"
+import { deriveScreenplayRuntimeProjection } from "@/features/workbench/screenplay-task-control.mjs"
 import { safeMessage } from "@/features/workbench/workbench-utils"
 import type { JsonRecord } from "@/features/workbench/workbench-types"
 import type { ProductionWorkbenchMonitorData } from "./production-workbench-types"
@@ -173,6 +171,18 @@ export function useScreenplayPipelineController({
     }
   }, [notify, projectId, rememberCandidates, review, selectionIsCurrent, selectionRequest])
 
+  const runtimeProjection = React.useMemo(() => deriveScreenplayRuntimeProjection({
+    status,
+    scheduling,
+    loading,
+    reviewBusy,
+    stageBusy: stageBusy !== null,
+    reviewLoaded: Boolean(review),
+    reviewCount: reviewCases(review).length,
+    reviewApproved,
+    analysisStageComplete: stageComplete("analysis"),
+  }), [loading, review, reviewApproved, reviewBusy, scheduling, stageBusy, stageComplete, status])
+
   React.useEffect(() => {
     requestRevision.current += 1
     selectionRevision.current += 1
@@ -190,11 +200,7 @@ export function useScreenplayPipelineController({
   }, [projectId, refreshStatus, screenplayAvailable])
 
   React.useEffect(() => {
-    const serverWorkActive = status?.schedulerActive === true || status?.schedulerQueued === true
-      || records(record(status?.run)?.activeCalls).length > 0
-    const cancellationPending = record(status?.run)?.lifecycle === "cancelled"
-      && record(status?.run)?.cancellationPending === true
-    if (!projectId || (!scheduling && !serverWorkActive && !cancellationPending)) return
+    if (!projectId || !runtimeProjection.shouldPoll) return
     let cancelled = false
     let timer = 0
     const poll = async () => {
@@ -203,27 +209,23 @@ export function useScreenplayPipelineController({
     }
     timer = window.setTimeout(poll, 1500)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [projectId, refreshStatus, scheduling, status])
+  }, [projectId, refreshStatus, runtimeProjection.shouldPoll])
 
   React.useEffect(() => {
     if (!productionPublication && !stageComplete("analysis") && !reviewApproved && !reviewBusy
-      && (allEpisodesCommitted(status) && !review || review && record(review.sourceRevision)?.directoryHash !== record(status?.assetDirectory)?.revision)) {
+      && (runtimeProjection.allEpisodesCommitted && !review || review && record(review.sourceRevision)?.directoryHash !== record(status?.assetDirectory)?.revision)) {
       void loadReview()
     }
-  }, [loadReview, productionPublication, review, reviewApproved, reviewBusy, stageComplete, status])
+  }, [loadReview, productionPublication, review, reviewApproved, reviewBusy, runtimeProjection.allEpisodesCommitted, stageComplete, status])
 
   React.useEffect(() => {
     if (!review) setReviewDialogOpen(false)
   }, [review])
 
   const episodes = records(status?.episodes)
-  const extractions = records(status?.episodeExtractions)
-  const completedEpisodes = new Set(extractions.filter((item) => (
-    ["committed", "completed", "succeeded"].includes(String(item.status))
-  )).map((item) => item.episodeIndex)).size || records(status?.extractions).length
+  const completedEpisodes = runtimeProjection.completedEpisodes
   const progress = Math.min(100, (completedEpisodes / Math.max(episodes.length, 1)) * 100)
-  const run = record(status?.run)
-  const lifecycle = String(run?.lifecycle ?? "prepared")
+  const lifecycle = runtimeProjection.lifecycle
   const schedulerActive = status?.schedulerActive === true
   const schedulerQueued = status?.schedulerQueued === true
   const assets = reviewAssets(review)
@@ -238,21 +240,9 @@ export function useScreenplayPipelineController({
   const mergeAllowed = mergeSelection.length >= 2
     && new Set(mergeSelection.map((asset) => asset.category)).size === 1
     && mergeName.trim().length > 0
-  const { deliveryFinished, publicationFinished, analysisOwnsControls } = deriveScreenplayDeliveryStatus(status)
+  const { deliveryFinished, publicationFinished } = runtimeProjection
   const deliveryBusy = stageBusy !== null
-  const taskControl = React.useMemo(() => deriveScreenplayTaskControl({
-    run: productionPublication && !analysisOwnsControls ? null : run,
-    scheduling: productionPublication && !analysisOwnsControls ? productionPublication.state === "publishing" : scheduling || schedulerActive || schedulerQueued,
-    deliveryBusy,
-    loading,
-    reviewBusy,
-    deliveryFinished,
-    hasReview: Boolean(review) && allEpisodesCommitted(status) || Boolean(productionPublication),
-    completedEpisodes,
-  }) as ScreenplayPipelineTaskControl, [
-    completedEpisodes, deliveryBusy, deliveryFinished,
-    loading, review, reviewBusy, run, schedulerActive, schedulerQueued, scheduling, productionPublication, analysisOwnsControls, status,
-  ])
+  const taskControl = runtimeProjection.controls as ScreenplayPipelineTaskControl
 
   const approveReview = React.useCallback(async () => {
     if (!review || cases.length > 0) return
@@ -279,7 +269,7 @@ export function useScreenplayPipelineController({
     episodes, completedEpisodes, progress,
     lifecycle, schedulerActive, schedulerQueued, assets, cases, unresolvedCandidateIds,
     visibleAssets, mergeSelection, mergeAllowed, deliveryFinished, productionPublication, publicationFinished,
-    deliveryBusy, taskControl,
+    deliveryBusy, taskControl, runtimeProjection,
   }
 }
 

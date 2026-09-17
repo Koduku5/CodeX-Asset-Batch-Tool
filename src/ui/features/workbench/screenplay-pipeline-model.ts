@@ -27,7 +27,9 @@ export type ScreenplayPipelineTaskControl = {
   running: boolean
   busy: boolean
   canCancel: boolean
+  canContinue: boolean
   canPause: boolean
+  canRecover: boolean
   canStart: boolean
   intent: "start" | "resume" | "recover" | "restart"
 }

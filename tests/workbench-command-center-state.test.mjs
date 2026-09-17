@@ -18,7 +18,7 @@ import {
 import { UPSTREAM_PIPELINE_ACTIONS as SERVER_UPSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-pipeline-gate.mjs';
 import { FORMAL_DOWNSTREAM_PIPELINE_ACTIONS } from '../src/server/pipeline-task/upstream-pipeline-gate.mjs';
 import { PIPELINE_TASK_ACTIONS } from '../src/server/pipeline-task/action-specs.mjs';
-import { deriveScreenplayTaskControl } from '../src/ui/features/workbench/screenplay-task-control.mjs';
+import { deriveScreenplayRuntimeProjection } from '../src/ui/features/workbench/screenplay-task-control.mjs';
 
 const readScreenplayPipelineSource = async (root) => (await Promise.all([
   'screenplay-pipeline-panel.tsx',
@@ -31,57 +31,81 @@ const readScreenplayPipelineSource = async (root) => (await Promise.all([
 ].map((filename) => readFile(join(root, 'src/ui/features/workbench', filename), 'utf8')))).join('\n');
 
 test('screenplay admission-open state stays idle between independently clickable stages', () => {
-  const openIdle = deriveScreenplayTaskControl({
-    run: { lifecycle: 'running', activeCalls: [] },
-    deliveryFinished: false
-  });
+  const openIdle = deriveScreenplayRuntimeProjection({
+    status: { run: { lifecycle: 'running', activeCalls: [] } }
+  }).controls;
   assert.deepEqual(openIdle, {
     running: false,
     busy: false,
     canCancel: true,
+    canContinue: false,
     canPause: true,
+    canRecover: true,
     canStart: true,
     intent: 'resume'
   });
 
-  const active = deriveScreenplayTaskControl({
-    run: { lifecycle: 'running', activeCalls: [{ kind: 'world' }] },
-    deliveryFinished: false
-  });
+  const active = deriveScreenplayRuntimeProjection({
+    status: { run: { lifecycle: 'running', activeCalls: [{ kind: 'world' }] } }
+  }).controls;
   assert.equal(active.running, true);
   assert.equal(active.canPause, true);
   assert.equal(active.canStart, false);
 
-  const completed = deriveScreenplayTaskControl({
-    run: { lifecycle: 'completed', activeCalls: [] },
-    deliveryFinished: true
-  });
+  const completed = deriveScreenplayRuntimeProjection({
+    status: { run: { lifecycle: 'completed', activeCalls: [] } }
+  }).controls;
   assert.deepEqual(completed, {
     running: false,
     busy: false,
     canCancel: false,
+    canContinue: false,
     canPause: false,
+    canRecover: false,
     canStart: false,
     intent: 'resume'
   });
 });
 
 test('a settled cancelled screenplay run exposes a fresh-start action', () => {
-  assert.deepEqual(deriveScreenplayTaskControl({
-    run: { lifecycle: 'cancelled', cancellationPending: false, activeCalls: [] },
-    deliveryFinished: false
-  }), {
+  assert.deepEqual(deriveScreenplayRuntimeProjection({
+    status: { run: { lifecycle: 'cancelled', cancellationPending: false, activeCalls: [] } }
+  }).controls, {
     running: false,
     busy: false,
     canCancel: false,
+    canContinue: false,
     canPause: false,
+    canRecover: true,
     canStart: true,
     intent: 'restart'
   });
-  assert.equal(deriveScreenplayTaskControl({
-    run: { lifecycle: 'cancelled', cancellationPending: true, activeCalls: [] },
-    deliveryFinished: false
-  }).canStart, false);
+  assert.equal(deriveScreenplayRuntimeProjection({
+    status: { run: { lifecycle: 'cancelled', cancellationPending: true, activeCalls: [] } }
+  }).controls.canStart, false);
+});
+
+test('screenplay runtime projection is the shared lifecycle matrix for controls, routing and labels', () => {
+  const episodes = [{ episodeIndex: 1 }];
+  const cases = [
+    { name: 'paused', status: { run: { lifecycle: 'paused', activeCalls: [] } }, label: '已暂停', continue: true, poll: false },
+    { name: 'cancel settling', status: { run: { lifecycle: 'cancelled', cancellationPending: true, activeCalls: [] } }, label: '取消收尾中', continue: false, poll: true },
+    { name: 'category retry', status: { run: { lifecycle: 'running', activeCalls: [] }, episodeExtractions: [{ status: 'waiting_retry' }] }, label: '处理中', retry: true, poll: false },
+    { name: 'published', status: { run: { lifecycle: 'completed', activeCalls: [] }, productionPublication: { state: 'published', verified: true } }, label: '已锁定并导出', continue: false, poll: false },
+  ];
+  for (const fixture of cases) {
+    const result = deriveScreenplayRuntimeProjection({ status: fixture.status });
+    assert.equal(result.statusLabel, fixture.label, fixture.name);
+    assert.equal(result.controls.canContinue, Boolean(fixture.continue), fixture.name);
+    assert.equal(result.shouldPoll, fixture.poll, fixture.name);
+    assert.equal(result.hasCategoryFailures, Boolean(fixture.retry), fixture.name);
+  }
+  const ready = deriveScreenplayRuntimeProjection({ status: { run: { lifecycle: 'running', activeCalls: [] }, episodes,
+    assetDirectory: { committedEpisodes: 1 } }, reviewLoaded: true, reviewCount: 2 });
+  assert.equal(ready.openWorkbench, true);
+  assert.equal(ready.reviewReady, false);
+  assert.equal(ready.controls.canStart, false);
+  assert.equal(ready.statusLabel, '待审核 2');
 });
 
 test('1.3.0 exposes disabled experiments and only the queue builder as a generic downstream action', () => {
@@ -420,7 +444,7 @@ test('screenplay pipeline controller keeps the six cards intact and opens review
   assert.match(source, /type: "rename"/u);
   assert.match(source, /type: "change_category"/u);
   assert.doesNotMatch(source, /type: "select_appearance"|选择最终外观设定/u);
-  assert.match(source, /deriveScreenplayTaskControl/u);
+  assert.match(source, /deriveScreenplayRuntimeProjection/u);
   assert.match(source, /onTaskControlChange\?\.\(taskControl\)/u);
   assert.match(source, /onClick=\{\(\) => void pause\(\)\} disabled=\{!taskControl\.canPause\}/u);
   assert.match(source, /disabled=\{!taskControl\.canCancel\}/u);
@@ -441,8 +465,8 @@ test('screenplay pipeline controller keeps the six cards intact and opens review
   assert.match(source, /const selectionRevision = React\.useRef\(0\)/u);
   assert.match(source, /selectedProjectId\.current = projectId/u);
   assert.match(source, /selectionIsCurrent\(request\)/u);
-  assert.match(source, /records\(record\(status\?\.run\)\?\.activeCalls\)\.length > 0/u);
-  assert.match(source, /deriveScreenplayDeliveryStatus\(status\)/u);
+  assert.match(source, /runtimeProjection\.shouldPoll/u);
+  assert.doesNotMatch(source, /deriveScreenplayDeliveryStatus|readyForWorkbench/u);
   assert.match(source, /if \(productionPublication\) return stopAtWorkbench\(\)/u);
   assert.match(styles, /\.screenplay-pipeline \{[\s\S]*radial-gradient/u);
   assert.match(styles, /\.screenplay-control-button\.is-primary/u);

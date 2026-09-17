@@ -338,10 +338,10 @@ test('pipeline keeps six stages in one row and preserves timing and stage action
   assert.match(app, /onExternalWorkbook=\{openExternalAssetWorkbookPicker\}/u);
   assert.doesNotMatch(app, /animate-ping/u);
   assert.doesNotMatch(app, /indicatorClassName=\{activePipelineStage/u);
-  assert.match(screenplayPanel, /runPipeline = async \(\) => \{[\s\S]*readyForWorkbench\(\)\) return stopAtWorkbench\(\)/u);
+  assert.match(screenplayPanel, /runPipeline = async \(\) => \{[\s\S]*runtimeProjection\.openWorkbench\) return stopAtWorkbench\(\)/u);
   assert.doesNotMatch(screenplayPanel, /finishWhenUnblocked|sealScreenplayReview|finishScreenplayPipeline/u);
   assert.match(screenplayPanel, /startOrContinue[\s\S]*await runPipeline\(\)/u);
-  assert.match(screenplayPanel, /stageId === "analysis"[\s\S]*readyForWorkbench\(\)\) return stopAtWorkbench\(\)/u);
+  assert.match(screenplayPanel, /stageId === "analysis"[\s\S]*runtimeProjection\.openWorkbench\) return stopAtWorkbench\(\)/u);
   assert.match(screenplayPanel, /\["world-overview", "asset-visual-specs", "excel"\]\.includes\(stageId\)[\s\S]*return stopAtWorkbench\(\)/u);
   assert.doesNotMatch(screenplayPanel, /completionRecoveryRequired|generateScreenplayExcel/u);
   assert.match(screenplayPanel, /if \(productionPublication\) return stopAtWorkbench\(\)/u);

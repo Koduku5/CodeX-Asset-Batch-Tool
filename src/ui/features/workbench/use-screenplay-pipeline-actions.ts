@@ -1,20 +1,17 @@
 import { controlAdapter } from "@/features/workbench/workbench-adapters"
 import type { ScreenplayPipelineController } from "@/features/workbench/use-screenplay-pipeline-controller"
 import { safeMessage } from "@/features/workbench/workbench-utils"
-import {
-  allEpisodesCommitted,
-  operationId,
-  reviewCases,
-  records,
-} from "@/features/workbench/screenplay-pipeline-model"
+import { operationId, reviewCases } from "@/features/workbench/screenplay-pipeline-model"
+import { deriveScreenplayRuntimeProjection } from "@/features/workbench/screenplay-task-control.mjs"
 import { PIPELINE_STAGE_DESCRIPTOR_BY_ID } from "@/../shared/pipeline-stage-descriptors.mjs"
 
 export function useScreenplayPipelineActions(controller: ScreenplayPipelineController) {
   const {
-    projectId, notify, onProjectRefresh, status, setStatus, review,
-    setLoading, scheduling, setScheduling, setStageBusy, reviewApproved,
+    projectId, notify, onProjectRefresh, setStatus,
+    setLoading, setScheduling, setStageBusy,
     stageComplete, selectionRequest, selectionIsCurrent, refreshStatus,
     loadReview, cases, lifecycle, openProductionWorkbench, productionPublication, publicationFinished,
+    runtimeProjection,
   } = controller
 
   const stopAtWorkbench = () => {
@@ -25,20 +22,10 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       ? `请在工作台处理 ${cases.length} 个待确认资产并核对队列`
       : "请在工作台核对队列，再点击生成世界观及制作说明")
   }
-  const readyForWorkbench = () => {
-    if (status?.phase === "frozen" && !allEpisodesCommitted(status)
-      && ["running", "pausing", "paused"].includes(lifecycle)) return false
-    return Boolean(productionPublication) || reviewApproved || stageComplete("analysis") || allEpisodesCommitted(status)
-  }
-
   const runPipeline = async () => {
     if (!projectId) return
-    const restartingCancelledRun = lifecycle === "cancelled" && status?.run?.cancellationPending !== true
-    if (!restartingCancelledRun && readyForWorkbench()) return stopAtWorkbench()
-    const failedCategories = records(status?.episodeExtractions).filter(
-      entry => entry.status === "waiting_retry"
-    )
-    if (failedCategories.length > 0) {
+    if (runtimeProjection.openWorkbench) return stopAtWorkbench()
+    if (runtimeProjection.hasCategoryFailures) {
       const request = selectionRequest()
       setScheduling(true)
       try {
@@ -57,7 +44,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
     const request = selectionRequest()
     setScheduling(true)
     try {
-      const started = lifecycle === "cancelled" && status?.run?.cancellationPending !== true
+      const started = runtimeProjection.controls.intent === "restart"
         ? await controlAdapter.restartScreenplayPipeline({ projectId, operationId: operationId("restart") })
         : await controlAdapter.startScreenplayPipeline({ projectId })
       if (!selectionIsCurrent(request)) return
@@ -74,7 +61,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       // that is normal progress, not a blocked workbench action. Only open
       // the workbench after every episode is committed, and leave the live
       // status/poller to report the in-progress or retryable state meanwhile.
-      if (!next || !allEpisodesCommitted(next)) return
+      if (!next || !deriveScreenplayRuntimeProjection({ status: next }).allEpisodesCommitted) return
       const nextReview = await loadReview()
       if (!nextReview) return
       const unresolved = reviewCases(nextReview)
@@ -106,7 +93,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
 
   const continuePipeline = async () => {
     if (!projectId) return
-    if (readyForWorkbench()) return stopAtWorkbench()
+    if (runtimeProjection.openWorkbench) return stopAtWorkbench()
     const request = selectionRequest()
     setScheduling(true)
     try {
@@ -120,7 +107,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       if (!selectionIsCurrent(request)) return
       const next = await refreshStatus(true)
       if (!selectionIsCurrent(request)) return
-      if (!next || !allEpisodesCommitted(next)) return
+      if (!next || !deriveScreenplayRuntimeProjection({ status: next }).allEpisodesCommitted) return
       const nextReview = await loadReview()
       if (!nextReview) return
       openProductionWorkbench()
@@ -187,8 +174,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
 
   const startOrContinue = async () => {
     if (!projectId) return
-    const restartingCancelledRun = lifecycle === "cancelled" && status?.run?.cancellationPending !== true
-    if (!restartingCancelledRun && readyForWorkbench()) return stopAtWorkbench()
+    if (runtimeProjection.openWorkbench) return stopAtWorkbench()
     if (lifecycle === "paused") return continuePipeline()
     await runPipeline()
   }
@@ -204,7 +190,7 @@ export function useScreenplayPipelineActions(controller: ScreenplayPipelineContr
       return runSplitStage()
     }
     if (stageId === "analysis") {
-      if (readyForWorkbench()) return stopAtWorkbench()
+      if (runtimeProjection.openWorkbench) return stopAtWorkbench()
       if (!stageComplete("split")) return void notify("请先完成剧本切分", "warning")
       return startOrContinue()
     }

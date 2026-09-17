@@ -5,7 +5,7 @@ import { identityFactSummary, relationshipFactSummary } from "../../../../engine
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { ScreenplayReviewWorkspace } from "@/features/workbench/screenplay-review-workspace"
-import { allEpisodesCommitted, record, records, CATEGORY_LABELS } from "@/features/workbench/screenplay-pipeline-model"
+import { record, records, CATEGORY_LABELS } from "@/features/workbench/screenplay-pipeline-model"
 import type { ScreenplayPipelineActions } from "@/features/workbench/use-screenplay-pipeline-actions"
 import type { ScreenplayPipelineController } from "@/features/workbench/use-screenplay-pipeline-controller"
 import { cn } from "@/lib/utils"
@@ -22,10 +22,10 @@ export function ScreenplayPipelineRuntime({
   headless: boolean
 }) {
   const {
-    status, loading, scheduling, reviewBusy, stageBusy, review,
+    status, loading, scheduling, reviewBusy, review,
     reviewDialogOpen, setReviewDialogOpen, completedEpisodes, episodes,
-    progress, cases, deliveryFinished, productionPublication, publicationFinished,
-    taskControl, lifecycle, deliveryBusy, unresolvedCandidateIds, monitorReviewCount,
+    progress, cases, productionPublication, taskControl, runtimeProjection,
+    lifecycle, deliveryBusy, unresolvedCandidateIds, monitorReviewCount,
   } = controller
   const { runPipeline, pause, continuePipeline, recover, cancel } = actions
 
@@ -62,7 +62,7 @@ export function ScreenplayPipelineRuntime({
         </div>
         <span className="command-batch-state screenplay-pipeline-state">
           <i className={cn("command-dot", cases.length > 0 && "is-warning")} aria-hidden="true" />
-          <strong>{publicationFinished ? "已锁定并导出" : productionPublication ? productionPublication.state === "idle" ? "待锁定" : productionPublication.state === "publishing" ? "发布中" : "发布待重试" : deliveryFinished ? "交付完成" : review ? `待审核 ${cases.length}` : lifecycle === "running" || scheduling || stageBusy ? "处理中" : lifecycle === "paused" ? "已暂停" : lifecycle === "cancelled" ? (status?.run?.cancellationPending === true ? "取消收尾中" : "已取消，可重新开始") : "已就绪"}</strong>
+          <strong>{runtimeProjection.statusLabel}</strong>
         </span>
       </div>
       {categoryProgress.length > 0 && <div className="mb-3 grid gap-2 md:grid-cols-4">
@@ -131,20 +131,20 @@ export function ScreenplayPipelineRuntime({
       </div>}
       <div className="screenplay-pipeline-controls">
         {directory && !review && <Button variant="outline" disabled={reviewBusy} onClick={() => void controller.loadReview()}>审核已提交资料</Button>}
-        <Button className="screenplay-control-button is-primary" onClick={() => void runPipeline()} disabled={!taskControl.canStart || loading || scheduling || (lifecycle !== "cancelled" && !productionPublication && Boolean(review) && allEpisodesCommitted(status))}>
+        <Button className="screenplay-control-button is-primary" onClick={() => void runPipeline()} disabled={!taskControl.canStart}>
           {scheduling ? <LoaderCircle className="animate-spin" /> : <Play />}
-          {productionPublication ? "核对制作队列" : lifecycle === "cancelled" ? "重新开始分析" : completedEpisodes > 0 ? "继续逐集分析" : "开始逐集分析"}
+          {runtimeProjection.primaryLabel}
         </Button>
         <Button className="screenplay-control-button" variant="outline" onClick={() => void pause()} disabled={!taskControl.canPause}><Pause />暂停</Button>
-        <Button className="screenplay-control-button" variant="outline" onClick={() => void continuePipeline()} disabled={deliveryFinished || scheduling || lifecycle !== "paused"}><Play />继续</Button>
-        <Button className="screenplay-control-button" variant="outline" onClick={() => void recover()} disabled={deliveryFinished || loading || scheduling}><RefreshCw />崩溃恢复</Button>
+        <Button className="screenplay-control-button" variant="outline" onClick={() => void continuePipeline()} disabled={!taskControl.canContinue}><Play />继续</Button>
+        <Button className="screenplay-control-button" variant="outline" onClick={() => void recover()} disabled={!taskControl.canRecover}><RefreshCw />崩溃恢复</Button>
         <Button variant="ghost" onClick={() => void cancel()} disabled={!taskControl.canCancel} className="screenplay-control-button is-danger"><Ban />取消</Button>
         <Button className="screenplay-control-button" variant="ghost" onClick={() => void controller.refreshStatus()} disabled={loading || scheduling}><RefreshCw className={cn(loading && "animate-spin")} />刷新</Button>
       </div>
 
       {!productionPublication && <ScreenplayReviewWorkspace controller={controller} />}
 
-      {!productionPublication && !review && allEpisodesCommitted(status) && (
+      {!productionPublication && !review && runtimeProjection.allEpisodesCommitted && (
         <p className="mt-4 text-sm text-muted-foreground">{reviewBusy ? "正在准备人工审核…" : "逐集目录已提交，可进入人工审核。"}</p>
       )}
       <span className="sr-only">待审核来源候选 {unresolvedCandidateIds.size} 条</span>
@@ -153,7 +153,7 @@ export function ScreenplayPipelineRuntime({
 
   if (headless) return (
     <>
-      {(categoryProgress.length > 0 && !allEpisodesCommitted(status) || directory && !review && !productionPublication) && <Button variant="outline" className="fixed bottom-5 right-5 z-40" onClick={() => setStageOpen(true)}>{categoryProgress.length > 0 ? '查看分类进度与阶段资产' : `查看阶段资产（${stagedVisuals.length}）`}</Button>}
+      {(categoryProgress.length > 0 && !runtimeProjection.allEpisodesCommitted || directory && !review && !productionPublication) && <Button variant="outline" className="fixed bottom-5 right-5 z-40" onClick={() => setStageOpen(true)}>{categoryProgress.length > 0 ? '查看分类进度与阶段资产' : `查看阶段资产（${stagedVisuals.length}）`}</Button>}
       {!productionPublication && monitorReviewCount > 0 && !reviewDialogOpen && (
         <button
           type="button"

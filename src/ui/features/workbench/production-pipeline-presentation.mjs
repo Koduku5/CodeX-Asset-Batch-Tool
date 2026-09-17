@@ -54,60 +54,6 @@ export const stageInteractionDisabled = (stage, { projectBusy, busyAction }) => 
     : Boolean(projectBusy || busyAction || ['complete', 'skipped', 'registered'].includes(stage.state))
 );
 
-export function analysisCurrentBatch(status) {
-  const run = status?.run;
-  if (!run || run.lifecycle === 'completed') return null;
-  const base = { completed: 0, failed: 0, progress: { mode: 'none' }, message: '' };
-  if (run.lifecycle === 'cancelled') return { ...base, source: 'screenplay-analysis', phase: run.cancellationPending ? 'preparing' : 'cancelled', state: run.cancellationPending ? 'running' : 'cancelled',
-    label: run.cancellationPending ? '正在取消分析' : '分析已取消', statusLabel: run.cancellationPending ? '核对终态中' : '已取消' };
-  const failure = status.episodeExtractions?.find((item) => item.status === 'waiting_retry');
-  if (['paused', 'pausing'].includes(run.lifecycle)) return { ...base, source: 'screenplay-analysis',
-    phase: run.lifecycle, state: 'paused', label: run.lifecycle === 'pausing' ? '分析正在暂停' : '分析已暂停',
-    statusLabel: run.lifecycle === 'pausing' ? '暂停中' : '已暂停',
-    message: failure ? `${failure.episodeIndex ? `第 ${failure.episodeIndex} 集` : '分析'}有错误待处理，继续后重试失败部分。` : '' };
-  if (status.categoryProgress?.length && run.activeCalls?.some(call => call.kind === 'episode' && call.key === 'category-pipelines')) {
-    const labels = { people: '人物与群演', scenes: '场景', props: '道具', creatures: '生物' };
-    const done = status.categoryProgress.reduce((sum, lane) => sum + lane.completedEpisodes, 0);
-    const total = status.categoryProgress.reduce((sum, lane) => sum + lane.totalEpisodes, 0);
-    return { ...base, source: 'screenplay-analysis', phase: 'preparing', state: 'running',
-      label: '按分类逐集提取资产', statusLabel: '运行中',
-      message: status.categoryProgress.map(lane => `${labels[lane.category] ?? lane.category} ${lane.completedEpisodes}/${lane.totalEpisodes}${lane.status === 'exhausted' ? ' · 待重试' : lane.status === 'reconciling_outcome' ? ' · 核对原调用' : ''}`).join('；'),
-      progress: total > 0 ? { mode: 'determinate', done, total, percent: Math.round(done / total * 100) } : { mode: 'indeterminate' } };
-  }
-  if (failure || status.analysisProgress?.state === 'failed') return { ...base, source: 'screenplay-analysis', phase: 'attention-required', state: 'failed', failed: 1,
-    label: '分析失败，等待处理', statusLabel: '待重试',
-    message: String(failure?.lastFailure?.message ?? failure?.lastErrorMessage ?? failure?.lastErrorCode
-      ?? status.analysisProgress?.error?.message ?? '请继续重试或取消当前任务。') };
-  const calls = run.activeCalls ?? [];
-  if (calls.some(call => call.kind === 'review' && call.key === 'protagonists')) return {
-    ...base, source: 'screenplay-analysis', phase: 'preparing', state: 'running',
-    label: '正在识别主角与计算重要性', statusLabel: '运行中', progress: { mode: 'indeterminate' }
-  };
-  const directory = status.assetDirectory;
-  if (directory && directory.committedEpisodes === status.episodes?.length
-    && directory.committedEpisodes > 0 && status.directoryImportance?.selection
-    && !calls.some(call => ['episode', 'review'].includes(call.kind))) return null;
-  const episodes = [...new Set(calls.filter((call) => call.kind === 'episode')
-    .map((call) => Number(call.key)).filter((index) => Number.isSafeInteger(index) && index > 0))].sort((a, b) => a - b);
-  let label;
-  if (episodes.length) {
-    const ranges = [];
-    for (const index of episodes) {
-      const last = ranges.at(-1);
-      if (last && index === last[1] + 1) last[1] = index;
-      else ranges.push([index, index]);
-    }
-    label = `正在提取候选：${ranges.map(([first, last]) => first === last ? `${first}` : `${first}-${last}`).join('，')}集`;
-  }
-  if (label) return { ...base, source: 'screenplay-analysis', phase: 'preparing', state: 'running', label,
-    statusLabel: '运行中', progress: { mode: 'indeterminate' } };
-  const uncertain = status.episodeExtractions?.find(item => item.status === 'reconciling_outcome');
-  if (uncertain) return { ...base, source: 'screenplay-analysis', phase: 'attention-required', state: 'failed', failed: 1,
-    label: '分析结果待核对', statusLabel: '待继续',
-    message: String(uncertain.lastFailure?.message ?? '上次会话终态尚未确认，继续后先核对原会话。') };
-  return { ...base, source: 'screenplay-analysis', phase: 'idle', state: 'idle', label: '等待分析调度', statusLabel: '等待开始' };
-}
-
 // Share the workbench's current read-only projection with the monitor. The old
 // extraction review snapshot does not track subsequent manual revisions.
 export function productionCurrentBatch(workbench) {

@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PIPELINE_STAGE_DESCRIPTORS } from '../src/shared/pipeline-stage-descriptors.mjs';
 import * as presentation from '../src/ui/features/workbench/production-pipeline-presentation.mjs';
+import { deriveScreenplayRuntimeProjection } from '../src/ui/features/workbench/screenplay-task-control.mjs';
 const { productionPipelineStages, stageInteractionDisabled, stageOpensProductionWorkbench } = presentation;
+const analysisCurrentBatch = (status) => deriveScreenplayRuntimeProjection({ status }).analysisBatch;
 
 const stages = PIPELINE_STAGE_DESCRIPTORS.map((stage) => ({ ...stage, state: 'complete' }));
 const externalStages = stages.map((stage) => ({ ...stage, state: stage.externalRegistrationState ?? stage.state }));
@@ -101,11 +103,11 @@ test('active screenplay analysis owns the monitor title even when an older revie
   const status = { run: { lifecycle: 'running', activeCalls: [
     { kind: 'episode', key: '2' }, { kind: 'episode', key: '3' }
   ] }, episodes: [{ episodeIndex: 1 }, { episodeIndex: 2 }, { episodeIndex: 3 }, { episodeIndex: 4 }] };
-  assert.equal(presentation.analysisCurrentBatch(status).label, '正在提取候选：2-3集');
+  assert.equal(analysisCurrentBatch(status).label, '正在提取候选：2-3集');
   assert.equal(presentation.productionCurrentBatch(old).state, 'complete');
   status.run.lifecycle = 'cancelled';
-  assert.equal(presentation.analysisCurrentBatch(status).state, 'cancelled');
-  assert.equal(presentation.analysisCurrentBatch({ run: { lifecycle: 'completed', activeCalls: [] } }), null);
+  assert.equal(analysisCurrentBatch(status).state, 'cancelled');
+  assert.equal(analysisCurrentBatch({ run: { lifecycle: 'completed', activeCalls: [] } }), null);
   const shown = productionPipelineStages([{ id: 'analysis', state: 'active', label: '资产提取与消解' }], old);
   assert.equal(shown[0].state, 'active');
 });
@@ -120,18 +122,18 @@ test('active screenplay analysis remains visible above an older completed genera
     run: { lifecycle: 'running', activeCalls: [{ kind: 'episode', key: '3' }] },
     episodes: [{ episodeIndex: 1 }, { episodeIndex: 2 }, { episodeIndex: 3 }],
   };
-  const analysis = presentation.analysisCurrentBatch(status);
+  const analysis = analysisCurrentBatch(status);
   assert.equal(analysis.source, 'screenplay-analysis');
   assert.equal(selectCurrentBatchPresentation({ generation, screenplay: analysis }), analysis);
 
   status.run.activeCalls = [];
   status.run.lifecycle = 'running';
-  const waiting = presentation.analysisCurrentBatch(status);
+  const waiting = analysisCurrentBatch(status);
   assert.equal(waiting.label, '等待分析调度');
   assert.equal(selectCurrentBatchPresentation({ generation, screenplay: waiting }), waiting);
 
   status.episodeExtractions = [{ status: 'waiting_retry', lastFailure: { message: '重试预算已耗尽' } }];
-  const failed = presentation.analysisCurrentBatch(status);
+  const failed = analysisCurrentBatch(status);
   assert.equal(failed.state, 'failed');
   assert.equal(selectCurrentBatchPresentation({ generation, screenplay: failed }), failed);
 });
@@ -140,38 +142,40 @@ test('unresolved episode outcomes show the real failure and require reconciliati
   const status = { run: { lifecycle: 'running', activeCalls: [] }, episodeExtractions: [{
     status: 'reconciling_outcome', lastFailure: { code: 'APP_SERVER_RPC_ERROR', message: '会话记录暂不可读' }
   }] };
-  const uncertain = presentation.analysisCurrentBatch(status);
+  const uncertain = analysisCurrentBatch(status);
   assert.equal(uncertain.state, 'failed');
   assert.match(uncertain.label, /核对/u);
   assert.equal(uncertain.message, '会话记录暂不可读');
   status.episodeExtractions[0].status = 'waiting_retry';
-  assert.equal(presentation.analysisCurrentBatch(status).message, '会话记录暂不可读');
+  assert.equal(analysisCurrentBatch(status).message, '会话记录暂不可读');
 });
 
 test('a previous verified publication cannot disable controls for the current unfinished analysis', async () => {
-  const { deriveScreenplayDeliveryStatus } = await import('../src/ui/features/workbench/screenplay-delivery-status.mjs');
   const status = { run: { lifecycle: 'running', activeCalls: [{ kind: 'episode', key: '1' }] },
     analysisReady: false, productionPublication: { state: 'published', verified: true } };
-  const delivery = deriveScreenplayDeliveryStatus(status);
+  const delivery = deriveScreenplayRuntimeProjection({ status });
   assert.equal(delivery.analysisOwnsControls, true);
   assert.equal(delivery.deliveryFinished, false);
+  assert.equal(delivery.openWorkbench, false);
+  assert.equal(delivery.statusLabel, '处理中');
+  assert.equal(delivery.primaryLabel, '开始逐集分析');
   status.run.lifecycle = 'cancelled';
   status.run.cancellationPending = true;
-  assert.equal(presentation.analysisCurrentBatch(status).label, '正在取消分析');
+  assert.equal(analysisCurrentBatch(status).label, '正在取消分析');
 });
 
 test('linked analysis shows protagonist work then yields the monitor to production review', () => {
   const status = { run: { lifecycle: 'running', activeCalls: [{ kind: 'review', key: 'protagonists' }] },
     episodes: [{ episodeIndex: 1 }], assetDirectory: { committedEpisodes: 1 } };
-  assert.equal(presentation.analysisCurrentBatch(status).label, '正在识别主角与计算重要性');
+  assert.equal(analysisCurrentBatch(status).label, '正在识别主角与计算重要性');
   status.run.activeCalls = [];
   status.directoryImportance = { selection: { status: 'assessed' } };
-  assert.equal(presentation.analysisCurrentBatch(status), null);
+  assert.equal(analysisCurrentBatch(status), null);
 });
 
 test('a successful pause remains paused when an episode also requires retry', () => {
   for (const lifecycle of ['pausing', 'paused']) {
-    const result = presentation.analysisCurrentBatch({ run: { lifecycle, activeCalls: [] },
+    const result = analysisCurrentBatch({ run: { lifecycle, activeCalls: [] },
       episodeExtractions: [{ episodeIndex: 38, status: 'waiting_retry', lastFailure: { message: '证据错误' } }] });
     assert.equal(result.state, 'paused');
     assert.match(result.label, /暂停/u);

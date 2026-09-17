@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { analysisCurrentBatch } from '../src/ui/features/workbench/production-pipeline-presentation.mjs';
+import { deriveScreenplayRuntimeProjection } from '../src/ui/features/workbench/screenplay-task-control.mjs';
 test('category lane admission presents live progress without requiring numeric episode calls', () => {
   const status = { run: { lifecycle: 'running', activeCalls: [{ kind: 'episode', key: 'category-pipelines' }] },
     categoryProgress: [{ category: 'people', completedEpisodes: 1, totalEpisodes: 60, status: 'pending' },
@@ -9,7 +9,7 @@ test('category lane admission presents live progress without requiring numeric e
       { category: 'creatures', completedEpisodes: 4, totalEpisodes: 60, status: 'pending' }],
     episodeExtractions: [{ episodeIndex: 1, status: 'waiting_retry' }],
   };
-  const view = analysisCurrentBatch(status);
+  const view = deriveScreenplayRuntimeProjection({ status }).analysisBatch;
   assert.equal(view.state, 'running');
   assert.equal(view.label, '按分类逐集提取资产');
   assert.match(view.message, /人物与群演 1\/60/u);

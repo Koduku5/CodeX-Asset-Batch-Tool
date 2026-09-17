@@ -14,7 +14,6 @@ import {
   record,
   records,
   type ReviewCommand,
-  allEpisodesCommitted,
 } from "@/features/workbench/screenplay-pipeline-model"
 
 function ReviewFinding({ finding, disabled, submit }: { finding: JsonRecord, disabled: boolean, submit: (command: ReviewCommand) => Promise<void> }) {
@@ -281,7 +280,7 @@ export function ScreenplayReviewWorkspace({ controller }: {
               {cases.length > 0 ? `还剩 ${cases.length} 个待确认资产。` : "确认后，世界观总览卡片将可以执行。"}
             </p>
           </div>
-          <Button variant="success" onClick={() => void approveReview()} disabled={reviewBusy || !controller.status?.analysisReady || !allEpisodesCommitted(controller.status) || cases.length > 0 || reviewApproved || stageComplete("analysis")}>
+          <Button variant="success" onClick={() => void approveReview()} disabled={reviewBusy || !controller.runtimeProjection.reviewReady || cases.length > 0 || reviewApproved || stageComplete("analysis")}>
             {reviewBusy ? <LoaderCircle className="animate-spin" /> : <Check />}
             {reviewApproved || stageComplete("analysis") ? "人工审核已确认" : "确认人工审核结果"}
           </Button>
