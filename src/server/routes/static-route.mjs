@@ -5,8 +5,6 @@ export function createStaticRouteHandler(context) {
     HttpError,
     MAX_BATCH_BODY_BYTES,
 
-    PipelineTaskRunnerError,
-    canvasHttpError,
     cleanString,
     constantTimeTextEqual,
     decodeOverwrite,
@@ -31,11 +29,9 @@ export function createStaticRouteHandler(context) {
     resolvePromptTemplate,
     sameCanonicalPath,
     sendJson,
-    serviceHttpError,
     validateReferenceUploadLength,
     validateResolveInput,
-    validateUploadLength,
-    workspaceHttpError
+    validateUploadLength
   } = context;
 
   const escapesRoot = (containment) => /^\.\.(?:[\\/]|$)/u.test(containment) || isAbsolute(containment);

@@ -27,7 +27,7 @@ export const handleScreenplayProjectApiRoute = async ({
 }) => {
   const {
     HttpError, decodeUploadFilename, exactRequestKeys, readBinaryBody, readJsonBody,
-    requireEmptyBody, requireMethod, sendJson, serviceHttpError, validateUploadLength
+    requireEmptyBody, requireMethod, sendJson, validateUploadLength
   } = context;
   if (pathname === '/api/projects/from-screenplay') {
     if (!services.screenplayPipelineSupervisor) {
@@ -48,17 +48,13 @@ export const handleScreenplayProjectApiRoute = async ({
     }
     await services.ensureReady();
     let created;
-    try {
-      created = await services.screenplayPipelineSupervisor.createProject({
-        displayName,
-        screenplay: {
-          filename: decodeUploadFilename(request),
-          buffer: await readBinaryBody(request, 200 * 1024 * 1024)
-        }
-      });
-    } catch (error) {
-      throw serviceHttpError(error);
-    }
+    created = await services.screenplayPipelineSupervisor.createProject({
+      displayName,
+      screenplay: {
+        filename: decodeUploadFilename(request),
+        buffer: await readBinaryBody(request, 200 * 1024 * 1024)
+      }
+    });
     sendJson(response, 201, {
       ok: true,
       data: {
@@ -80,44 +76,40 @@ export const handleScreenplayProjectApiRoute = async ({
   await services.ensureReady();
   await services.projectIndex.resolveProject(projectId);
   let result;
-  try {
-    if (command === 'status') {
-      requireMethod(request, 'GET', 'DELETE');
-      if (request.method === 'GET') {
-        await requireEmptyBody(request);
-        result = await services.screenplayPipelineSupervisor.getStatus({ projectId });
-      } else {
-        const input = exactRequestKeys(
-          await readJsonBody(request), ['operationId'], '取消剧本流水线请求'
-        );
-        result = await services.screenplayPipelineSupervisor.cancel({
-          projectId, operationId: input.operationId
-        });
-      }
-    } else if (['start', 'recover', 'review'].includes(command)) {
-      requireMethod(request, 'POST');
+  if (command === 'status') {
+    requireMethod(request, 'GET', 'DELETE');
+    if (request.method === 'GET') {
       await requireEmptyBody(request);
-      result = command === 'start'
-        ? await services.screenplayPipelineSupervisor.start({ projectId })
-        : command === 'recover'
-          ? await services.screenplayPipelineSupervisor.recover({ projectId })
-          : await services.screenplayPipelineSupervisor.startReview({ projectId });
+      result = await services.screenplayPipelineSupervisor.getStatus({ projectId });
     } else {
-      requireMethod(request, 'POST');
-      const keySets = {
-        'retry-category': ['operationId'],
-        schedule: ['operationId'], pause: ['operationId'], continue: ['operationId'], restart: ['operationId'],
-        'review/command': ['sourceRevision', 'operationId', 'command'],
-        'review/undo': ['sourceRevision', 'operationId'],
-        'review/seal': ['sourceRevision', 'operationId']
-      };
       const input = exactRequestKeys(
-        await readJsonBody(request), keySets[command], `剧本流水线 ${command} 请求`
+        await readJsonBody(request), ['operationId'], '取消剧本流水线请求'
       );
-      result = await executePipelineCommand({ command, input, projectId, services, HttpError });
+      result = await services.screenplayPipelineSupervisor.cancel({
+        projectId, operationId: input.operationId
+      });
     }
-  } catch (error) {
-    throw serviceHttpError(error);
+  } else if (['start', 'recover', 'review'].includes(command)) {
+    requireMethod(request, 'POST');
+    await requireEmptyBody(request);
+    result = command === 'start'
+      ? await services.screenplayPipelineSupervisor.start({ projectId })
+      : command === 'recover'
+        ? await services.screenplayPipelineSupervisor.recover({ projectId })
+        : await services.screenplayPipelineSupervisor.startReview({ projectId });
+  } else {
+    requireMethod(request, 'POST');
+    const keySets = {
+      'retry-category': ['operationId'],
+      schedule: ['operationId'], pause: ['operationId'], continue: ['operationId'], restart: ['operationId'],
+      'review/command': ['sourceRevision', 'operationId', 'command'],
+      'review/undo': ['sourceRevision', 'operationId'],
+      'review/seal': ['sourceRevision', 'operationId']
+    };
+    const input = exactRequestKeys(
+      await readJsonBody(request), keySets[command], `剧本流水线 ${command} 请求`
+    );
+    result = await executePipelineCommand({ command, input, projectId, services, HttpError });
   }
   sendJson(response, ['start', 'schedule'].includes(command) ? 202 : 200, {
     ok: true,

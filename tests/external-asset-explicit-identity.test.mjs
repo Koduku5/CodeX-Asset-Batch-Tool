@@ -339,7 +339,7 @@ test('workbench identity routes expose actual groups, coordinate selection and r
     let result;
     const context = { requireMethod: (req, method) => assert.equal(req.method, method), readJsonBody: async () => body,
       exactRequestKeys: (input, keys) => assert.deepEqual(Object.keys(input).sort(), [...keys].sort()),
-      sendJson: (_response, status, data) => { assert.equal(status, 200); result = data; }, serviceHttpError: (error) => error,
+      sendJson: (_response, status, data) => { assert.equal(status, 200); result = data; },
       HttpError: class extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } } };
     assert.equal(await handleAssetIdentityApiRoute({ request: { method: operation ? 'PUT' : 'GET' }, response: {},
       pathname: `/api/projects/p/asset-identities${operation ? '/default-style' : ''}`, services, context }), true);

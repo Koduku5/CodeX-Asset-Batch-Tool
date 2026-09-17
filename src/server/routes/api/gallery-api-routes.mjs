@@ -15,7 +15,6 @@ export const createGalleryApiRouteHandler = (context) => {
     requireEmptyBody,
     requireMethod,
     sendJson,
-    serviceHttpError,
     validateReferenceUploadLength
   } = context;
   const handleLifecycleRoute = createGalleryLifecycleApiRouteHandler(context);
@@ -36,26 +35,22 @@ export const createGalleryApiRouteHandler = (context) => {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
       const interactionId = galleryInteractionId(request, HttpError);
-      try {
-        const result = await services.galleryService.listBrowseWithTrace({
-          projectId,
-          interactionId,
-          ...parseBrowseQuery(request, pathname, HttpError)
-        });
-        sendJson(response, 200, { ok: true, data: result.page }, result.headers);
-      } catch (error) { throw serviceHttpError(error); }
+      const result = await services.galleryService.listBrowseWithTrace({
+        projectId,
+        interactionId,
+        ...parseBrowseQuery(request, pathname, HttpError)
+      });
+      sendJson(response, 200, { ok: true, data: result.page }, result.headers);
       return;
     }
 
     if (resource === 'browse/maintenance') {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await services.galleryService.getBrowseMaintenanceStatus({ projectId })
-        });
-      } catch (error) { throw serviceHttpError(error); }
+      sendJson(response, 200, {
+        ok: true,
+        data: await services.galleryService.getBrowseMaintenanceStatus({ projectId })
+      });
       return;
     }
 
@@ -63,60 +58,50 @@ export const createGalleryApiRouteHandler = (context) => {
       requireMethod(request, 'POST');
       await requireEmptyBody(request);
       const interactionId = galleryInteractionId(request, HttpError);
-      try {
-        const data = await withGalleryMutation(() => (
-          services.galleryService.rebuildBrowseProjection({ projectId, interactionId })
-        ));
-        sendJson(response, 200, { ok: true, data }, {
-          'x-ka-gallery-interaction-id': interactionId
-        });
-      } catch (error) { throw serviceHttpError(error); }
+      const data = await withGalleryMutation(() => (
+        services.galleryService.rebuildBrowseProjection({ projectId, interactionId })
+      ));
+      sendJson(response, 200, { ok: true, data }, {
+        'x-ka-gallery-interaction-id': interactionId
+      });
       return;
     }
 
     if (resource === 'revision-history') {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        sendJson(response, 200, { ok: true, data: await services.galleryService.listRevisionHistory({
-          projectId, ...parseListQuery(request, pathname, HttpError)
-        }) });
-      } catch (error) { throw serviceHttpError(error); }
+      sendJson(response, 200, { ok: true, data: await services.galleryService.listRevisionHistory({
+        projectId, ...parseListQuery(request, pathname, HttpError)
+      }) });
       return;
     }
 
     if (resource === 'styles') {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        const catalog = await services.galleryService.listStyles({ projectId });
-        sendJson(response, 200, { ok: true, data: { ...catalog, styles: catalog.styles.map((style) => ({
-          galleryStyleId: style.galleryStyleId, entityId: style.entityId, entity: style.entity,
-          name: style.name, description: style.description, assetType: style.assetType,
-          assetId: style.assetId, imageAssetId: style.imageAssetId, currentImageId: style.currentImageId,
-          creationSource: style.creationSource, firstFormalBinding: style.firstFormalBinding,
-          sourceReference: style.sourceReference,
-          currentImageSource: style.images.find((image) => image.imageId === style.currentImageId)?.crossSeasonSource ?? null,
-          ...(style.coverImageId === undefined ? {} : { coverImageId: style.coverImageId })
-        })) } });
-      } catch (error) { throw serviceHttpError(error); }
+      const catalog = await services.galleryService.listStyles({ projectId });
+      sendJson(response, 200, { ok: true, data: { ...catalog, styles: catalog.styles.map((style) => ({
+        galleryStyleId: style.galleryStyleId, entityId: style.entityId, entity: style.entity,
+        name: style.name, description: style.description, assetType: style.assetType,
+        assetId: style.assetId, imageAssetId: style.imageAssetId, currentImageId: style.currentImageId,
+        creationSource: style.creationSource, firstFormalBinding: style.firstFormalBinding,
+        sourceReference: style.sourceReference,
+        currentImageSource: style.images.find((image) => image.imageId === style.currentImageId)?.crossSeasonSource ?? null,
+        ...(style.coverImageId === undefined ? {} : { coverImageId: style.coverImageId })
+      })) } });
       return;
     }
 
     if (!resource) {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await services.galleryService.list({
-            projectId,
-            ...parseListQuery(request, pathname, HttpError)
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+        data: await services.galleryService.list({
+          projectId,
+          ...parseListQuery(request, pathname, HttpError)
+        })
+      });
       return;
     }
 
@@ -136,14 +121,10 @@ export const createGalleryApiRouteHandler = (context) => {
       }
       if (request.method === 'GET') {
         await requireEmptyBody(request);
-        try {
-          sendJson(response, 200, {
-            ok: true,
-            data: await services.galleryRevisionService.listBatchStatuses({ projectId })
-          });
-        } catch (error) {
-          throw serviceHttpError(error);
-        }
+        sendJson(response, 200, {
+          ok: true,
+          data: await services.galleryRevisionService.listBatchStatuses({ projectId })
+        });
         return;
       }
       requireMethod(request, 'POST');
@@ -152,23 +133,19 @@ export const createGalleryApiRouteHandler = (context) => {
         ['imageIds', 'instruction', 'mode', 'referenceIds', 'requestId'],
         '图库返修请求'
       );
-      try {
-        sendJson(response, 202, {
-          ok: true,
-          data: await services.galleryRevisionService.createBatch({
-            projectId,
-            imageIds: input.imageIds,
-            instruction: input.instruction,
-            requestId: requireGalleryRequestId(input.requestId, HttpError),
-            ...(input.mode === undefined ? {} : {
-              mode: input.mode,
-              referenceIds: input.referenceIds
-            })
+      sendJson(response, 202, {
+        ok: true,
+        data: await services.galleryRevisionService.createBatch({
+          projectId,
+          imageIds: input.imageIds,
+          instruction: input.instruction,
+          requestId: requireGalleryRequestId(input.requestId, HttpError),
+          ...(input.mode === undefined ? {} : {
+            mode: input.mode,
+            referenceIds: input.referenceIds
           })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+        })
+      });
       return;
     }
 
@@ -178,18 +155,14 @@ export const createGalleryApiRouteHandler = (context) => {
         throw new HttpError(503, 'GALLERY_REVISION_REFERENCE_UNAVAILABLE', '图库返修参考图服务尚未启用');
       }
       validateReferenceUploadLength(request);
-      try {
-        sendJson(response, 201, {
-          ok: true,
-          data: await services.galleryRevisionReferenceStore.importImage({
-            projectId,
-            filename: decodeUploadFilename(request),
-            stream: request
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 201, {
+        ok: true,
+        data: await services.galleryRevisionReferenceStore.importImage({
+          projectId,
+          filename: decodeUploadFilename(request),
+          stream: request
+        })
+      });
       return;
     }
 
@@ -200,14 +173,10 @@ export const createGalleryApiRouteHandler = (context) => {
       if (!services.galleryRevisionReferenceStore) {
         throw new HttpError(503, 'GALLERY_REVISION_REFERENCE_UNAVAILABLE', '图库返修参考图服务尚未启用');
       }
-      try {
-        sendImmutablePng(request, response, await services.galleryRevisionReferenceStore.readImage({
-          projectId,
-          referenceId: revisionReferenceContentMatch[1]
-        }));
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendImmutablePng(request, response, await services.galleryRevisionReferenceStore.readImage({
+        projectId,
+        referenceId: revisionReferenceContentMatch[1]
+      }));
       return;
     }
 
@@ -217,14 +186,10 @@ export const createGalleryApiRouteHandler = (context) => {
       if (!services.galleryRevisionService) {
         throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库衍生服务尚未启用');
       }
-      try {
-        sendJson(response, 200, {
-          ok: true,
-            data: await services.galleryRevisionService.listDerivationPresets({ projectId })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+          data: await services.galleryRevisionService.listDerivationPresets({ projectId })
+      });
       return;
     }
 
@@ -238,22 +203,18 @@ export const createGalleryApiRouteHandler = (context) => {
         ['imageIds', 'presetId', 'requestId', 'instruction', 'parameters', 'target'],
         '图库衍生请求'
       );
-      try {
-        sendJson(response, 202, {
-          ok: true,
-          data: await services.galleryRevisionService.createDerivation({
-            projectId,
-            imageIds: input.imageIds,
-            presetId: input.presetId,
-            ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
-            ...(input.parameters === undefined ? {} : { parameters: input.parameters }),
-            ...(input.target === undefined ? {} : { target: input.target }),
-            requestId: requireGalleryRequestId(input.requestId, HttpError)
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 202, {
+        ok: true,
+        data: await services.galleryRevisionService.createDerivation({
+          projectId,
+          imageIds: input.imageIds,
+          presetId: input.presetId,
+          ...(input.instruction === undefined ? {} : { instruction: input.instruction }),
+          ...(input.parameters === undefined ? {} : { parameters: input.parameters }),
+          ...(input.target === undefined ? {} : { target: input.target }),
+          requestId: requireGalleryRequestId(input.requestId, HttpError)
+        })
+      });
       return;
     }
 
@@ -261,24 +222,22 @@ export const createGalleryApiRouteHandler = (context) => {
     if (resource === 'derivation-batches' || demandControl) {
       const service = services.galleryRevisionService;
       if (!service?.createDerivationBatch) throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '衍生批次服务尚未启用');
-      try {
-        let data;
-        if (demandControl) {
-          requireMethod(request, 'POST');
-          await requireEmptyBody(request);
-          data = await service.controlDerivationBatch({ projectId, batchId: demandControl[1], action: demandControl[2] });
-        } else if (request.method === 'GET') {
-          await requireEmptyBody(request);
-          data = await service.listDerivationBatches({ projectId });
-        } else {
-          requireMethod(request, 'POST');
-          const input = exactRequestKeys(await readJsonBody(request, MAX_BATCH_BODY_BYTES),
-            ['items', 'requestId', 'instruction', 'parameters', 'presetId'], '衍生批次需求');
-          data = await service.createDerivationBatch({ ...input, projectId,
-            requestId: requireGalleryRequestId(input.requestId, HttpError) });
-        }
-        sendJson(response, request.method === 'POST' && !demandControl ? 202 : 200, { ok: true, data });
-      } catch (error) { throw serviceHttpError(error); }
+      let data;
+      if (demandControl) {
+        requireMethod(request, 'POST');
+        await requireEmptyBody(request);
+        data = await service.controlDerivationBatch({ projectId, batchId: demandControl[1], action: demandControl[2] });
+      } else if (request.method === 'GET') {
+        await requireEmptyBody(request);
+        data = await service.listDerivationBatches({ projectId });
+      } else {
+        requireMethod(request, 'POST');
+        const input = exactRequestKeys(await readJsonBody(request, MAX_BATCH_BODY_BYTES),
+          ['items', 'requestId', 'instruction', 'parameters', 'presetId'], '衍生批次需求');
+        data = await service.createDerivationBatch({ ...input, projectId,
+          requestId: requireGalleryRequestId(input.requestId, HttpError) });
+      }
+      sendJson(response, request.method === 'POST' && !demandControl ? 202 : 200, { ok: true, data });
       return;
     }
 
@@ -286,17 +245,13 @@ export const createGalleryApiRouteHandler = (context) => {
     if (assetGroupsMatch) {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await services.galleryService.listImageGroups({
-            projectId,
-            assetId: assetGroupsMatch[1]
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+        data: await services.galleryService.listImageGroups({
+          projectId,
+          assetId: assetGroupsMatch[1]
+        })
+      });
       return;
     }
 
@@ -304,18 +259,14 @@ export const createGalleryApiRouteHandler = (context) => {
     if (assetVersionsMatch) {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await services.galleryService.listVersions({
-            projectId,
-            assetId: assetVersionsMatch[1],
-            ...parseVersionPageQuery(request, pathname, HttpError)
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+        data: await services.galleryService.listVersions({
+          projectId,
+          assetId: assetVersionsMatch[1],
+          ...parseVersionPageQuery(request, pathname, HttpError)
+        })
+      });
       return;
     }
 
@@ -332,20 +283,16 @@ export const createGalleryApiRouteHandler = (context) => {
         ['imageId', 'instruction', 'requestId'],
         '衍生图组返修请求'
       );
-      try {
-        sendJson(response, 202, {
-          ok: true,
-          data: await services.galleryRevisionService.createDerivedGroupRevision({
-            projectId,
-            groupId: derivedGroupRevisionMatch[1],
-            imageId: input.imageId,
-            instruction: input.instruction,
-            requestId: requireGalleryRequestId(input.requestId, HttpError)
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 202, {
+        ok: true,
+        data: await services.galleryRevisionService.createDerivedGroupRevision({
+          projectId,
+          groupId: derivedGroupRevisionMatch[1],
+          imageId: input.imageId,
+          instruction: input.instruction,
+          requestId: requireGalleryRequestId(input.requestId, HttpError)
+        })
+      });
       return;
     }
 
@@ -355,17 +302,13 @@ export const createGalleryApiRouteHandler = (context) => {
     if (imageGroupCurrentMatch) {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await services.galleryService.getImageGroupCurrentVersion({
-            projectId,
-            groupId: imageGroupCurrentMatch[1]
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+        data: await services.galleryService.getImageGroupCurrentVersion({
+          projectId,
+          groupId: imageGroupCurrentMatch[1]
+        })
+      });
       return;
     }
 
@@ -375,18 +318,14 @@ export const createGalleryApiRouteHandler = (context) => {
     if (imageGroupHistoryMatch) {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await services.galleryService.listImageGroupHistory({
-            projectId,
-            groupId: imageGroupHistoryMatch[1],
-            ...parseVersionPageQuery(request, pathname, HttpError)
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+        data: await services.galleryService.listImageGroupHistory({
+          projectId,
+          groupId: imageGroupHistoryMatch[1],
+          ...parseVersionPageQuery(request, pathname, HttpError)
+        })
+      });
       return;
     }
 
@@ -394,17 +333,13 @@ export const createGalleryApiRouteHandler = (context) => {
     if (imageGroupMatch) {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await services.galleryService.getImageGroup({
-            projectId,
-            groupId: imageGroupMatch[1]
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+        data: await services.galleryService.getImageGroup({
+          projectId,
+          groupId: imageGroupMatch[1]
+        })
+      });
       return;
     }
 
@@ -417,17 +352,13 @@ export const createGalleryApiRouteHandler = (context) => {
       if (!services.galleryRevisionService) {
         throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
       }
-      try {
-        sendJson(response, 202, {
-          ok: true,
-          data: await services.galleryRevisionService.redispatchBatch({
-            projectId,
-            batchId: revisionRedispatchMatch[1]
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 202, {
+        ok: true,
+        data: await services.galleryRevisionService.redispatchBatch({
+          projectId,
+          batchId: revisionRedispatchMatch[1]
+        })
+      });
       return;
     }
 
@@ -440,17 +371,13 @@ export const createGalleryApiRouteHandler = (context) => {
       if (!services.galleryRevisionService) {
         throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
       }
-      try {
-        sendJson(response, 202, {
-          ok: true,
-          data: await services.galleryRevisionService.recoverBatch({
-            projectId,
-            batchId: revisionRecoveryMatch[1]
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 202, {
+        ok: true,
+        data: await services.galleryRevisionService.recoverBatch({
+          projectId,
+          batchId: revisionRecoveryMatch[1]
+        })
+      });
       return;
     }
 
@@ -463,17 +390,13 @@ export const createGalleryApiRouteHandler = (context) => {
       if (!services.galleryRevisionService) {
         throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
       }
-      try {
-        sendJson(response, 202, {
-          ok: true,
-          data: await services.galleryRevisionService.retryPreparation({
-            projectId,
-            batchId: preparationRetryMatch[1]
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 202, {
+        ok: true,
+        data: await services.galleryRevisionService.retryPreparation({
+          projectId,
+          batchId: preparationRetryMatch[1]
+        })
+      });
       return;
     }
 
@@ -484,17 +407,13 @@ export const createGalleryApiRouteHandler = (context) => {
       if (!services.galleryRevisionService) {
         throw new HttpError(503, 'GALLERY_REVISION_UNAVAILABLE', '图库返修服务尚未启用');
       }
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await services.galleryRevisionService.getBatchStatus({
-            projectId,
-            batchId: revisionStatusMatch[1]
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+        data: await services.galleryRevisionService.getBatchStatus({
+          projectId,
+          batchId: revisionStatusMatch[1]
+        })
+      });
       return;
     }
 
@@ -503,14 +422,10 @@ export const createGalleryApiRouteHandler = (context) => {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
       let image;
-      try {
-        image = await services.galleryService.readThumbnail({
-          projectId,
-          imageId: thumbnailMatch[1]
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      image = await services.galleryService.readThumbnail({
+        projectId,
+        imageId: thumbnailMatch[1]
+      });
       sendImmutablePng(request, response, image);
       return;
     }
@@ -520,14 +435,10 @@ export const createGalleryApiRouteHandler = (context) => {
       requireMethod(request, 'GET', 'HEAD');
       await requireEmptyBody(request);
       let image;
-      try {
-        image = await services.galleryService.readPreview({
-          projectId,
-          imageId: previewMatch[1]
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      image = await services.galleryService.readPreview({
+        projectId,
+        imageId: previewMatch[1]
+      });
       sendImmutableImage(request, response, image, 'image/webp');
       return;
     }
@@ -537,14 +448,10 @@ export const createGalleryApiRouteHandler = (context) => {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
       let image;
-      try {
-        image = await services.galleryService.readImage({
-          projectId,
-          imageId: contentMatch[1]
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      image = await services.galleryService.readImage({
+        projectId,
+        imageId: contentMatch[1]
+      });
       sendImmutablePng(request, response, image);
       return;
     }
@@ -557,18 +464,14 @@ export const createGalleryApiRouteHandler = (context) => {
         ['requestId'],
         '设置当前主图请求'
       );
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await withGalleryMutation(() => services.galleryService.setCurrent({
-            projectId,
-            imageId: currentMatch[1],
-            operationId: requireGalleryRequestId(input.requestId, HttpError)
-          }))
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+        data: await withGalleryMutation(() => services.galleryService.setCurrent({
+          projectId,
+          imageId: currentMatch[1],
+          operationId: requireGalleryRequestId(input.requestId, HttpError)
+        }))
+      });
       return;
     }
 
@@ -576,17 +479,13 @@ export const createGalleryApiRouteHandler = (context) => {
     if (detailMatch) {
       requireMethod(request, 'GET');
       await requireEmptyBody(request);
-      try {
-        sendJson(response, 200, {
-          ok: true,
-          data: await services.galleryService.getImage({
-            projectId,
-            imageId: detailMatch[1]
-          })
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      sendJson(response, 200, {
+        ok: true,
+        data: await services.galleryService.getImage({
+          projectId,
+          imageId: detailMatch[1]
+        })
+      });
       return;
     }
 

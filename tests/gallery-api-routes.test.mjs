@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
+import { toPublicHttpError } from '../src/server/public-http-error.mjs';
 import { createApiRouteHandler } from '../src/server/routes/api-routes.mjs';
 import {
   HttpError,
@@ -12,7 +13,6 @@ import {
   requireEmptyBody,
   requireMethod,
   sendJson,
-  serviceHttpError,
   validateReferenceUploadLength
 } from '../src/server/server-http.mjs';
 import { GalleryServiceError } from '../src/server/gallery/errors.mjs';
@@ -66,7 +66,6 @@ const createHandler = () => createApiRouteHandler({
   requireEmptyBody,
   requireMethod,
   sendJson,
-  serviceHttpError,
   validateReferenceUploadLength
 });
 
@@ -1075,9 +1074,12 @@ test('thumbnail route serves immutable PNGs and preserves typed generator failur
         }
       }
     ),
-    (error) => error instanceof HttpError
-      && error.status === 503
-      && error.code === 'GALLERY_THUMBNAIL_UNAVAILABLE'
+    (error) => {
+      const publicError = toPublicHttpError(error);
+      return publicError instanceof HttpError
+        && publicError.status === 503
+        && publicError.code === 'GALLERY_THUMBNAIL_UNAVAILABLE';
+    }
   );
 });
 

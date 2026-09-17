@@ -42,7 +42,7 @@ test('477-item performance fixture crosses the formal project and HTTP contracts
         return JSON.parse(Buffer.concat(chunks).toString('utf8'));
       }, exactRequestKeys: (value, keys) => {
         assert.deepEqual(Object.keys(value).sort(), [...keys].sort()); return value;
-      }, serviceHttpError: error => error,
+      },
       sendJson: (target, status, body) => { target.writeHead(status, { 'content-type': 'application/json' }); target.end(JSON.stringify(body)); } };
     const services = { ensureReady: async () => {}, softwareWorkspace: fixture.workspace,
       screenplayPipelineSupervisor: fixture.supervisor, screenplayPipelineDeliveryService: {} };

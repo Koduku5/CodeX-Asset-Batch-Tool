@@ -11,7 +11,8 @@ import {
 import {
   createRevisionSupervisorRecovery
 } from '../src/server/gallery/revision-supervisor-recovery.mjs';
-import { HttpError, serviceHttpError } from '../src/server/server-http.mjs';
+import { toPublicHttpError } from '../src/server/public-http-error.mjs';
+import { HttpError } from '../src/server/server-http.mjs';
 import { getImageRevisionPaths } from '../engine/scripts/lib/image-revision/paths.mjs';
 import { updateManagedImagegenSession } from '../engine/scripts/lib/managed-imagegen-sessions.mjs';
 const IMAGEGEN_MANAGED_POOL_GENERATION = 2; // Historical fixture format.
@@ -23,7 +24,7 @@ const IMAGE_A = `img-${'1'.repeat(64)}`;
 const IMAGE_B = `img-${'2'.repeat(64)}`;
 
 test('revision supervisor errors keep their public HTTP status and code', () => {
-  const mapped = serviceHttpError(new GalleryRevisionSupervisorError(
+  const mapped = toPublicHttpError(new GalleryRevisionSupervisorError(
     'REVISION_BATCH_NOT_FOUND',
     'batch missing',
     { status: 404 }

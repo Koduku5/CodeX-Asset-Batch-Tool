@@ -9,8 +9,6 @@ import {
   makeCatalogFingerprint,
   resolvePromptTemplate
 } from '../../engine/scripts/lib/prompt_catalog.mjs';
-import { CodexRuntimeConfigError } from './codex-runtime-config.mjs';
-import { CodexAppServerStatusError } from './codex-app-server-status.mjs';
 import { reportUnexpectedRequestError } from './diagnostic-log.mjs';
 import {
   createBrowserCapabilityToken,
@@ -26,12 +24,12 @@ import {
 import { createApiRouteHandler } from './routes/api-routes.mjs';
 import { createDesktopRouteHandler } from './routes/desktop-routes.mjs';
 import { createStaticRouteHandler } from './routes/static-route.mjs';
+import { toPublicHttpError } from './public-http-error.mjs';
 import {
   API_ASPECT_RATIOS,
   API_IMAGE_SIZES,
   HttpError,
   MAX_BATCH_BODY_BYTES,
-  canvasHttpError,
   cleanString,
   constantTimeTextEqual,
   createDesktopSecurity,
@@ -47,13 +45,11 @@ import {
   requireLoopbackRequest,
   requireMethod,
   sendJson,
-  serviceHttpError,
   validateDesktopRequest,
   validateExternalAssetWorkbookUploadLength,
   validateReferenceUploadLength,
   validateResolveInput,
-  validateUploadLength,
-  workspaceHttpError
+  validateUploadLength
 } from './server-http.mjs';
 import { createServerServices } from './server-services.mjs';
 import {
@@ -135,12 +131,10 @@ const listProjectCards = async (services) => {
 const routeContext = Object.freeze({
   API_ASPECT_RATIOS,
   API_IMAGE_SIZES,
-  CodexAppServerStatusError,
   HttpError,
   MAX_BATCH_BODY_BYTES,
 
   PipelineTaskRunnerError,
-  canvasHttpError,
   cleanString,
   constantTimeTextEqual,
   decodeOverwrite,
@@ -167,12 +161,10 @@ const routeContext = Object.freeze({
   resolvePromptTemplate,
   sameCanonicalPath,
   sendJson,
-  serviceHttpError,
   validateExternalAssetWorkbookUploadLength,
   validateReferenceUploadLength,
   validateResolveInput,
-  validateUploadLength,
-  workspaceHttpError
+  validateUploadLength
 });
 const handleApi = createApiRouteHandler(routeContext);
 const handleDesktop = createDesktopRouteHandler(routeContext);
@@ -245,22 +237,19 @@ export function createApplicationServer(options = {}) {
         });
       }
     } catch (error) {
-      const expected = error instanceof HttpError
-        || error instanceof ProjectRootIndexError
-        || error instanceof PipelineTaskRunnerError
-        || error instanceof CodexRuntimeConfigError;
-      const status = expected ? error.status : 500;
-      const code = expected ? error.code : 'INTERNAL_SERVER_ERROR';
-      const unexpected = expected ? null : await reportUnexpectedRequestError({
+      const publicError = toPublicHttpError(error);
+      const unexpected = publicError ? null : await reportUnexpectedRequestError({
         diagnosticLogger, request, pathname, error
       });
-      const message = expected ? error.message : unexpected.message;
-      const details = expected ? error.details : unexpected.details;
+      const status = publicError?.status ?? 500;
+      const code = publicError?.code ?? 'INTERNAL_SERVER_ERROR';
+      const message = publicError?.message ?? unexpected.message;
+      const details = publicError ? publicError.details : unexpected.details;
       sendJson(
         response,
         status,
         { ok: false, error: { code, message, ...(details ? { details } : {}) } },
-        status === 405 && error.allow ? { allow: error.allow } : {}
+        status === 405 && publicError?.allow ? { allow: publicError.allow } : {}
       );
     }
   });

@@ -2,35 +2,29 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { CodexAppServerStatusError } from '../src/server/codex-app-server-status.mjs';
+import { toPublicHttpError } from '../src/server/public-http-error.mjs';
 import { createCodexRuntimeRouteHandler } from '../src/server/routes/desktop/codex-runtime-routes.mjs';
-
-class TestHttpError extends Error {
-  constructor(status, code, message) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
+import { HttpError } from '../src/server/server-http.mjs';
 
 const exactRequestKeys = (value, keys) => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).length !== keys.length
     || keys.some((key) => !Object.hasOwn(value, key))) {
-    throw new TestHttpError(400, 'INVALID_REQUEST', 'request shape invalid');
+    throw new HttpError(400, 'INVALID_REQUEST', 'request shape invalid');
   }
   return value;
 };
 
 const makeHandler = () => createCodexRuntimeRouteHandler({
   CodexAppServerStatusError,
-  HttpError: TestHttpError,
+  HttpError,
   exactRequestKeys,
   readJsonBody: async (request, maximumBytes) => {
     assert.equal(maximumBytes, 64 * 1024);
     return request.body;
   },
   requireMethod: (request, method) => {
-    if (request.method !== method) throw new TestHttpError(405, 'METHOD_NOT_ALLOWED', 'wrong method');
+    if (request.method !== method) throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'wrong method');
   },
   sendJson: (response, status, body) => Object.assign(response, { status, body })
 });
@@ -73,7 +67,7 @@ test('runtime refresh rejects non-exact input before calling the manager', async
       () => {},
       {}
     ),
-    (error) => error instanceof TestHttpError && error.status === 400
+    (error) => error instanceof HttpError && error.status === 400
   );
   assert.equal(called, false);
 });
@@ -98,9 +92,12 @@ test('runtime refresh maps manager errors without exposing candidate details', a
       () => {},
       {}
     ),
-    (error) => error instanceof TestHttpError
-      && error.status === 400
-      && error.code === 'RUNTIME_MANIFEST_INVALID_BASE64'
+    (error) => {
+      const publicError = toPublicHttpError(error);
+      return publicError instanceof HttpError
+        && publicError.status === 400
+        && publicError.code === 'RUNTIME_MANIFEST_INVALID_BASE64';
+    }
   );
 });
 

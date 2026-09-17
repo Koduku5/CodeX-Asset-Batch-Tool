@@ -47,7 +47,6 @@ test('atomic screenplay creation is not swallowed by the generic project-item ro
 
 
 const makeHandler = ({
-  workspaceHttpError = (error) => error,
   decodeUploadFilename = () => 'episode.txt'
 } = {}) => createProjectApiRouteHandler({
   HttpError: TestHttpError,
@@ -64,7 +63,6 @@ const makeHandler = ({
     assert.equal(allowed.includes(request.method), true);
   },
   requireEmptyBody: async () => undefined,
-  serviceHttpError: (error) => error,
   sendJson(response, status, body) {
     response.status = status;
     response.body = body;
@@ -72,8 +70,7 @@ const makeHandler = ({
   validateUploadLength: () => undefined,
   validateExternalAssetWorkbookUploadLength: () => undefined,
   validateReferenceUploadLength: () => undefined,
-  validateUploadLength: () => undefined,
-  workspaceHttpError
+  validateUploadLength: () => undefined
 });
 
 const makeSystemHandler = () => createSystemApiRouteHandler({
@@ -91,9 +88,7 @@ const makeSystemHandler = () => createSystemApiRouteHandler({
   sendJson(response, status, body) {
     response.status = status;
     response.body = body;
-  },
-  serviceHttpError: (error) => error,
-  workspaceHttpError: (error) => error
+  }
 });
 
 

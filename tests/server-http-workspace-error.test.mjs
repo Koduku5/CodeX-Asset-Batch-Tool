@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { HttpError, workspaceHttpError } from '../src/server/server-http.mjs';
+import { HttpError } from '../src/server/server-http.mjs';
+import { toPublicHttpError } from '../src/server/public-http-error.mjs';
 import { SoftwareWorkspaceError } from '../src/server/software-workspace.mjs';
 
 const deleteFailure = ({ code, syscall, message = 'private operating-system detail' } = {}) => {
@@ -27,7 +28,7 @@ test('workspace delete errors expose only mapped stages and whitelisted OS codes
     [{ code: 'PRIVATE_FAILURE_CODE', syscall: 'private-operation' }, { stage: 'filesystem' }, /文件系统处理阶段/u]
   ];
   for (const [input, details, stageLabel] of cases) {
-    const mapped = workspaceHttpError(deleteFailure(input));
+    const mapped = toPublicHttpError(deleteFailure(input));
     assert.equal(mapped instanceof HttpError, true);
     assert.equal(mapped.status, 503);
     assert.equal(mapped.code, 'PROJECT_DELETE_FAILED');
@@ -38,7 +39,7 @@ test('workspace delete errors expose only mapped stages and whitelisted OS codes
 });
 
 test('workspace error mapping remains unchanged for non-delete failures', () => {
-  const mapped = workspaceHttpError(new SoftwareWorkspaceError(
+  const mapped = toPublicHttpError(new SoftwareWorkspaceError(
     'PROJECT_NOT_FOUND',
     '项目 project-1 不存在',
     Object.assign(new Error('private'), { code: 'EPERM', syscall: 'rename' })

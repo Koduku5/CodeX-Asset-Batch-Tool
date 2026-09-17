@@ -11,7 +11,6 @@ export const createPromptApiRouteHandler = (context) => {
     requireMethod,
     resolvePromptTemplate,
     sendJson,
-    serviceHttpError,
     validateResolveInput
   } = context;
 
@@ -57,11 +56,7 @@ export const createPromptApiRouteHandler = (context) => {
         '分支校验请求'
       );
       let result;
-      try {
-        result = await services.promptRegistryService.validateModule(input.module);
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      result = await services.promptRegistryService.validateModule(input.module);
       sendJson(response, 200, { ok: true, data: result });
       return;
     }
@@ -81,14 +76,10 @@ export const createPromptApiRouteHandler = (context) => {
           throw new HttpError(400, 'MODULE_ID_MISMATCH', '路径中的分支编号与内容不一致');
         }
         let result;
-        try {
-          result = await services.promptRegistryService.saveModule({
-            module: input.module,
-            expectedCatalogFingerprint: input.expectedCatalogFingerprint
-          });
-        } catch (error) {
-          throw serviceHttpError(error);
-        }
+        result = await services.promptRegistryService.saveModule({
+          module: input.module,
+          expectedCatalogFingerprint: input.expectedCatalogFingerprint
+        });
         sendJson(response, 200, { ok: true, data: result });
         return;
       }
@@ -99,14 +90,10 @@ export const createPromptApiRouteHandler = (context) => {
         '删除分支请求'
       );
       let result;
-      try {
-        result = await services.promptRegistryService.deleteModule({
-          id: moduleId,
-          expectedCatalogFingerprint: input.expectedCatalogFingerprint
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      result = await services.promptRegistryService.deleteModule({
+        id: moduleId,
+        expectedCatalogFingerprint: input.expectedCatalogFingerprint
+      });
       sendJson(response, 200, { ok: true, data: result });
       return;
     }

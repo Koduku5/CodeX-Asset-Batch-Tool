@@ -4,12 +4,12 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 
+import { toPublicHttpError } from '../src/server/public-http-error.mjs';
 import { createDesktopRouteHandler } from '../src/server/routes/desktop-routes.mjs';
 import {
   API_ASPECT_RATIOS,
   API_IMAGE_SIZES,
   HttpError,
-  canvasHttpError,
   constantTimeTextEqual,
   exactRequestKeys,
   readJsonBody,
@@ -50,7 +50,6 @@ const createHandler = () => createDesktopRouteHandler({
   API_ASPECT_RATIOS,
   API_IMAGE_SIZES,
   HttpError,
-  canvasHttpError,
   constantTimeTextEqual,
   exactRequestKeys,
   isAbsolute,
@@ -115,7 +114,12 @@ test('desktop API batch rejects unsafe base URLs before starting project work', 
         '/desktop/projects/project-1/start-api-batch',
         services,
         security
-      ), (error) => error instanceof HttpError && error.status === 400 && error.code === code);
+      ), (error) => {
+        const publicError = toPublicHttpError(error);
+        return publicError instanceof HttpError
+          && publicError.status === 400
+          && publicError.code === code;
+      });
       assert.deepEqual(calls, { ready: 0, resolve: 0, materialize: 0, coordinate: 0, start: 0 });
     });
   }

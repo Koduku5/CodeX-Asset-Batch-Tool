@@ -14,18 +14,14 @@ export const isSystemApiPath = (pathname) => (
 
 export const createSystemApiRouteHandler = (context) => {
   const {
-    CodexAppServerStatusError,
     HttpError,
-    PipelineTaskRunnerError,
     exactRequestKeys,
     listProjectCards,
     readJsonBody,
     redactForResponse,
     requireEmptyBody,
     requireMethod,
-    sendJson,
-    serviceHttpError,
-    workspaceHttpError
+    sendJson
   } = context;
 
   return async (request, response, pathname, services) => {
@@ -38,15 +34,8 @@ export const createSystemApiRouteHandler = (context) => {
     }
     if (pathname === '/api/codex-agent/authorize') {
       requireMethod(request, 'POST');
-      try {
-        const result = await services.codexStatusService.startLogin();
-        sendJson(response, result.alreadyConnected ? 200 : 202, { ok: true, data: result });
-      } catch (error) {
-        if (error instanceof CodexAppServerStatusError) {
-          throw new HttpError(error.status, error.code, error.message);
-        }
-        throw error;
-      }
+      const result = await services.codexStatusService.startLogin();
+      sendJson(response, result.alreadyConnected ? 200 : 202, { ok: true, data: result });
       return;
     }
     if (pathname === '/api/codex-agent/runtime-config') {
@@ -100,12 +89,7 @@ export const createSystemApiRouteHandler = (context) => {
       if (typeof input.displayName !== 'string') {
         throw new HttpError(400, 'INVALID_DISPLAY_NAME', '请输入项目名称');
       }
-      let created;
-      try {
-        created = await services.softwareWorkspace.createProject(input.displayName);
-      } catch (error) {
-        throw workspaceHttpError(error);
-      }
+      const created = await services.softwareWorkspace.createProject(input.displayName);
       sendJson(response, 201, {
         ok: true,
         data: {
@@ -139,12 +123,7 @@ export const createSystemApiRouteHandler = (context) => {
       if (typeof input.displayName !== 'string') {
         throw new HttpError(400, 'INVALID_DISPLAY_NAME', '请输入项目名称');
       }
-      let renamed;
-      try {
-        renamed = await services.softwareWorkspace.renameProject(projectId, input.displayName);
-      } catch (error) {
-        throw workspaceHttpError(error);
-      }
+      const renamed = await services.softwareWorkspace.renameProject(projectId, input.displayName);
       sendJson(response, 200, {
         ok: true,
         data: {
@@ -164,15 +143,7 @@ export const createSystemApiRouteHandler = (context) => {
         '普通出图安全协调器尚未启用'
       );
     }
-    let deleted;
-    try {
-      deleted = await deleteManagedProject(services, projectId, HttpError);
-    } catch (error) {
-      if (error instanceof PipelineTaskRunnerError) throw error;
-      const converted = serviceHttpError(error);
-      if (converted !== error) throw converted;
-      throw workspaceHttpError(error);
-    }
+    const deleted = await deleteManagedProject(services, projectId, HttpError);
     sendJson(response, 200, {
       ok: true,
       data: { projectId: deleted.projectId, deleted: true }

@@ -13,12 +13,9 @@ export function createDesktopRouteHandler(context) {
   const {
     API_ASPECT_RATIOS,
     API_IMAGE_SIZES,
-    CodexAppServerStatusError,
     HttpError,
     MAX_BATCH_BODY_BYTES,
 
-    PipelineTaskRunnerError,
-    canvasHttpError,
     cleanString,
     constantTimeTextEqual,
     decodeOverwrite,
@@ -43,11 +40,9 @@ export function createDesktopRouteHandler(context) {
     resolvePromptTemplate,
     sameCanonicalPath,
     sendJson,
-    serviceHttpError,
     validateReferenceUploadLength,
     validateResolveInput,
-    validateUploadLength,
-    workspaceHttpError
+    validateUploadLength
   } = context;
 
   const escapesRoot = (containment) => /^\.\.(?:[\\/]|$)/u.test(containment) || isAbsolute(containment);
@@ -60,7 +55,6 @@ export function createDesktopRouteHandler(context) {
     sendJson
   });
   const handleCodexRuntime = createCodexRuntimeRouteHandler({
-    CodexAppServerStatusError,
     HttpError,
     exactRequestKeys,
     readJsonBody,
@@ -89,10 +83,8 @@ export function createDesktopRouteHandler(context) {
       const operation = () => exportGalleryDelivery({ projectId, projectName: project.metadata.displayName,
         galleryService: services.galleryService, destinationRoot: input.destinationRoot });
       let result;
-      try {
-        result = services.projectExecutionCoordinator?.withGalleryMutationAdmission
-          ? await services.projectExecutionCoordinator.withGalleryMutationAdmission(projectId, operation) : await operation();
-      } catch (error) { throw serviceHttpError(error); }
+      result = services.projectExecutionCoordinator?.withGalleryMutationAdmission
+        ? await services.projectExecutionCoordinator.withGalleryMutationAdmission(projectId, operation) : await operation();
       let opened = false;
       try { await security.openDirectory(result.directory); opened = true; } catch { /* Export succeeded; opening is a separate outcome. */ }
       sendJson(response, 200, { ok: true, data: { projectId, directory: result.directory, fileCount: result.fileCount, opened } });
@@ -128,16 +120,11 @@ export function createDesktopRouteHandler(context) {
       const input = exactRequestKeys(await readJsonBody(request), [
         'baseUrl', 'username', 'password'
       ], '无限画板 API 登录');
-      let result;
-      try {
-        result = await security.loadApiCatalog({
-          baseUrl: input.baseUrl,
-          username: input.username,
-          password: input.password
-        });
-      } catch (error) {
-        throw canvasHttpError(error);
-      }
+      const result = await security.loadApiCatalog({
+        baseUrl: input.baseUrl,
+        username: input.username,
+        password: input.password
+      });
       sendJson(response, 200, {
         ok: true,
         data: { projectId, baseUrl: result.baseUrl, projects: result.projects, models: result.models }
@@ -170,7 +157,7 @@ export function createDesktopRouteHandler(context) {
         return value;
       };
       const baseUrl = requiredText('baseUrl', 2048);
-      try { normalizeCanvasBaseUrl(baseUrl); } catch (error) { throw canvasHttpError(error); }
+      normalizeCanvasBaseUrl(baseUrl);
       await services.ensureReady();
       const username = requiredText('username', 160);
       const password = typeof input.password === 'string' ? input.password : '';
@@ -243,46 +230,37 @@ export function createDesktopRouteHandler(context) {
         });
       };
       let job;
-      try {
-        if (typeof services.taskRunner?.withApiBatchIdle !== 'function') {
-          throw new HttpError(503, 'API_BATCH_COORDINATION_UNAVAILABLE', '无限画板 API 批量任务缺少项目互斥协调器。');
-        }
-        let resolveStarted;
-        let rejectStarted;
-        let startSettled = false;
-        const started = new Promise((resolvePromise, rejectPromise) => {
-          resolveStarted = resolvePromise;
-          rejectStarted = rejectPromise;
-        });
-        const lifecycle = services.taskRunner.withApiBatchIdle(projectId, operation, async () => {
-          try {
-            const accepted = await start();
-            startSettled = true;
-            resolveStarted(accepted);
-            await accepted?.completion;
-          } catch (error) {
-            if (!startSettled) {
-              startSettled = true;
-              rejectStarted(error);
-            }
-            throw error;
-          }
-        });
-        void lifecycle.catch((error) => {
+      if (typeof services.taskRunner?.withApiBatchIdle !== 'function') {
+        throw new HttpError(503, 'API_BATCH_COORDINATION_UNAVAILABLE', '无限画板 API 批量任务缺少项目互斥协调器。');
+      }
+      let resolveStarted;
+      let rejectStarted;
+      let startSettled = false;
+      const started = new Promise((resolvePromise, rejectPromise) => {
+        resolveStarted = resolvePromise;
+        rejectStarted = rejectPromise;
+      });
+      const lifecycle = services.taskRunner.withApiBatchIdle(projectId, operation, async () => {
+        try {
+          const accepted = await start();
+          startSettled = true;
+          resolveStarted(accepted);
+          await accepted?.completion;
+        } catch (error) {
           if (!startSettled) {
             startSettled = true;
             rejectStarted(error);
           }
-        });
-        job = await started;
-      } catch (error) {
-        if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
-        throw new HttpError(
-          Number.isInteger(error?.status) ? error.status : 503,
-          typeof error?.code === 'string' ? error.code : 'API_BATCH_START_FAILED',
-          typeof error?.message === 'string' ? error.message : '无限画板 API 批量任务启动失败'
-        );
-      }
+          throw error;
+        }
+      });
+      void lifecycle.catch((error) => {
+        if (!startSettled) {
+          startSettled = true;
+          rejectStarted(error);
+        }
+      });
+      job = await started;
       sendJson(response, 202, {
         ok: true,
         data: {

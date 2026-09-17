@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createDesktopRouteHandler } from '../src/server/routes/desktop-routes.mjs';
-import { HttpError, constantTimeTextEqual, exactRequestKeys, readJsonBody, requireMethod, sendJson, serviceHttpError } from '../src/server/server-http.mjs';
+import { HttpError, constantTimeTextEqual, exactRequestKeys, readJsonBody, requireMethod, sendJson } from '../src/server/server-http.mjs';
 import { fixture } from './support/gallery-product-fixture.mjs';
 
 test('native export uses project metadata and gallery admission; open failure remains a successful delivery', async (t) => {
@@ -14,7 +14,7 @@ test('native export uses project metadata and gallery admission; open failure re
   t.after(() => rm(destinationRoot, { recursive: true, force: true }));
   const token = 'native-gallery-export-test';
   const handler = createDesktopRouteHandler({ HttpError, constantTimeTextEqual, exactRequestKeys,
-    readJsonBody, requireMethod, sendJson, serviceHttpError });
+    readJsonBody, requireMethod, sendJson });
   const request = (body, header = token) => Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]),
     { method: 'POST', headers: { 'x-ka-native-token': header, 'content-type': 'application/json' } });
   const response = () => ({ status: null, body: '', writeHead(status) { this.status = status; }, end(body) { this.body = body; } });

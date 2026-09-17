@@ -42,9 +42,7 @@ const makeSystemHandler = () => createSystemApiRouteHandler({
   sendJson(response, status, body) {
     response.status = status;
     response.body = body;
-  },
-  serviceHttpError: (error) => error,
-  workspaceHttpError: (error) => error
+  }
 });
 
 const screenplay = [

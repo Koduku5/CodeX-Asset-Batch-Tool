@@ -9,7 +9,7 @@ import { MultiSeasonProjects } from '../src/server/multi-season-projects.mjs';
 import { SeriesAssetLibrary } from '../src/server/series-assets.mjs';
 import { projectEnvelopePaths } from '../src/server/software-workspace/project-envelope.mjs';
 import { handleMultiSeasonApiRoute } from '../src/server/routes/api/multi-season-api-routes.mjs';
-import { HttpError, exactRequestKeys, serviceHttpError, workspaceHttpError } from '../src/server/server-http.mjs';
+import { HttpError, exactRequestKeys } from '../src/server/server-http.mjs';
 
 const fixture = async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-multi-season-'));
@@ -224,7 +224,7 @@ test('HTTP route validates methods, unknown fields, errors and returns navigatio
   const { workspace, project, withIdle } = await fixture(t);
   const services = { softwareWorkspace: workspace, taskRunner: { withProjectIdle: withIdle }, ensureReady: async () => {} };
   let response;
-  const context = { HttpError, exactRequestKeys, serviceHttpError, workspaceHttpError,
+  const context = { HttpError, exactRequestKeys,
     readJsonBody: async (request) => request.body,
     requireMethod: (request, ...allowed) => { if (!allowed.includes(request.method)) throw new HttpError(405, 'METHOD_NOT_ALLOWED', '方法不支持'); },
     sendJson: (_response, status, value) => { response = { status, value }; },

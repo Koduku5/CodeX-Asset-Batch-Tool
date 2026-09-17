@@ -179,7 +179,7 @@ test('workbench reads complete merged/draft/seal/formal queues with verified rep
       assert.equal(id, project.projectId); return project;
     } } };
     const context = { requireMethod: (request, method) => { assert.equal(request.method, method); },
-      requireEmptyBody: async () => {}, serviceHttpError: (error) => error,
+      requireEmptyBody: async () => {},
       sendJson: (res, status, body) => Object.assign(res, { status, body }) };
     const pathname = `/api/projects/${project.projectId}/production-workbench`;
     await assert.rejects(handleProductionWorkbenchApiRoute({ request: { method: 'GET' }, response, pathname, services, context }),

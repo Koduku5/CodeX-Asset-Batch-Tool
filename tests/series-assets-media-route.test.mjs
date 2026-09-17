@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { SeriesAssetLibrary } from '../src/server/series-assets.mjs';
 import { handleSeriesAssetsApiRoute } from '../src/server/routes/api/series-assets-api-routes.mjs';
-import { HttpError, requireMethod, serviceHttpError } from '../src/server/server-http.mjs';
+import { HttpError, requireMethod } from '../src/server/server-http.mjs';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -50,7 +50,7 @@ test('series image media supports GET and bodyless HEAD while rejecting writes a
         : { projectId, seriesAssets: { enabled: false, seriesId: null, seasonNumber: null } }
     }
   };
-  const context = { HttpError, requireMethod, serviceHttpError };
+  const context = { HttpError, requireMethod };
   const route = `/api/projects/${project.projectId}/series-assets/images/${imageId}/content`;
 
   const getResponse = response();

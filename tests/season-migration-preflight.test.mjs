@@ -7,7 +7,8 @@ import { preflightSeasonMigration, seasonalAssetId, migrationFiles } from '../sr
 import { createCurrentFormalAssetsDocument } from '../engine/scripts/lib/formal-assets-contract.mjs';
 import { handleMultiSeasonApiRoute } from '../src/server/routes/api/multi-season-api-routes.mjs';
 import { validateSeasonMigrationPreview } from '../src/ui/services/season-migration-contract.mjs';
-import { HttpError, serviceHttpError, workspaceHttpError, exactRequestKeys } from '../src/server/server-http.mjs';
+import { toPublicHttpError } from '../src/server/public-http-error.mjs';
+import { HttpError, exactRequestKeys } from '../src/server/server-http.mjs';
 
 const put = async (path, value) => { await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, JSON.stringify(value)); };
 async function fixture(t) {
@@ -74,7 +75,7 @@ test('public preview does not acquire a maintenance lease or mutate project file
     services: { ensureReady: async () => {}, softwareWorkspace: { workspaceRoot: f.project.projectRoot, getProject: async () => f.project },
       taskRunner: { withProjectIdle: () => assert.fail('preview must not create its own execution lease') } },
     context: { requireMethod: () => {}, readJsonBody: async () => ({ projectId: f.project.projectId, seasonNumber: 1 }),
-      exactRequestKeys: (value) => value, serviceHttpError: (error) => error, workspaceHttpError: (error) => error,
+      exactRequestKeys: (value) => value,
       sendJson: (_response, _status, value) => { response = value; } } });
   assert.equal(response.data.assets.length, 2);
   assert.equal(validateSeasonMigrationPreview(response.data).projectId, f.project.projectId);
@@ -90,12 +91,16 @@ test('public preflight reports actionable migration conflicts without publishing
     taskRunner: { withProjectIdle: () => assert.fail('preflight must be read only') } };
   const invoke = () => handleMultiSeasonApiRoute({ request: { method: 'POST' }, response: {},
     pathname: '/api/multi-season-projects/preflight', services,
-    context: { HttpError, serviceHttpError, workspaceHttpError, exactRequestKeys,
+    context: { HttpError, exactRequestKeys,
       requireMethod: () => {}, readJsonBody: async () => ({ projectId: f.project.projectId, seasonNumber: 1 }),
       sendJson: () => assert.fail('preflight must reject missing identity') } });
-  await assert.rejects(invoke(), (error) => error instanceof HttpError && error.status === 409
-    && error.code === 'SEASON_IDENTITY_UNCONFIRMED' && error.message.includes('请先完成身份确认'));
+  await assert.rejects(invoke(), (error) => {
+    const publicError = toPublicHttpError(error);
+    return publicError instanceof HttpError && publicError.status === 409
+      && publicError.code === 'SEASON_IDENTITY_UNCONFIRMED'
+      && publicError.message.includes('请先完成身份确认');
+  });
   const unknown = Object.assign(new Error('private failure details'), { code: 'SEASON_UNKNOWN', status: 409 });
   services.softwareWorkspace.getProject = async () => { throw unknown; };
-  await assert.rejects(invoke(), (error) => error === unknown && !(error instanceof HttpError));
+  await assert.rejects(invoke(), (error) => error === unknown && toPublicHttpError(error) === null);
 });

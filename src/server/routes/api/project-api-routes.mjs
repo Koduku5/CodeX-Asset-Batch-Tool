@@ -27,7 +27,6 @@ export const createProjectApiRouteHandler = (context) => {
     requireEmptyBody,
     requireMethod,
     sendJson,
-    serviceHttpError,
     validateUploadLength,
     validateExternalAssetWorkbookUploadLength,
     validateReferenceUploadLength
@@ -86,7 +85,7 @@ export const createProjectApiRouteHandler = (context) => {
         );
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
-        throw serviceHttpError(error);
+        throw error;
       }
       sendJson(response, 201, { ok: true, data: result });
       return;
@@ -103,7 +102,7 @@ export const createProjectApiRouteHandler = (context) => {
         });
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
-        throw serviceHttpError(error);
+        throw error;
       }
       response.writeHead(200, {
         'content-type': 'image/png',
@@ -133,7 +132,7 @@ export const createProjectApiRouteHandler = (context) => {
         ));
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
-        throw serviceHttpError(error);
+        throw error;
       }
       sendJson(response, 201, { ok: true, data: imported });
       return;
@@ -152,7 +151,7 @@ export const createProjectApiRouteHandler = (context) => {
         ));
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
-        throw serviceHttpError(error);
+        throw error;
       }
       sendJson(response, 200, { ok: true, data: removed });
       return;
@@ -162,11 +161,7 @@ export const createProjectApiRouteHandler = (context) => {
       if (!services.referenceStore) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
       requireMethod(request, 'GET');
       let entries;
-      try {
-        entries = await services.referenceStore.listImages({ projectId: referenceListMatch[1] });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      entries = await services.referenceStore.listImages({ projectId: referenceListMatch[1] });
       sendJson(response, 200, { ok: true, data: entries });
       return;
     }
@@ -187,7 +182,7 @@ export const createProjectApiRouteHandler = (context) => {
         ));
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
-        throw serviceHttpError(error);
+        throw error;
       }
       sendJson(response, 200, { ok: true, data: preset });
       return;
@@ -198,11 +193,7 @@ export const createProjectApiRouteHandler = (context) => {
       const projectId = builtinBatchMatch[1];
       if (request.method === 'GET') {
         let preset;
-        try {
-          preset = await services.builtinBatchService.readPreset({ projectId });
-        } catch (error) {
-          throw serviceHttpError(error);
-        }
+        preset = await services.builtinBatchService.readPreset({ projectId });
         sendJson(response, 200, { ok: true, data: preset });
         return;
       }
@@ -220,7 +211,7 @@ export const createProjectApiRouteHandler = (context) => {
         );
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
-        throw serviceHttpError(error);
+        throw error;
       }
       sendJson(response, 200, { ok: true, data: preset });
       return;
@@ -240,7 +231,7 @@ export const createProjectApiRouteHandler = (context) => {
         ));
       } catch (error) {
         if (typeof PipelineTaskRunnerError === 'function' && error instanceof PipelineTaskRunnerError) throw error;
-        throw serviceHttpError(error);
+        throw error;
       }
       sendJson(response, 200, { ok: true, data: result });
       return;
@@ -250,19 +241,15 @@ export const createProjectApiRouteHandler = (context) => {
       if (!services.builtinBatchService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
       const [, projectId, styleId] = builtinBatchDraftMatch;
       let draft;
-      try {
-        if (request.method === 'GET') {
-          await requireEmptyBody(request);
-          draft = await services.builtinBatchService.readDraft({ projectId, styleId });
-        } else {
-          requireMethod(request, 'PUT');
-          draft = await services.builtinBatchService.saveDraft({
-            projectId,
-            draft: await readJsonBody(request, MAX_BATCH_BODY_BYTES)
-          });
-        }
-      } catch (error) {
-        throw serviceHttpError(error);
+      if (request.method === 'GET') {
+        await requireEmptyBody(request);
+        draft = await services.builtinBatchService.readDraft({ projectId, styleId });
+      } else {
+        requireMethod(request, 'PUT');
+        draft = await services.builtinBatchService.saveDraft({
+          projectId,
+          draft: await readJsonBody(request, MAX_BATCH_BODY_BYTES)
+        });
       }
       sendJson(response, 200, { ok: true, data: draft });
       return;
@@ -273,20 +260,16 @@ export const createProjectApiRouteHandler = (context) => {
       const projectId = stageTimingsMatch[1];
       requireMethod(request, 'GET', 'PUT');
       let result;
-      try {
-        if (request.method === 'GET') {
-          await requireEmptyBody(request);
-          result = await services.stageTimingService.read({ projectId });
-        } else {
-          const input = exactRequestKeys(
-            await readJsonBody(request),
-            ['stages'],
-            '阶段用时请求'
-          );
-          result = await services.stageTimingService.save({ projectId, stages: input.stages });
-        }
-      } catch (error) {
-        throw serviceHttpError(error);
+      if (request.method === 'GET') {
+        await requireEmptyBody(request);
+        result = await services.stageTimingService.read({ projectId });
+      } else {
+        const input = exactRequestKeys(
+          await readJsonBody(request),
+          ['stages'],
+          '阶段用时请求'
+        );
+        result = await services.stageTimingService.save({ projectId, stages: input.stages });
       }
       sendJson(response, 200, { ok: true, data: result });
       return;
@@ -301,16 +284,12 @@ export const createProjectApiRouteHandler = (context) => {
         ['mode', 'expectedPresetConfirmedAt'],
         '启动内置出图任务请求'
       );
-      try {
-        const status = await services.builtinGenerationSupervisor.start({
-          projectId: builtinRunStartMatch[1],
-          mode: input.mode,
-          expectedPresetConfirmedAt: input.expectedPresetConfirmedAt
-        });
-        sendJson(response, 202, { ok: true, data: status });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      const status = await services.builtinGenerationSupervisor.start({
+        projectId: builtinRunStartMatch[1],
+        mode: input.mode,
+        expectedPresetConfirmedAt: input.expectedPresetConfirmedAt
+      });
+      sendJson(response, 202, { ok: true, data: status });
       return;
     }
     const builtinQuarantineActionMatch = pathname.match(
@@ -325,22 +304,18 @@ export const createProjectApiRouteHandler = (context) => {
         action === 'recheck' ? ['claimId'] : ['claimId', 'requeue', 'confirmed'],
         action === 'recheck' ? '重新检查隔离结果请求' : '放弃隔离结果请求'
       );
-      try {
-        const status = action === 'recheck'
-          ? await services.builtinGenerationSupervisor.recheckQuarantinedResult({
-              projectId,
-              claimId: input.claimId
-            })
-          : await services.builtinGenerationSupervisor.discardQuarantinedResult({
-              projectId,
-              claimId: input.claimId,
-              requeue: input.requeue,
-              confirmed: input.confirmed
-            });
-        sendJson(response, 200, { ok: true, data: status });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      const status = action === 'recheck'
+        ? await services.builtinGenerationSupervisor.recheckQuarantinedResult({
+            projectId,
+            claimId: input.claimId
+          })
+        : await services.builtinGenerationSupervisor.discardQuarantinedResult({
+            projectId,
+            claimId: input.claimId,
+            requeue: input.requeue,
+            confirmed: input.confirmed
+          });
+      sendJson(response, 200, { ok: true, data: status });
       return;
     }
     const builtinRunCommandMatch = pathname.match(
@@ -351,18 +326,14 @@ export const createProjectApiRouteHandler = (context) => {
       requireMethod(request, 'POST');
       await requireEmptyBody(request);
       const [, projectId, command] = builtinRunCommandMatch;
-      try {
-        const status = command === 'continue'
-          ? await services.builtinGenerationSupervisor.continueRun({ projectId })
-          : command === 'abandon-recovery'
-            ? await services.builtinGenerationSupervisor.abandonRecovery({ projectId })
-            : command === 'cancel-pending-rebuild'
-              ? await services.builtinGenerationSupervisor.cancelPendingRebuild({ projectId })
-              : await services.builtinGenerationSupervisor.pause({ projectId });
-        sendJson(response, 200, { ok: true, data: status });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      const status = command === 'continue'
+        ? await services.builtinGenerationSupervisor.continueRun({ projectId })
+        : command === 'abandon-recovery'
+          ? await services.builtinGenerationSupervisor.abandonRecovery({ projectId })
+          : command === 'cancel-pending-rebuild'
+            ? await services.builtinGenerationSupervisor.cancelPendingRebuild({ projectId })
+            : await services.builtinGenerationSupervisor.pause({ projectId });
+      sendJson(response, 200, { ok: true, data: status });
       return;
     }
     const builtinRunMatch = pathname.match(/^\/api\/projects\/([^/]+)\/builtin-generation\/run$/u);
@@ -371,29 +342,21 @@ export const createProjectApiRouteHandler = (context) => {
       const projectId = builtinRunMatch[1];
       requireMethod(request, 'GET', 'DELETE');
       await requireEmptyBody(request);
-      try {
-        const status = request.method === 'DELETE'
-          ? await services.builtinGenerationSupervisor.cancel({ projectId })
-          : await services.builtinGenerationSupervisor.getStatus({ projectId });
-        sendJson(response, 200, { ok: true, data: projectGenerationCoordinatorStatus(
-          status, services.imagegenProductionCoordinator?.inspect()
-        ) });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      const status = request.method === 'DELETE'
+        ? await services.builtinGenerationSupervisor.cancel({ projectId })
+        : await services.builtinGenerationSupervisor.getStatus({ projectId });
+      sendJson(response, 200, { ok: true, data: projectGenerationCoordinatorStatus(
+        status, services.imagegenProductionCoordinator?.inspect()
+      ) });
       return;
     }
     if (imagegenHandoffMatch) {
       if (!services.imagegenHandoffService) throw new HttpError(404, 'NOT_FOUND', '未知 API 端点');
       requireMethod(request, 'GET');
       let status;
-      try {
-        status = await services.imagegenHandoffService.getStatus({
-          projectId: imagegenHandoffMatch[1]
-        });
-      } catch (error) {
-        throw serviceHttpError(error);
-      }
+      status = await services.imagegenHandoffService.getStatus({
+        projectId: imagegenHandoffMatch[1]
+      });
       sendJson(response, 200, { ok: true, data: status });
       return;
     }

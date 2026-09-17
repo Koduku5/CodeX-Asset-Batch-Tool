@@ -10,7 +10,6 @@ const PUBLIC_STATES = new Set([
 ]);
 
 export function createCodexRuntimeRouteHandler({
-  CodexAppServerStatusError,
   HttpError,
   exactRequestKeys,
   readJsonBody,
@@ -33,16 +32,9 @@ export function createCodexRuntimeRouteHandler({
     if (typeof input.manifestBase64 !== 'string' || input.manifestBase64.length === 0) {
       throw new HttpError(400, 'INVALID_CODEX_RUNTIME_MANIFEST', 'Codex 运行时候选清单无效');
     }
-    try {
-      const status = await services.codexAppServerManager.refreshCandidates(input.manifestBase64);
-      const state = PUBLIC_STATES.has(status?.state) ? status.state : 'blocked';
-      sendJson(response, 200, { ok: true, data: { refreshed: true, state } });
-    } catch (error) {
-      if (error instanceof CodexAppServerStatusError) {
-        throw new HttpError(error.status, error.code, error.message);
-      }
-      throw error;
-    }
+    const status = await services.codexAppServerManager.refreshCandidates(input.manifestBase64);
+    const state = PUBLIC_STATES.has(status?.state) ? status.state : 'blocked';
+    sendJson(response, 200, { ok: true, data: { refreshed: true, state } });
     return true;
   };
 }
