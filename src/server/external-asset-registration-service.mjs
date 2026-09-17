@@ -1,5 +1,5 @@
-import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { mkdtemp, lstat, open, readFile, realpath, rm } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
+import { mkdtemp, lstat, open, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 
@@ -22,6 +22,10 @@ import { assertProductionPublicationReady } from '../../engine/scripts/lib/produ
 import { invalidateProductionWorkbenchStatus } from './production-workbench-status.mjs';
 import { withIdentityReviewOwner } from './screenplay-pipeline/merge-lock-execution.mjs';
 import { buildImportedIdentity, validateIdentityLedger } from './asset-identity-ledger.mjs';
+import {
+  createProjectPathAuthority,
+  ProjectPathAuthorityError
+} from './project-storage/path-authority.mjs';
 
 export const MAX_EXTERNAL_ASSET_WORKBOOK_BYTES = 50 * 1024 * 1024;
 const MAX_EXTERNAL_ASSET_STATE_BYTES = 128 * 1024 * 1024;
@@ -39,11 +43,6 @@ export class ExternalAssetRegistrationServiceError extends Error {
 
 const fail = (code, message, options) => {
   throw new ExternalAssetRegistrationServiceError(code, message, options);
-};
-
-const isInside = (root, target) => {
-  const offset = relative(root, target);
-  return offset === '' || (offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset));
 };
 
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
@@ -65,22 +64,23 @@ const safeWorkbookFilename = (value) => {
   return filename;
 };
 
-const canonicalProjectRoot = async (value) => {
-  const candidate = typeof value === 'string' ? value : value?.rootPath;
-  if (typeof candidate !== 'string' || !isAbsolute(candidate)) {
-    fail('PROJECT_ROOT_UNAVAILABLE', '项目运行目录不可用', { status: 503 });
-  }
+const projectPathAuthority = async (resolution) => {
   try {
-    const [info, root] = await Promise.all([lstat(candidate), realpath(candidate)]);
-    if (!info.isDirectory() || info.isSymbolicLink()) {
-      fail('PROJECT_ROOT_UNSAFE', '项目运行目录不安全', { status: 409 });
-    }
-    return root;
+    return await createProjectPathAuthority(resolution);
   } catch (error) {
-    if (error instanceof ExternalAssetRegistrationServiceError) throw error;
-    fail('PROJECT_ROOT_UNAVAILABLE', '项目运行目录不可用', { status: 503, cause: error });
+    if (!(error instanceof ProjectPathAuthorityError)) throw error;
+    const unsafe = error.code === 'PROJECT_ROOT_UNSAFE' || error.code === 'PROJECT_ROOT_CHANGED';
+    fail(
+      unsafe ? 'PROJECT_ROOT_UNSAFE' : 'PROJECT_ROOT_UNAVAILABLE',
+      unsafe ? '项目运行目录不安全' : '项目运行目录不可用',
+      { status: unsafe ? 409 : 503, cause: error }
+    );
   }
 };
+
+const canonicalProjectRoot = async (resolution) => (
+  (await projectPathAuthority(resolution)).projectRoot
+);
 
 const writeUpload = async (stream, target) => {
   if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
@@ -108,26 +108,36 @@ const writeUpload = async (stream, target) => {
 };
 
 const readProjectJsonSnapshot = async ({
-  projectRoot,
+  projectPaths,
   target,
   errors,
   maxBytes = MAX_EXTERNAL_ASSET_STATE_BYTES
 }) => {
   let info;
-  let canonical;
+  let safeTarget;
   try {
-    [info, canonical] = await Promise.all([lstat(target), realpath(target)]);
+    safeTarget = await projectPaths.existingFile(target);
+    info = await lstat(safeTarget);
   } catch (error) {
-    if (error?.code === 'ENOENT') return Object.freeze({ value: null, exists: false, sha256: null });
+    if (error?.code === 'ENOENT') {
+      return Object.freeze({ value: null, exists: false, sha256: null });
+    }
+    if (error instanceof ProjectPathAuthorityError && error.code === 'PROJECT_PATH_MISSING') {
+      return Object.freeze({ value: null, exists: false, sha256: null });
+    }
+    if (error instanceof ProjectPathAuthorityError
+      && ['PROJECT_PATH_UNSAFE', 'PROJECT_PATH_CHANGED', 'PROJECT_ROOT_CHANGED'].includes(error.code)) {
+      fail(errors.unsafe.code, errors.unsafe.message, { status: 409, cause: error });
+    }
     fail(errors.unavailable.code, errors.unavailable.message, { status: 503, cause: error });
   }
-  if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || !isInside(projectRoot, canonical)) {
+  if (!info.isFile() || info.isSymbolicLink() || info.size < 1) {
     fail(errors.unsafe.code, errors.unsafe.message, { status: 409 });
   }
   if (info.size > maxBytes) {
     fail(errors.tooLarge.code, errors.tooLarge.message, { status: 409 });
   }
-  const raw = await readFile(canonical);
+  const raw = await readFile(safeTarget);
   try {
     return Object.freeze({
       value: JSON.parse(raw.toString('utf8')),
@@ -139,8 +149,8 @@ const readProjectJsonSnapshot = async ({
   }
 };
 
-const readExistingFormalAssets = (projectRoot, target) => readProjectJsonSnapshot({
-  projectRoot,
+const readExistingFormalAssets = (projectPaths, target) => readProjectJsonSnapshot({
+  projectPaths,
   target,
   errors: {
     unavailable: { code: 'FORMAL_ASSETS_STATE_UNAVAILABLE', message: '当前正式资产暂时无法读取' },
@@ -245,11 +255,11 @@ export const createExternalAssetRegistrationService = ({
     if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
       throw new TypeError('now must return a valid Date');
     }
-    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(id));
+    const projectPaths = await projectPathAuthority(await resolveProjectRoot(id));
+    const projectRoot = projectPaths.projectRoot;
     await assertProductionPublicationReady(projectRoot);
     await materializeProjectRuntime({ projectId: id, projectRoot });
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
-    if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目缓存目录不安全', { status: 409 });
     const storage = screenplayStoragePaths(cacheRoot);
     const tempDirectory = await mkdtemp(join(tmpdir(), 'ka-external-assets-'));
     const tempWorkbook = join(tempDirectory, 'workbook.xlsx');
@@ -268,9 +278,9 @@ export const createExternalAssetRegistrationService = ({
       }
       await assertGalleryEmpty({ projectRoot, fail });
       const [previousFormalAssets, previousRegistration, previousIdentity] = await withRecoveredPipelineTransactionSnapshot(cacheRoot, () => Promise.all([
-        readExistingFormalAssets(projectRoot, storage.formalAssets),
+        readExistingFormalAssets(projectPaths, storage.formalAssets),
         readProjectJsonSnapshot({
-          projectRoot,
+          projectPaths,
           target: storage.externalAssetRegistration,
           errors: {
             unavailable: { code: 'EXTERNAL_ASSET_ROUTE_UNAVAILABLE', message: '外部资产路线暂时无法读取' },

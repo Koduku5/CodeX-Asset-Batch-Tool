@@ -1,11 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   lstat,
-  mkdir,
   open,
   readdir,
   readFile,
-  realpath,
   rename,
   rm,
   stat
@@ -19,6 +17,10 @@ import {
   MAX_IMAGE_INPUT_BYTES,
   MAX_IMAGE_INPUT_PIXELS
 } from './image-input-normalizer.mjs';
+import {
+  createProjectPathAuthority,
+  ProjectPathAuthorityError
+} from './project-storage/path-authority.mjs';
 
 export const REFERENCE_INDEX_VERSION = 1;
 export const REFERENCE_INDEX_FILENAME = '索引.json';
@@ -65,49 +67,35 @@ const isInside = (root, target, { allowRoot = false } = {}) => {
   return offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset);
 };
 
-const rootFromResolution = (value) => {
-  const candidate = typeof value === 'string' ? value : value?.rootPath;
-  if (typeof candidate !== 'string' || !isAbsolute(candidate)) {
-    fail('PROJECT_ROOT_UNAVAILABLE', '无法解析项目运行目录', { status: 503 });
-  }
-  return resolve(candidate);
-};
-
-const canonicalProjectRoot = async (candidate) => {
+const projectPathAuthority = async (resolution) => {
   try {
-    const info = await lstat(candidate);
-    const canonical = await realpath(candidate);
-    if (!info.isDirectory() || info.isSymbolicLink()) fail('PROJECT_ROOT_UNSAFE', '项目运行目录不安全', { status: 409 });
-    return canonical;
+    return await createProjectPathAuthority(resolution);
   } catch (error) {
-    if (error instanceof ReferenceImageStoreError) throw error;
-    fail('PROJECT_ROOT_UNAVAILABLE', '项目运行目录不可用', { status: 503, cause: error });
+    if (!(error instanceof ProjectPathAuthorityError)) throw error;
+    const unsafe = error.code === 'PROJECT_ROOT_UNSAFE' || error.code === 'PROJECT_ROOT_CHANGED';
+    fail(
+      unsafe ? 'PROJECT_ROOT_UNSAFE' : 'PROJECT_ROOT_UNAVAILABLE',
+      unsafe ? '项目运行目录不安全' : '项目运行目录不可用',
+      { status: unsafe ? 409 : 503, cause: error }
+    );
   }
 };
 
-const assertSafePath = async (projectRoot, target, { mustExist = false, file = false } = {}) => {
-  const resolved = resolve(target);
-  if (!isInside(projectRoot, resolved, { allowRoot: true })) fail('REFERENCE_PATH_UNSAFE', '参考图路径越出当前项目', { status: 409 });
-  const offset = relative(projectRoot, resolved);
-  let cursor = projectRoot;
-  for (const segment of offset.split(sep).filter(Boolean)) {
-    cursor = join(cursor, segment);
-    let info;
-    try {
-      info = await lstat(cursor);
-    } catch (error) {
-      if (error?.code === 'ENOENT' && !mustExist) return resolved;
-      throw error;
+const safeProjectPath = async (operation) => {
+  try {
+    return await operation;
+  } catch (error) {
+    if (!(error instanceof ProjectPathAuthorityError)) throw error;
+    if (error.code === 'PROJECT_ROOT_CHANGED') {
+      fail('PROJECT_ROOT_UNSAFE', '项目运行目录已被替换', { status: 409, cause: error });
     }
-    if (info.isSymbolicLink()) fail('REFERENCE_PATH_UNSAFE', '参考图路径不能包含符号链接或目录联接', { status: 409 });
+    const unavailable = error.code === 'PROJECT_PATH_UNAVAILABLE';
+    fail(
+      unavailable ? 'PROJECT_ROOT_UNAVAILABLE' : 'REFERENCE_PATH_UNSAFE',
+      unavailable ? '参考图路径暂时不可用' : '参考图路径不安全',
+      { status: unavailable ? 503 : 409, cause: error }
+    );
   }
-  if (mustExist) {
-    const info = await lstat(resolved);
-    if ((file && !info.isFile()) || (!file && !info.isDirectory())) {
-      fail('REFERENCE_PATH_UNSAFE', '参考图路径类型不正确', { status: 409 });
-    }
-  }
-  return resolved;
 };
 
 const validateStyle = (value) => {
@@ -298,17 +286,16 @@ export function createReferenceImageStore({
   };
 
   const getContext = async (projectId) => {
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const projectPaths = await projectPathAuthority(await resolveProjectRoot(projectId));
+    const projectRoot = projectPaths.projectRoot;
     const cacheRoot = join(projectRoot, 'cache');
-    await assertSafePath(projectRoot, cacheRoot, { mustExist: true });
+    await safeProjectPath(projectPaths.existingDirectory(cacheRoot));
     const storeRoot = join(cacheRoot, '内置参考图');
     const indexPath = join(storeRoot, REFERENCE_INDEX_FILENAME);
     const legacyIndexPath = join(cacheRoot, LEGACY_REFERENCE_INDEX_FILENAME);
-    await assertSafePath(projectRoot, storeRoot);
-    await assertSafePath(projectRoot, indexPath);
-    await assertSafePath(projectRoot, legacyIndexPath);
-    await mkdir(storeRoot, { recursive: true });
-    await assertSafePath(projectRoot, storeRoot, { mustExist: true });
+    await safeProjectPath(projectPaths.ensureDirectory(storeRoot));
+    await safeProjectPath(projectPaths.prepareFile(indexPath));
+    await safeProjectPath(projectPaths.prepareFile(legacyIndexPath));
     const [indexInfo, legacyIndexInfo] = await Promise.all([
       lstatOrNull(indexPath), lstatOrNull(legacyIndexPath)
     ]);
@@ -321,7 +308,7 @@ export function createReferenceImageStore({
       }
     }
     if (!indexInfo && legacyIndexInfo) await renameImpl(legacyIndexPath, indexPath);
-    return { projectRoot, cacheRoot, storeRoot, indexPath };
+    return { projectPaths, projectRoot, cacheRoot, storeRoot, indexPath };
   };
 
   const importImage = ({ projectId, styleId, sheetName, filename, stream }) => withProjectWrite(projectId, async () => {
@@ -332,10 +319,9 @@ export function createReferenceImageStore({
     const index = await readIndex(context.indexPath);
     await recoverReferenceFiles(context, index, { renameImpl, removeImpl });
     const targetRoot = join(context.storeRoot, style, sheet);
-    await assertSafePath(context.projectRoot, targetRoot);
-    await mkdir(targetRoot, { recursive: true });
-    await assertSafePath(context.projectRoot, targetRoot, { mustExist: true });
+    await safeProjectPath(context.projectPaths.ensureDirectory(targetRoot));
     const normalizedPath = join(targetRoot, `.normalized-${randomUUID()}.png`);
+    await safeProjectPath(context.projectPaths.prepareFile(normalizedPath));
     let publishedPath = null;
     try {
       let normalized;
@@ -353,6 +339,7 @@ export function createReferenceImageStore({
       const digest = normalized.sha256;
       const referenceId = referenceIdFrom(style, sheet, digest);
       const finalPath = join(targetRoot, `${digest}.png`);
+      await safeProjectPath(context.projectPaths.prepareFile(finalPath));
       const relativePath = relative(context.projectRoot, finalPath).split(sep).join('/');
       if (!isInside(context.projectRoot, finalPath)) fail('REFERENCE_PATH_UNSAFE', '参考图目标路径不安全', { status: 409 });
       const existing = index.entries.find((entry) => entry.referenceId === referenceId);
@@ -417,7 +404,7 @@ export function createReferenceImageStore({
     const entry = index.entries.find((candidate) => candidate.referenceId === id);
     if (!entry) fail('REFERENCE_NOT_FOUND', '参考图不存在', { status: 404 });
     const target = resolve(context.projectRoot, entry.path);
-    await assertSafePath(context.projectRoot, target, { mustExist: true, file: true });
+    await safeProjectPath(context.projectPaths.existingFile(target));
     const nextIndex = { ...index, entries: index.entries.filter((candidate) => candidate.referenceId !== id) };
     const stillUsed = nextIndex.entries.some((candidate) => candidate.path === entry.path);
     if (!stillUsed) {
@@ -444,10 +431,8 @@ export function createReferenceImageStore({
     const entry = index.entries.find((candidate) => candidate.referenceId === id);
     if (!entry) fail('REFERENCE_NOT_FOUND', '参考图不存在', { status: 404 });
     const target = resolve(context.projectRoot, entry.path);
-    await assertSafePath(context.projectRoot, target, { mustExist: true, file: true });
-    const canonical = await realpath(target);
-    if (!isInside(context.projectRoot, canonical) || !samePath(canonical, target)) fail('REFERENCE_PATH_UNSAFE', '参考图路径不安全', { status: 409 });
-    const bytes = await readFile(canonical);
+    const safeTarget = await safeProjectPath(context.projectPaths.existingFile(target));
+    const bytes = await readFile(safeTarget);
     if (bytes.length !== entry.size || createHash('sha256').update(bytes).digest('hex') !== entry.sha256) {
       fail('REFERENCE_IMAGE_CHANGED', '参考图内容校验失败', { status: 409 });
     }

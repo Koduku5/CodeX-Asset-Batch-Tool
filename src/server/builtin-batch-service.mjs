@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readCodexRuntimeConfig } from './codex-runtime-config.mjs';
-import { link, lstat, mkdir, open, readFile, realpath, rm } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { link, lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import {
@@ -21,6 +21,10 @@ import { createClassificationCacheActions } from './builtin-batch/classification
 import { freezeBuiltinGenerationCandidates } from './builtin-batch/candidate-freeze.mjs';
 import { prepareLazyClassificationScope } from './builtin-batch/lazy-window-continuation.mjs';
 import { selectLazyClassificationScope } from './prompt-branch-classification/lazy-scope.mjs';
+import {
+  createProjectPathAuthority,
+  ProjectPathAuthorityError
+} from './project-storage/path-authority.mjs';
 
 export const BUILTIN_BATCH_REQUEST_VERSION = 3;
 export const BUILTIN_BATCH_DRAFT_VERSION = 1;
@@ -134,23 +138,23 @@ const isInside = (root, target, { allowRoot = false } = {}) => {
   return offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset);
 };
 
-const rootFromResolution = (value) => {
-  const candidate = typeof value === 'string' ? value : value?.rootPath;
-  if (typeof candidate !== 'string' || !isAbsolute(candidate)) fail('PROJECT_ROOT_UNAVAILABLE', '无法解析项目运行目录', { status: 503 });
-  return resolve(candidate);
-};
-
-const canonicalProjectRoot = async (candidate) => {
+const projectPathAuthority = async (resolution) => {
   try {
-    const info = await lstat(candidate);
-    const canonical = await realpath(candidate);
-    if (!info.isDirectory() || info.isSymbolicLink()) fail('PROJECT_ROOT_UNSAFE', '项目运行目录不安全', { status: 409 });
-    return canonical;
+    return await createProjectPathAuthority(resolution);
   } catch (error) {
-    if (error instanceof BuiltinBatchServiceError) throw error;
-    fail('PROJECT_ROOT_UNAVAILABLE', '项目运行目录不可用', { status: 503, cause: error });
+    if (!(error instanceof ProjectPathAuthorityError)) throw error;
+    const unsafe = error.code === 'PROJECT_ROOT_UNSAFE' || error.code === 'PROJECT_ROOT_CHANGED';
+    fail(
+      unsafe ? 'PROJECT_ROOT_UNSAFE' : 'PROJECT_ROOT_UNAVAILABLE',
+      unsafe ? '项目运行目录不安全' : '项目运行目录不可用',
+      { status: unsafe ? 409 : 503, cause: error }
+    );
   }
 };
+
+const canonicalProjectRoot = async (resolution) => (
+  (await projectPathAuthority(resolution)).projectRoot
+);
 
 const safeProjectDirectory = async (projectRoot, owner, { create, label }) => {
   try {
@@ -165,39 +169,24 @@ const safeProjectDirectory = async (projectRoot, owner, { create, label }) => {
 
 const safeChildDirectory = async (projectRoot, parent, name, { create, label }) => {
   const target = join(parent, name);
-  if (!isInside(projectRoot, target)) {
-    fail('PROJECT_ROOT_UNSAFE', `${label}路径不安全`, { status: 409 });
-  }
-  let info;
   try {
-    info = await lstat(target);
+    const authority = await projectPathAuthority(projectRoot);
+    return create
+      ? await authority.ensureDirectory(target)
+      : await authority.existingDirectory(target);
   } catch (error) {
-    if (error?.code !== 'ENOENT') {
-      fail('PROJECT_ROOT_UNAVAILABLE', `${label}目录不可用`, { status: 503, cause: error });
+    if (error instanceof ProjectPathAuthorityError) {
+      if (!create && error.code === 'PROJECT_PATH_MISSING') return null;
+      const unavailable = error.code === 'PROJECT_PATH_UNAVAILABLE'
+        || error.code === 'PROJECT_ROOT_UNAVAILABLE';
+      fail(
+        unavailable ? 'PROJECT_ROOT_UNAVAILABLE' : 'PROJECT_ROOT_UNSAFE',
+        unavailable ? `${label}目录不可用` : `${label}目录不安全`,
+        { status: unavailable ? 503 : 409, cause: error }
+      );
     }
-    if (!create) return null;
-    try {
-      await mkdir(target);
-      info = await lstat(target);
-    } catch (createError) {
-      fail('PROJECT_ROOT_UNAVAILABLE', `${label}目录无法创建`, {
-        status: 503,
-        cause: createError
-      });
-    }
-  }
-  if (!info?.isDirectory() || info.isSymbolicLink()) {
-    fail('PROJECT_ROOT_UNSAFE', `${label}目录不安全`, { status: 409 });
-  }
-  try {
-    const canonical = await realpath(target);
-    if (!isInside(projectRoot, canonical) || canonical !== target) {
-      fail('PROJECT_ROOT_UNSAFE', `${label}目录身份不一致`, { status: 409 });
-    }
-    return canonical;
-  } catch (error) {
     if (error instanceof BuiltinBatchServiceError) throw error;
-    fail('PROJECT_ROOT_UNAVAILABLE', `${label}目录无法解析`, { status: 503, cause: error });
+    fail('PROJECT_ROOT_UNAVAILABLE', `${label}目录不可用`, { status: 503, cause: error });
   }
 };
 
@@ -411,7 +400,7 @@ export function createBuiltinBatchService({
     }
     const request = normalizeRequest(configuration);
     await materializeProjectRuntime({ projectId });
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot, { create: true });
     if (!isInside(projectRoot, cacheRoot)) fail('PROJECT_ROOT_UNSAFE', '项目 Cache 路径不安全', { status: 409 });
     await mkdir(cacheRoot, { recursive: true });
@@ -522,9 +511,7 @@ export function createBuiltinBatchService({
   };
 
   const resolveSealedRebuildPresetLocation = async ({ projectId, pendingRunId, create }) => {
-    const projectRoot = await canonicalProjectRoot(
-      rootFromResolution(await resolveProjectRoot(projectId))
-    );
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const promptStudioRoot = await safeProjectDirectory(
       projectRoot,
       'promptStudio',
@@ -717,7 +704,7 @@ export function createBuiltinBatchService({
   };
 
   const readPreset = async ({ projectId }) => {
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     const target = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '批次预设路径不安全', { status: 409 });
@@ -725,7 +712,7 @@ export function createBuiltinBatchService({
   };
 
   const readPendingPreset = async ({ projectId }) => {
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     const target = join(cacheRoot, PENDING_PRESET_FILENAME);
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '待激活批次预设路径不安全', { status: 409 });
@@ -740,9 +727,7 @@ export function createBuiltinBatchService({
     if (!canonicalTime(expectedConfirmedAt)) {
       fail('PRESET_REVISION_MISMATCH', '待重建批次配置确认时间无效', { status: 409 });
     }
-    const projectRoot = await canonicalProjectRoot(
-      rootFromResolution(await resolveProjectRoot(projectId))
-    );
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     const pendingTarget = join(cacheRoot, PENDING_PRESET_FILENAME);
     if (!isInside(projectRoot, pendingTarget)) {
@@ -826,9 +811,7 @@ export function createBuiltinBatchService({
       pendingRunId,
       expectedBatchFingerprint
     });
-    const projectRoot = await canonicalProjectRoot(
-      rootFromResolution(await resolveProjectRoot(projectId))
-    );
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const materialized = await materializeProjectRuntime({ projectId, projectRoot });
     if (!materialized?.scriptsRoot) {
       fail('PROJECT_ROOT_UNAVAILABLE', '无法准备冻结候选所需的软件运行时', { status: 503 });
@@ -871,9 +854,7 @@ export function createBuiltinBatchService({
         status: 409
       });
     }
-    const projectRoot = await canonicalProjectRoot(
-      rootFromResolution(await resolveProjectRoot(projectId))
-    );
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     const activePresetTarget = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
     if (!isInside(projectRoot, activePresetTarget)) {
@@ -963,9 +944,7 @@ export function createBuiltinBatchService({
       pendingRunId,
       decision: 'activate'
     });
-    const projectRoot = await canonicalProjectRoot(
-      rootFromResolution(await resolveProjectRoot(projectId))
-    );
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     const activeTarget = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
     const pendingTarget = join(cacheRoot, PENDING_PRESET_FILENAME);
@@ -1015,9 +994,7 @@ export function createBuiltinBatchService({
         missingIsNull: true
       });
       if (loaded) {
-        const projectRoot = await canonicalProjectRoot(
-          rootFromResolution(await resolveProjectRoot(projectId))
-        );
+        const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
         const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
         const activeTarget = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
         const active = await readValidatedPresetFile({
@@ -1044,7 +1021,7 @@ export function createBuiltinBatchService({
   );
 
   const activatePendingPreset = ({ projectId, expectedConfirmedAt }) => withProjectWrite(projectId, async () => {
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     const pendingTarget = join(cacheRoot, PENDING_PRESET_FILENAME);
     const activeTarget = screenplayStoragePaths(cacheRoot).builtinPromptPreset;
@@ -1061,7 +1038,7 @@ export function createBuiltinBatchService({
   });
 
   const discardPendingPreset = ({ projectId }) => withProjectWrite(projectId, async () => {
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const cacheRoot = await resolveProjectScreenplayRoot(projectRoot);
     const target = join(cacheRoot, PENDING_PRESET_FILENAME);
     if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '待激活批次预设路径不安全', { status: 409 });
@@ -1077,7 +1054,7 @@ export function createBuiltinBatchService({
     withProjectWrite,
     readPreset,
     resolveProjectRoot: async (projectId) => canonicalProjectRoot(
-      rootFromResolution(await resolveProjectRoot(projectId))
+      await resolveProjectRoot(projectId)
     ),
     materializeProjectRuntime,
     createClassificationSession,
@@ -1117,7 +1094,7 @@ export function createBuiltinBatchService({
 
   const readDraft = async ({ projectId, styleId }) => {
     if (!STYLE_SET.has(styleId)) fail('INVALID_BATCH_STYLE', '制作风格无效');
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const draftFile = await readDraftFile(projectRoot);
     const customFieldsBySheet = draftFile?.styles?.[styleId];
     if (!customFieldsBySheet) return null;
@@ -1131,7 +1108,7 @@ export function createBuiltinBatchService({
 
   const saveDraft = ({ projectId, draft }) => withProjectWrite(projectId, async () => {
     const request = normalizeDraftRequest(draft);
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     const current = await readDraftFile(projectRoot);
     const stateRoot = await safeProjectDirectory(
       projectRoot,

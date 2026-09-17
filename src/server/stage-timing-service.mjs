@@ -1,5 +1,5 @@
-import { lstat, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import { CANONICAL_PIPELINE_STAGE_IDS } from '../shared/pipeline-stage-descriptors.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
@@ -7,6 +7,10 @@ import {
   ProjectStorageLayoutError,
   resolveProjectStorageOwnerRoot
 } from './project-storage/layout.mjs';
+import {
+  createProjectPathAuthority,
+  ProjectPathAuthorityError
+} from './project-storage/path-authority.mjs';
 
 export const STAGE_TIMING_VERSION = 1;
 export const STAGE_TIMING_FILENAME = '阶段用时.json';
@@ -27,27 +31,17 @@ const fail = (code, message, options) => {
   throw new StageTimingServiceError(code, message, options);
 };
 
-const isInside = (root, target, { allowRoot = false } = {}) => {
-  const offset = relative(root, target);
-  if (!offset) return allowRoot;
-  return offset !== '..' && !offset.startsWith(`..${sep}`) && !isAbsolute(offset);
-};
-
-const rootFromResolution = (value) => {
-  const candidate = typeof value === 'string' ? value : value?.rootPath;
-  if (typeof candidate !== 'string' || !isAbsolute(candidate)) fail('PROJECT_ROOT_UNAVAILABLE', '无法解析项目运行目录', { status: 503 });
-  return resolve(candidate);
-};
-
-const canonicalProjectRoot = async (candidate) => {
+const canonicalProjectRoot = async (resolution) => {
   try {
-    const info = await lstat(candidate);
-    const canonical = await realpath(candidate);
-    if (!info.isDirectory() || info.isSymbolicLink()) fail('PROJECT_ROOT_UNSAFE', '项目运行目录不安全', { status: 409 });
-    return canonical;
+    return (await createProjectPathAuthority(resolution)).projectRoot;
   } catch (error) {
-    if (error instanceof StageTimingServiceError) throw error;
-    fail('PROJECT_ROOT_UNAVAILABLE', '项目运行目录不可用', { status: 503, cause: error });
+    if (!(error instanceof ProjectPathAuthorityError)) throw error;
+    const unsafe = error.code === 'PROJECT_ROOT_UNSAFE' || error.code === 'PROJECT_ROOT_CHANGED';
+    fail(
+      unsafe ? 'PROJECT_ROOT_UNSAFE' : 'PROJECT_ROOT_UNAVAILABLE',
+      unsafe ? '项目运行目录不安全' : '项目运行目录不可用',
+      { status: unsafe ? 409 : 503, cause: error }
+    );
   }
 };
 
@@ -73,7 +67,7 @@ export function createStageTimingService({ resolveProjectRoot, clock = () => new
   const writes = new Map();
 
   const resolveTarget = async (projectId, owner, { create = false } = {}) => {
-    const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
+    const projectRoot = await canonicalProjectRoot(await resolveProjectRoot(projectId));
     let ownerRoot;
     try {
       ownerRoot = await resolveProjectStorageOwnerRoot(projectRoot, owner, { create });
@@ -85,7 +79,6 @@ export function createStageTimingService({ resolveProjectRoot, clock = () => new
     }
     if (ownerRoot === null) return { projectRoot, target: null };
     const target = join(ownerRoot, STAGE_TIMING_FILENAME);
-    if (!isInside(projectRoot, target)) fail('PROJECT_ROOT_UNSAFE', '阶段用时文件路径不安全', { status: 409 });
     return { projectRoot, target };
   };
 

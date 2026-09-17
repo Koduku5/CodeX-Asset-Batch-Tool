@@ -6,6 +6,10 @@ import {
   escapesRoot
 } from './contracts.mjs';
 import {
+  createProjectPathAuthority,
+  ProjectPathAuthorityError
+} from '../project-storage/path-authority.mjs';
+import {
   canonicalSoftwareScriptsRoot as canonicalSoftwareScriptsRootDefault,
   resolveSoftwareScriptFile
 } from '../software-runtime-layout.mjs';
@@ -24,18 +28,17 @@ const rootPathFromResolution = (value) => {
 };
 
 const canonicalProjectRoot = async (candidate) => {
-  let info;
-  let canonical;
   try {
-    info = await lstat(candidate);
-    canonical = await realpath(candidate);
-  } catch {
-    throw new PipelineTaskRunnerError('PROJECT_ROOT_UNAVAILABLE', '项目运行目录不可用', { status: 503 });
+    return (await createProjectPathAuthority(candidate)).projectRoot;
+  } catch (error) {
+    if (!(error instanceof ProjectPathAuthorityError)) throw error;
+    const unsafe = error.code === 'PROJECT_ROOT_UNSAFE' || error.code === 'PROJECT_ROOT_CHANGED';
+    throw new PipelineTaskRunnerError(
+      unsafe ? 'PROJECT_ROOT_UNSAFE' : 'PROJECT_ROOT_UNAVAILABLE',
+      unsafe ? '项目运行目录不安全' : '项目运行目录不可用',
+      { status: unsafe ? 409 : 503 }
+    );
   }
-  if (!info.isDirectory() || info.isSymbolicLink()) {
-    throw new PipelineTaskRunnerError('PROJECT_ROOT_UNSAFE', '项目运行目录不安全', { status: 409 });
-  }
-  return canonical;
 };
 
 const canonicalSoftwareScriptsRoot = async (candidate, projectRoot) => {

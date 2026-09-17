@@ -1,9 +1,12 @@
-import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   PROJECT_STORAGE_LAYOUT_VERSION as CURRENT_PROJECT_STORAGE_LAYOUT_VERSION
 } from '../../../engine/scripts/lib/project-storage-layout.mjs';
 import { resolveScreenplayCacheRoot } from '../../../engine/scripts/lib/screenplay-storage-layout.mjs';
+import {
+  createProjectPathAuthority,
+  ProjectPathAuthorityError
+} from './path-authority.mjs';
 
 export const PROJECT_STORAGE_LAYOUT_VERSION = CURRENT_PROJECT_STORAGE_LAYOUT_VERSION;
 
@@ -30,13 +33,17 @@ export class ProjectStorageLayoutError extends Error {
   }
 }
 
-const lstatOrNull = async (target) => {
-  try {
-    return await lstat(target);
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null;
-    throw new ProjectStorageLayoutError('PROJECT_STORAGE_UNAVAILABLE', '项目存储目录不可用', error);
-  }
+const translatePathError = (error, message) => {
+  if (!(error instanceof ProjectPathAuthorityError)) throw error;
+  const unsafe = error.code === 'PROJECT_ROOT_UNSAFE'
+    || error.code === 'PROJECT_ROOT_CHANGED'
+    || error.code === 'PROJECT_PATH_UNSAFE'
+    || error.code === 'PROJECT_PATH_CHANGED';
+  throw new ProjectStorageLayoutError(
+    unsafe ? 'PROJECT_STORAGE_UNSAFE' : 'PROJECT_STORAGE_UNAVAILABLE',
+    message,
+    error
+  );
 };
 
 export const projectStoragePath = (projectRoot, owner, ...segments) => {
@@ -57,46 +64,39 @@ export const projectStoragePath = (projectRoot, owner, ...segments) => {
 export const projectStorageOwnerRoot = (projectRoot, owner) => projectStoragePath(projectRoot, owner);
 
 export const resolveProjectStorageOwnerRoot = async (projectRoot, owner, { create = false } = {}) => {
-  const declaredRoot = resolve(projectRoot);
   const ownerRoot = OWNER_ROOTS[owner];
   if (!ownerRoot) throw new TypeError(`unknown project storage owner: ${owner}`);
-  const rootInfo = await lstatOrNull(declaredRoot);
-  if (!rootInfo?.isDirectory() || rootInfo.isSymbolicLink()) {
-    throw new ProjectStorageLayoutError('PROJECT_STORAGE_UNSAFE', '项目根不是普通目录');
-  }
-  let root;
+  let authority;
   try {
-    root = await realpath(declaredRoot);
+    authority = await createProjectPathAuthority(projectRoot);
   } catch (error) {
-    throw new ProjectStorageLayoutError('PROJECT_STORAGE_UNAVAILABLE', '项目根无法解析', error);
+    if (!(error instanceof ProjectPathAuthorityError)) throw error;
+    const unsafe = error.code === 'PROJECT_ROOT_UNSAFE' || error.code === 'PROJECT_ROOT_CHANGED';
+    throw new ProjectStorageLayoutError(
+      unsafe ? 'PROJECT_STORAGE_UNSAFE' : 'PROJECT_STORAGE_UNAVAILABLE',
+      unsafe ? '项目根不是普通目录' : '项目根无法解析',
+      error
+    );
   }
-  let cursor = root;
-  for (const segment of ownerRoot) {
-    cursor = join(cursor, segment);
-    let info = await lstatOrNull(cursor);
-    if (info === null) {
-      if (!create) return null;
-      try {
-        await mkdir(cursor);
-      } catch (error) {
-        throw new ProjectStorageLayoutError('PROJECT_STORAGE_UNAVAILABLE', '项目存储目录无法创建', error);
-      }
-      info = await lstatOrNull(cursor);
+  const target = join(authority.projectRoot, ...ownerRoot);
+  try {
+    if (create) return await authority.ensureDirectory(target);
+    return await authority.existingDirectory(target);
+  } catch (error) {
+    if (error instanceof ProjectPathAuthorityError && error.code === 'PROJECT_PATH_MISSING') {
+      return null;
     }
-    if (!info?.isDirectory() || info.isSymbolicLink()) {
-      throw new ProjectStorageLayoutError('PROJECT_STORAGE_UNSAFE', '项目存储路径含非普通目录');
-    }
-    let canonical;
-    try {
-      canonical = await realpath(cursor);
-    } catch (error) {
-      throw new ProjectStorageLayoutError('PROJECT_STORAGE_UNAVAILABLE', '项目存储目录无法解析', error);
-    }
-    if (!isInside(root, canonical)) {
-      throw new ProjectStorageLayoutError('PROJECT_STORAGE_UNSAFE', '项目存储目录越出项目根');
-    }
+    if (!(error instanceof ProjectPathAuthorityError)) throw error;
+    const unsafe = error.code === 'PROJECT_ROOT_UNSAFE'
+      || error.code === 'PROJECT_ROOT_CHANGED'
+      || error.code === 'PROJECT_PATH_UNSAFE'
+      || error.code === 'PROJECT_PATH_CHANGED';
+    throw new ProjectStorageLayoutError(
+      unsafe ? 'PROJECT_STORAGE_UNSAFE' : 'PROJECT_STORAGE_UNAVAILABLE',
+      unsafe ? '项目存储路径含非普通目录' : '项目存储目录不可用',
+      error
+    );
   }
-  return realpath(cursor);
 };
 
 export const resolveProjectScreenplayRoot = async (
@@ -104,16 +104,22 @@ export const resolveProjectScreenplayRoot = async (
   { create = false, defaultLayoutVersion = null } = {}
 ) => {
   try {
-    const target = await resolveScreenplayCacheRoot(projectRoot, { defaultLayoutVersion });
-    if (create) await mkdir(target, { recursive: true });
-    const info = await lstatOrNull(target);
-    if (info === null && !create) return target;
-    if (!info?.isDirectory() || info.isSymbolicLink()) {
-      throw new ProjectStorageLayoutError('PROJECT_STORAGE_UNSAFE', '剧本存储根不是普通目录');
+    const authority = await createProjectPathAuthority(projectRoot);
+    const target = await resolveScreenplayCacheRoot(authority.projectRoot, { defaultLayoutVersion });
+    if (create) return await authority.ensureDirectory(target);
+    try {
+      return await authority.existingDirectory(target);
+    } catch (error) {
+      if (error instanceof ProjectPathAuthorityError && error.code === 'PROJECT_PATH_MISSING') {
+        return target;
+      }
+      throw error;
     }
-    return await realpath(target);
   } catch (error) {
     if (error instanceof ProjectStorageLayoutError) throw error;
+    if (error instanceof ProjectPathAuthorityError) {
+      return translatePathError(error, '剧本存储布局不安全');
+    }
     throw new ProjectStorageLayoutError(
       'PROJECT_STORAGE_UNSAFE',
       '剧本存储布局无效或存在所有权冲突',
