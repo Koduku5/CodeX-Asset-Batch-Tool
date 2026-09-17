@@ -10,6 +10,10 @@ import { renderReviewedWorkbook } from '../../engine/scripts/lib/workbook/curren
 import { readWorkbookIdentity } from '../../engine/scripts/lib/workbook/identity-columns.mjs';
 import { roleIdentitySummary } from '../../engine/scripts/lib/person-fact-display.mjs';
 import { createWorkbookScopeReceipt } from '../../engine/scripts/lib/workbook/scope-receipt.mjs';
+import {
+  inspectReviewedProductionProof,
+  ProductionPublicationProofError
+} from './production-publication-proof.mjs';
 import { sealIdentityReviewUnderOwner } from './screenplay-pipeline/identity-review-service.mjs';
 import { inspectScreenplayPipelineState } from './screenplay-pipeline/state-store.mjs';
 import { preflightSeriesSeal, publishSeriesSeal, withSeriesSeal } from './screenplay-pipeline/series-run.mjs';
@@ -91,22 +95,19 @@ export async function publishReviewedProduction({ project, workspace, snapshot, 
   const working = join(productionRoot(root), 'publications', productionDigest(operationId));
   await assertSafeOutputPath(root, working);
   await mkdir(working, { recursive: true });
-  const receiptPath = join(working, 'receipt.json');
-  let receipt;
-  try { receipt = JSON.parse(await readFile(receiptPath, 'utf8')); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (receipt) {
-    if (receipt.workbookPath !== join(root, '输出', '剧本资产制表.xlsx')) throw new Error('资产表发布回执路径无效');
-    const [formal, workbook, world, scope] = await Promise.all([
-      storage.formalAssets, receipt.workbookPath, storage.worldOverview, storage.workbookScope
-    ].map(readStableFileSnapshot));
-    if (formal.sha256 !== receipt.formalAssetsSha256 || workbook.sha256 !== receipt.workbookSha256
-      || world.sha256 !== receipt.worldOverviewSha256 || scope.sha256 !== receipt.scopeSha256) {
-      throw productionError('PRODUCTION_PUBLICATION_SUPERSEDED', '该发布已经完成，但文件又发生变化，请核对后重新发布');
-    }
-    return { workbookPath: receipt.workbookPath, assetCount: receipt.assetCount,
-      formalAssetsSha256: receipt.formalAssetsSha256, workbookSha256: receipt.workbookSha256 };
+  let proof;
+  try {
+    proof = await inspectReviewedProductionProof({ projectRoot: root, operationId, optional: true });
+  } catch (error) {
+    if (!(error instanceof ProductionPublicationProofError)) throw error;
+    if (error.kind === 'workbook-path') throw new Error('资产表发布回执路径无效');
+    throw productionError(
+      'PRODUCTION_PUBLICATION_SUPERSEDED',
+      '该发布已经完成，但文件又发生变化，请核对后重新发布'
+    );
   }
+  const { receiptPath } = proof;
+  if (proof.result) return proof.result;
   let sealed = null;
   if (snapshot.sourceKind !== 'external') {
     const pipeline = await inspectScreenplayPipelineState(root, project.projectId);

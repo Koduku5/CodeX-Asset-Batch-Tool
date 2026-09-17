@@ -97,7 +97,7 @@ export function useGenerationConfiguration({ notify, projectId, promptSource }: 
           projectId,
           expectedUserEditRevision,
           snapshot: {
-            builtinConcurrency: String(saved.builtinConcurrency ?? 4),
+            builtinConcurrency: String(saved.builtinConcurrency),
             enabledSheets: saved.enabledSheets,
             generationLimit: String(saved.generationLimit),
             referenceModeBySheet: Object.fromEntries(SHEETS.map((sheet) => [

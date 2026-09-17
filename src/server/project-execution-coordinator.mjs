@@ -9,8 +9,7 @@ import {
   renewProjectExecutionLease,
   runWithProjectExecutionContext
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
-import { PipelineTransactionProtocolError, recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
-import { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
+import { recoverPendingTransaction } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import {
   isDrainableScreenplayWorkbookLock,
   projectExecutionBlocked
@@ -21,6 +20,8 @@ import { assertCurrentProjectLayoutV4 } from './project-storage/current-project-
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
 import { createExternalAssetRegistrationAdmission } from './external-asset-registration-admission.mjs';
 import { createProjectExecutionLeaseFacade } from './project-execution-lease-facade.mjs';
+import { retireInactiveProjectExecutionLease } from './project-execution-lease-retirement.mjs';
+import { recoverProjectTransaction } from './project-transaction-recovery.mjs';
 import {
   API_BATCH_OPERATIONS,
   GALLERY_IMAGEGEN_LANES,
@@ -106,17 +107,7 @@ export function createProjectExecutionCoordinator({
     });
     if (existingValue) busy();
 
-    try {
-      await recoverTransaction(cacheDir);
-    } catch (error) {
-      if (error instanceof PipelineTransactionProtocolError
-        && /still owned by a live process/u.test(error.message)) busy();
-      throw new PipelineTaskRunnerError(
-        'PROJECT_TRANSACTION_RECOVERY_FAILED',
-        '项目事务恢复失败，请检查项目状态后重试',
-        { status: 503 }
-      );
-    }
+    await recoverProjectTransaction({ cacheDir, recoverTransaction });
 
     let guard = null;
     try {
@@ -191,29 +182,17 @@ export function createProjectExecutionCoordinator({
       maxBytes: MAX_LOCK_BYTES
     });
     if (existingValue) {
-      let existing;
-      try { existing = normalizeProjectExecutionLease(existingValue); } catch { busy('项目执行租约无效，请先恢复项目状态'); }
-      const classification = await classifyProjectExecutionLease(existing, { nowMs: now().getTime() });
-      if (classification === 'active'
-        || await inspectBlockers(projectRoot, cacheDir, blockerRequest)) busy();
-      try {
-        await releaseProjectExecutionLease(cacheDir, {
-          executionId: existing.executionId, owner: existing.owner, token: existing.token
-        });
-      } catch { busy('项目执行租约在恢复期间发生变化，请重试'); }
+      await retireInactiveProjectExecutionLease({
+        cacheDir,
+        leaseValue: existingValue,
+        nowMs: now().getTime(),
+        assertRetirable: async () => {
+          if (await inspectBlockers(projectRoot, cacheDir, blockerRequest)) busy();
+        }
+      });
     }
 
-    try {
-      await recoverTransaction(cacheDir);
-    } catch (error) {
-      if (error instanceof PipelineTransactionProtocolError
-        && /still owned by a live process/u.test(error.message)) busy();
-      throw new PipelineTaskRunnerError(
-        'PROJECT_TRANSACTION_RECOVERY_FAILED',
-        '项目事务恢复失败，请检查项目状态后重试',
-        { status: 503 }
-      );
-    }
+    await recoverProjectTransaction({ cacheDir, recoverTransaction });
     if (await inspectBlockers(projectRoot, cacheDir, blockerRequest)) busy();
 
     const claimedAt = now();
@@ -303,9 +282,25 @@ export function createProjectExecutionCoordinator({
     }));
   };
 
-  const withGalleryImagegenAdmission = async (projectId, lane, operation) => {
-    if (!GALLERY_IMAGEGEN_LANES.has(lane)) throw new TypeError('unsupported Gallery ImageGen lane');
+  const galleryAdmissionPolicy = (projectId, mode, lane = null) => mode === 'imagegen'
+    ? {
+        lock: { kind: 'gallery_imagegen_dispatch', key: `${projectId}:${lane}` },
+        action: 'dispatch-gallery-imagegen',
+        invalidLease: '项目执行租约无效，图库任务已保留等待',
+        transaction: '项目存在未完成事务，图库任务已保留等待',
+        changedLease: '项目执行租约在图库登记期间发生变化，请重试'
+      }
+    : {
+        lock: { kind: 'gallery_mutation', key: projectId },
+        action: 'mutate-gallery',
+        invalidLease: '项目执行租约无效，图库变更已停止',
+        transaction: '项目存在未完成事务，图库变更已停止',
+        changedLease: '项目执行租约在图库变更期间发生变化，请重试'
+      };
+
+  const withGalleryProjectChangeAdmission = async (projectId, mode, lane, operation) => {
     if (typeof operation !== 'function') throw new TypeError('operation must be a function');
+    const policy = galleryAdmissionPolicy(projectId, mode, lane);
     const { cacheDir } = await cacheForProject(
       projectId,
       resolveProjectRoot,
@@ -321,14 +316,13 @@ export function createProjectExecutionCoordinator({
       });
       if (admissionExecutionValue) {
         try { admissionExecution = normalizeProjectExecutionLease(admissionExecutionValue); } catch {
-          busy('项目执行租约无效，图库任务已保留等待');
+          busy(policy.invalidLease);
         }
         if (await classifyProjectExecutionLease(admissionExecution, { nowMs: now().getTime() }) === 'active'
           && admissionExecution.owner !== 'builtin-imagegen') busy();
       }
       guard = await acquirePipelineLock(storage.operationLock, {
-        kind: 'gallery_imagegen_dispatch',
-        key: `${projectId}:${lane}`,
+        ...policy.lock,
         ...(admissionExecution ? { executionId: admissionExecution.executionId } : {}),
         leaseMode: 'transient'
       });
@@ -338,16 +332,16 @@ export function createProjectExecutionCoordinator({
         directJson(cacheDir, storage.executionLock, { maxBytes: MAX_LOCK_BYTES }),
         directJson(cacheDir, storage.transactionJournal, { maxBytes: MAX_STATE_BYTES })
       ]);
-      if (transaction) busy('项目存在未完成事务，图库任务已保留等待');
+      if (transaction) busy(policy.transaction);
       if (executionValue) {
         let execution;
         try { execution = normalizeProjectExecutionLease(executionValue); } catch {
-          busy('项目执行租约无效，图库任务已保留等待');
+          busy(policy.invalidLease);
         }
         if (await classifyProjectExecutionLease(execution, { nowMs: now().getTime() }) === 'active'
           && execution.owner !== 'builtin-imagegen') busy();
         if (admissionExecution && execution.executionId !== admissionExecution.executionId) {
-          busy('项目执行租约在图库登记期间发生变化，请重试');
+          busy(policy.changedLease);
         }
       }
       if (await projectExecutionBlocked({
@@ -356,7 +350,7 @@ export function createProjectExecutionCoordinator({
         progress,
         request: {
           owner: 'server-operation',
-          action: 'dispatch-gallery-imagegen',
+          action: policy.action,
           apiBatchOperation: null
         }
       })) busy();
@@ -368,6 +362,10 @@ export function createProjectExecutionCoordinator({
       });
     }
   };
+  const withGalleryImagegenAdmission = (projectId, lane, operation) => {
+    if (!GALLERY_IMAGEGEN_LANES.has(lane)) throw new TypeError('unsupported Gallery ImageGen lane');
+    return withGalleryProjectChangeAdmission(projectId, 'imagegen', lane, operation);
+  };
   const canDispatchGalleryDerivation = (projectId) => canDispatchGalleryImagegen(
     projectId,
     'gallery-derivation'
@@ -378,66 +376,9 @@ export function createProjectExecutionCoordinator({
     operation
   );
 
-  const withGalleryMutationAdmission = async (projectId, operation) => {
-    if (typeof operation !== 'function') throw new TypeError('operation must be a function');
-    const { cacheDir } = await cacheForProject(
-      projectId,
-      resolveProjectRoot,
-      resolveProjectCache,
-      migrateProjectLayout
-    );
-    const storage = screenplayStoragePaths(cacheDir);
-    let guard;
-    let admissionExecution = null;
-    try {
-      const admissionExecutionValue = await directJson(cacheDir, storage.executionLock, {
-        maxBytes: MAX_LOCK_BYTES
-      });
-      if (admissionExecutionValue) {
-        try { admissionExecution = normalizeProjectExecutionLease(admissionExecutionValue); } catch {
-          busy('项目执行租约无效，图库变更已停止');
-        }
-        if (await classifyProjectExecutionLease(admissionExecution, { nowMs: now().getTime() }) === 'active'
-          && admissionExecution.owner !== 'builtin-imagegen') busy();
-      }
-      guard = await acquirePipelineLock(storage.operationLock, {
-        kind: 'gallery_mutation',
-        key: projectId,
-        ...(admissionExecution ? { executionId: admissionExecution.executionId } : {}),
-        leaseMode: 'transient'
-      });
-      const [mainLock, progress, executionValue, transaction] = await Promise.all([
-        directJson(cacheDir, storage.pipelineLock, { maxBytes: MAX_LOCK_BYTES }),
-        directJson(cacheDir, storage.imageProgress),
-        directJson(cacheDir, storage.executionLock, { maxBytes: MAX_LOCK_BYTES }),
-        directJson(cacheDir, storage.transactionJournal, { maxBytes: MAX_STATE_BYTES })
-      ]);
-      if (transaction) busy('项目存在未完成事务，图库变更已停止');
-      if (executionValue) {
-        let execution;
-        try { execution = normalizeProjectExecutionLease(executionValue); } catch {
-          busy('项目执行租约无效，图库变更已停止');
-        }
-        if (await classifyProjectExecutionLease(execution, { nowMs: now().getTime() }) === 'active'
-          && execution.owner !== 'builtin-imagegen') busy();
-        if (admissionExecution && execution.executionId !== admissionExecution.executionId) {
-          busy('项目执行租约在图库变更期间发生变化，请重试');
-        }
-      }
-      if (await projectExecutionBlocked({
-        mainLock,
-        operationLock: null,
-        progress,
-        request: { owner: 'server-operation', action: 'mutate-gallery', apiBatchOperation: null }
-      })) busy();
-      return await operation();
-    } finally {
-      if (guard) await releasePipelineLock(storage.operationLock, {
-        token: guard.token,
-        ...(admissionExecution ? { executionId: admissionExecution.executionId } : {})
-      });
-    }
-  };
+  const withGalleryMutationAdmission = (projectId, operation) => (
+    withGalleryProjectChangeAdmission(projectId, 'mutation', null, operation)
+  );
 
   const withExternalAssetRegistrationAdmission = createExternalAssetRegistrationAdmission({
     resolveProjectContext: (projectId) => cacheForProject(

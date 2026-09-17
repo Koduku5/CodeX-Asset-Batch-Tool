@@ -5,6 +5,10 @@ import { ensureSafeDirectory, assertSafePath } from './gallery/path-safety.mjs';
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import { productionDigest, productionRoot, readProductionRuntimeStatus } from './production-workbench-storage.mjs';
 import { productionWorkbenchPageCacheRoot } from './production-workbench-page-cache.mjs';
+import {
+  inspectReviewedProductionProof,
+  ProductionPublicationProofError
+} from './production-publication-proof.mjs';
 
 const projectionPath = (root) => join(productionRoot(root), 'status.json');
 export const invalidateProductionWorkbenchStatus = async (root) => {
@@ -103,6 +107,22 @@ export async function readProductionWorkbenchStatus(project) {
         failed: Math.max(production.progress.failed, job.failureCount || 1) } : production.progress,
       lock: lock ? { ...(production.lock ?? {}), state: lock.state, operationId: lock.operationId,
         error: lock.error, result: lock.result } : production.lock };
+  }
+  if (production?.lock?.state === 'published') {
+    try {
+      await inspectReviewedProductionProof({
+        projectRoot: project.projectRoot,
+        operationId: production.lock.operationId,
+        expectedResult: production.lock.result
+      });
+    } catch (error) {
+      const message = error instanceof ProductionPublicationProofError
+        ? error.kind === 'workbook-path'
+          ? '资产表发布路径与当前项目不一致'
+          : '当前制作资料与资产表发布记录不一致，请在工作台核对'
+        : error.message;
+      production = { ...production, lock: { ...production.lock, state: 'failed', error: message } };
+    }
   }
   const active = production?.phase === 'generating' || production?.lock?.state === 'publishing';
   return { schemaVersion: 1, projectId: projection.projectId, sourceKind: projection.sourceKind,

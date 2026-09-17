@@ -15,10 +15,12 @@ const reference = {
 };
 
 const summary = {
-  version: 7,
+  version: 9,
   confirmedAt: '2026-08-04T00:00:00.000Z',
+  completionPolicy: 'incremental',
   styleId: 'cg',
   generationLimit: 5,
+  builtinConcurrency: 4,
   enabledSheets: ['场景'],
   referenceCountsBySheet: { 角色: 0, 生物: 0, 群演: 0, 场景: 1, 道具: 0 },
   selectedReferenceIdsBySheet: { 角色: [], 生物: [], 群演: [], 场景: [reference.referenceId], 道具: [] },
@@ -64,14 +66,6 @@ test('batch adapter binds reference and preset operations to fixed project route
   assert.equal(calls.every(({ url }) => !url.includes('..') && !url.includes('D:')), true);
 });
 
-test('batch adapter accepts the current v8 preset summary with concurrency', async () => {
-  const current = { ...summary, version: 8, builtinConcurrency: 4 };
-  const adapter = new BatchControlAdapter({
-    fetchImpl: async () => jsonResponse({ ok: true, data: current })
-  });
-  assert.equal((await adapter.getBuiltinBatch({ projectId: 'project-a' })).builtinConcurrency, 4);
-});
-
 test('batch adapter accepts the v9 rebuild policy summary', async () => {
   const current = {
     ...summary,
@@ -87,11 +81,18 @@ test('batch adapter accepts the v9 rebuild policy summary', async () => {
   assert.equal(loaded.builtinConcurrency, 2);
 });
 
-test('batch adapter keeps legacy v6 preset summaries readable', async () => {
+test('batch adapter rejects retired preset summaries', async () => {
   const adapter = new BatchControlAdapter({
-    fetchImpl: async () => jsonResponse({ ok: true, data: { ...summary, version: 6 } }),
+    fetchImpl: async () => jsonResponse({ ok: true, data: {
+      ...summary,
+      version: 8,
+      completionPolicy: undefined
+    } }),
   });
-  assert.equal((await adapter.getBuiltinBatch({ projectId: 'project-a' })).version, 6);
+  await assert.rejects(
+    adapter.getBuiltinBatch({ projectId: 'project-a' }),
+    (error) => error instanceof BatchControlAdapterError && error.code === 'INVALID_BATCH_RECEIPT'
+  );
 });
 
 test('batch adapter rejects path-like selectors and malformed server receipts', async () => {

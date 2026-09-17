@@ -292,16 +292,20 @@ const makeProject = async () => {
     promptText: sheet === "角色" ? renderFields(characterTemplate.promptFields) : "",
   }]));
   const batch = {
-    version: 6,
+    version: 9,
     catalogFingerprint: getBuiltinCatalogFingerprint(),
     routeFingerprintsBySheet: {},
     confirmedAt: "2026-08-09T01:02:03.000Z",
+    completionPolicy: "incremental",
+    promptPresetId: "default",
     styleId: "anime",
     generationLimit: 5,
+    builtinConcurrency: 1,
     enabledSheets: ["角色"],
     referencesBySheet,
     referenceModeBySheet,
     promptOverridesBySheet,
+    customFieldSchemaFingerprintsBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, canonicalSha256([])])),
   };
   batch.routeFingerprintsBySheet = makeBuiltinRouteFingerprintsBySheet(batch);
   const item = {

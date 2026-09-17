@@ -2,15 +2,13 @@ import {
   makeConditionModuleRegistryFingerprint,
   resolvePromptTemplate,
 } from "../prompt_catalog.mjs";
-import { MAX_REFERENCE_IMAGE_BYTES } from "./image-validation.mjs";
 import {
   BUILTIN_CATALOG_FINGERPRINT,
   isBuiltinGenerationLimit,
-  BUILTIN_REFERENCE_MODE_IDS,
   IMAGE_SHEET_ORDER,
   PROMPT_CATALOG,
 } from "./prompt-context.mjs";
-import { makeCustomFieldSchemaFingerprint, normalizeCustomFieldLabels } from "./prompt-fields.mjs";
+import { isFrozenBuiltinPromptPreset } from "./frozen-builtin-preset-contract.mjs";
 import {
   canonicalJson,
   canonicalSha256,
@@ -18,49 +16,6 @@ import {
   hasExactKeys,
   isObject,
 } from "./runtime-core.mjs";
-
-const validateReferenceSnapshot = (snapshot) =>
-  hasExactKeys(snapshot, ["path", "sourceName", "size", "sha256"]) &&
-  cleanText(snapshot.path) &&
-  cleanText(snapshot.sourceName) &&
-  Number.isInteger(snapshot.size) &&
-  snapshot.size > 0 &&
-  snapshot.size <= MAX_REFERENCE_IMAGE_BYTES &&
-  /^[a-f0-9]{64}$/.test(cleanText(snapshot.sha256));
-
-const validateBuiltinReferencesBySheet = (referencesBySheet) =>
-  hasExactKeys(referencesBySheet, IMAGE_SHEET_ORDER) &&
-  IMAGE_SHEET_ORDER.every(
-    (sheetName) =>
-      Array.isArray(referencesBySheet[sheetName]) &&
-      referencesBySheet[sheetName].every(validateReferenceSnapshot),
-  );
-
-const validateBuiltinReferenceModeBySheet = (referenceModeBySheet, referencesBySheet) =>
-  hasExactKeys(referenceModeBySheet, IMAGE_SHEET_ORDER) &&
-  IMAGE_SHEET_ORDER.every((sheetName) => {
-    const referenceMode = referenceModeBySheet[sheetName];
-    const referenceCount = referencesBySheet[sheetName].length;
-    return (
-      BUILTIN_REFERENCE_MODE_IDS.includes(referenceMode) &&
-      (referenceCount > 0 || referenceMode === "style") &&
-      (referenceMode !== "visual_consistency" || referenceCount >= 2)
-    );
-  });
-
-const validateBuiltinPromptOverridesBySheet = (promptOverridesBySheet) =>
-  hasExactKeys(promptOverridesBySheet, IMAGE_SHEET_ORDER) &&
-  IMAGE_SHEET_ORDER.every((sheetName) => {
-    const override = promptOverridesBySheet[sheetName];
-    const customFieldLabels = normalizeCustomFieldLabels(override?.customFieldLabels);
-    return (
-      (hasExactKeys(override, ["routeMode", "promptText"]) ||
-        hasExactKeys(override, ["routeMode", "promptText", "customFieldLabels"])) &&
-      ["default", "reference"].includes(override.routeMode) &&
-      typeof override.promptText === "string" &&
-      customFieldLabels !== null
-    );
-  });
 
 const validateEnabledSheets = (enabledSheets) =>
   Array.isArray(enabledSheets) &&
@@ -71,17 +26,6 @@ const validateEnabledSheets = (enabledSheets) =>
     JSON.stringify(IMAGE_SHEET_ORDER.filter((sheetName) => enabledSheets.includes(sheetName)));
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
-
-const validateRouteFingerprintsBySheet = (routeFingerprintsBySheet, enabledSheets) =>
-  hasExactKeys(routeFingerprintsBySheet, enabledSheets) &&
-  enabledSheets.every((sheetName) =>
-    SHA256_PATTERN.test(cleanText(routeFingerprintsBySheet[sheetName])),
-  );
-
-const validateCustomFieldSchemaFingerprintsBySheet = (fingerprints, overrides) =>
-  hasExactKeys(fingerprints, IMAGE_SHEET_ORDER) && IMAGE_SHEET_ORDER.every((sheetName) =>
-    SHA256_PATTERN.test(cleanText(fingerprints[sheetName]))
-    && fingerprints[sheetName] === makeCustomFieldSchemaFingerprint(overrides[sheetName]?.customFieldLabels ?? []));
 
 export const getBuiltinCatalogFingerprint = () => BUILTIN_CATALOG_FINGERPRINT;
 
@@ -234,80 +178,7 @@ export const makeBuiltinRouteFingerprintsBySheet = (
   );
 };
 
-export const validateBuiltinPromptPreset = (preset) => (
-  (hasExactKeys(preset, [
-    "version",
-    "catalogFingerprint",
-    "routeFingerprintsBySheet",
-    "confirmedAt",
-    "completionPolicy",
-    "promptPresetId",
-    "styleId",
-    "generationLimit",
-    "enabledSheets",
-    "referencesBySheet",
-    "referenceModeBySheet",
-    "promptOverridesBySheet",
-    "customFieldSchemaFingerprintsBySheet",
-    "builtinConcurrency",
-  ]) || hasExactKeys(preset, [
-    "version",
-    "catalogFingerprint",
-    "routeFingerprintsBySheet",
-    "confirmedAt",
-    "promptPresetId",
-    "styleId",
-    "generationLimit",
-    "enabledSheets",
-    "referencesBySheet",
-    "referenceModeBySheet",
-    "promptOverridesBySheet",
-    "customFieldSchemaFingerprintsBySheet",
-    "builtinConcurrency",
-  ]) || hasExactKeys(preset, [
-    "version",
-    "catalogFingerprint",
-    "routeFingerprintsBySheet",
-    "confirmedAt",
-    "promptPresetId",
-    "styleId",
-    "generationLimit",
-    "enabledSheets",
-    "referencesBySheet",
-    "referenceModeBySheet",
-    "promptOverridesBySheet",
-    "customFieldSchemaFingerprintsBySheet",
-  ]) || hasExactKeys(preset, [
-    "version",
-    "catalogFingerprint",
-    "routeFingerprintsBySheet",
-    "confirmedAt",
-    "styleId",
-    "generationLimit",
-    "enabledSheets",
-    "referencesBySheet",
-    "referenceModeBySheet",
-    "promptOverridesBySheet",
-  ])) &&
-  [6, 7, 8, 9].includes(preset.version) &&
-  SHA256_PATTERN.test(cleanText(preset.catalogFingerprint)) &&
-  cleanText(preset.confirmedAt) &&
-  (preset.version === 6 || /^[a-z0-9][a-z0-9._-]*$/u.test(cleanText(preset.promptPresetId))) &&
-  (preset.version !== 9 || ["incremental", "rebuild"].includes(preset.completionPolicy)) &&
-  (![8, 9].includes(preset.version) || (Number.isInteger(preset.builtinConcurrency) && preset.builtinConcurrency >= 1 && preset.builtinConcurrency <= 4)) &&
-  cleanText(preset.styleId) &&
-  isBuiltinGenerationLimit(preset.generationLimit) &&
-  validateEnabledSheets(preset.enabledSheets) &&
-  validateRouteFingerprintsBySheet(preset.routeFingerprintsBySheet, preset.enabledSheets) &&
-  Number.isFinite(Date.parse(preset.confirmedAt)) &&
-  validateBuiltinReferencesBySheet(preset.referencesBySheet) &&
-  validateBuiltinReferenceModeBySheet(preset.referenceModeBySheet, preset.referencesBySheet) &&
-  validateBuiltinPromptOverridesBySheet(preset.promptOverridesBySheet) &&
-  (preset.version === 6 || validateCustomFieldSchemaFingerprintsBySheet(
-    preset.customFieldSchemaFingerprintsBySheet,
-    preset.promptOverridesBySheet,
-  ))
-);
+export const validateBuiltinPromptPreset = (preset) => isFrozenBuiltinPromptPreset(preset);
 
 export const validateBuiltinPromptBatch = (batch) => validateBuiltinPromptPreset(batch);
 

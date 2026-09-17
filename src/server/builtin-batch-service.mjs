@@ -469,14 +469,18 @@ export function createBuiltinBatchService({
       sheetName,
       runtime.makeCustomFieldSchemaFingerprint(promptOverridesBySheet[sheetName].customFieldLabels ?? [])
     ]));
-    const preset = {
-      version: 9,
-      catalogFingerprint: makeCatalogFingerprint(catalog),
-      routeFingerprintsBySheet: runtime.makeBuiltinRouteFingerprintsBySheet(base, catalog),
-      confirmedAt: clock().toISOString(),
-      ...base
-    };
-    if (!runtime.validateBuiltinPromptPreset(preset) || !runtime.builtinPromptPresetMatchesCatalog(preset, catalog)) {
+    let preset;
+    try {
+      preset = runtime.makeFrozenBuiltinPromptPreset({
+        catalogFingerprint: makeCatalogFingerprint(catalog),
+        routeFingerprintsBySheet: runtime.makeBuiltinRouteFingerprintsBySheet(base, catalog),
+        confirmedAt: clock().toISOString(),
+        ...base
+      });
+    } catch (cause) {
+      fail('BUILTIN_PRESET_INVALID', '批次配置无法生成当前冻结格式', { status: 422, cause });
+    }
+    if (!runtime.builtinPromptPresetMatchesCatalog(preset, catalog)) {
       fail('BUILTIN_PRESET_INVALID', '批次配置无法通过正式运行时校验', { status: 422 });
     }
     const definition = compileLegacyDefinition(catalog);

@@ -32,12 +32,14 @@ export async function frozenProductionFixture(project) {
     createdAt: '2026-09-08T00:00:00.000Z', updatedAt: '2026-09-08T00:00:00.000Z' });
   const catalog = loadPromptCatalogSync();
   const template = resolvePromptTemplate(catalog, { style: 'anime', asset: 'character', referenceMode: 'none', referenceCount: 0 });
-  const preset = { version: 6, catalogFingerprint: getBuiltinCatalogFingerprint(), routeFingerprintsBySheet: {},
-    confirmedAt: '2026-09-08T00:00:00.000Z', styleId: 'anime', generationLimit: 0, enabledSheets: ['角色'],
+  const preset = { version: 9, catalogFingerprint: getBuiltinCatalogFingerprint(), routeFingerprintsBySheet: {},
+    confirmedAt: '2026-09-08T00:00:00.000Z', completionPolicy: 'incremental', promptPresetId: 'default',
+    styleId: 'anime', generationLimit: 0, builtinConcurrency: 1, enabledSheets: ['角色'],
     referencesBySheet: Object.fromEntries(sheets.map((s) => [s, []])),
     referenceModeBySheet: Object.fromEntries(sheets.map((s) => [s, 'style'])),
     promptOverridesBySheet: Object.fromEntries(sheets.map((s) => [s, { routeMode: 'default', promptText: s === '角色'
-      ? template.promptFields.map(({ label, value }) => `${label}:${value ? ` ${value}` : ''}`).join('\n') : '' }])) };
+      ? template.promptFields.map(({ label, value }) => `${label}:${value ? ` ${value}` : ''}`).join('\n') : '' }])),
+    customFieldSchemaFingerprintsBySheet: Object.fromEntries(sheets.map((s) => [s, canonicalSha256([])])) };
   preset.routeFingerprintsBySheet = makeBuiltinRouteFingerprintsBySheet(preset);
   const formal = (notes = ['旧版黑色校服说明', '旧版白色礼服说明']) => createCurrentFormalAssetsDocument(notes.map((productionNotes, i) => ({
     assetId: `CHAR-00${i + 1}-EP1-S01`, assetName: ['小明（校服）', '小明（礼服）'][i], category: 'characters',

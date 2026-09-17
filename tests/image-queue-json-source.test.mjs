@@ -90,16 +90,20 @@ const makeBuiltinBatch = () => {
       : ''
   }]));
   const batch = {
-    version: 6,
+    version: 9,
     catalogFingerprint: getBuiltinCatalogFingerprint(),
     routeFingerprintsBySheet: {},
     confirmedAt: '2026-08-21T00:00:00.000Z',
+    completionPolicy: 'incremental',
+    promptPresetId: 'default',
     styleId: 'anime',
     generationLimit: 2,
+    builtinConcurrency: 1,
     enabledSheets: ['角色'],
     referencesBySheet,
     referenceModeBySheet,
-    promptOverridesBySheet
+    promptOverridesBySheet,
+    customFieldSchemaFingerprintsBySheet: Object.fromEntries(sheets.map((sheet) => [sheet, canonicalSha256([])]))
   };
   batch.routeFingerprintsBySheet = makeBuiltinRouteFingerprintsBySheet(batch);
   return batch;

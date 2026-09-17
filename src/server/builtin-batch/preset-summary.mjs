@@ -6,10 +6,10 @@ export const builtinPresetSummary = ({ preset, referenceEntries = [], sheetNames
   return {
     version: preset.version,
     confirmedAt: preset.confirmedAt,
-    completionPolicy: preset.completionPolicy ?? 'incremental',
+    completionPolicy: preset.completionPolicy,
     styleId: preset.styleId,
     generationLimit: preset.generationLimit,
-    builtinConcurrency: preset.builtinConcurrency ?? 3,
+    builtinConcurrency: preset.builtinConcurrency,
     enabledSheets: [...preset.enabledSheets],
     referenceCountsBySheet: Object.fromEntries(sheetNames.map((sheetName) => [
       sheetName,

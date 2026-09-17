@@ -9,7 +9,11 @@ import {
   imageQueueScopeIsValid,
   makeImageQueueClassificationBindingFingerprint
 } from '../../../engine/scripts/lib/image_queue_item_builder.mjs';
-import { MAX_IMAGE_ATTEMPTS, matchesAssetId } from '../../../engine/scripts/lib/pipeline_runtime.mjs';
+import {
+  MAX_IMAGE_ATTEMPTS,
+  matchesAssetId,
+  validateBuiltinPromptPreset
+} from '../../../engine/scripts/lib/pipeline_runtime.mjs';
 import {
   inspectImageQueueAssetSource
 } from './queue-source-contracts.mjs';
@@ -21,18 +25,12 @@ export const MAX_STATE_BYTES = 64 * 1024 * 1024;
 export const MAX_LOCK_BYTES = 128 * 1024;
 
 const QUEUE_VERSION = 5;
-const PRESET_VERSION = 7;
 const PROGRESS_VERSION = 3;
 const LOCK_PROTOCOL_VERSION = 2;
 const MAX_QUEUE_ITEMS = 100_000;
 const MAX_TEXT_FIELD = 1024 * 1024;
 const SHEET_ORDER = Object.freeze(['角色', '生物', '群演', '场景', '道具']);
 const SHEET_SET = new Set(SHEET_ORDER);
-const STYLE_SET = new Set(['anime', 'cg', 'live-action']);
-const MAX_GENERATION_LIMIT = 100_000;
-const validGenerationLimit = (value) => Number.isSafeInteger(value)
-  && value >= 0 && value <= MAX_GENERATION_LIMIT;
-const REFERENCE_MODES = new Set(['style', 'visual_consistency', 'custom']);
 const PROGRESS_STATUSES = new Set(['generating', 'completed', 'failed', 'classification_failed']);
 const PROGRESS_BACKENDS = new Set(['builtin', 'api']);
 const TRANSITIONS = new Set(['claim_pending', 'pause_pending']);
@@ -241,88 +239,8 @@ export const validateQueue = (queue) => {
 };
 
 export const validatePresetShape = (preset) => {
-  const legacyPreset = preset?.version === 6;
-  const concurrentPreset = [8, 9].includes(preset?.version);
-  const rebuildAwarePreset = preset?.version === 9;
-  if (
-    !((rebuildAwarePreset && exactKeys(preset, [
-      'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt', 'completionPolicy',
-      'promptPresetId', 'styleId', 'generationLimit', 'builtinConcurrency', 'enabledSheets', 'referencesBySheet',
-      'referenceModeBySheet', 'promptOverridesBySheet', 'customFieldSchemaFingerprintsBySheet'
-    ])) || exactKeys(preset, [
-      'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt',
-      'promptPresetId', 'styleId', 'generationLimit', 'builtinConcurrency', 'enabledSheets', 'referencesBySheet',
-      'referenceModeBySheet', 'promptOverridesBySheet', 'customFieldSchemaFingerprintsBySheet'
-    ]) || exactKeys(preset, [
-      'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt',
-      'promptPresetId', 'styleId', 'generationLimit', 'enabledSheets', 'referencesBySheet',
-      'referenceModeBySheet', 'promptOverridesBySheet', 'customFieldSchemaFingerprintsBySheet'
-    ]) || (legacyPreset && exactKeys(preset, [
-      'version', 'catalogFingerprint', 'routeFingerprintsBySheet', 'confirmedAt',
-      'styleId', 'generationLimit', 'enabledSheets', 'referencesBySheet',
-      'referenceModeBySheet', 'promptOverridesBySheet'
-    ])))
-    || ![6, PRESET_VERSION, 8, 9].includes(preset.version)
-    || !SHA256_PATTERN.test(cleanText(preset.catalogFingerprint))
-    || (!legacyPreset && (typeof preset.promptPresetId !== 'string'
-      || !/^[a-z0-9][a-z0-9._-]*$/u.test(preset.promptPresetId)))
-    || !Number.isFinite(Date.parse(preset.confirmedAt))
-    || (rebuildAwarePreset && !['incremental', 'rebuild'].includes(preset.completionPolicy))
-    || !STYLE_SET.has(preset.styleId)
-    || !validGenerationLimit(preset.generationLimit)
-    || (concurrentPreset && (!Number.isInteger(preset.builtinConcurrency) || preset.builtinConcurrency < 1 || preset.builtinConcurrency > 4))
-    || !Array.isArray(preset.enabledSheets)
-    || !preset.enabledSheets.length
-    || new Set(preset.enabledSheets).size !== preset.enabledSheets.length
-    || preset.enabledSheets.some((sheet) => !SHEET_SET.has(sheet))
-    || !isDeepStrictEqual(preset.enabledSheets, SHEET_ORDER.filter((sheet) => preset.enabledSheets.includes(sheet)))
-    || !exactKeys(preset.routeFingerprintsBySheet, preset.enabledSheets)
-    || preset.enabledSheets.some((sheet) => !SHA256_PATTERN.test(cleanText(preset.routeFingerprintsBySheet[sheet])))
-    || !exactKeys(preset.referencesBySheet, SHEET_ORDER)
-    || !exactKeys(preset.referenceModeBySheet, SHEET_ORDER)
-    || !exactKeys(preset.promptOverridesBySheet, SHEET_ORDER)
-    || (!legacyPreset && !exactKeys(preset.customFieldSchemaFingerprintsBySheet, SHEET_ORDER))
-  ) {
-    fail('STATE_INVALID', '内置提示词预设结构无效');
-  }
-  for (const sheet of SHEET_ORDER) {
-    const references = preset.referencesBySheet[sheet];
-    const referenceMode = preset.referenceModeBySheet[sheet];
-    const override = preset.promptOverridesBySheet[sheet];
-    const schemaFingerprint = preset.customFieldSchemaFingerprintsBySheet?.[sheet];
-    if (
-      !Array.isArray(references)
-      || references.length > 16
-      || !REFERENCE_MODES.has(referenceMode)
-      || (references.length === 0 && referenceMode !== 'style')
-      || (referenceMode === 'visual_consistency' && references.length < 2)
-      || !(exactKeys(override, ['routeMode', 'promptText']) || exactKeys(override, ['routeMode', 'promptText', 'customFieldLabels']))
-      || (!legacyPreset && !SHA256_PATTERN.test(cleanText(schemaFingerprint)))
-      || !['default', 'reference'].includes(override.routeMode)
-      || typeof override.promptText !== 'string'
-      || override.promptText.length > MAX_TEXT_FIELD
-      || (override.customFieldLabels !== undefined && (
-        !Array.isArray(override.customFieldLabels)
-        || override.customFieldLabels.length > 24
-        || new Set(override.customFieldLabels.map((label) => typeof label === 'string' ? label.toLocaleLowerCase('zh-CN') : '')).size !== override.customFieldLabels.length
-        || override.customFieldLabels.some((label) => typeof label !== 'string' || !label || label !== label.trim() || label.length > 80 || /[:\r\n]/u.test(label))
-      ))
-    ) {
-      fail('STATE_INVALID', '内置提示词预设分类配置无效');
-    }
-    for (const snapshot of references) {
-      if (
-        !exactKeys(snapshot, ['path', 'sourceName', 'size', 'sha256'])
-        || !isSafeRelativePath(snapshot.path, { prefix: 'cache/内置参考图' })
-        || !cleanText(snapshot.sourceName)
-        || !Number.isSafeInteger(snapshot.size)
-        || snapshot.size < 1
-        || snapshot.size > 20 * 1024 * 1024
-        || !SHA256_PATTERN.test(cleanText(snapshot.sha256))
-      ) {
-        fail('STATE_INVALID', '内置参考图快照结构无效');
-      }
-    }
+  if (!validateBuiltinPromptPreset(preset)) {
+    fail('STATE_INVALID', '冻结的内置出图配置损坏或与当前格式不一致');
   }
   return preset;
 };

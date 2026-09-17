@@ -63,10 +63,11 @@ test('ImageGen window stays independent from the saved analysis processing speed
 });
 
 const makePreset = () => ({
-  version: 8,
+  version: 9,
   catalogFingerprint: hex('a'),
   routeFingerprintsBySheet: { 角色: hex('b') },
   confirmedAt: '2026-08-04T01:02:03.000Z',
+  completionPolicy: 'incremental',
   promptPresetId: 'cg-default',
   styleId: 'cg',
   generationLimit: 5,
@@ -77,7 +78,7 @@ const makePreset = () => ({
   promptOverridesBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, {
     routeMode: 'default', promptText: ''
   }])),
-  customFieldSchemaFingerprintsBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, hex('c')]))
+  customFieldSchemaFingerprintsBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, canonicalSha256([])]))
 });
 
 const makeQueue = (preset) => {

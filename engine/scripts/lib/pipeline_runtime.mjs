@@ -110,6 +110,10 @@ export {
 } from "./pipeline-runtime/builtin-batch.mjs";
 
 export {
+  makeFrozenBuiltinPromptPreset,
+} from "./pipeline-runtime/frozen-builtin-preset-contract.mjs";
+
+export {
   makeAssetFingerprint,
   makeBuiltinPromptFingerprint,
   makeBuiltinPromptSpec,

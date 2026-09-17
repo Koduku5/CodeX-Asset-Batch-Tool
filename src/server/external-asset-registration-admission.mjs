@@ -2,13 +2,13 @@ import {
   acquirePipelineLock,
   classifyProjectExecutionLease,
   normalizeProjectExecutionLease,
-  releasePipelineLock,
-  releaseProjectExecutionLease
+  releasePipelineLock
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
 import { screenplayStoragePaths } from '../../engine/scripts/lib/project-storage-layout.mjs';
-import { PipelineTransactionProtocolError } from '../../engine/scripts/lib/pipeline-runtime/transaction-protocol.mjs';
 import { PipelineTaskRunnerError } from './pipeline-task/contracts.mjs';
 import { projectExecutionBlocked } from './project-execution-blockers.mjs';
+import { retireInactiveProjectExecutionLease } from './project-execution-lease-retirement.mjs';
+import { recoverProjectTransaction } from './project-transaction-recovery.mjs';
 
 const busy = (message = '该项目已有任务或出图会话正在运行') => {
   throw new PipelineTaskRunnerError('PROJECT_TASK_BUSY', message, { status: 409 });
@@ -77,48 +77,34 @@ export function createExternalAssetRegistrationAdmission({
         maxBytes: maxLockBytes
       });
       if (priorValue) {
-        const prior = normalizedExecution(
-          priorValue,
-          '项目执行租约无效，外部资产表未注册'
-        );
-        if (await classifyProjectExecutionLease(prior, { nowMs: now().getTime() }) === 'active') {
-          busy();
-        }
-        const [mainLock, operationLock, progress, galleryKinds] = await Promise.all([
-          readProjectJson(cacheDir, storage.pipelineLock, { maxBytes: maxLockBytes }),
-          readProjectJson(cacheDir, storage.operationLock, { maxBytes: maxLockBytes }),
-          readProjectJson(cacheDir, storage.imageProgress),
-          readGalleryActivityKinds(projectRoot)
-        ]);
-        if (galleryKinds.size > 0) busy('项目存在图库任务，外部资产表未注册');
-        if (await projectExecutionBlocked({
-          mainLock,
-          operationLock,
-          progress,
-          request: blockerRequest
-        })) busy();
-        try {
-          await releaseProjectExecutionLease(cacheDir, {
-            executionId: prior.executionId,
-            owner: prior.owner,
-            token: prior.token
-          });
-        } catch {
-          busy('项目执行租约在恢复期间发生变化，请重试');
-        }
+        await retireInactiveProjectExecutionLease({
+          cacheDir,
+          leaseValue: priorValue,
+          nowMs: now().getTime(),
+          context: 'external-asset-registration',
+          assertRetirable: async () => {
+            const [mainLock, operationLock, progress, galleryKinds] = await Promise.all([
+              readProjectJson(cacheDir, storage.pipelineLock, { maxBytes: maxLockBytes }),
+              readProjectJson(cacheDir, storage.operationLock, { maxBytes: maxLockBytes }),
+              readProjectJson(cacheDir, storage.imageProgress),
+              readGalleryActivityKinds(projectRoot)
+            ]);
+            if (galleryKinds.size > 0) busy('项目存在图库任务，外部资产表未注册');
+            if (await projectExecutionBlocked({
+              mainLock,
+              operationLock,
+              progress,
+              request: blockerRequest
+            })) busy();
+          }
+        });
       }
 
-      try {
-        await recoverTransaction(cacheDir);
-      } catch (error) {
-        if (error instanceof PipelineTransactionProtocolError
-          && /still owned by a live process/u.test(error.message)) busy();
-        throw new PipelineTaskRunnerError(
-          'PROJECT_TRANSACTION_RECOVERY_FAILED',
-          '项目事务恢复失败，外部资产表未注册',
-          { status: 503 }
-        );
-      }
+      await recoverProjectTransaction({
+        cacheDir,
+        recoverTransaction,
+        context: 'external-asset-registration'
+      });
 
       try {
         guard = await acquirePipelineLock(storage.operationLock, {

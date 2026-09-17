@@ -53,18 +53,17 @@ const referenceDto = (value) => {
 const summaryDto = (value) => {
   const expectedKeys = [
     'version', 'confirmedAt', 'styleId', 'generationLimit', 'enabledSheets',
-    'referenceCountsBySheet', 'selectedReferenceIdsBySheet', 'referenceModeBySheet', 'catalogFingerprint', 'routeFingerprintsBySheet'
+    'referenceCountsBySheet', 'selectedReferenceIdsBySheet', 'referenceModeBySheet', 'catalogFingerprint',
+    'routeFingerprintsBySheet', 'completionPolicy', 'builtinConcurrency'
   ];
-  if (value?.version === 9 || value?.completionPolicy !== undefined) expectedKeys.push('completionPolicy');
-  if ([8, 9].includes(value?.version)) expectedKeys.push('builtinConcurrency');
   if (!exactKeys(value, expectedKeys)) fail('INVALID_BATCH_RECEIPT', '批次配置回执字段无效');
   styleId(value.styleId);
-  if (![6, 7, 8, 9].includes(value.version)
+  if (value.version !== 9
     || !Number.isFinite(Date.parse(value.confirmedAt))
     || !validGenerationLimit(value.generationLimit)
-    || (value.completionPolicy !== undefined && !['incremental', 'rebuild'].includes(value.completionPolicy))
-    || ([8, 9].includes(value.version) && (!Number.isInteger(value.builtinConcurrency)
-      || value.builtinConcurrency < 1 || value.builtinConcurrency > 4))) {
+    || !['incremental', 'rebuild'].includes(value.completionPolicy)
+    || !Number.isInteger(value.builtinConcurrency)
+    || value.builtinConcurrency < 1 || value.builtinConcurrency > 4) {
     fail('INVALID_BATCH_RECEIPT', '批次配置回执无效');
   }
   if (!Array.isArray(value.enabledSheets) || value.enabledSheets.some((sheet) => !SHEETS.has(sheet)) || !/^[a-f0-9]{64}$/u.test(value.catalogFingerprint)) fail('INVALID_BATCH_RECEIPT', '批次配置回执范围无效');
@@ -73,7 +72,7 @@ const summaryDto = (value) => {
     const ids = value.selectedReferenceIdsBySheet?.[sheet];
     if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !REFERENCE_ID_PATTERN.test(id))) fail('INVALID_BATCH_RECEIPT', '批次参考图选择回执无效');
   }
-  return structuredClone({ ...value, completionPolicy: value.completionPolicy ?? 'incremental' });
+  return structuredClone(value);
 };
 
 const draftDto = (value) => {

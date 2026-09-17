@@ -51,6 +51,7 @@ const makeFixture = async ({
   }];
   const runtime = {
     makeBuiltinRouteFingerprintsBySheet: (batch) => Object.fromEntries(batch.enabledSheets.map((sheet) => [sheet, 'c'.repeat(64)])),
+    makeFrozenBuiltinPromptPreset: (fields) => ({ ...fields, version: 9 }),
     validateBuiltinPromptPreset: (preset) => preset.version === 9,
     builtinPromptPresetMatchesCatalog: () => true,
     makeBuiltinPromptSpec: (_definition, _preset, item) => ({ status: 'configured', message: '', sheetName: item.sheetName }),

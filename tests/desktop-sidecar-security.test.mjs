@@ -22,6 +22,7 @@ import {
   PROJECT_STORAGE_LAYOUT_VERSION,
   screenplayStoragePaths
 } from '../engine/scripts/lib/project-storage-layout.mjs';
+import { canonicalSha256 } from '../engine/scripts/lib/pipeline_runtime.mjs';
 
 const TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const NATIVE_TOKEN = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
@@ -56,10 +57,11 @@ const writeJson = (filename, value) => writeFile(filename, `${JSON.stringify(val
 
 const makeReadyImagegenState = () => {
   const preset = {
-    version: 8,
+    version: 9,
     catalogFingerprint: hex('a'),
     routeFingerprintsBySheet: { '场景': hex('b') },
     confirmedAt: '2026-08-04T01:02:03.000Z',
+    completionPolicy: 'incremental',
     promptPresetId: 'cg-default',
     styleId: 'cg',
     generationLimit: 5,
@@ -71,7 +73,7 @@ const makeReadyImagegenState = () => {
       routeMode: 'default',
       promptText: sheet === '场景' ? 'PRIVATE PROMPT OPENAI_API_KEY=must-not-leak' : ''
     }])),
-    customFieldSchemaFingerprintsBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, hex('c')]))
+    customFieldSchemaFingerprintsBySheet: Object.fromEntries(SHEETS.map((sheet) => [sheet, canonicalSha256([])]))
   };
   const queue = {
     version: 5,

@@ -109,14 +109,23 @@ test('both Gallery ImageGen lanes coexist only with the ordinary builtin ImageGe
   await coordinator.withGalleryImagegenAdmission('project-a', 'gallery-revision', async () => {
     admitted += 1;
     assert.equal((await readProjectExecutionLease(cacheDir)).owner, 'builtin-imagegen');
+    const guard = await readPipelineLock(screenplayStoragePaths(cacheDir).operationLock);
+    assert.equal(guard.kind, 'gallery_imagegen_dispatch');
+    assert.equal(guard.key, 'project-a:gallery-revision');
   });
   await coordinator.withGalleryDerivationAdmission('project-a', async () => {
     admitted += 1;
     assert.equal((await readProjectExecutionLease(cacheDir)).owner, 'builtin-imagegen');
+    const guard = await readPipelineLock(screenplayStoragePaths(cacheDir).operationLock);
+    assert.equal(guard.kind, 'gallery_imagegen_dispatch');
+    assert.equal(guard.key, 'project-a:gallery-derivation');
   });
   await coordinator.withGalleryMutationAdmission('project-a', async () => {
     admitted += 1;
     assert.equal((await readProjectExecutionLease(cacheDir)).owner, 'builtin-imagegen');
+    const guard = await readPipelineLock(screenplayStoragePaths(cacheDir).operationLock);
+    assert.equal(guard.kind, 'gallery_mutation');
+    assert.equal(guard.key, 'project-a');
   });
   assert.equal(admitted, 3);
   await releasePipelineLock(ordinaryImageLockPath, {
