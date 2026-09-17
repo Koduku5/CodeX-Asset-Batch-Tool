@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { spawn as nodeSpawn } from 'node:child_process';
 import {
   lstat,
   mkdir,
@@ -15,14 +14,16 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 
 import { writeJsonFileAtomic } from './storage/atomic-json-file.mjs';
 import {
-  canonicalSoftwareScriptsRoot,
-  resolveSoftwareScriptFile
-} from './software-runtime-layout.mjs';
+  createImageInputNormalizer,
+  ImageInputNormalizerError,
+  MAX_IMAGE_INPUT_BYTES,
+  MAX_IMAGE_INPUT_PIXELS
+} from './image-input-normalizer.mjs';
 
 export const REFERENCE_INDEX_VERSION = 1;
 export const REFERENCE_INDEX_FILENAME = '索引.json';
-export const MAX_REFERENCE_IMAGE_BYTES = 20 * 1024 * 1024;
-export const MAX_REFERENCE_IMAGE_PIXELS = 24 * 1024 * 1024;
+export const MAX_REFERENCE_IMAGE_BYTES = MAX_IMAGE_INPUT_BYTES;
+export const MAX_REFERENCE_IMAGE_PIXELS = MAX_IMAGE_INPUT_PIXELS;
 export const REFERENCE_STYLES = Object.freeze(['anime', 'cg', 'live-action']);
 export const REFERENCE_SHEETS = Object.freeze(['角色', '生物', '群演', '场景', '道具']);
 
@@ -35,12 +36,6 @@ const STORED_IMAGE_PATTERN = /^[a-f0-9]{64}\.png$/u;
 const DELETE_QUARANTINE_PATTERN = /^\.deleting-(ref-[a-f0-9]{64})-([a-f0-9-]{36})\.png$/u;
 const STALE_UPLOAD_PATTERN = /^\.(?:upload-[a-f0-9-]{36}\.(?:png|jpe?g|bmp|webp)|normalized-[a-f0-9-]{36}\.png)$/u;
 const LEGACY_REFERENCE_INDEX_FILENAME = '提示词参考图索引.json';
-const SAFE_ENVIRONMENT_KEYS = Object.freeze([
-  'ALLUSERSPROFILE', 'APPDATA', 'COMSPEC', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA',
-  'NUMBER_OF_PROCESSORS', 'OS', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE',
-  'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'SYSTEMDRIVE', 'SYSTEMROOT',
-  'TEMP', 'TMP', 'USERDOMAIN', 'USERNAME', 'USERPROFILE', 'WINDIR'
-]);
 
 export class ReferenceImageStoreError extends Error {
   constructor(code, message, { status = 400, cause = null } = {}) {
@@ -115,64 +110,6 @@ const assertSafePath = async (projectRoot, target, { mustExist = false, file = f
   return resolved;
 };
 
-const safeEnvironment = (source) => Object.fromEntries(
-  SAFE_ENVIRONMENT_KEYS.flatMap((name) => {
-    const key = Object.keys(source).find((candidate) => candidate.toUpperCase() === name);
-    return key && typeof source[key] === 'string' ? [[key, source[key]]] : [];
-  })
-);
-
-const environmentValue = (source, name) => {
-  const key = Object.keys(source).find((candidate) => candidate.toUpperCase() === name);
-  return key && typeof source[key] === 'string' ? source[key] : null;
-};
-
-const resolvePowerShellExecutable = (environment) => {
-  if (process.platform !== 'win32') return 'powershell.exe';
-  const systemRoot = environmentValue(environment, 'SYSTEMROOT') ?? environmentValue(environment, 'WINDIR');
-  return typeof systemRoot === 'string' && isAbsolute(systemRoot)
-    ? join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    : 'powershell.exe';
-};
-
-const runFixedCommand = ({ executable, arguments: args, cwd, spawnImpl, environment }) => new Promise((resolvePromise, rejectPromise) => {
-  let child;
-  try {
-    child = spawnImpl(executable, args, {
-      cwd,
-      env: safeEnvironment(environment),
-      shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
-  } catch (error) {
-    rejectPromise(new ReferenceImageStoreError('REFERENCE_TOOL_START_FAILED', '参考图处理工具无法启动', { status: 503, cause: error }));
-    return;
-  }
-  let stdout = '';
-  let stderr = '';
-  const append = (target, chunk) => `${target}${String(chunk ?? '')}`.slice(-8192);
-  child.stdout?.setEncoding?.('utf8');
-  child.stderr?.setEncoding?.('utf8');
-  child.stdout?.on('data', (chunk) => { stdout = append(stdout, chunk); });
-  child.stderr?.on('data', (chunk) => { stderr = append(stderr, chunk); });
-  let settled = false;
-  const settle = (error, result) => {
-    if (settled) return;
-    settled = true;
-    if (error) rejectPromise(error);
-    else resolvePromise(result);
-  };
-  child.once('error', (error) => settle(new ReferenceImageStoreError('REFERENCE_TOOL_FAILED', '参考图处理工具运行失败', { status: 503, cause: error })));
-  child.once('close', (code) => {
-    if (code !== 0) {
-      settle(new ReferenceImageStoreError('INVALID_REFERENCE_IMAGE', '参考图片无法通过格式、尺寸或像素校验', { status: 422 }));
-      return;
-    }
-    settle(null, { stdout, stderr });
-  });
-});
-
 const validateStyle = (value) => {
   if (typeof value !== 'string' || !STYLE_SET.has(value)) fail('INVALID_REFERENCE_STYLE', '参考图制作风格无效');
   return value;
@@ -238,21 +175,33 @@ const readIndex = async (indexPath) => {
   }
 };
 
-const writeUpload = async (stream, target) => {
+const writeNormalized = async (bytes, target) => {
   const handle = await open(target, 'wx', 0o600);
-  let size = 0;
   try {
-    for await (const raw of stream) {
-      const chunk = typeof raw === 'string' ? Buffer.from(raw) : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
-      size += chunk.byteLength;
-      if (size > MAX_REFERENCE_IMAGE_BYTES) fail('REFERENCE_IMAGE_TOO_LARGE', '单张参考图不能超过 20 MiB', { status: 413 });
-      await handle.write(chunk);
-    }
+    await handle.write(bytes);
     await handle.sync();
   } finally {
     await handle.close();
   }
-  if (size === 0) fail('EMPTY_REFERENCE_IMAGE', '参考图片不能为空');
+};
+
+const rethrowNormalizationError = (error) => {
+  if (!(error instanceof ImageInputNormalizerError)) throw error;
+  if (error.reason === 'invalid-body') fail('INVALID_REFERENCE_BODY', '参考图上传内容不可读取');
+  if (error.reason === 'empty') fail('EMPTY_REFERENCE_IMAGE', '参考图片不能为空');
+  if (error.reason === 'too-large') {
+    fail('REFERENCE_IMAGE_TOO_LARGE', '单张参考图不能超过 20 MiB', { status: 413 });
+  }
+  if (error.reason === 'runtime-unavailable') {
+    fail('REFERENCE_RUNTIME_UNAVAILABLE', '参考图处理的软件脚本根不可用', { status: 503, cause: error });
+  }
+  if (error.reason === 'tool-start') {
+    fail('REFERENCE_TOOL_START_FAILED', '参考图处理工具无法启动', { status: 503, cause: error });
+  }
+  if (error.reason === 'timeout' || error.reason === 'termination') {
+    fail('REFERENCE_TOOL_TIMEOUT', '参考图处理超时', { status: 503, cause: error });
+  }
+  fail('INVALID_REFERENCE_IMAGE', '参考图片无法通过格式、尺寸或像素校验', { status: 422, cause: error });
 };
 
 const publicEntry = (entry) => ({ ...entry });
@@ -323,16 +272,18 @@ const recoverReferenceFiles = async (context, index, { renameImpl, removeImpl })
 export function createReferenceImageStore({
   resolveProjectRoot,
   materializeProjectRuntime,
-  spawnImpl = nodeSpawn,
-  environment = process.env,
+  imageInputNormalizer = null,
   clock = () => new Date(),
-  normalizeImageImpl = null,
   renameImpl = rename,
   removeImpl = rm,
   writeIndexImpl = writeJsonFileAtomic
 } = {}) {
   if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
     throw new TypeError('resolveProjectRoot and materializeProjectRuntime must be functions');
+  }
+  const normalizer = imageInputNormalizer ?? createImageInputNormalizer({ materializeProjectRuntime });
+  if (typeof normalizer?.normalize !== 'function') {
+    throw new TypeError('imageInputNormalizer must provide normalize');
   }
   const writes = new Map();
   const withProjectWrite = async (projectId, operation) => {
@@ -346,17 +297,8 @@ export function createReferenceImageStore({
     }
   };
 
-  const getContext = async (projectId, { materialize = false } = {}) => {
-    const runtime = materialize ? await materializeProjectRuntime({ projectId }) : null;
+  const getContext = async (projectId) => {
     const projectRoot = await canonicalProjectRoot(rootFromResolution(await resolveProjectRoot(projectId)));
-    let scriptsRoot = null;
-    if (runtime) {
-      try {
-        scriptsRoot = await canonicalSoftwareScriptsRoot(runtime?.scriptsRoot, { projectRoot });
-      } catch (error) {
-        fail('REFERENCE_RUNTIME_UNAVAILABLE', '参考图处理的软件脚本根不可用', { status: 503, cause: error });
-      }
-    }
     const cacheRoot = join(projectRoot, 'cache');
     await assertSafePath(projectRoot, cacheRoot, { mustExist: true });
     const storeRoot = join(cacheRoot, '内置参考图');
@@ -379,57 +321,36 @@ export function createReferenceImageStore({
       }
     }
     if (!indexInfo && legacyIndexInfo) await renameImpl(legacyIndexPath, indexPath);
-    return { projectRoot, scriptsRoot, cacheRoot, storeRoot, indexPath };
+    return { projectRoot, cacheRoot, storeRoot, indexPath };
   };
 
   const importImage = ({ projectId, styleId, sheetName, filename, stream }) => withProjectWrite(projectId, async () => {
     const style = validateStyle(styleId);
     const sheet = validateSheet(sheetName);
     const sourceName = safeSourceName(filename);
-    if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') fail('INVALID_REFERENCE_BODY', '参考图上传内容不可读取');
-    const context = await getContext(projectId, { materialize: true });
+    const context = await getContext(projectId);
     const index = await readIndex(context.indexPath);
     await recoverReferenceFiles(context, index, { renameImpl, removeImpl });
     const targetRoot = join(context.storeRoot, style, sheet);
     await assertSafePath(context.projectRoot, targetRoot);
     await mkdir(targetRoot, { recursive: true });
     await assertSafePath(context.projectRoot, targetRoot, { mustExist: true });
-    const uploadPath = join(targetRoot, `.upload-${randomUUID()}${extname(sourceName).toLowerCase()}`);
     const normalizedPath = join(targetRoot, `.normalized-${randomUUID()}.png`);
     let publishedPath = null;
     try {
-      await writeUpload(stream, uploadPath);
-      if (typeof normalizeImageImpl === 'function') {
-        await normalizeImageImpl({ source: uploadPath, destination: normalizedPath, projectRoot: context.projectRoot });
-      } else {
-        const powerShellExecutable = resolvePowerShellExecutable(environment);
-        const pythonRunner = await resolveSoftwareScriptFile(context.scriptsRoot, ['commands', 'python.ps1']);
-        const normalizer = await resolveSoftwareScriptFile(context.scriptsRoot, ['pipeline', 'normalize_reference_image.py']);
-        await runFixedCommand({
-          executable: powerShellExecutable,
-          arguments: [
-            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', pythonRunner,
-            normalizer, uploadPath, normalizedPath, String(MAX_REFERENCE_IMAGE_BYTES), String(MAX_REFERENCE_IMAGE_PIXELS)
-          ],
-          cwd: context.projectRoot,
-          spawnImpl,
-          environment
+      let normalized;
+      try {
+        normalized = await normalizer.normalize({
+          projectId,
+          projectRoot: context.projectRoot,
+          sourceName,
+          stream
         });
-        const nodeRunner = await resolveSoftwareScriptFile(context.scriptsRoot, ['commands', 'node.ps1']);
-        const validator = await resolveSoftwareScriptFile(context.scriptsRoot, ['pipeline', 'validate_reference_image.mjs']);
-        await runFixedCommand({
-          executable: powerShellExecutable,
-          arguments: [
-            '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-            nodeRunner, '-ProjectRoot', context.projectRoot, validator, normalizedPath
-          ],
-          cwd: context.projectRoot,
-          spawnImpl,
-          environment
-        });
+      } catch (error) {
+        rethrowNormalizationError(error);
       }
-      const bytes = await readFile(normalizedPath);
-      const digest = createHash('sha256').update(bytes).digest('hex');
+      await writeNormalized(normalized.bytes, normalizedPath);
+      const digest = normalized.sha256;
       const referenceId = referenceIdFrom(style, sheet, digest);
       const finalPath = join(targetRoot, `${digest}.png`);
       const relativePath = relative(context.projectRoot, finalPath).split(sep).join('/');
@@ -473,7 +394,6 @@ export function createReferenceImageStore({
       if (publishedPath) await removeImpl(publishedPath, { force: true }).catch(() => {});
       throw error;
     } finally {
-      await removeImpl(uploadPath, { force: true }).catch(() => {});
       await removeImpl(normalizedPath, { force: true }).catch(() => {});
     }
   });

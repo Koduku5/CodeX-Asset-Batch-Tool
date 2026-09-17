@@ -20,10 +20,9 @@ import {
 } from '../../engine/scripts/lib/image-revision/paths.mjs';
 import { readProjectRootIdentity } from '../../engine/scripts/lib/image-revision/file-contracts.mjs';
 import {
-  canonicalSoftwareScriptsRoot
-} from './software-runtime-layout.mjs';
-import { MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_IMAGE_PIXELS } from './reference-image-store.mjs';
-import { runGalleryImageNormalizer } from './gallery-image-normalizer.mjs';
+  createImageInputNormalizer,
+  ImageInputNormalizerError
+} from './image-input-normalizer.mjs';
 
 const IMAGE_ID = /^img-([a-f0-9]{64})$/u;
 const EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.bmp', '.webp']);
@@ -65,34 +64,41 @@ const rootFromResolution = async (resolution) => {
   }
 };
 
-const normalizerError = (kind, detail, cause) => kind === 'invalid'
-  ? new GalleryRevisionReferenceStoreError('INVALID_REVISION_REFERENCE_IMAGE', detail ? '图库返修参考图格式、尺寸或像素无效' : '图库返修参考图无法规范化', { status: 422 })
-  : new GalleryRevisionReferenceStoreError(
-    kind === 'start' ? 'REVISION_REFERENCE_TOOL_FAILED' : 'REVISION_REFERENCE_TOOL_TIMEOUT',
-    kind === 'start' ? '图库返修参考图处理工具无法启动' : '图库返修参考图处理超时',
-    { status: 503, cause }
-  );
-
-const writeUpload = async (stream, target) => {
-  if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
-    fail('INVALID_REVISION_REFERENCE_BODY', '图库返修参考图上传内容不可读取');
-  }
-  const handle = await open(target, 'wx');
-  let size = 0;
+const writeNormalized = async (bytes, target) => {
+  const handle = await open(target, 'wx', 0o600);
   try {
-    for await (const chunk of stream) {
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      size += bytes.length;
-      if (size > MAX_REFERENCE_IMAGE_BYTES) {
-        fail('REVISION_REFERENCE_TOO_LARGE', '单张图库返修参考图不能超过 20 MiB', { status: 413 });
-      }
-      await handle.write(bytes);
-    }
-    if (size === 0) fail('EMPTY_REVISION_REFERENCE', '图库返修参考图不能为空');
+    await handle.write(bytes);
     await handle.sync();
   } finally {
     await handle.close();
   }
+};
+
+const rethrowNormalizationError = (error) => {
+  if (!(error instanceof ImageInputNormalizerError)) throw error;
+  if (error.reason === 'invalid-body') {
+    fail('INVALID_REVISION_REFERENCE_BODY', '图库返修参考图上传内容不可读取');
+  }
+  if (error.reason === 'empty') fail('EMPTY_REVISION_REFERENCE', '图库返修参考图不能为空');
+  if (error.reason === 'too-large') {
+    fail('REVISION_REFERENCE_TOO_LARGE', '单张图库返修参考图不能超过 20 MiB', { status: 413 });
+  }
+  if (error.reason === 'tool-start' || error.reason === 'runtime-unavailable') {
+    fail('REVISION_REFERENCE_TOOL_FAILED', '图库返修参考图处理工具无法启动', {
+      status: 503,
+      cause: error
+    });
+  }
+  if (error.reason === 'timeout' || error.reason === 'termination') {
+    fail('REVISION_REFERENCE_TOOL_TIMEOUT', '图库返修参考图处理超时', {
+      status: 503,
+      cause: error
+    });
+  }
+  fail('INVALID_REVISION_REFERENCE_IMAGE', '图库返修参考图格式、尺寸或像素无效', {
+    status: 422,
+    cause: error
+  });
 };
 
 const storagePaths = (paths) => {
@@ -128,9 +134,7 @@ export function createGalleryRevisionReferenceStore({
   resolveProjectRoot,
   materializeProjectRuntime,
   migrateProjectLayout = null,
-  normalizeImage = null,
-  runImageNormalizer = runGalleryImageNormalizer,
-  normalizerOptions = {},
+  imageInputNormalizer = null,
   now = () => new Date()
 } = {}) {
   if (typeof resolveProjectRoot !== 'function' || typeof materializeProjectRuntime !== 'function') {
@@ -138,6 +142,10 @@ export function createGalleryRevisionReferenceStore({
   }
   if (migrateProjectLayout !== null && typeof migrateProjectLayout !== 'function') {
     throw new TypeError('migrateProjectLayout must be a function');
+  }
+  const normalizer = imageInputNormalizer ?? createImageInputNormalizer({ materializeProjectRuntime });
+  if (typeof normalizer?.normalize !== 'function') {
+    throw new TypeError('imageInputNormalizer must provide normalize');
   }
   const serial = new Map();
   const withProjectSerial = async (projectId, operation) => {
@@ -149,7 +157,7 @@ export function createGalleryRevisionReferenceStore({
     }
   };
 
-  const contextFor = async (projectId, materialize = false) => {
+  const contextFor = async (projectId) => {
     if (typeof projectId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(projectId)) {
       fail('INVALID_PROJECT_ID', '项目编号格式无效');
     }
@@ -169,38 +177,30 @@ export function createGalleryRevisionReferenceStore({
       await mkdir(directory, { recursive: true });
       await assertSafeOutputPath(projectRoot, directory);
     }
-    let scriptsRoot = null;
-    if (materialize && !normalizeImage) {
-      const runtime = await materializeProjectRuntime({ projectId });
-      scriptsRoot = await canonicalSoftwareScriptsRoot(runtime?.scriptsRoot, { projectRoot });
-    }
-    return { projectId, projectRoot, paths, storage, scriptsRoot };
+    return { projectId, projectRoot, paths, storage };
   };
 
   const importImage = ({ projectId, filename, stream }) => withProjectSerial(projectId, async () => {
     const source = safeFilename(filename);
-    const context = await contextFor(projectId, true);
+    const context = await contextFor(projectId);
     const nonce = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    const uploadPath = path.join(context.storage.staging, `upload-${nonce}${source.extension}`);
     const normalizedPath = path.join(context.storage.staging, `normalized-${nonce}.png`);
     let publishedPath = '';
     try {
-      await writeUpload(stream, uploadPath);
-      if (normalizeImage) {
-        await normalizeImage({ source: uploadPath, destination: normalizedPath, projectRoot: context.projectRoot });
-      } else {
-        await runImageNormalizer({
-          source: uploadPath,
-          destination: normalizedPath,
-          scriptsRoot: context.scriptsRoot,
-          maxBytes: MAX_REFERENCE_IMAGE_BYTES,
-          maxPixels: MAX_REFERENCE_IMAGE_PIXELS,
-          createError: normalizerError,
-          ...normalizerOptions
+      let normalized;
+      try {
+        normalized = await normalizer.normalize({
+          projectId,
+          projectRoot: context.projectRoot,
+          sourceName: source.name,
+          stream
         });
+      } catch (error) {
+        rethrowNormalizationError(error);
       }
+      await writeNormalized(normalized.bytes, normalizedPath);
       const snapshot = await readValidatedPngInfo(normalizedPath);
-      if (!snapshot || snapshot.size > MAX_REFERENCE_IMAGE_BYTES) {
+      if (!snapshot || snapshot.sha256 !== normalized.sha256 || snapshot.size !== normalized.size) {
         fail('INVALID_REVISION_REFERENCE_IMAGE', '图库返修参考图规范化结果无效', { status: 422 });
       }
       const referenceId = `img-${snapshot.sha256}`;
@@ -241,10 +241,7 @@ export function createGalleryRevisionReferenceStore({
       if (publishedPath) await rm(publishedPath, { force: true }).catch(() => {});
       throw error;
     } finally {
-      await Promise.all([
-        rm(uploadPath, { force: true }).catch(() => {}),
-        rm(normalizedPath, { force: true }).catch(() => {})
-      ]);
+      await rm(normalizedPath, { force: true }).catch(() => {});
     }
   });
 

@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import test from 'node:test';
 
 import {
-  GALLERY_IMAGE_NORMALIZER_TIMEOUT_MS,
+  createImageInputNormalizer,
+  IMAGE_INPUT_NORMALIZER_TIMEOUT_MS,
   resolveTrustedPowerShellExecutable,
-  runGalleryImageNormalizer
-} from '../src/server/gallery-image-normalizer.mjs';
+  runImageInputTool
+} from '../src/server/image-input-normalizer.mjs';
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
 
 const runtime = async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-gallery-normalizer-'));
@@ -22,10 +28,8 @@ const runtime = async (t) => {
   return root;
 };
 
-const errorFor = (kind, _detail, cause) => Object.assign(new Error(kind, { cause }), { code: kind });
-
 test('trusted PowerShell resolution ignores cwd and PATH and fails closed without a Windows root', async () => {
-  assert.equal(GALLERY_IMAGE_NORMALIZER_TIMEOUT_MS, 60_000);
+  assert.equal(IMAGE_INPUT_NORMALIZER_TIMEOUT_MS, 60_000);
   const expected = win32.join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const executable = await resolveTrustedPowerShellExecutable({
     platform: 'win32',
@@ -40,12 +44,12 @@ test('trusted PowerShell resolution ignores cwd and PATH and fails closed withou
   );
 });
 
-test('normalizer uses the trusted absolute executable and fixed runtime cwd', async (t) => {
+test('image input tool uses the trusted absolute executable and fixed runtime cwd', async (t) => {
   const scriptsRoot = await runtime(t);
   let invocation;
   const child = new EventEmitter();
   child.stderr = new PassThrough();
-  const running = runGalleryImageNormalizer({
+  const running = runImageInputTool({
     source: 'source.png', destination: 'target.png', scriptsRoot, maxBytes: 20, maxPixels: 40,
     environment: { SystemRoot: 'C:\\Windows', PATH: 'C:\\project-root' },
     resolvePowerShellExecutable: async () => 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
@@ -53,8 +57,7 @@ test('normalizer uses the trusted absolute executable and fixed runtime cwd', as
       invocation = { executable, argumentsList, options };
       queueMicrotask(() => child.emit('close', 0));
       return child;
-    },
-    createError: errorFor
+    }
   });
   await running;
   assert.equal(invocation.executable, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
@@ -75,15 +78,45 @@ test('hung normalizer is killed and only rejects after child exit', async (t) =>
     setTimeout(() => { closed = true; child.emit('close', null, 'SIGKILL'); }, 15);
     return true;
   };
-  const running = runGalleryImageNormalizer({
+  const running = runImageInputTool({
     source: 'source.png', destination: 'target.png', scriptsRoot, maxBytes: 20, maxPixels: 40,
     resolvePowerShellExecutable: async () => 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
     spawnImpl: () => child,
     timeoutMs: 5,
-    terminationGraceMs: 100,
-    createError: errorFor
+    terminationGraceMs: 100
   });
-  await assert.rejects(running, (error) => error.code === 'timeout');
+  await assert.rejects(running, (error) => error.reason === 'timeout');
   assert.equal(killed, true);
   assert.equal(closed, true);
+});
+
+test('one normalization transaction owns upload, validation, snapshot and cleanup', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'ka-image-input-project-'));
+  const runtimeRoot = await mkdtemp(join(tmpdir(), 'ka-image-input-runtime-'));
+  const temporaryRoot = await mkdtemp(join(tmpdir(), 'ka-image-input-workspaces-'));
+  const scriptsRoot = join(runtimeRoot, 'scripts');
+  t.after(() => Promise.all([
+    rm(root, { recursive: true, force: true }),
+    rm(runtimeRoot, { recursive: true, force: true }),
+    rm(temporaryRoot, { recursive: true, force: true })
+  ]));
+  await mkdir(scriptsRoot, { recursive: true });
+  const normalizer = createImageInputNormalizer({
+    materializeProjectRuntime: async () => ({ scriptsRoot }),
+    temporaryRoot,
+    runTool: async ({ source, destination }) => copyFile(source, destination)
+  });
+
+  const normalized = await normalizer.normalize({
+    projectId: 'project-a',
+    projectRoot: root,
+    sourceName: 'input.webp',
+    stream: Readable.from([PNG])
+  });
+
+  assert.deepEqual(normalized.bytes, PNG);
+  assert.equal(normalized.size, PNG.length);
+  assert.equal(normalized.width, 1);
+  assert.equal(normalized.height, 1);
+  assert.deepEqual(await readdir(temporaryRoot), []);
 });

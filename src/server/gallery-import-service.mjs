@@ -2,14 +2,12 @@ import { mkdir, open, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
-  assertSafeOutputPath,
-  readValidatedPngInfo
+  assertSafeOutputPath
 } from '../../engine/scripts/lib/pipeline_runtime.mjs';
-import { MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_IMAGE_PIXELS } from './reference-image-store.mjs';
-import { runGalleryImageNormalizer } from './gallery-image-normalizer.mjs';
 import {
-  canonicalSoftwareScriptsRoot
-} from './software-runtime-layout.mjs';
+  createImageInputNormalizer,
+  ImageInputNormalizerError
+} from './image-input-normalizer.mjs';
 import { GALLERY_RELATIVE_ROOT, PROJECT_ID_PATTERN } from './gallery/constants.mjs';
 import { fail, GalleryServiceError } from './gallery/errors.mjs';
 import {
@@ -40,44 +38,44 @@ const projectRootFromResolution = async (value) => {
   }
 };
 
-const writeUpload = async (stream, target) => {
-  if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
-    fail('INVALID_GALLERY_IMPORT_BODY', '导入图片上传内容不可读取');
-  }
+const writeNormalized = async (bytes, target) => {
   const handle = await open(target, 'wx', 0o600);
-  let size = 0;
   try {
-    for await (const raw of stream) {
-      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-      size += chunk.length;
-      if (size > MAX_REFERENCE_IMAGE_BYTES) {
-        fail('GALLERY_IMPORT_TOO_LARGE', '单张导入图片不能超过 20 MiB', { status: 413 });
-      }
-      await handle.write(chunk);
-    }
-    if (!size) fail('EMPTY_GALLERY_IMPORT', '导入图片不能为空');
+    await handle.write(bytes);
     await handle.sync();
   } finally {
     await handle.close().catch(() => {});
   }
 };
 
-const normalizerError = (kind, detail, cause) => kind === 'invalid'
-  ? new GalleryServiceError('INVALID_GALLERY_IMPORT_IMAGE', detail ? '导入图片格式、尺寸或像素无效' : '导入图片无法规范化', { status: 422 })
-  : new GalleryServiceError(
-    kind === 'start' ? 'GALLERY_IMPORT_TOOL_FAILED' : 'GALLERY_IMPORT_TOOL_TIMEOUT',
-    kind === 'start' ? '图库导入图片处理工具无法启动' : '图库导入图片处理超时',
-    { status: 503, cause }
-  );
+const rethrowNormalizationError = (error) => {
+  if (!(error instanceof ImageInputNormalizerError)) throw error;
+  if (error.reason === 'invalid-body') fail('INVALID_GALLERY_IMPORT_BODY', '导入图片上传内容不可读取');
+  if (error.reason === 'empty') fail('EMPTY_GALLERY_IMPORT', '导入图片不能为空');
+  if (error.reason === 'too-large') {
+    fail('GALLERY_IMPORT_TOO_LARGE', '单张导入图片不能超过 20 MiB', { status: 413 });
+  }
+  if (error.reason === 'tool-start' || error.reason === 'runtime-unavailable') {
+    throw new GalleryServiceError('GALLERY_IMPORT_TOOL_FAILED', '图库导入图片处理工具无法启动', {
+      status: 503,
+      cause: error
+    });
+  }
+  if (error.reason === 'timeout' || error.reason === 'termination') {
+    throw new GalleryServiceError('GALLERY_IMPORT_TOOL_TIMEOUT', '图库导入图片处理超时', {
+      status: 503,
+      cause: error
+    });
+  }
+  fail('INVALID_GALLERY_IMPORT_IMAGE', '导入图片格式、尺寸或像素无效', { status: 422 });
+};
 
 export function createGalleryImportService({
   resolveProjectRoot,
   materializeProjectRuntime,
   galleryService,
   withGalleryMutationAdmission = async (_projectId, operation) => operation(),
-  normalizeImage = null,
-  runImageNormalizer = runGalleryImageNormalizer,
-  normalizerOptions = {}
+  imageInputNormalizer = null
 } = {}) {
   if (typeof resolveProjectRoot !== 'function'
     || typeof materializeProjectRuntime !== 'function'
@@ -88,6 +86,10 @@ export function createGalleryImportService({
     || typeof galleryService.unbindExternalAsset !== 'function'
     || typeof withGalleryMutationAdmission !== 'function') {
     throw new TypeError('图库导入服务依赖无效');
+  }
+  const normalizer = imageInputNormalizer ?? createImageInputNormalizer({ materializeProjectRuntime });
+  if (typeof normalizer?.normalize !== 'function') {
+    throw new TypeError('imageInputNormalizer must provide normalize');
   }
 
   const contextFor = async (projectId) => {
@@ -159,45 +161,25 @@ export function createGalleryImportService({
       ? findGalleryImportTarget(catalog, { assetType: targetAssetType, assetId: targetAssetId })
       : null;
 
-    const runtime = normalizeImage ? null : await materializeProjectRuntime({
-      projectId: context.id,
-      projectRoot: context.projectRoot
-    });
-    const scriptsRoot = normalizeImage ? null : await canonicalSoftwareScriptsRoot(
-      runtime?.scriptsRoot,
-      { projectRoot: context.projectRoot }
-    );
+    let normalized;
+    try {
+      normalized = await normalizer.normalize({
+        projectId: context.id,
+        projectRoot: context.projectRoot,
+        sourceName: source.name,
+        stream
+      });
+    } catch (error) {
+      rethrowNormalizationError(error);
+    }
     const staging = path.join(context.projectRoot, ...GALLERY_RELATIVE_ROOT, 'import-staging');
     await assertSafeOutputPath(context.projectRoot, staging, { targetMayBeMissing: true });
     await mkdir(staging, { recursive: true });
     await assertSafeOutputPath(context.projectRoot, staging);
     const nonce = `${normalizedImportId}-${process.pid}-${Date.now()}`;
-    const uploadPath = path.join(staging, `upload-${nonce}${source.extension}`);
     const normalizedPath = path.join(staging, `normalized-${nonce}.png`);
     try {
-      await writeUpload(stream, uploadPath);
-      if (normalizeImage) {
-        await normalizeImage({
-          source: uploadPath,
-          destination: normalizedPath,
-          projectRoot: context.projectRoot
-        });
-      } else {
-        await runImageNormalizer({
-          source: uploadPath,
-          destination: normalizedPath,
-          scriptsRoot,
-          maxBytes: MAX_REFERENCE_IMAGE_BYTES,
-          maxPixels: MAX_REFERENCE_IMAGE_PIXELS,
-          createError: normalizerError,
-          ...normalizerOptions
-        });
-      }
-      const snapshot = await readValidatedPngInfo(normalizedPath);
-      if (!snapshot || snapshot.size > MAX_REFERENCE_IMAGE_BYTES
-        || snapshot.width * snapshot.height > MAX_REFERENCE_IMAGE_PIXELS) {
-        fail('INVALID_GALLERY_IMPORT_IMAGE', '导入图片规范化结果无效', { status: 422 });
-      }
+      await writeNormalized(normalized.bytes, normalizedPath);
       const normalizedRelativePath = path.relative(context.projectRoot, normalizedPath)
         .split(path.sep).join('/');
       return await withGalleryMutationAdmission(context.id, () => (
@@ -210,10 +192,7 @@ export function createGalleryImportService({
         })
       ));
     } finally {
-      await Promise.all([
-        rm(uploadPath, { force: true }).catch(() => {}),
-        rm(normalizedPath, { force: true }).catch(() => {})
-      ]);
+      await rm(normalizedPath, { force: true }).catch(() => {});
     }
   };
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -11,6 +12,7 @@ import {
   REFERENCE_INDEX_FILENAME,
   ReferenceImageStoreError
 } from '../src/server/reference-image-store.mjs';
+import { ImageInputNormalizerError } from '../src/server/image-input-normalizer.mjs';
 import { writeJsonFileAtomic } from '../src/server/storage/atomic-json-file.mjs';
 
 const makeFixture = async (storeOverrides = {}) => {
@@ -22,10 +24,38 @@ const makeFixture = async (storeOverrides = {}) => {
     projects.set(id, projectRoot);
   }
   const materialized = [];
+  const imageInputNormalizer = {
+    normalize: async ({ projectId, sourceName, stream }) => {
+      materialized.push(projectId);
+      if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
+        throw new ImageInputNormalizerError('invalid-body', 'unreadable');
+      }
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of stream) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        size += bytes.length;
+        if (size > MAX_REFERENCE_IMAGE_BYTES) {
+          throw new ImageInputNormalizerError('too-large', 'too large');
+        }
+        chunks.push(bytes);
+      }
+      if (size === 0) throw new ImageInputNormalizerError('empty', 'empty');
+      const bytes = Buffer.concat(chunks);
+      return Object.freeze({
+        sourceName,
+        bytes,
+        size,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        width: 1,
+        height: 1
+      });
+    }
+  };
   const store = createReferenceImageStore({
     resolveProjectRoot: async (projectId) => ({ rootPath: projects.get(projectId) }),
     materializeProjectRuntime: async ({ projectId }) => { materialized.push(projectId); },
-    normalizeImageImpl: async ({ source, destination }) => writeFile(destination, await readFile(source)),
+    imageInputNormalizer,
     clock: () => new Date('2026-08-04T00:00:00.000Z'),
     ...storeOverrides
   });
