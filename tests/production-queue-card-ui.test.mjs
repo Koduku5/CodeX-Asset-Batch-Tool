@@ -23,7 +23,7 @@ test('queue overview displays descriptions and metadata, keeps evidence in the r
     for (const title of ['长造型描述末段', '造型描述', '重要性：重要', '本造型出场 1 次', '明哥', '详情：查看造型原文证据']) assert.ok(html.includes(title), title);
     assert.equal(html.includes('主体与设定原文'), false, 'evidence no longer occupies its own row');
     const unknown = render({ scriptSetting: '', aliases: [], occurrences: [], importance: { level: null } });
-    assert.ok(unknown.includes('剧本未提供明确的造型描述'));
+    assert.ok(unknown.includes('剧本未明示'));
     assert.ok(unknown.includes('出场记录未提供'));
     assert.ok(unknown.includes('未评估'));
     assert.equal(unknown.includes('出场 0 次'), false, 'missing source is not a verified zero count');

@@ -53,7 +53,7 @@ test('WPF injects only the bounded discovery manifest and treats HTTP ready inde
     read('desktop/PromptStudio.Desktop/CodexRuntimeRefreshContract.cs'),
     read('desktop/PromptStudio.Desktop/DesktopSidecar.cs'),
     read('desktop/PromptStudio.Desktop/DesktopSidecar.CodexRuntime.cs'),
-    read('desktop/PromptStudio.Desktop/DesktopRpcBridge.cs'),
+    read('desktop/PromptStudio.Desktop/DesktopRpcBridge.CommandDispatch.g.cs'),
     read('desktop/PromptStudio.Desktop/DesktopRpcBridge.CodexRuntime.cs'),
     read('desktop/PromptStudio.Desktop/MainWindow.BridgeScript.cs'),
     read('desktop/PromptStudio.Desktop/MainWindow.cs'),
@@ -81,7 +81,7 @@ test('WPF injects only the bounded discovery manifest and treats HTTP ready inde
   assert.match(sidecarRefresh, /CreateNativeRequest\(HttpMethod\.Post, CodexRuntimeRefreshContract\.Route\)/u);
   assert.match(bridge, /"refreshCodexRuntime" => await RefreshCodexRuntimeAsync/u);
   assert.match(bridgeRefresh, /CodexDesktopCliDiscovery\.DiscoverAsync[\s\S]*RefreshCodexRuntimeAsync/u);
-  assert.match(bridgeScript, /refreshCodexRuntime: \(\) => call\('refreshCodexRuntime', \{\}, 70000\)/u);
+  assert.match(bridgeScript, /refreshCodexRuntime: \{ timeoutMs: 70000/u);
   assert.doesNotMatch(bridgeRefresh, /candidate\.Path|Sha256|manifestBase64/u);
   assert.match(mainWindow, /StartSidecarAsync/u);
   assert.match(mainWindowDiscovery, /CodexDesktopCliDiscovery\.DiscoverAsync[\s\S]*DesktopSidecar\.StartAsync/u);

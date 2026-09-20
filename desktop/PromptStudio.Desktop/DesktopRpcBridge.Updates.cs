@@ -17,7 +17,7 @@ internal sealed partial class DesktopRpcBridge
         {
             Post(new RpcNotification(
                 "2.0",
-                "updateDownloadProgress",
+                UpdateDownloadProgressMethod,
                 new
                 {
                     stage = StageName(value.Stage),

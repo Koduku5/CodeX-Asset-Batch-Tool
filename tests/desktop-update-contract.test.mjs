@@ -68,24 +68,27 @@ test('runtime incompatibility directs the user to the Codex runtime inspector up
 });
 
 test('renderer can request fixed updater actions but cannot choose an executable or URL', async () => {
-  const [bridge, bridgeContracts, bridgeUpdates, bridgeScript, bridgeTypes, control] = await Promise.all([
-    read('desktop/PromptStudio.Desktop/DesktopRpcBridge.cs'),
+  const [bridge, bridgeContracts, bridgeUpdates, bridgeScript, bridgeTypes, control, mainWindow] = await Promise.all([
+    read('desktop/PromptStudio.Desktop/DesktopRpcBridge.CommandDispatch.g.cs'),
     read('desktop/PromptStudio.Desktop/DesktopRpcBridge.Contracts.cs'),
     read('desktop/PromptStudio.Desktop/DesktopRpcBridge.Updates.cs'),
     read('desktop/PromptStudio.Desktop/MainWindow.BridgeScript.cs'),
     read('src/ui/types/desktop-bridge.d.ts'),
-    read('src/ui/features/workbench/software-update-control.tsx')
+    read('src/ui/features/workbench/software-update-control.tsx'),
+    read('desktop/PromptStudio.Desktop/MainWindow.cs')
   ]);
 
   for (const method of ['checkForUpdate', 'downloadUpdate', 'installUpdate']) {
     assert.match(bridge, new RegExp(`"${method}"`, 'u'));
-    assert.match(bridgeScript, new RegExp(`${method}: \\(\\) => call\\('${method}', \\{\\}`, 'u'));
+    assert.match(bridgeScript, new RegExp(`${method}: \\{ timeoutMs:`, 'u'));
     assert.match(bridgeTypes, new RegExp(`${method}\\?: \\(\\) =>`, 'u'));
   }
   assert.match(bridgeUpdates, /RequireEmptyUpdateParameters/u);
-  assert.match(bridgeUpdates, /updateDownloadProgress/u);
+  assert.match(bridge, /UpdateDownloadProgressMethod = "updateDownloadProgress"/u);
+  assert.match(bridgeUpdates, /UpdateDownloadProgressMethod/u);
   assert.match(bridgeContracts, /Interlocked\.Exchange\(ref _disposed, 1\)/u);
-  assert.match(bridgeContracts, /Volatile\.Read\(ref _disposed\)[\s\S]*PostWebMessageAsJson/u);
+  assert.match(bridgeContracts, /Volatile\.Read\(ref _disposed\)[\s\S]*_postMessageAsJson/u);
+  assert.match(mainWindow, /webViewCore\.PostWebMessageAsJson/u);
   assert.doesNotMatch(control, /installerPath|downloadUrl|browser_download_url|sha256\s*:/iu);
 });
 

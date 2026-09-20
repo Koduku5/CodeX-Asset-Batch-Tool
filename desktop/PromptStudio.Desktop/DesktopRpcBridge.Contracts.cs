@@ -202,7 +202,7 @@ internal sealed partial class DesktopRpcBridge
         if (Volatile.Read(ref _disposed) != 0) return;
         try
         {
-            _webView.PostWebMessageAsJson(JsonSerializer.Serialize(payload, JsonOptions));
+            _postMessageAsJson(JsonSerializer.Serialize(payload, JsonOptions));
         }
         catch (Exception error) when (Volatile.Read(ref _disposed) != 0
             && error is InvalidOperationException or ObjectDisposedException or COMException)

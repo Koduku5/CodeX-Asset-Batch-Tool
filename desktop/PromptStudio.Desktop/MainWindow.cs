@@ -73,7 +73,7 @@ internal sealed partial class MainWindow : Window
             ConfigureWebView(webViewCore, _sidecar);
             _bridge = new DesktopRpcBridge(
                 _sidecar,
-                webViewCore,
+                webViewCore.PostWebMessageAsJson,
                 SetStudioDrawerOpen,
                 SaveJsonFileAsync,
                 CheckForUpdateAsync,

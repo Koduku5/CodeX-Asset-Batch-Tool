@@ -3,7 +3,6 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
-using Microsoft.Web.WebView2.Core;
 
 namespace KA.PromptStudio.Desktop;
 
@@ -14,7 +13,7 @@ internal sealed partial class DesktopRpcBridge : IDisposable
     private const int MaxJsonExportMessageBytes = (MaxJsonTextBytes * 2) + (64 * 1024);
     private const int MaxSuggestedNameLength = 160;
     private readonly DesktopSidecar _sidecar;
-    private readonly CoreWebView2 _webView;
+    private readonly Action<string> _postMessageAsJson;
     private readonly Func<bool, double?, object> _setStudioDrawerOpen;
     private readonly Func<string, string, Task<object>> _saveJsonFile;
     private readonly Func<Task<object>> _checkForUpdate;
@@ -28,7 +27,7 @@ internal sealed partial class DesktopRpcBridge : IDisposable
 
     public DesktopRpcBridge(
         DesktopSidecar sidecar,
-        CoreWebView2 webView,
+        Action<string> postMessageAsJson,
         Func<bool, double?, object> setStudioDrawerOpen,
         Func<string, string, Task<object>> saveJsonFile,
         Func<Task<object>> checkForUpdate,
@@ -36,7 +35,7 @@ internal sealed partial class DesktopRpcBridge : IDisposable
         Func<Task<object>> installUpdate)
     {
         _sidecar = sidecar;
-        _webView = webView;
+        _postMessageAsJson = postMessageAsJson;
         _setStudioDrawerOpen = setStudioDrawerOpen;
         _saveJsonFile = saveJsonFile;
         _checkForUpdate = checkForUpdate;
@@ -80,28 +79,9 @@ internal sealed partial class DesktopRpcBridge : IDisposable
             if (!root.TryGetProperty("method", out var methodValue) || methodValue.ValueKind != JsonValueKind.String)
                 throw new RpcException(-32600, "桌面消息缺少 method。");
             var method = methodValue.GetString();
-            if (method is not ("saveJsonFile" or "startApiBatch") && messageBytes > MaxControlMessageBytes)
+            if (messageBytes > MaxCommandMessageBytes(method))
                 throw new RpcException(-32600, "普通桌面消息不能超过 16 KiB。");
-            object result = method switch
-            {
-                "selectProject" => await SelectProjectAsync(root).ConfigureAwait(true),
-                "openProjectDirectory" => await OpenProjectDirectoryAsync(root).ConfigureAwait(true),
-                "openApiBatchSettings" => await OpenApiBatchSettingsAsync(root).ConfigureAwait(true),
-                "loadApiCatalog" => await LoadApiCatalogAsync(root).ConfigureAwait(true),
-                "selectApiDirectory" => SelectApiDirectory(root),
-                "exportGallery" => await ExportGalleryAsync(root).ConfigureAwait(true),
-                "startApiBatch" => await StartApiBatchAsync(root).ConfigureAwait(true),
-                "getApiBatchStatus" => await GetApiBatchStatusAsync(root).ConfigureAwait(true),
-                "openCodexLogin" => OpenCodexLogin(root),
-                "openCodexDesktop" => OpenCodexDesktop(root),
-                "refreshCodexRuntime" => await RefreshCodexRuntimeAsync(root).ConfigureAwait(true),
-                "checkForUpdate" => await CheckForUpdateAsync(root).ConfigureAwait(true),
-                "downloadUpdate" => await DownloadUpdateAsync(root).ConfigureAwait(true),
-                "installUpdate" => await InstallUpdateAsync(root).ConfigureAwait(true),
-                "setStudioDrawerOpen" => SetStudioDrawerOpen(root),
-                "saveJsonFile" => await SaveJsonFileAsync(root).ConfigureAwait(true),
-                _ => throw new RpcException(-32601, "不支持此桌面操作。")
-            };
+            object result = await DispatchCommandAsync(method, root).ConfigureAwait(true);
             Post(new RpcSuccess("2.0", id, result));
         }
         catch (RpcException error)

@@ -32,7 +32,10 @@ export async function inspectReviewedProductionProof({
   try {
     receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
   } catch (error) {
-    if (optional && error.code === 'ENOENT') return { receiptPath, result: null };
+    if (error.code === 'ENOENT') {
+      if (optional) return { receiptPath, result: null };
+      throw new ProductionPublicationProofError('receipt');
+    }
     throw error;
   }
   if (!receipt) {

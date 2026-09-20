@@ -9,15 +9,18 @@ const read = (filename) => readFile(path.join(root, filename), 'utf8');
 
 test('desktop JSON export stays on the native RPC path with bounded strict input', async () => {
   const bridge = await read('desktop/PromptStudio.Desktop/DesktopRpcBridge.cs');
+  const dispatch = await read('desktop/PromptStudio.Desktop/DesktopRpcBridge.CommandDispatch.g.cs');
   const bridgeContracts = await read('desktop/PromptStudio.Desktop/DesktopRpcBridge.Contracts.cs');
-  const bridgeSource = `${bridge}\n${bridgeContracts}`;
+  const bridgeSource = `${bridge}\n${dispatch}\n${bridgeContracts}`;
 
   assert.match(bridgeSource, /"saveJsonFile"\s*=>\s*await SaveJsonFileAsync/u);
   assert.match(bridgeSource, /property\.Name is not \("suggestedName" or "jsonText"\)/u);
   assert.match(bridgeSource, /MaxJsonTextBytes = 4 \* 1024 \* 1024/u);
   assert.match(bridgeSource, /MaxControlMessageBytes = 16 \* 1024/u);
   assert.match(bridgeSource, /MaxJsonExportMessageBytes = \(MaxJsonTextBytes \* 2\) \+ \(64 \* 1024\)/u);
-  assert.match(bridgeSource, /method is not \("saveJsonFile" or "startApiBatch"\) && messageBytes > MaxControlMessageBytes/u);
+  assert.match(bridgeSource, /messageBytes > MaxCommandMessageBytes\(method\)/u);
+  assert.match(dispatch, /"saveJsonFile" => MaxJsonExportMessageBytes/u);
+  assert.match(dispatch, /"startApiBatch" => MaxJsonExportMessageBytes/u);
   assert.match(bridgeSource, /StrictUtf8\.GetByteCount\(jsonText\)/u);
   assert.match(bridgeSource, /JsonDocument\.Parse\(jsonText/u);
   assert.match(bridgeSource, /Path\.GetFileName\(suggestedName\)/u);
@@ -44,6 +47,6 @@ test('WPF JSON export always cancels WebView downloads and reveals only the sele
   assert.doesNotMatch(windowSource, /File\.WriteAllTextAsync\(selectedPath/u);
   assert.match(windowSource, /return new \{ saved = false \}/u);
   assert.match(windowSource, /saved = true, fileName = Path\.GetFileName\(selectedPath\)/u);
-  assert.match(windowSource, /saveJsonFile: input => call\('saveJsonFile', input, 300000\)/u);
+  assert.match(windowSource, /saveJsonFile: \{ takesInput: true, timeoutMs: 300000/u);
   assert.doesNotMatch(windowSource, /DownloadStarting[\s\S]{0,120}args\.Cancel = false/u);
 });

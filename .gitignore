@@ -16,6 +16,8 @@ workspace/
 .tmp/
 desktop/**/bin/
 desktop/**/obj/
+tests/DesktopCommandTransportHarness/bin/
+tests/DesktopCommandTransportHarness/obj/
 desktop/WebView2*/
 *.tsbuildinfo
 .vite-temp/

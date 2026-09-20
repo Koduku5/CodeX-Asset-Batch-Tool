@@ -345,7 +345,9 @@ test('pipeline keeps six stages in one row and preserves timing and stage action
   assert.match(screenplayPanel, /\["world-overview", "asset-visual-specs", "excel"\]\.includes\(stageId\)[\s\S]*return stopAtWorkbench\(\)/u);
   assert.doesNotMatch(screenplayPanel, /completionRecoveryRequired|generateScreenplayExcel/u);
   assert.match(screenplayPanel, /if \(productionPublication\) return stopAtWorkbench\(\)/u);
-  assert.match(screenplayPanel, /visibleAssets = assets\.filter/u);
+  assert.match(screenplayPanel, /const visibleAssets = assets\b/u);
+  assert.match(screenplayPanel, /visibleAssets\.map\(\(asset\)/u);
+  assert.match(screenplayPanel, /cases\.map\(item => <ReviewFinding/u);
 });
 
 test('Prompt Studio includes saved derivation presets while the monitor dock owns batch execution', async () => {

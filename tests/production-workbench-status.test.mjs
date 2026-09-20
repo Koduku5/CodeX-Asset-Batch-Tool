@@ -16,7 +16,7 @@ const data = (projectId) => ({ schemaVersion: 1, projectId, sourceKind: 'draft',
     assetsByKey: { a: { state: 'missing' }, b: { state: 'ready' } },
     lock: { state: 'idle', canLock: false, blockedReason: '待审核', error: null, operationId: null, result: null } } });
 
-test('lightweight status persists only counts and overlays active, interrupted and published runtime states', async (t) => {
+test('lightweight status persists counts, overlays runtime states and rejects publication without proof', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'ka-production-status-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await ensureCurrentProjectLayoutV4(root);
@@ -56,7 +56,8 @@ test('lightweight status persists only counts and overlays active, interrupted a
     result: { assetCount: 2, formalAssetsSha256: 'formal', workbookSha256: 'workbook' } };
   await writeProductionContent(root, state);
   status = await readProductionWorkbenchStatus(project);
-  assert.equal(status.production.lock.state, 'published');
+  assert.equal(status.production.lock.state, 'failed');
+  assert.match(status.production.lock.error, /发布记录不一致/u);
   assert.equal(status.production.lock.result.assetCount, 2);
   assert.equal(status.active, false);
 });
